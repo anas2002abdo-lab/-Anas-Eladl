@@ -1948,11 +1948,51 @@ export const api = {
       resolved_merchants_count: number;
       resolved_products_count: number;
     }>(`/api/admin/main-categories/${encodeURIComponent(id)}/links`, { cache: 'no-store' }),
+  adminGetMerchantInternalCategories: (merchantId: string, mainCategoryId?: string) => {
+    const qs = mainCategoryId ? `?main_category_id=${encodeURIComponent(mainCategoryId)}` : '';
+    return request<{
+      merchant: { id: string; business_name_ar: string; products_count: number };
+      existing_link: { include_all_categories: boolean; sort_order: number } | null;
+      categories: Array<{
+        id: string;
+        parent_id: string | null;
+        level: number;
+        name_ar: string;
+        full_path_ar: string;
+        products_count: number;
+        children_count: number;
+        is_linked_to_main: boolean;
+        is_excluded_from_main: boolean;
+        is_merchant_owned?: boolean;
+      }>;
+      merchant_only_count?: number;
+      all_categories?: Array<{
+        id: string;
+        parent_id: string | null;
+        level: number;
+        name_ar: string;
+        full_path_ar: string;
+        products_count: number;
+        children_count: number;
+        is_linked_to_main: boolean;
+        is_excluded_from_main: boolean;
+        is_merchant_owned?: boolean;
+      }>;
+    }>(`/api/admin/main-categories/merchants/${encodeURIComponent(merchantId)}/internal-categories${qs}`, {
+      cache: 'no-store',
+    });
+  },
   adminLinkMerchantToMainCategory: (
     mainCategoryId: string,
-    body: { merchant_id: string; include_all_categories?: boolean; sort_order?: number }
+    body: {
+      merchant_id: string;
+      include_all_categories?: boolean;
+      internal_category_ids?: string[];
+      include_descendants?: boolean;
+      sort_order?: number;
+    }
   ) =>
-    request<{ ok: boolean; id: string }>(
+    request<{ ok: boolean; id: string; linked_internal_categories_count?: number }>(
       `/api/admin/main-categories/${encodeURIComponent(mainCategoryId)}/merchant-links`,
       { method: 'POST', body: JSON.stringify(body) }
     ),

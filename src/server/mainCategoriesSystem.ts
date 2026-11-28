@@ -1556,7 +1556,220 @@ export function registerMainCategoriesRoutes(app: Express): void {
     }
   );
 
-  // 7. Link/Update a whole Merchant to a Platform Main Category
+  // 6B. Get internal categories belonging to or used by a specific Merchant (for inline multi-select in Admin)
+  app.get(
+    '/api/admin/main-categories/merchants/:merchantId/internal-categories',
+    requireAuth,
+    requireRole(...ALL_ADMIN_ROLES),
+    (req: Request, res: Response) => {
+      try {
+        const merchantId = String(req.params.merchantId || '').trim();
+        const mainCategoryId = String(req.query.main_category_id || '').trim();
+        if (!merchantId) {
+          return res.status(400).json({ error: 'معرّف المتجر مطلوب' });
+        }
+
+        const merchant = db
+          .prepare('SELECT id, business_name_ar FROM merchants WHERE id = ?')
+          .get(merchantId) as { id: string; business_name_ar: string } | undefined;
+        if (!merchant) {
+          return res.status(404).json({ error: 'المتجر غير موجود' });
+        }
+
+        // Load ALL categories (active & inactive) and ALL products of this merchant (even out-of-stock)
+        // so admin can ALWAYS see every internal category of the store!
+        const allCats = db
+          .prepare(
+            `SELECT id, scope, merchant_id, parent_id, level, full_path_ar, name_ar, name_en,
+                    image_url, sort_order, is_offers_section, is_active, group_key, group_name_ar
+             FROM categories
+             ORDER BY sort_order ASC, name_ar ASC`
+          )
+          .all() as RawCategoryRow[];
+
+        const catById = new Map<string, RawCategoryRow>();
+        const childrenIdsByParent = new Map<string, string[]>();
+        for (const c of allCats) {
+          catById.set(c.id, c);
+          if (c.parent_id) {
+            const arr = childrenIdsByParent.get(c.parent_id) || [];
+            arr.push(c.id);
+            childrenIdsByParent.set(c.parent_id, arr);
+          }
+        }
+        const metaMap = computeCategoryHierarchyMap();
+
+        const getAncestors = (cid: string): string[] => {
+          const chain: string[] = [];
+          const seen = new Set<string>();
+          let cur: string | null | undefined = cid;
+          while (cur && !seen.has(cur)) {
+            seen.add(cur);
+            chain.push(cur);
+            cur = catById.get(cur)?.parent_id || null;
+          }
+          return chain;
+        };
+
+        const getDescendants = (rootId: string): Set<string> => {
+          const out = new Set<string>();
+          const q = [rootId];
+          while (q.length > 0) {
+            const cur = q.shift()!;
+            if (out.has(cur)) continue;
+            out.add(cur);
+            for (const kid of childrenIdsByParent.get(cur) || []) q.push(kid);
+          }
+          return out;
+        };
+
+        const merProductRows = db
+          .prepare(
+            'SELECT category_id, COUNT(*) AS cnt FROM products WHERE merchant_id = ? GROUP BY category_id'
+          )
+          .all(merchantId) as Array<{ category_id: string | null; cnt: number }>;
+
+        let totalMerProducts = 0;
+        const directCount = new Map<string, number>();
+        for (const row of merProductRows) {
+          const cnt = Number(row.cnt || 0);
+          totalMerProducts += cnt;
+          if (row.category_id) {
+            directCount.set(row.category_id, cnt);
+          }
+        }
+
+        // Collect all categories owned by this merchant OR used by any of its products (+ full ancestor chain)
+        const relevantIds = new Set<string>();
+        for (const c of allCats) {
+          if (c.merchant_id === merchantId) {
+            for (const anc of getAncestors(c.id)) {
+              if (catById.has(anc)) relevantIds.add(anc);
+            }
+          }
+        }
+        for (const catId of directCount.keys()) {
+          for (const anc of getAncestors(catId)) {
+            if (catById.has(anc)) relevantIds.add(anc);
+          }
+        }
+
+        const linkedSet = new Set<string>();
+        const excludedSet = new Set<string>();
+        if (mainCategoryId) {
+          const rules = db
+            .prepare(
+              'SELECT internal_category_id, link_type FROM main_category_internal_links WHERE main_category_id = ? AND merchant_id = ?'
+            )
+            .all(mainCategoryId, merchantId) as Array<{
+            internal_category_id: string;
+            link_type: string;
+          }>;
+          for (const r of rules) {
+            if (r.link_type === 'exclude') excludedSet.add(r.internal_category_id);
+            else linkedSet.add(r.internal_category_id);
+          }
+        }
+
+        const buildTreeList = (allowedIdSet: Set<string>) => {
+          const childrenMap = new Map<string | null, RawCategoryRow[]>();
+          for (const c of allCats) {
+            if (!allowedIdSet.has(c.id)) continue;
+            const pid = c.parent_id && allowedIdSet.has(c.parent_id) ? c.parent_id : null;
+            const list = childrenMap.get(pid) || [];
+            list.push(c);
+            childrenMap.set(pid, list);
+          }
+          for (const list of childrenMap.values()) {
+            list.sort((a, b) => {
+              const diff = Number(a.sort_order || 0) - Number(b.sort_order || 0);
+              if (diff !== 0) return diff;
+              return String(a.name_ar || '').localeCompare(String(b.name_ar || ''), 'ar');
+            });
+          }
+
+          const ordered: Array<{
+            id: string;
+            parent_id: string | null;
+            level: number;
+            name_ar: string;
+            full_path_ar: string;
+            products_count: number;
+            children_count: number;
+            is_linked_to_main: boolean;
+            is_excluded_from_main: boolean;
+            is_merchant_owned: boolean;
+          }> = [];
+          const visited = new Set<string>();
+          const dfs = (pid: string | null, depth: number) => {
+            const kids = childrenMap.get(pid) || [];
+            for (const c of kids) {
+              if (visited.has(c.id)) continue;
+              visited.add(c.id);
+              const desc = getDescendants(c.id);
+              let subtreeCount = 0;
+              for (const d of desc) subtreeCount += directCount.get(d) || 0;
+              const meta = metaMap.get(c.id);
+              ordered.push({
+                id: c.id,
+                parent_id: pid,
+                level: depth,
+                name_ar: c.name_ar,
+                full_path_ar: meta?.full_path_ar || c.full_path_ar || `${c.name_ar};`,
+                products_count: subtreeCount,
+                children_count: (childrenMap.get(c.id) || []).length,
+                is_linked_to_main: linkedSet.has(c.id),
+                is_excluded_from_main: excludedSet.has(c.id),
+                is_merchant_owned: c.merchant_id === merchantId,
+              });
+              dfs(c.id, depth + 1);
+            }
+          };
+          dfs(null, 0);
+          return ordered;
+        };
+
+        const merchantCats = buildTreeList(relevantIds);
+        const allAllowedIds = new Set(
+          allCats
+            .filter((c) => !c.merchant_id || c.merchant_id === merchantId)
+            .map((c) => c.id)
+        );
+        const allPlatformCats = buildTreeList(allAllowedIds);
+
+        const existingMerLink = mainCategoryId
+          ? (db
+              .prepare(
+                'SELECT include_all_categories, sort_order FROM main_category_merchant_links WHERE main_category_id = ? AND merchant_id = ?'
+              )
+              .get(mainCategoryId, merchantId) as
+              | { include_all_categories: number; sort_order: number }
+              | undefined)
+          : undefined;
+
+        res.json({
+          merchant: {
+            id: merchant.id,
+            business_name_ar: merchant.business_name_ar,
+            products_count: totalMerProducts,
+          },
+          existing_link: existingMerLink
+            ? {
+                include_all_categories: Boolean(existingMerLink.include_all_categories),
+                sort_order: Number(existingMerLink.sort_order || 0),
+              }
+            : null,
+          categories: merchantCats.length > 0 ? merchantCats : allPlatformCats,
+          merchant_only_count: merchantCats.length,
+          all_categories: allPlatformCats,
+        });
+      } catch (err: any) {
+        res.status(500).json({ error: err?.message || 'تعذر تحميل أقسام المتجر الداخلية' });
+      }
+    }
+  );
+
+  // 7. Link/Update a Merchant to a Platform Main Category (either ALL categories OR specific selected internal categories)
   app.post(
     '/api/admin/main-categories/:id/merchant-links',
     requireAuth,
@@ -1567,9 +1780,21 @@ export function registerMainCategoriesRoutes(app: Express): void {
         const merchantId = String(req.body?.merchant_id || '').trim();
         const includeAll = req.body?.include_all_categories === false ? 0 : 1;
         const sortOrder = Number(req.body?.sort_order || 0) || 0;
+        const includeDescendants = req.body?.include_descendants === false ? 0 : 1;
+        const hasExplicitCatIds = Array.isArray(req.body?.internal_category_ids);
+        const internalCategoryIds: string[] = hasExplicitCatIds
+          ? req.body.internal_category_ids
+              .map((v: unknown) => String(v || '').trim())
+              .filter(Boolean)
+          : [];
 
         if (!merchantId) {
           return res.status(400).json({ error: 'يرجى اختيار المتجر' });
+        }
+        if (includeAll === 0 && hasExplicitCatIds && internalCategoryIds.length === 0) {
+          return res.status(400).json({
+            error: 'يرجى اختيار قسم داخلي واحد على الأقل من أقسام هذا المتجر',
+          });
         }
         const mc = db
           .prepare('SELECT id FROM platform_main_categories WHERE id = ?')
@@ -1579,34 +1804,64 @@ export function registerMainCategoriesRoutes(app: Express): void {
         const mer = db.prepare('SELECT id FROM merchants WHERE id = ?').get(merchantId);
         if (!mer) return res.status(404).json({ error: 'المتجر غير موجود' });
 
-        const existing = db
-          .prepare(
-            'SELECT id FROM main_category_merchant_links WHERE main_category_id = ? AND merchant_id = ?'
-          )
-          .get(mainCategoryId, merchantId) as { id: string } | undefined;
+        const now = new Date().toISOString();
+        let linkId = '';
+        let updated = false;
 
-        if (existing) {
-          db.prepare(
-            'UPDATE main_category_merchant_links SET include_all_categories = ?, sort_order = ? WHERE id = ?'
-          ).run(includeAll, sortOrder, existing.id);
-          return res.json({ ok: true, id: existing.id, updated: true });
-        }
+        const tx = db.transaction(() => {
+          const existing = db
+            .prepare(
+              'SELECT id FROM main_category_merchant_links WHERE main_category_id = ? AND merchant_id = ?'
+            )
+            .get(mainCategoryId, merchantId) as { id: string } | undefined;
 
-        const linkId = uid('mcml');
-        db.prepare(
-          `INSERT INTO main_category_merchant_links
-             (id, main_category_id, merchant_id, include_all_categories, sort_order, created_at)
-           VALUES (?, ?, ?, ?, ?, ?)`
-        ).run(linkId, mainCategoryId, merchantId, includeAll, sortOrder, new Date().toISOString());
+          if (existing) {
+            db.prepare(
+              'UPDATE main_category_merchant_links SET include_all_categories = ?, sort_order = ? WHERE id = ?'
+            ).run(includeAll, sortOrder, existing.id);
+            linkId = existing.id;
+            updated = true;
+          } else {
+            linkId = uid('mcml');
+            db.prepare(
+              `INSERT INTO main_category_merchant_links
+                 (id, main_category_id, merchant_id, include_all_categories, sort_order, created_at)
+               VALUES (?, ?, ?, ?, ?, ?)`
+            ).run(linkId, mainCategoryId, merchantId, includeAll, sortOrder, now);
+          }
 
-        res.status(201).json({ ok: true, id: linkId, updated: false });
+          // When linking specific internal categories of this merchant, sync its 'include' links atomically
+          if (includeAll === 0 && hasExplicitCatIds) {
+            db.prepare(
+              `DELETE FROM main_category_internal_links
+               WHERE main_category_id = ? AND merchant_id = ? AND link_type = 'include'`
+            ).run(mainCategoryId, merchantId);
+
+            const insCat = db.prepare(
+              `INSERT OR IGNORE INTO main_category_internal_links
+                 (id, main_category_id, merchant_id, internal_category_id, include_descendants, link_type, created_at)
+               VALUES (?, ?, ?, ?, ?, 'include', ?)`
+            );
+            for (const catId of internalCategoryIds) {
+              insCat.run(uid('mcil'), mainCategoryId, merchantId, catId, includeDescendants, now);
+            }
+          }
+        });
+        tx();
+
+        res.status(updated ? 200 : 201).json({
+          ok: true,
+          id: linkId,
+          updated,
+          linked_internal_categories_count: includeAll === 0 ? internalCategoryIds.length : 0,
+        });
       } catch (err: any) {
         res.status(500).json({ error: err?.message || 'تعذر ربط المتجر بالقسم الرئيسي' });
       }
     }
   );
 
-  // 8. Unlink a Merchant from a Platform Main Category
+  // 8. Unlink a Merchant (and its merchant-scoped internal links) from a Platform Main Category
   app.delete(
     '/api/admin/main-categories/:id/merchant-links/:merchantId',
     requireAuth,
@@ -1615,9 +1870,15 @@ export function registerMainCategoriesRoutes(app: Express): void {
       try {
         const mainCategoryId = String(req.params.id || '').trim();
         const merchantId = String(req.params.merchantId || '').trim();
-        db.prepare(
-          'DELETE FROM main_category_merchant_links WHERE main_category_id = ? AND merchant_id = ?'
-        ).run(mainCategoryId, merchantId);
+        const tx = db.transaction(() => {
+          db.prepare(
+            'DELETE FROM main_category_merchant_links WHERE main_category_id = ? AND merchant_id = ?'
+          ).run(mainCategoryId, merchantId);
+          db.prepare(
+            'DELETE FROM main_category_internal_links WHERE main_category_id = ? AND merchant_id = ?'
+          ).run(mainCategoryId, merchantId);
+        });
+        tx();
         res.json({ ok: true });
       } catch (err: any) {
         res.status(500).json({ error: err?.message || 'تعذر إلغاء ربط المتجر' });

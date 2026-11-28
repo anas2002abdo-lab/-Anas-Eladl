@@ -116,9 +116,47 @@ export const AdminMainCategoriesSection: React.FC<Props> = ({
   const [formActive, setFormActive] = useState(true);
   const [savingForm, setSavingForm] = useState(false);
 
-  // Merchant Link Form
+  const onNotifyRef = React.useRef(onNotify);
+  onNotifyRef.current = onNotify;
+  const notifySafe = useCallback((msg: string) => {
+    onNotifyRef.current(msg);
+  }, []);
+
+  // Merchant Link Form (supports either whole store OR inline selection of specific internal categories of that store)
   const [linkMerchantId, setLinkMerchantId] = useState('');
   const [linkIncludeAll, setLinkIncludeAll] = useState(true);
+  const [linkIncludeDescendants, setLinkIncludeDescendants] = useState(true);
+  const [linkSelectedInternalIds, setLinkSelectedInternalIds] = useState<string[]>([]);
+  const [merchantInternalCats, setMerchantInternalCats] = useState<
+    Array<{
+      id: string;
+      parent_id: string | null;
+      level: number;
+      name_ar: string;
+      full_path_ar: string;
+      products_count: number;
+      children_count: number;
+      is_linked_to_main: boolean;
+      is_excluded_from_main: boolean;
+    }>
+  >([]);
+  const [allPlatformInternalCats, setAllPlatformInternalCats] = useState<
+    Array<{
+      id: string;
+      parent_id: string | null;
+      level: number;
+      name_ar: string;
+      full_path_ar: string;
+      products_count: number;
+      children_count: number;
+      is_linked_to_main: boolean;
+      is_excluded_from_main: boolean;
+    }>
+  >([]);
+  const [showAllPlatformCats, setShowAllPlatformCats] = useState(false);
+  const [loadingMerchantCats, setLoadingMerchantCats] = useState(false);
+  const [merchantCatsError, setMerchantCatsError] = useState<string | null>(null);
+  const [merchantCatFilter, setMerchantCatFilter] = useState('');
   const [savingLink, setSavingLink] = useState(false);
 
   // Internal Category Link Form
@@ -157,11 +195,11 @@ export const AdminMainCategoriesSection: React.FC<Props> = ({
         return res.main_categories[0]?.id || '';
       });
     } catch (err: any) {
-      onNotify(err?.message || 'تعذر تحميل الأقسام الرئيسية');
+      notifySafe(err?.message || 'تعذر تحميل الأقسام الرئيسية');
     } finally {
       setLoading(false);
     }
-  }, [onNotify]);
+  }, [notifySafe]);
 
   const loadSelectedLinks = useCallback(
     async (mcId: string) => {
@@ -174,12 +212,12 @@ export const AdminMainCategoriesSection: React.FC<Props> = ({
         const res = await api.adminGetMainCategoryLinks(mcId);
         setLinksData(res);
       } catch (err: any) {
-        onNotify(err?.message || 'تعذر تحميل روابط القسم');
+        notifySafe(err?.message || 'تعذر تحميل روابط القسم');
       } finally {
         setLinksLoading(false);
       }
     },
-    [onNotify]
+    [notifySafe]
   );
 
   const searchCatalogProducts = useCallback(async () => {
@@ -195,11 +233,11 @@ export const AdminMainCategoriesSection: React.FC<Props> = ({
       setProdResults(res.products || []);
       setProdTotal(res.total || 0);
     } catch (err: any) {
-      onNotify(err?.message || 'تعذر البحث في المنتجات');
+      notifySafe(err?.message || 'تعذر البحث في المنتجات');
     } finally {
       setProdLoading(false);
     }
-  }, [prodQuery, prodMerchantFilter, prodCategoryFilter, prodUnassignedOnly, onNotify]);
+  }, [prodQuery, prodMerchantFilter, prodCategoryFilter, prodUnassignedOnly, notifySafe]);
 
   useEffect(() => {
     void loadMainCategories();
@@ -214,6 +252,76 @@ export const AdminMainCategoriesSection: React.FC<Props> = ({
       void searchCatalogProducts();
     }
   }, [linksSubTab, searchCatalogProducts]);
+
+  const categoriesRef = React.useRef(categories);
+  categoriesRef.current = categories;
+
+  // Whenever a merchant is selected inside the "ربط المتاجر" tab, load THAT merchant's real internal categories
+  // IMPORTANT: Never overwrite linkIncludeAll here so clicking "أقسام محددة فقط" NEVER gets auto-hidden!
+  useEffect(() => {
+    let cancelled = false;
+    if (!linkMerchantId || !selectedId) {
+      setMerchantInternalCats([]);
+      setAllPlatformInternalCats([]);
+      setLinkSelectedInternalIds([]);
+      setMerchantCatFilter('');
+      setMerchantCatsError(null);
+      setShowAllPlatformCats(false);
+      return;
+    }
+    setLoadingMerchantCats(true);
+    setMerchantCatsError(null);
+    api
+      .adminGetMerchantInternalCategories(linkMerchantId, selectedId)
+      .then((res) => {
+        if (cancelled) return;
+        const cats = res.categories || [];
+        const allCats = res.all_categories || cats;
+        setMerchantInternalCats(cats);
+        setAllPlatformInternalCats(allCats);
+        const alreadyLinked = allCats.filter((c) => c.is_linked_to_main).map((c) => c.id);
+        setLinkSelectedInternalIds(alreadyLinked);
+      })
+      .catch((err: any) => {
+        if (!cancelled) {
+          // Graceful fallback to loaded categories prop so admin is NEVER blocked by an empty list
+          const fallback = categoriesRef.current
+            .filter((c) => !c.merchant_id || c.merchant_id === linkMerchantId)
+            .map((c) => ({
+              id: c.id,
+              parent_id: c.parent_id || null,
+              level: Number(c.level || 0),
+              name_ar: c.name_ar,
+              full_path_ar: c.full_path_ar || `${c.name_ar};`,
+              products_count: 0,
+              children_count: Number(c.children_count || 0),
+              is_linked_to_main: false,
+              is_excluded_from_main: false,
+            }));
+          setMerchantInternalCats(fallback);
+          setAllPlatformInternalCats(fallback);
+          setMerchantCatsError(err?.message || null);
+        }
+      })
+      .finally(() => {
+        if (!cancelled) setLoadingMerchantCats(false);
+      });
+    return () => {
+      cancelled = true;
+    };
+  }, [linkMerchantId, selectedId]);
+
+  const activeMerchantPickerList = showAllPlatformCats
+    ? allPlatformInternalCats
+    : merchantInternalCats;
+
+  const filteredMerchantInternalCats = useMemo(() => {
+    const q = merchantCatFilter.trim().toLowerCase();
+    if (!q) return activeMerchantPickerList;
+    return activeMerchantPickerList.filter((c) =>
+      `${c.name_ar} ${c.full_path_ar}`.toLowerCase().includes(q)
+    );
+  }, [activeMerchantPickerList, merchantCatFilter]);
 
   const selectedCategory = useMemo(
     () => mainCategories.find((c) => c.id === selectedId) || null,
@@ -338,14 +446,27 @@ export const AdminMainCategoriesSection: React.FC<Props> = ({
 
   const handleLinkMerchant = async () => {
     if (!selectedId || !linkMerchantId) return;
+    if (!linkIncludeAll && linkSelectedInternalIds.length === 0) {
+      onNotify('يرجى تحديد قسم داخلي واحد على الأقل من أقسام المتجر بالأسفل');
+      return;
+    }
     setSavingLink(true);
     try {
       await api.adminLinkMerchantToMainCategory(selectedId, {
         merchant_id: linkMerchantId,
         include_all_categories: linkIncludeAll,
+        internal_category_ids: linkIncludeAll ? undefined : linkSelectedInternalIds,
+        include_descendants: linkIncludeDescendants,
       });
       setLinkMerchantId('');
-      onNotify('تم ربط المتجر بالقسم الرئيسي بنجاح');
+      setLinkSelectedInternalIds([]);
+      setMerchantInternalCats([]);
+      setLinkIncludeAll(true);
+      onNotify(
+        linkIncludeAll
+          ? 'تم ربط المتجر بكامل أقسامه الداخلية بنجاح'
+          : `تم ربط المتجر وعدد (${linkSelectedInternalIds.length}) قسم داخلي مختار بنجاح`
+      );
       await Promise.all([loadSelectedLinks(selectedId), loadMainCategories()]);
     } catch (err: any) {
       onNotify(err?.message || 'تعذر ربط المتجر');
@@ -722,24 +843,29 @@ export const AdminMainCategoriesSection: React.FC<Props> = ({
                 </div>
               ) : (
                 <div className="p-4 space-y-4">
-                  {/* SUB-TAB 1: Whole Merchant Linking */}
+                  {/* SUB-TAB 1: Merchant Linking (Whole Store OR Inline Specific Store Categories) */}
                   {linksSubTab === 'merchants' && (
                     <div className="space-y-4">
-                      <div className="p-4 rounded-xl bg-slate-50 border border-slate-200 space-y-3">
+                      <div className="p-4 rounded-xl bg-slate-50 border border-slate-200 space-y-3.5">
                         <div className="text-xs font-black text-slate-800 flex items-center gap-1.5">
                           <Link2 className="w-4 h-4 text-[#A92224]" />
-                          <span>ربط متجر كامل بقسم «{selectedCategory.name_ar}»</span>
+                          <span>ربط متجر بقسم «{selectedCategory.name_ar}»</span>
                         </div>
                         <p className="text-[11px] text-slate-500 leading-relaxed">
-                          مثال: ربط متجر «عمر علوي» بقسم «السوبر ماركت» مع تفعيل «تضمين كل أقسام المتجر» يعرض جميع أقسامه الداخلية عند الدخول من السوبر ماركت، بينما عند ربط قسم «اللحوم» فقط من تبويب الأقسام الداخلية سيظهر قسم اللحوم فقط عند الدخول من اللحوم.
+                          اختر المتجر أولاً، ثم حدد هل ترتبط <strong className="text-slate-700">كل أقسام المتجر</strong> بهذا القسم الرئيسي (مثل عمر علوي ← السوبر ماركت) أم <strong className="text-slate-700">أقسام محددة فقط من داخل المتجر</strong> (مثل قسم اللحوم فقط من عمر علوي ← اللحوم).
                         </p>
+
+                        {/* Step 1: Select Store */}
                         <div className="grid grid-cols-1 md:grid-cols-12 gap-2.5 items-center">
                           <select
                             value={linkMerchantId}
-                            onChange={(e) => setLinkMerchantId(e.target.value)}
+                            onChange={(e) => {
+                              setLinkMerchantId(e.target.value);
+                              setMerchantCatFilter('');
+                            }}
                             className="md:col-span-6 h-10 px-3 rounded-xl bg-white border border-slate-300 text-xs font-bold text-slate-800"
                           >
-                            <option value="">اختر متجراً معتمداً...</option>
+                            <option value="">1. اختر متجراً معتمداً...</option>
                             {approvedMerchants.map((m) => (
                               <option key={m.id} value={m.id}>
                                 {m.business_name_ar} ({m.is_open_now ? 'مفتوح' : 'مغلق'})
@@ -747,80 +873,295 @@ export const AdminMainCategoriesSection: React.FC<Props> = ({
                             ))}
                           </select>
 
-                          <label className="md:col-span-4 flex items-center gap-2 text-xs font-bold text-slate-700 cursor-pointer">
-                            <input
-                              type="checkbox"
-                              checked={linkIncludeAll}
-                              onChange={(e) => setLinkIncludeAll(e.target.checked)}
-                              className="w-4 h-4 accent-[#A92224]"
-                            />
-                            <span>تضمين كل أقسام المتجر</span>
-                          </label>
+                          <div className="md:col-span-6 grid grid-cols-2 gap-1.5 bg-white p-1 rounded-xl border border-slate-200">
+                            <button
+                              type="button"
+                              onClick={() => setLinkIncludeAll(true)}
+                              className={`h-8 rounded-lg text-[11px] font-extrabold transition cursor-pointer ${
+                                linkIncludeAll
+                                  ? 'bg-[#A92224] text-white shadow-xs'
+                                  : 'text-slate-600 hover:bg-slate-100'
+                              }`}
+                            >
+                              كل أقسام المتجر
+                            </button>
+                            <button
+                              type="button"
+                              onClick={() => setLinkIncludeAll(false)}
+                              className={`h-8 rounded-lg text-[11px] font-extrabold transition cursor-pointer ${
+                                !linkIncludeAll
+                                  ? 'bg-[#A92224] text-white shadow-xs'
+                                  : 'text-slate-600 hover:bg-slate-100'
+                              }`}
+                            >
+                              أقسام محددة فقط
+                            </button>
+                          </div>
+                        </div>
 
+                        {/* Step 2 (Inline!): When 'أقسام محددة فقط' is selected, show THIS store's internal categories */}
+                        {!linkIncludeAll && (
+                          <div className="rounded-xl bg-white border border-[#A92224]/30 p-3.5 space-y-3">
+                            <div className="flex flex-wrap items-center justify-between gap-2">
+                              <div className="text-xs font-black text-slate-900 flex items-center gap-1.5">
+                                <FolderTree className="w-4 h-4 text-[#A92224]" />
+                                <span>
+                                  2. اختر الأقسام الداخلية من المتجر التي ستظهر داخل «{selectedCategory.name_ar}»
+                                </span>
+                              </div>
+                              {linkMerchantId && merchantInternalCats.length > 0 && (
+                                <span className="text-[11px] font-extrabold text-[#A92224] bg-[#FEF2F2] px-2 py-0.5 rounded-md tabular-nums">
+                                  تم اختيار {linkSelectedInternalIds.length} قسم
+                                </span>
+                              )}
+                            </div>
+
+                            {!linkMerchantId ? (
+                              <div className="p-4 rounded-lg bg-amber-50 border border-amber-200 text-xs font-bold text-amber-800 text-center">
+                                اختر المتجر من القائمة أعلاه أولاً لتظهر لك أقسامه الداخلية هنا.
+                              </div>
+                            ) : loadingMerchantCats ? (
+                              <div className="p-5 flex items-center justify-center gap-2 text-xs text-slate-500">
+                                <Loader2 className="w-4 h-4 animate-spin text-[#A92224]" />
+                                <span>جاري تحميل الأقسام الداخلية للمتجر...</span>
+                              </div>
+                            ) : activeMerchantPickerList.length === 0 ? (
+                              <div className="p-4 rounded-lg bg-slate-50 border border-dashed border-slate-200 text-xs text-slate-500 text-center space-y-2">
+                                <div>لا توجد أقسام داخلية مسجلة لهذا المتجر حالياً.</div>
+                                {allPlatformInternalCats.length > 0 && !showAllPlatformCats && (
+                                  <button
+                                    type="button"
+                                    onClick={() => setShowAllPlatformCats(true)}
+                                    className="px-3 py-1.5 rounded-lg bg-[#A92224] text-white text-xs font-extrabold cursor-pointer"
+                                  >
+                                    عرض كل أقسام المنصة ({allPlatformInternalCats.length})
+                                  </button>
+                                )}
+                              </div>
+                            ) : (
+                              <>
+                                {merchantCatsError && (
+                                  <div className="px-3 py-2 rounded-lg bg-amber-50 border border-amber-200 text-[11px] font-bold text-amber-800">
+                                    تنبيه: تم عرض الأقسام المحملة محلياً ({merchantCatsError})
+                                  </div>
+                                )}
+                                <div className="flex flex-wrap items-center gap-2">
+                                  <div className="relative flex-1 min-w-[180px]">
+                                    <Search className="w-3.5 h-3.5 text-slate-400 absolute right-3 top-1/2 -translate-y-1/2" />
+                                    <input
+                                      type="text"
+                                      value={merchantCatFilter}
+                                      onChange={(e) => setMerchantCatFilter(e.target.value)}
+                                      placeholder="ابحث داخل أقسام هذا المتجر..."
+                                      className="w-full h-9 pr-8 pl-3 rounded-lg bg-slate-50 border border-slate-200 text-xs font-semibold"
+                                    />
+                                  </div>
+                                  <label className="inline-flex items-center gap-1.5 text-[11px] font-bold text-slate-700 cursor-pointer">
+                                    <input
+                                      type="checkbox"
+                                      checked={linkIncludeDescendants}
+                                      onChange={(e) => setLinkIncludeDescendants(e.target.checked)}
+                                      className="w-3.5 h-3.5 accent-[#A92224]"
+                                    />
+                                    <span>تضمين الفروع التابعة تلقائياً</span>
+                                  </label>
+                                  {allPlatformInternalCats.length > merchantInternalCats.length && (
+                                    <button
+                                      type="button"
+                                      onClick={() => setShowAllPlatformCats((v) => !v)}
+                                      className="text-[11px] font-extrabold text-blue-700 hover:underline cursor-pointer"
+                                    >
+                                      {showAllPlatformCats
+                                        ? `أقسام المتجر فقط (${merchantInternalCats.length})`
+                                        : `عرض كل أقسام المنصة (${allPlatformInternalCats.length})`}
+                                    </button>
+                                  )}
+                                  {linkSelectedInternalIds.length > 0 && (
+                                    <button
+                                      type="button"
+                                      onClick={() => setLinkSelectedInternalIds([])}
+                                      className="text-[11px] font-bold text-slate-500 hover:text-[#A92224] cursor-pointer"
+                                    >
+                                      مسح التحديد
+                                    </button>
+                                  )}
+                                </div>
+
+                                <div className="max-h-60 overflow-y-auto divide-y divide-slate-100 border border-slate-200 rounded-xl">
+                                  {filteredMerchantInternalCats.map((cat) => {
+                                    const checked = linkSelectedInternalIds.includes(cat.id);
+                                    const indentPx = Math.min(cat.level, 4) * 18;
+                                    return (
+                                      <label
+                                        key={cat.id}
+                                        className={`flex items-center justify-between gap-2 px-3 py-2.5 cursor-pointer transition ${
+                                          checked ? 'bg-[#FEF2F2]/80' : 'hover:bg-slate-50'
+                                        }`}
+                                        style={{ paddingRight: `${12 + indentPx}px` }}
+                                      >
+                                        <div className="flex items-center gap-2 min-w-0">
+                                          <input
+                                            type="checkbox"
+                                            checked={checked}
+                                            onChange={(e) => {
+                                              setLinkSelectedInternalIds((prev) =>
+                                                e.target.checked
+                                                  ? [...prev, cat.id]
+                                                  : prev.filter((id) => id !== cat.id)
+                                              );
+                                            }}
+                                            className="w-4 h-4 accent-[#A92224] shrink-0"
+                                          />
+                                          <div className="min-w-0">
+                                            <div className="text-xs font-extrabold text-slate-900 truncate">
+                                              {cat.level > 0 && (
+                                                <span className="text-slate-400 ml-1">↳</span>
+                                              )}
+                                              {cat.name_ar}
+                                            </div>
+                                            {cat.full_path_ar && cat.level > 0 && (
+                                              <div className="text-[10px] text-slate-400 truncate">
+                                                {cat.full_path_ar.replace(/;$/, '')}
+                                              </div>
+                                            )}
+                                          </div>
+                                        </div>
+                                        <div className="flex items-center gap-1.5 shrink-0 text-[10.5px] font-bold text-slate-500 tabular-nums">
+                                          {cat.children_count > 0 && (
+                                            <span className="px-1.5 py-0.5 rounded bg-slate-100 text-slate-600">
+                                              {cat.children_count} فرعي
+                                            </span>
+                                          )}
+                                          <span className="px-1.5 py-0.5 rounded bg-emerald-50 text-emerald-700">
+                                            {cat.products_count} منتج
+                                          </span>
+                                        </div>
+                                      </label>
+                                    );
+                                  })}
+                                </div>
+                              </>
+                            )}
+                          </div>
+                        )}
+
+                        <div className="flex items-center justify-end">
                           <button
                             type="button"
-                            disabled={!linkMerchantId || savingLink}
+                            disabled={
+                              !linkMerchantId ||
+                              savingLink ||
+                              (!linkIncludeAll && linkSelectedInternalIds.length === 0)
+                            }
                             onClick={() => void handleLinkMerchant()}
-                            className="md:col-span-2 h-10 rounded-xl bg-[#A92224] hover:bg-[#8A1B1D] disabled:opacity-50 text-white text-xs font-extrabold cursor-pointer"
+                            className="h-10 px-5 rounded-xl bg-[#A92224] hover:bg-[#8A1B1D] disabled:opacity-50 text-white text-xs font-extrabold inline-flex items-center gap-1.5 cursor-pointer"
                           >
-                            ربط
+                            {savingLink && <Loader2 className="w-3.5 h-3.5 animate-spin" />}
+                            <span>
+                              {linkIncludeAll
+                                ? 'ربط المتجر بكامل أقسامه'
+                                : `ربط المتجر والأقسام المختارة (${linkSelectedInternalIds.length})`}
+                            </span>
                           </button>
                         </div>
                       </div>
 
                       <div className="space-y-2">
                         <div className="text-xs font-black text-slate-700">
-                          المتاجر المرتبطة مباشرة ({linksData?.merchant_links.length || 0})
+                          المتاجر المرتبطة بقسم «{selectedCategory.name_ar}» ({linksData?.merchant_links.length || 0})
                         </div>
                         {!linksData || linksData.merchant_links.length === 0 ? (
                           <div className="p-6 rounded-xl border border-dashed border-slate-200 text-center text-xs text-slate-500">
-                            لا توجد متاجر مرتبطة بالكامل بهذا القسم بعد. يمكنك ربط متجر أعلاه أو ربط أقسام داخلية محددة.
+                            لا توجد متاجر مرتبطة بهذا القسم بعد. اختر متجراً من النموذج أعلاه للربط.
                           </div>
                         ) : (
                           <div className="space-y-2">
-                            {linksData.merchant_links.map((ml) => (
-                              <div
-                                key={ml.id}
-                                className="p-3 rounded-xl border border-slate-200 flex items-center justify-between gap-3"
-                              >
-                                <div className="flex items-center gap-2.5 min-w-0">
-                                  <div className="w-9 h-9 rounded-xl bg-[#FEF2F2] text-[#A92224] overflow-hidden flex items-center justify-center shrink-0">
-                                    {ml.merchant_image ? (
-                                      <img
-                                        src={ml.merchant_image}
-                                        alt={ml.merchant_name}
-                                        className="w-full h-full object-cover"
-                                      />
-                                    ) : (
-                                      <Store className="w-4 h-4" />
-                                    )}
-                                  </div>
-                                  <div className="min-w-0">
-                                    <div className="text-xs font-black text-slate-900 truncate">
-                                      {ml.merchant_name}
-                                    </div>
-                                    <div className="text-[11px] font-bold text-slate-500 flex items-center gap-2">
-                                      <span className={ml.merchant_is_open ? 'text-emerald-600' : 'text-slate-400'}>
-                                        {ml.merchant_is_open ? 'مفتوح الآن' : 'مغلق'}
-                                      </span>
-                                      <span>·</span>
-                                      <span>
-                                        {ml.include_all_categories
-                                          ? 'يشمل كل أقسام المتجر الداخلية'
-                                          : 'الأقسام المربوطة يدوياً فقط'}
-                                      </span>
-                                    </div>
-                                  </div>
-                                </div>
-                                <button
-                                  type="button"
-                                  onClick={() => void handleUnlinkMerchant(ml.merchant_id)}
-                                  className="px-2.5 py-1.5 rounded-lg bg-rose-50 hover:bg-rose-100 text-rose-700 text-xs font-bold cursor-pointer shrink-0"
+                            {linksData.merchant_links.map((ml) => {
+                              const storeCats = (linksData.internal_links || []).filter(
+                                (il) => il.merchant_id === ml.merchant_id && il.link_type === 'include'
+                              );
+                              return (
+                                <div
+                                  key={ml.id}
+                                  className="p-3 rounded-xl border border-slate-200 space-y-2"
                                 >
-                                  فك الربط
-                                </button>
-                              </div>
-                            ))}
+                                  <div className="flex items-center justify-between gap-3">
+                                    <div className="flex items-center gap-2.5 min-w-0">
+                                      <div className="w-9 h-9 rounded-xl bg-[#FEF2F2] text-[#A92224] overflow-hidden flex items-center justify-center shrink-0">
+                                        {ml.merchant_image ? (
+                                          <img
+                                            src={ml.merchant_image}
+                                            alt={ml.merchant_name}
+                                            className="w-full h-full object-cover"
+                                          />
+                                        ) : (
+                                          <Store className="w-4 h-4" />
+                                        )}
+                                      </div>
+                                      <div className="min-w-0">
+                                        <div className="text-xs font-black text-slate-900 truncate">
+                                          {ml.merchant_name}
+                                        </div>
+                                        <div className="text-[11px] font-bold text-slate-500 flex items-center gap-2 flex-wrap">
+                                          <span
+                                            className={
+                                              ml.merchant_is_open ? 'text-emerald-600' : 'text-slate-400'
+                                            }
+                                          >
+                                            {ml.merchant_is_open ? 'مفتوح الآن' : 'مغلق'}
+                                          </span>
+                                          <span>·</span>
+                                          <span>
+                                            {ml.include_all_categories
+                                              ? 'كل أقسام المتجر الداخلية'
+                                              : storeCats.length > 0
+                                              ? `${storeCats.length} قسم داخلي محدد فقط`
+                                              : 'لم يتم تحديد أقسام داخلية بعد'}
+                                          </span>
+                                        </div>
+                                      </div>
+                                    </div>
+                                    <div className="flex items-center gap-1.5 shrink-0">
+                                      <button
+                                        type="button"
+                                        onClick={() => {
+                                          setLinkMerchantId(ml.merchant_id);
+                                          setLinkIncludeAll(false);
+                                        }}
+                                        className="px-2.5 py-1.5 rounded-lg bg-blue-50 hover:bg-blue-100 text-blue-700 text-xs font-bold cursor-pointer"
+                                      >
+                                        تعديل الأقسام
+                                      </button>
+                                      <button
+                                        type="button"
+                                        onClick={() => void handleUnlinkMerchant(ml.merchant_id)}
+                                        className="px-2.5 py-1.5 rounded-lg bg-rose-50 hover:bg-rose-100 text-rose-700 text-xs font-bold cursor-pointer"
+                                      >
+                                        فك الربط
+                                      </button>
+                                    </div>
+                                  </div>
+
+                                  {!ml.include_all_categories && storeCats.length > 0 && (
+                                    <div className="flex items-center gap-1.5 flex-wrap pt-1.5 border-t border-slate-100">
+                                      <span className="text-[10.5px] font-bold text-slate-400">
+                                        الأقسام المربوطة:
+                                      </span>
+                                      {storeCats.map((sc) => (
+                                        <span
+                                          key={sc.id}
+                                          className="text-[10.5px] font-extrabold bg-[#FEF2F2] text-[#A92224] border border-[#FECACA] px-2 py-0.5 rounded-md"
+                                        >
+                                          {sc.category_full_path_ar
+                                            ? sc.category_full_path_ar.replace(/;$/, '')
+                                            : sc.category_name_ar}
+                                        </span>
+                                      ))}
+                                    </div>
+                                  )}
+                                </div>
+                              );
+                            })}
                           </div>
                         )}
                       </div>

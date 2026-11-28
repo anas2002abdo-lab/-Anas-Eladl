@@ -59,7 +59,6 @@ class StorefrontCategoriesScreenState extends State<StorefrontCategoriesScreen> 
   bool _loadingMore = false;
   bool _hasMore = false;
   int _page = 1;
-  int _totalProducts = 0;
   String? _exploreError;
   int _fetchSeq = 0;
 
@@ -182,7 +181,6 @@ class StorefrontCategoriesScreenState extends State<StorefrontCategoriesScreen> 
       _linkedMerchants = [];
       _internalCategories = [];
       _products = [];
-      _totalProducts = 0;
       _hasMore = false;
       _page = 1;
       _exploreError = null;
@@ -204,7 +202,6 @@ class StorefrontCategoriesScreenState extends State<StorefrontCategoriesScreen> 
       _loadingMore = false;
       _hasMore = false;
       _page = 1;
-      _totalProducts = 0;
       _exploreError = null;
     });
   }
@@ -298,7 +295,6 @@ class StorefrontCategoriesScreenState extends State<StorefrontCategoriesScreen> 
         }
         _page = targetPage;
         _hasMore = pagination['has_more'] == true;
-        _totalProducts = (pagination['total'] as num?)?.toInt() ?? _products.length;
         _loadingExplore = false;
         _loadingMore = false;
         _exploreError = null;
@@ -410,18 +406,9 @@ class StorefrontCategoriesScreenState extends State<StorefrontCategoriesScreen> 
     return strips;
   }
 
-  Map<String, dynamic>? _findSelectedMerchant() {
-    if (_selectedMerchantId == null) return null;
-    for (final m in _linkedMerchants) {
-      if ((m['id'] ?? '').toString() == _selectedMerchantId) return m;
-    }
-    return null;
-  }
-
   @override
   Widget build(BuildContext context) {
     final selectedMain = _selectedMainCat;
-    final selectedMerchant = _findSelectedMerchant();
     final levelStrips = selectedMain != null ? _buildInternalLevelStrips() : const <_InternalLevelStrip>[];
 
     return Container(
@@ -437,31 +424,41 @@ class StorefrontCategoriesScreenState extends State<StorefrontCategoriesScreen> 
             child: Column(
               crossAxisAlignment: CrossAxisAlignment.stretch,
               children: [
-                Padding(
-                  padding: const EdgeInsets.fromLTRB(14, 10, 14, 10),
-                  child: Row(
-                    children: [
-                      if (selectedMain != null) ...[
+                if (selectedMain != null)
+                  Padding(
+                    padding: const EdgeInsets.fromLTRB(10, 8, 10, 8),
+                    child: Row(
+                      children: [
+                        // Current category name replaces the old "الأقسام" back button
                         Material(
-                          color: const Color(0xFFF1F5F9),
-                          borderRadius: BorderRadius.circular(12),
+                          color: const Color(0xFFF8FAFC),
+                          borderRadius: BorderRadius.circular(11),
                           child: InkWell(
                             onTap: _backToMainCategories,
-                            borderRadius: BorderRadius.circular(12),
+                            borderRadius: BorderRadius.circular(11),
                             child: Container(
                               height: 38,
-                              padding: const EdgeInsets.symmetric(horizontal: 10),
-                              child: const Row(
+                              constraints: const BoxConstraints(maxWidth: 145),
+                              padding: const EdgeInsets.symmetric(horizontal: 9),
+                              decoration: BoxDecoration(
+                                borderRadius: BorderRadius.circular(11),
+                                border: Border.all(color: const Color(0xFFE2E8F0)),
+                              ),
+                              child: Row(
                                 mainAxisSize: MainAxisSize.min,
                                 children: [
-                                  Icon(Icons.arrow_forward_ios_rounded, size: 15, color: Color(0xFF0F172A)),
-                                  SizedBox(width: 4),
-                                  Text(
-                                    'الأقسام',
-                                    style: TextStyle(
-                                      fontSize: 12,
-                                      fontWeight: FontWeight.w800,
-                                      color: Color(0xFF0F172A),
+                                  const Icon(Icons.arrow_forward_ios_rounded, size: 13.5, color: Color(0xFF0F172A)),
+                                  const SizedBox(width: 4),
+                                  Flexible(
+                                    child: Text(
+                                      (selectedMain['name_ar'] ?? 'القسم').toString(),
+                                      maxLines: 1,
+                                      overflow: TextOverflow.ellipsis,
+                                      style: const TextStyle(
+                                        fontSize: 12.5,
+                                        fontWeight: FontWeight.w900,
+                                        color: Color(0xFF0F172A),
+                                      ),
                                     ),
                                   ),
                                 ],
@@ -469,54 +466,210 @@ class StorefrontCategoriesScreenState extends State<StorefrontCategoriesScreen> 
                             ),
                           ),
                         ),
-                        const SizedBox(width: 10),
-                      ],
-                      Expanded(
-                        child: Column(
-                          crossAxisAlignment: CrossAxisAlignment.start,
-                          children: [
-                            Text(
-                              selectedMain != null
-                                  ? (selectedMain['name_ar'] ?? 'القسم').toString()
-                                  : 'الأقسام الرئيسية',
-                              maxLines: 1,
-                              overflow: TextOverflow.ellipsis,
-                              style: const TextStyle(
-                                fontSize: 16,
-                                fontWeight: FontWeight.w900,
-                                color: Color(0xFF0F172A),
-                              ),
-                            ),
-                            const SizedBox(height: 2),
-                            if (selectedMain != null && selectedMerchant != null)
-                              Row(
-                                children: [
-                                  const Icon(Icons.storefront_rounded, size: 13, color: Color(0xFFA92224)),
-                                  const SizedBox(width: 4),
-                                  Expanded(
-                                    child: Text(
-                                      (selectedMerchant['business_name_ar'] ?? '').toString(),
-                                      maxLines: 1,
-                                      overflow: TextOverflow.ellipsis,
-                                      style: const TextStyle(
-                                        fontSize: 11.5,
-                                        color: Color(0xFFA92224),
-                                        fontWeight: FontWeight.w800,
-                                      ),
-                                    ),
+                        const SizedBox(width: 7),
+                        // Compact store selector strip moved into the top header title position
+                        Expanded(
+                          child: SizedBox(
+                            height: 38,
+                            child: _linkedMerchants.isEmpty
+                                ? const SizedBox.shrink()
+                                : ListView.separated(
+                                    scrollDirection: Axis.horizontal,
+                                    physics: const BouncingScrollPhysics(),
+                                    itemCount: _linkedMerchants.length + 1,
+                                    separatorBuilder: (_, __) => const SizedBox(width: 6),
+                                    itemBuilder: (_, idx) {
+                                      if (idx == 0) {
+                                        final allSelected = _selectedMerchantId == null;
+                                        return Material(
+                                          color: allSelected ? const Color(0xFFA92224) : Colors.white,
+                                          borderRadius: BorderRadius.circular(11),
+                                          child: InkWell(
+                                            onTap: () => _toggleMerchantSelection(null),
+                                            borderRadius: BorderRadius.circular(11),
+                                            child: Container(
+                                              height: 38,
+                                              padding: const EdgeInsets.symmetric(horizontal: 10),
+                                              decoration: BoxDecoration(
+                                                borderRadius: BorderRadius.circular(11),
+                                                border: Border.all(
+                                                  color: allSelected
+                                                      ? const Color(0xFFA92224)
+                                                      : const Color(0xFFE2E8F0),
+                                                ),
+                                              ),
+                                              child: Row(
+                                                mainAxisSize: MainAxisSize.min,
+                                                children: [
+                                                  Icon(
+                                                    Icons.grid_view_rounded,
+                                                    size: 14,
+                                                    color: allSelected
+                                                        ? Colors.white
+                                                        : const Color(0xFFA92224),
+                                                  ),
+                                                  const SizedBox(width: 5),
+                                                  Text(
+                                                    'كل المتاجر',
+                                                    maxLines: 1,
+                                                    style: TextStyle(
+                                                      fontSize: 11.5,
+                                                      fontWeight: FontWeight.w800,
+                                                      color: allSelected
+                                                          ? Colors.white
+                                                          : const Color(0xFF0F172A),
+                                                    ),
+                                                  ),
+                                                ],
+                                              ),
+                                            ),
+                                          ),
+                                        );
+                                      }
+
+                                      final m = _linkedMerchants[idx - 1];
+                                      final mId = (m['id'] ?? '').toString();
+                                      final mName = (m['business_name_ar'] ?? 'متجر').toString();
+                                      final logo = OtlobhaCustomerApi.resolveMediaUrl(m['image_url']);
+                                      final isSelected = _selectedMerchantId == mId;
+                                      final isOpen = m['is_open_now'] == true || m['is_open_now'] == 1;
+
+                                      return Material(
+                                        color: isSelected ? const Color(0xFFFEF2F2) : Colors.white,
+                                        borderRadius: BorderRadius.circular(11),
+                                        child: InkWell(
+                                          onTap: () => _toggleMerchantSelection(mId),
+                                          borderRadius: BorderRadius.circular(11),
+                                          child: Container(
+                                            height: 38,
+                                            padding: const EdgeInsetsDirectional.fromSTEB(5, 4, 9, 4),
+                                            decoration: BoxDecoration(
+                                              borderRadius: BorderRadius.circular(11),
+                                              border: Border.all(
+                                                color: isSelected
+                                                    ? const Color(0xFFA92224)
+                                                    : const Color(0xFFE2E8F0),
+                                                width: isSelected ? 1.3 : 1.0,
+                                              ),
+                                            ),
+                                            child: Row(
+                                              mainAxisSize: MainAxisSize.min,
+                                              children: [
+                                                Stack(
+                                                  clipBehavior: Clip.none,
+                                                  children: [
+                                                    Container(
+                                                      width: 26,
+                                                      height: 26,
+                                                      decoration: BoxDecoration(
+                                                        color: const Color(0xFFFEF2F2),
+                                                        borderRadius: BorderRadius.circular(7),
+                                                        border: Border.all(color: const Color(0xFFF1F5F9)),
+                                                      ),
+                                                      clipBehavior: Clip.antiAlias,
+                                                      child: logo.isNotEmpty
+                                                          ? Image.network(
+                                                              logo,
+                                                              fit: BoxFit.cover,
+                                                              errorBuilder: (_, __, ___) => const Icon(
+                                                                Icons.storefront_rounded,
+                                                                color: Color(0xFFA92224),
+                                                                size: 14,
+                                                              ),
+                                                            )
+                                                          : const Icon(
+                                                              Icons.storefront_rounded,
+                                                              color: Color(0xFFA92224),
+                                                              size: 14,
+                                                            ),
+                                                    ),
+                                                    Positioned(
+                                                      bottom: -1,
+                                                      left: -1,
+                                                      child: Container(
+                                                        width: 8,
+                                                        height: 8,
+                                                        decoration: BoxDecoration(
+                                                          color: isOpen
+                                                              ? const Color(0xFF10B981)
+                                                              : const Color(0xFF94A3B8),
+                                                          shape: BoxShape.circle,
+                                                          border: Border.all(color: Colors.white, width: 1.3),
+                                                        ),
+                                                      ),
+                                                    ),
+                                                  ],
+                                                ),
+                                                const SizedBox(width: 6),
+                                                ConstrainedBox(
+                                                  constraints: const BoxConstraints(maxWidth: 110),
+                                                  child: Text(
+                                                    mName,
+                                                    maxLines: 1,
+                                                    overflow: TextOverflow.ellipsis,
+                                                    style: TextStyle(
+                                                      fontSize: 11.5,
+                                                      fontWeight: FontWeight.w800,
+                                                      color: isSelected
+                                                          ? const Color(0xFFA92224)
+                                                          : const Color(0xFF0F172A),
+                                                    ),
+                                                  ),
+                                                ),
+                                              ],
+                                            ),
+                                          ),
+                                        ),
+                                      );
+                                    },
                                   ),
-                                ],
-                              )
-                            else
+                          ),
+                        ),
+                        const SizedBox(width: 7),
+                        InkWell(
+                          onTap: widget.onOpenSearch,
+                          borderRadius: BorderRadius.circular(11),
+                          child: Container(
+                            width: 38,
+                            height: 38,
+                            decoration: BoxDecoration(
+                              color: const Color(0xFFFEF2F2),
+                              borderRadius: BorderRadius.circular(11),
+                              border: Border.all(color: const Color(0xFFFECACA)),
+                            ),
+                            child: const Icon(Icons.search_rounded, size: 19, color: Color(0xFFA92224)),
+                          ),
+                        ),
+                      ],
+                    ),
+                  )
+                else
+                  Padding(
+                    padding: const EdgeInsets.fromLTRB(14, 10, 14, 10),
+                    child: Row(
+                      children: [
+                        Expanded(
+                          child: Column(
+                            crossAxisAlignment: CrossAxisAlignment.start,
+                            children: [
+                              const Text(
+                                'الأقسام الرئيسية',
+                                maxLines: 1,
+                                overflow: TextOverflow.ellipsis,
+                                style: TextStyle(
+                                  fontSize: 16,
+                                  fontWeight: FontWeight.w900,
+                                  color: Color(0xFF0F172A),
+                                ),
+                              ),
+                              const SizedBox(height: 2),
                               Row(
                                 children: [
                                   const Icon(Icons.location_on_outlined, size: 13, color: Color(0xFFA92224)),
                                   const SizedBox(width: 3),
                                   Expanded(
                                     child: Text(
-                                      selectedMain != null
-                                          ? '${_linkedMerchants.length} متجر · ${widget.zoneName.isNotEmpty ? widget.zoneName : 'المنزلة'}'
-                                          : 'التوصيل إلى ${widget.zoneName.isNotEmpty ? widget.zoneName : 'المنزلة'}',
+                                      'التوصيل إلى ${widget.zoneName.isNotEmpty ? widget.zoneName : 'المنزلة'}',
                                       maxLines: 1,
                                       overflow: TextOverflow.ellipsis,
                                       style: const TextStyle(
@@ -528,41 +681,41 @@ class StorefrontCategoriesScreenState extends State<StorefrontCategoriesScreen> 
                                   ),
                                 ],
                               ),
-                          ],
-                        ),
-                      ),
-                      const SizedBox(width: 8),
-                      InkWell(
-                        onTap: widget.onOpenSearch,
-                        borderRadius: BorderRadius.circular(12),
-                        child: Container(
-                          height: 38,
-                          padding: const EdgeInsets.symmetric(horizontal: 11),
-                          decoration: BoxDecoration(
-                            color: const Color(0xFFFEF2F2),
-                            borderRadius: BorderRadius.circular(12),
-                            border: Border.all(color: const Color(0xFFFECACA)),
-                          ),
-                          child: const Row(
-                            mainAxisSize: MainAxisSize.min,
-                            children: [
-                              Icon(Icons.search_rounded, size: 18, color: Color(0xFFA92224)),
-                              SizedBox(width: 4),
-                              Text(
-                                'بحث',
-                                style: TextStyle(
-                                  fontSize: 12,
-                                  fontWeight: FontWeight.w800,
-                                  color: Color(0xFFA92224),
-                                ),
-                              ),
                             ],
                           ),
                         ),
-                      ),
-                    ],
+                        const SizedBox(width: 8),
+                        InkWell(
+                          onTap: widget.onOpenSearch,
+                          borderRadius: BorderRadius.circular(12),
+                          child: Container(
+                            height: 38,
+                            padding: const EdgeInsets.symmetric(horizontal: 11),
+                            decoration: BoxDecoration(
+                              color: const Color(0xFFFEF2F2),
+                              borderRadius: BorderRadius.circular(12),
+                              border: Border.all(color: const Color(0xFFFECACA)),
+                            ),
+                            child: const Row(
+                              mainAxisSize: MainAxisSize.min,
+                              children: [
+                                Icon(Icons.search_rounded, size: 18, color: Color(0xFFA92224)),
+                                SizedBox(width: 4),
+                                Text(
+                                  'بحث',
+                                  style: TextStyle(
+                                    fontSize: 12,
+                                    fontWeight: FontWeight.w800,
+                                    color: Color(0xFFA92224),
+                                  ),
+                                ),
+                              ],
+                            ),
+                          ),
+                        ),
+                      ],
+                    ),
                   ),
-                ),
 
                 // Multi-level internal category strips when exploring a store (or General)
                 for (final strip in levelStrips) _buildInternalLevelRow(strip),
@@ -573,7 +726,7 @@ class StorefrontCategoriesScreenState extends State<StorefrontCategoriesScreen> 
           // Main Content Body
           Expanded(
             child: selectedMain != null
-                ? _buildExploreBody(selectedMain, selectedMerchant)
+                ? _buildExploreBody(selectedMain)
                 : _buildMainCategoriesGrid(),
           ),
         ],
@@ -815,12 +968,8 @@ class StorefrontCategoriesScreenState extends State<StorefrontCategoriesScreen> 
     );
   }
 
-  Widget _buildExploreBody(
-    Map<String, dynamic> selectedMain,
-    Map<String, dynamic>? selectedMerchant,
-  ) {
+  Widget _buildExploreBody(Map<String, dynamic> selectedMain) {
     final mainName = (selectedMain['name_ar'] ?? '').toString();
-    final merchantName = (selectedMerchant?['business_name_ar'] ?? '').toString();
 
     return RefreshIndicator(
       color: const Color(0xFFA92224),
@@ -829,299 +978,7 @@ class StorefrontCategoriesScreenState extends State<StorefrontCategoriesScreen> 
         controller: _productsScrollCtrl,
         physics: const AlwaysScrollableScrollPhysics(),
         slivers: [
-          // Horizontal Swipeable Strip of ONLY Linked Merchants
-          SliverToBoxAdapter(
-            child: Padding(
-              padding: const EdgeInsets.only(top: 12, bottom: 4),
-              child: Column(
-                crossAxisAlignment: CrossAxisAlignment.start,
-                children: [
-                  Padding(
-                    padding: const EdgeInsets.symmetric(horizontal: 14),
-                    child: Row(
-                      mainAxisAlignment: MainAxisAlignment.spaceBetween,
-                      children: [
-                        Row(
-                          children: [
-                            const Icon(Icons.storefront_rounded, size: 17, color: Color(0xFFA92224)),
-                            const SizedBox(width: 6),
-                            Text(
-                              'متاجر $mainName',
-                              style: const TextStyle(
-                                fontSize: 13.5,
-                                fontWeight: FontWeight.w900,
-                                color: Color(0xFF0F172A),
-                              ),
-                            ),
-                            const SizedBox(width: 6),
-                            Container(
-                              padding: const EdgeInsets.symmetric(horizontal: 7, vertical: 2),
-                              decoration: BoxDecoration(
-                                color: const Color(0xFFFEF2F2),
-                                borderRadius: BorderRadius.circular(8),
-                              ),
-                              child: Text(
-                                '${_linkedMerchants.length}',
-                                style: const TextStyle(
-                                  fontSize: 11,
-                                  fontWeight: FontWeight.w900,
-                                  color: Color(0xFFA92224),
-                                ),
-                              ),
-                            ),
-                          ],
-                        ),
-                        if (_selectedMerchantId != null)
-                          InkWell(
-                            onTap: () => _toggleMerchantSelection(null),
-                            child: const Text(
-                              'عرض كل المتاجر',
-                              style: TextStyle(
-                                fontSize: 11.5,
-                                fontWeight: FontWeight.w800,
-                                color: Color(0xFFA92224),
-                              ),
-                            ),
-                          ),
-                      ],
-                    ),
-                  ),
-                  const SizedBox(height: 10),
-                  if (_linkedMerchants.isNotEmpty)
-                    SizedBox(
-                      height: 108,
-                      child: ListView.separated(
-                        scrollDirection: Axis.horizontal,
-                        physics: const BouncingScrollPhysics(),
-                        padding: const EdgeInsets.symmetric(horizontal: 14),
-                        itemCount: _linkedMerchants.length + 1,
-                        separatorBuilder: (_, __) => const SizedBox(width: 9),
-                        itemBuilder: (_, idx) {
-                          if (idx == 0) {
-                            final allSelected = _selectedMerchantId == null;
-                            return Material(
-                              color: allSelected ? const Color(0xFFA92224) : Colors.white,
-                              borderRadius: BorderRadius.circular(18),
-                              child: InkWell(
-                                onTap: () => _toggleMerchantSelection(null),
-                                borderRadius: BorderRadius.circular(18),
-                                child: Container(
-                                  width: 88,
-                                  padding: const EdgeInsets.all(8),
-                                  decoration: BoxDecoration(
-                                    borderRadius: BorderRadius.circular(18),
-                                    border: Border.all(
-                                      color: allSelected
-                                          ? const Color(0xFFA92224)
-                                          : const Color(0xFFE2E8F0),
-                                    ),
-                                  ),
-                                  child: Column(
-                                    mainAxisAlignment: MainAxisAlignment.center,
-                                    children: [
-                                      Container(
-                                        width: 44,
-                                        height: 44,
-                                        decoration: BoxDecoration(
-                                          color: allSelected
-                                              ? Colors.white.withOpacity(0.18)
-                                              : const Color(0xFFFEF2F2),
-                                          borderRadius: BorderRadius.circular(14),
-                                        ),
-                                        child: Icon(
-                                          Icons.grid_view_rounded,
-                                          size: 22,
-                                          color: allSelected
-                                              ? Colors.white
-                                              : const Color(0xFFA92224),
-                                        ),
-                                      ),
-                                      const SizedBox(height: 6),
-                                      Text(
-                                        'كل المتاجر',
-                                        maxLines: 1,
-                                        overflow: TextOverflow.ellipsis,
-                                        style: TextStyle(
-                                          fontSize: 11,
-                                          fontWeight: FontWeight.w800,
-                                          color: allSelected
-                                              ? Colors.white
-                                              : const Color(0xFF0F172A),
-                                        ),
-                                      ),
-                                    ],
-                                  ),
-                                ),
-                              ),
-                            );
-                          }
-
-                          final m = _linkedMerchants[idx - 1];
-                          final mId = (m['id'] ?? '').toString();
-                          final mName = (m['business_name_ar'] ?? 'متجر').toString();
-                          final logo = OtlobhaCustomerApi.resolveMediaUrl(m['image_url']);
-                          final isSelected = _selectedMerchantId == mId;
-                          final isOpen = m['is_open_now'] == true || m['is_open_now'] == 1;
-                          final pCount = (m['products_count'] as num?)?.toInt() ?? 0;
-
-                          return Material(
-                            color: isSelected ? const Color(0xFFFEF2F2) : Colors.white,
-                            borderRadius: BorderRadius.circular(18),
-                            child: InkWell(
-                              onTap: () => _toggleMerchantSelection(mId),
-                              borderRadius: BorderRadius.circular(18),
-                              child: Container(
-                                width: 104,
-                                padding: const EdgeInsets.all(8),
-                                decoration: BoxDecoration(
-                                  borderRadius: BorderRadius.circular(18),
-                                  border: Border.all(
-                                    color: isSelected
-                                        ? const Color(0xFFA92224)
-                                        : const Color(0xFFE2E8F0),
-                                    width: isSelected ? 1.6 : 1.0,
-                                  ),
-                                ),
-                                child: Column(
-                                  mainAxisAlignment: MainAxisAlignment.center,
-                                  children: [
-                                    Stack(
-                                      clipBehavior: Clip.none,
-                                      children: [
-                                        Container(
-                                          width: 44,
-                                          height: 44,
-                                          decoration: BoxDecoration(
-                                            color: const Color(0xFFFEF2F2),
-                                            borderRadius: BorderRadius.circular(14),
-                                            border: Border.all(color: const Color(0xFFF1F5F9)),
-                                          ),
-                                          clipBehavior: Clip.antiAlias,
-                                          child: logo.isNotEmpty
-                                              ? Image.network(
-                                                  logo,
-                                                  fit: BoxFit.cover,
-                                                  errorBuilder: (_, __, ___) => const Icon(
-                                                    Icons.storefront_rounded,
-                                                    color: Color(0xFFA92224),
-                                                    size: 22,
-                                                  ),
-                                                )
-                                              : const Icon(
-                                                  Icons.storefront_rounded,
-                                                  color: Color(0xFFA92224),
-                                                  size: 22,
-                                                ),
-                                        ),
-                                        Positioned(
-                                          bottom: -1,
-                                          left: -1,
-                                          child: Container(
-                                            width: 11,
-                                            height: 11,
-                                            decoration: BoxDecoration(
-                                              color: isOpen
-                                                  ? const Color(0xFF10B981)
-                                                  : const Color(0xFF94A3B8),
-                                              shape: BoxShape.circle,
-                                              border: Border.all(color: Colors.white, width: 1.8),
-                                            ),
-                                          ),
-                                        ),
-                                      ],
-                                    ),
-                                    const SizedBox(height: 6),
-                                    Text(
-                                      mName,
-                                      maxLines: 1,
-                                      overflow: TextOverflow.ellipsis,
-                                      textAlign: TextAlign.center,
-                                      style: TextStyle(
-                                        fontSize: 11,
-                                        fontWeight: FontWeight.w800,
-                                        color: isSelected
-                                            ? const Color(0xFFA92224)
-                                            : const Color(0xFF0F172A),
-                                      ),
-                                    ),
-                                    const SizedBox(height: 2),
-                                    Text(
-                                      '${isOpen ? 'مفتوح' : 'مغلق'} · $pCount',
-                                      maxLines: 1,
-                                      overflow: TextOverflow.ellipsis,
-                                      style: TextStyle(
-                                        fontSize: 9.5,
-                                        fontWeight: FontWeight.w700,
-                                        color: isOpen
-                                            ? const Color(0xFF059669)
-                                            : const Color(0xFF64748B),
-                                      ),
-                                    ),
-                                  ],
-                                ),
-                              ),
-                            ),
-                          );
-                        },
-                      ),
-                    )
-                  else if (!_loadingExplore)
-                    const Padding(
-                      padding: EdgeInsets.symmetric(horizontal: 14),
-                      child: Text(
-                        'لا توجد متاجر مرتبطة بهذا القسم حاليًا',
-                        style: TextStyle(fontSize: 12, color: Color(0xFF64748B), fontWeight: FontWeight.w600),
-                      ),
-                    ),
-                ],
-              ),
-            ),
-          ),
-
-          // Context Line: Section Title + Count
-          SliverToBoxAdapter(
-            child: Padding(
-              padding: const EdgeInsets.fromLTRB(14, 12, 14, 10),
-              child: Row(
-                children: [
-                  Expanded(
-                    child: Row(
-                      children: [
-                        Flexible(
-                          child: Text(
-                            selectedMerchant != null
-                                ? 'منتجات $merchantName في $mainName'
-                                : 'جميع منتجات $mainName',
-                            maxLines: 1,
-                            overflow: TextOverflow.ellipsis,
-                            style: const TextStyle(
-                              fontSize: 14,
-                              fontWeight: FontWeight.w900,
-                              color: Color(0xFF0F172A),
-                            ),
-                          ),
-                        ),
-                        if (!_loadingExplore) ...[
-                          const Padding(
-                            padding: EdgeInsets.symmetric(horizontal: 6),
-                            child: Text('·', style: TextStyle(color: Color(0xFF94A3B8), fontWeight: FontWeight.w900)),
-                          ),
-                          Text(
-                            '$_totalProducts منتج',
-                            style: const TextStyle(
-                              fontSize: 12,
-                              fontWeight: FontWeight.w700,
-                              color: Color(0xFF64748B),
-                            ),
-                          ),
-                        ],
-                      ],
-                    ),
-                  ),
-                ],
-              ),
-            ),
-          ),
+          const SliverToBoxAdapter(child: SizedBox(height: 12)),
 
           // Products Grid / Loading / Error / Empty
           if (_loadingExplore)

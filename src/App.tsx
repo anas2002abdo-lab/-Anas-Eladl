@@ -172,10 +172,10 @@ export default function App() {
     }
   }, [portalMode]);
 
-  const notify = (msg: string) => {
+  const notify = React.useCallback((msg: string) => {
     setToast(msg);
     setTimeout(() => setToast(null), 4500);
-  };
+  }, []);
 
   const refreshCore = async (forceAdmin?: boolean, explicitMerchant?: MerchantRecord | null) => {
     const isAdmin = forceAdmin !== undefined ? forceAdmin : Boolean(adminUserRef.current);

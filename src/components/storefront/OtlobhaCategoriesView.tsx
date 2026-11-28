@@ -14,10 +14,8 @@ import {
   ShoppingBasket,
   Smartphone,
   Sparkles,
-  Star,
   Store,
   UtensilsCrossed,
-  X,
 } from 'lucide-react';
 import { api } from '../../lib/api';
 import type {
@@ -87,7 +85,6 @@ export const OtlobhaCategoriesView: React.FC<Props> = ({
   const [exploreError, setExploreError] = useState<string | null>(null);
   const [page, setPage] = useState(1);
   const [hasMore, setHasMore] = useState(false);
-  const [totalProducts, setTotalProducts] = useState(0);
 
   const fetchSeqRef = useRef(0);
 
@@ -149,7 +146,6 @@ export const OtlobhaCategoriesView: React.FC<Props> = ({
         });
         setPage(targetPage);
         setHasMore(Boolean(res.pagination?.has_more));
-        setTotalProducts(Number(res.pagination?.total ?? nextProducts.length));
       } catch (err: any) {
         if (seq !== fetchSeqRef.current) return;
         if (!append) {
@@ -172,7 +168,6 @@ export const OtlobhaCategoriesView: React.FC<Props> = ({
       setLinkedMerchants([]);
       setInternalCategories([]);
       setProducts([]);
-      setTotalProducts(0);
       setHasMore(false);
       setPage(1);
       setExploreError(null);
@@ -267,37 +262,87 @@ export const OtlobhaCategoriesView: React.FC<Props> = ({
       <div className="sticky top-0 z-20 bg-[#F6F7F9]/95 backdrop-blur-md border-b border-slate-200/80">
         {selectedMainCat ? (
           <div>
-            {/* Main Category Context Bar */}
-            <div className="flex items-center justify-between gap-2 px-1 py-2.5">
-              <div className="flex items-center gap-2 min-w-0">
-                <button
-                  type="button"
-                  onClick={handleBackToMainCats}
-                  aria-label="العودة للأقسام الرئيسية"
-                  className="inline-flex items-center gap-1 h-10 px-3 rounded-xl bg-white border border-slate-200 text-slate-800 hover:border-[#A92224] hover:text-[#A92224] text-xs font-extrabold transition-colors cursor-pointer shrink-0 whitespace-nowrap"
-                >
-                  <ArrowRight className="w-4 h-4 shrink-0" />
-                  <span>الأقسام</span>
-                </button>
-                <div className="min-w-0">
-                  <h2 className="text-[15px] font-black text-slate-900 truncate leading-tight">
-                    {selectedMainCat.name_ar}
-                  </h2>
-                  <div className="text-[11px] font-semibold text-slate-500 truncate flex items-center gap-1">
-                    {selectedMerchant ? (
-                      <>
-                        <Store className="w-3 h-3 text-[#A92224] shrink-0" />
-                        <span className="text-[#A92224] font-bold truncate">
-                          {selectedMerchant.business_name_ar}
-                        </span>
-                      </>
-                    ) : (
-                      <span>
-                        {linkedMerchants.length} متجر · {zoneName}
-                      </span>
-                    )}
-                  </div>
-                </div>
+            {/* Unified Single-Row Top Bar: [-> Current Category Name] | Compact Store Selector | [Search] */}
+            <div className="flex items-center gap-2 px-1 py-2">
+              <button
+                type="button"
+                onClick={handleBackToMainCats}
+                aria-label={`العودة من ${selectedMainCat.name_ar} إلى الأقسام الرئيسية`}
+                className="inline-flex items-center gap-1.5 h-10 px-2.5 sm:px-3 rounded-xl bg-white border border-slate-200 text-slate-900 hover:border-[#A92224] hover:text-[#A92224] text-xs sm:text-[13px] font-black transition-colors cursor-pointer shrink-0 max-w-[140px] sm:max-w-[200px]"
+              >
+                <ArrowRight className="w-4 h-4 shrink-0" />
+                <span className="truncate">{selectedMainCat.name_ar}</span>
+              </button>
+
+              {/* Inline Compact Store Selector in Top Header Title Position */}
+              <div
+                role="tablist"
+                aria-label="اختيار المتجر"
+                className="flex-1 min-w-0 flex items-center gap-1.5 overflow-x-auto no-scrollbar py-0.5"
+              >
+                {linkedMerchants.length > 0 && (
+                  <>
+                    <button
+                      type="button"
+                      role="tab"
+                      aria-selected={selectedMerchantId === null}
+                      onClick={() => handleSelectMerchant(null)}
+                      className={`h-10 px-2.5 rounded-xl inline-flex items-center gap-1.5 text-[11.5px] font-extrabold whitespace-nowrap shrink-0 border transition-colors cursor-pointer ${
+                        selectedMerchantId === null
+                          ? 'bg-[#A92224] text-white border-[#A92224] shadow-xs'
+                          : 'bg-white text-slate-800 border-slate-200 hover:border-[#A92224]/50'
+                      }`}
+                    >
+                      <LayoutGrid className="w-3.5 h-3.5 shrink-0" />
+                      <span>كل المتاجر</span>
+                    </button>
+
+                    {linkedMerchants.map((store) => {
+                      const isSelected = selectedMerchantId === store.id;
+                      const isOpen = Boolean(store.is_open_now);
+                      return (
+                        <button
+                          key={store.id}
+                          type="button"
+                          role="tab"
+                          aria-selected={isSelected}
+                          aria-label={`${store.business_name_ar} (${isOpen ? 'مفتوح' : 'مغلق'})`}
+                          onClick={() => handleSelectMerchant(store.id)}
+                          className={`h-10 pr-1.5 pl-2.5 rounded-xl inline-flex items-center gap-1.5 whitespace-nowrap shrink-0 border transition-colors cursor-pointer ${
+                            isSelected
+                              ? 'bg-[#FEF2F2] text-[#A92224] border-[#A92224] ring-1 ring-[#A92224]/20'
+                              : 'bg-white text-slate-800 border-slate-200 hover:border-[#A92224]/50'
+                          }`}
+                        >
+                          <div className="relative shrink-0">
+                            <div className="w-7 h-7 rounded-lg bg-[#FEF2F2] border border-slate-100 overflow-hidden flex items-center justify-center">
+                              {store.image_url ? (
+                                <img
+                                  src={store.image_url}
+                                  alt={store.business_name_ar}
+                                  loading="lazy"
+                                  referrerPolicy="no-referrer"
+                                  className="w-full h-full object-cover"
+                                />
+                              ) : (
+                                <Store className="w-3.5 h-3.5 text-[#A92224]" />
+                              )}
+                            </div>
+                            <span
+                              title={isOpen ? 'مفتوح الآن' : 'مغلق حاليًا'}
+                              className={`absolute -bottom-0.5 -left-0.5 w-2 h-2 rounded-full border border-white ${
+                                isOpen ? 'bg-emerald-500' : 'bg-slate-400'
+                              }`}
+                            />
+                          </div>
+                          <span className="text-[11.5px] font-extrabold max-w-[115px] sm:max-w-[145px] truncate">
+                            {store.business_name_ar}
+                          </span>
+                        </button>
+                      );
+                    })}
+                  </>
+                )}
               </div>
 
               <button
@@ -419,161 +464,7 @@ export const OtlobhaCategoriesView: React.FC<Props> = ({
 
       {/* BODY */}
       {selectedMainCat ? (
-        <div className="pt-3.5 space-y-4">
-          {/* Horizontal Swipeable Strip of ONLY Merchants Linked to this Main Category */}
-          <section aria-label="المتاجر المرتبطة بالقسم" className="space-y-2.5">
-            <div className="flex items-center justify-between px-1">
-              <div className="flex items-center gap-2">
-                <span className="w-6 h-6 rounded-lg bg-[#FEF2F2] text-[#A92224] flex items-center justify-center shrink-0">
-                  <Store className="w-3.5 h-3.5" />
-                </span>
-                <h3 className="text-[13.5px] font-black text-slate-900">
-                  متاجر {selectedMainCat.name_ar}
-                </h3>
-                <span className="text-[11px] font-extrabold text-[#A92224] bg-[#FEF2F2] px-2 py-0.5 rounded-md tabular-nums">
-                  {linkedMerchants.length}
-                </span>
-              </div>
-              {selectedMerchant && (
-                <button
-                  type="button"
-                  onClick={() => handleSelectMerchant(null)}
-                  className="text-xs font-extrabold text-[#A92224] hover:underline inline-flex items-center gap-1 cursor-pointer"
-                >
-                  <X className="w-3.5 h-3.5" />
-                  <span>عرض كل المتاجر</span>
-                </button>
-              )}
-            </div>
-
-            {linkedMerchants.length > 0 ? (
-              <div className="flex items-stretch gap-2.5 overflow-x-auto no-scrollbar pb-1 px-0.5">
-                {/* "All Stores" tile */}
-                <button
-                  type="button"
-                  onClick={() => handleSelectMerchant(null)}
-                  className={`shrink-0 w-[96px] rounded-2xl p-2.5 flex flex-col items-center justify-center text-center gap-1.5 border transition-all cursor-pointer ${
-                    selectedMerchantId === null
-                      ? 'bg-[#A92224] text-white border-[#A92224] shadow-md'
-                      : 'bg-white text-slate-800 border-slate-200/80 hover:border-[#A92224]/50'
-                  }`}
-                >
-                  <div
-                    className={`w-12 h-12 rounded-2xl flex items-center justify-center ${
-                      selectedMerchantId === null
-                        ? 'bg-white/15 text-white'
-                        : 'bg-[#FEF2F2] text-[#A92224]'
-                    }`}
-                  >
-                    <LayoutGrid className="w-5 h-5" />
-                  </div>
-                  <span className="text-[11.5px] font-extrabold leading-tight">كل المتاجر</span>
-                  <span
-                    className={`text-[10px] font-bold tabular-nums ${
-                      selectedMerchantId === null ? 'text-white/80' : 'text-slate-400'
-                    }`}
-                  >
-                    {linkedMerchants.length} متجر
-                  </span>
-                </button>
-
-                {linkedMerchants.map((store) => {
-                  const isSelected = selectedMerchantId === store.id;
-                  const isOpen = Boolean(store.is_open_now);
-                  return (
-                    <button
-                      key={store.id}
-                      type="button"
-                      onClick={() => handleSelectMerchant(store.id)}
-                      className={`group shrink-0 w-[112px] rounded-2xl p-2.5 flex flex-col items-center text-center gap-1.5 border transition-all cursor-pointer ${
-                        isSelected
-                          ? 'bg-[#FEF2F2] border-[#A92224] ring-2 ring-[#A92224]/20 shadow-md'
-                          : 'bg-white border-slate-200/80 hover:border-[#A92224]/50 shadow-[0_2px_8px_rgba(15,23,42,0.03)]'
-                      }`}
-                    >
-                      <div className="relative">
-                        <div className="w-12 h-12 rounded-2xl bg-[#FEF2F2] border border-slate-100 overflow-hidden flex items-center justify-center">
-                          {store.image_url ? (
-                            <img
-                              src={store.image_url}
-                              alt={store.business_name_ar}
-                              loading="lazy"
-                              referrerPolicy="no-referrer"
-                              className="w-full h-full object-cover group-hover:scale-105 transition-transform duration-200"
-                            />
-                          ) : (
-                            <Store className="w-5 h-5 text-[#A92224]" />
-                          )}
-                        </div>
-                        <span
-                          title={isOpen ? 'مفتوح الآن' : 'مغلق حاليًا'}
-                          className={`absolute -bottom-0.5 -left-0.5 w-3 h-3 rounded-full border-2 border-white ${
-                            isOpen ? 'bg-emerald-500' : 'bg-slate-400'
-                          }`}
-                        />
-                      </div>
-
-                      <span
-                        className={`text-[11.5px] font-extrabold leading-tight line-clamp-2 min-h-[2rem] flex items-center ${
-                          isSelected ? 'text-[#A92224]' : 'text-slate-900'
-                        }`}
-                      >
-                        {store.business_name_ar}
-                      </span>
-
-                      <div className="flex items-center justify-center gap-1 text-[10px] font-bold">
-                        {store.rating_avg > 0 ? (
-                          <span className="inline-flex items-center gap-0.5 text-amber-600 tabular-nums">
-                            <Star className="w-3 h-3 fill-amber-400 text-amber-500" />
-                            {store.rating_avg.toFixed(1)}
-                          </span>
-                        ) : (
-                          <span className={isOpen ? 'text-emerald-600' : 'text-slate-400'}>
-                            {isOpen ? 'مفتوح' : 'مغلق'}
-                          </span>
-                        )}
-                        <span className="text-slate-300">·</span>
-                        <span className="text-slate-500 tabular-nums">{store.products_count}</span>
-                      </div>
-                    </button>
-                  );
-                })}
-              </div>
-            ) : !loadingExplore ? (
-              <div className="rounded-xl bg-white border border-slate-200/80 px-4 py-3 text-xs font-semibold text-slate-500">
-                لا توجد متاجر مرتبطة بقسم «{selectedMainCat.name_ar}» حاليًا.
-              </div>
-            ) : null}
-          </section>
-
-          {/* Products Section Heading */}
-          <div className="flex items-center justify-between gap-2 px-1">
-            <div className="flex items-center gap-2 min-w-0">
-              <h3 className="text-sm font-black text-slate-900 truncate">
-                {selectedMerchant
-                  ? `منتجات ${selectedMerchant.business_name_ar} في ${selectedMainCat.name_ar}`
-                  : `جميع منتجات ${selectedMainCat.name_ar}`}
-              </h3>
-              {!loadingExplore && (
-                <>
-                  <span className="text-slate-300" aria-hidden="true">·</span>
-                  <span className="text-xs font-bold text-slate-500 tabular-nums shrink-0">
-                    {totalProducts.toLocaleString('ar-EG')} منتج
-                  </span>
-                </>
-              )}
-            </div>
-            {internalPathIds.length > 0 && (
-              <button
-                type="button"
-                onClick={() => setInternalPathIds([])}
-                className="text-xs font-bold text-[#A92224] hover:underline whitespace-nowrap shrink-0 cursor-pointer"
-              >
-                كل الأقسام الداخلية
-              </button>
-            )}
-          </div>
-
+        <div className="pt-3 space-y-3">
           {/* Products Grid */}
           {loadingExplore ? (
             <div className="grid grid-cols-2 sm:grid-cols-3 lg:grid-cols-4 gap-3">
