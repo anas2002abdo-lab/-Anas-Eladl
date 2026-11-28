@@ -2064,6 +2064,29 @@ class _ProductDetailPageCardState extends State<_ProductDetailPageCard> {
     );
   }
 
+  Widget _buildSmartImage(String src) {
+    if (src.startsWith('data:image/')) {
+      final commaIdx = src.indexOf(',');
+      if (commaIdx > 0) {
+        try {
+          final bytes = base64Decode(src.substring(commaIdx + 1));
+          return Image.memory(
+            bytes,
+            fit: BoxFit.contain,
+            errorBuilder: (_, __, ___) => _heroPlaceholder(),
+          );
+        } catch (_) {
+          return _heroPlaceholder();
+        }
+      }
+    }
+    return Image.network(
+      src,
+      fit: BoxFit.contain,
+      errorBuilder: (_, __, ___) => _heroPlaceholder(),
+    );
+  }
+
   Widget _specBox(String label, String value) {
     return Container(
       padding: const EdgeInsets.symmetric(horizontal: 10, vertical: 7),
@@ -2764,29 +2787,6 @@ class _ProductReviewsSectionState extends State<_ProductReviewsSection> {
             ),
         ],
       ),
-    );
-  }
-
-  Widget _buildSmartImage(String src) {
-    if (src.startsWith('data:image/')) {
-      final commaIdx = src.indexOf(',');
-      if (commaIdx > 0) {
-        try {
-          final bytes = base64Decode(src.substring(commaIdx + 1));
-          return Image.memory(
-            bytes,
-            fit: BoxFit.contain,
-            errorBuilder: (_, __, ___) => _heroPlaceholder(),
-          );
-        } catch (_) {
-          return _heroPlaceholder();
-        }
-      }
-    }
-    return Image.network(
-      src,
-      fit: BoxFit.contain,
-      errorBuilder: (_, __, ___) => _heroPlaceholder(),
     );
   }
 }
