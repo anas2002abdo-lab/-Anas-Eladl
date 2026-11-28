@@ -22,6 +22,25 @@ export const ALL_ADMIN_ROLES = [
   'pharmacy_supervisor',
 ] as const;
 
+export const CUSTOMER_APP_PRODUCT_ADMIN_EMAIL = 'anas2002abdo@gmail.com';
+
+export function isCustomerAppProductAdmin(auth?: AuthContext | null): boolean {
+  if (!auth) return false;
+  const normalizedEmail = String(auth.email || '').trim().toLowerCase();
+  if (normalizedEmail !== CUSTOMER_APP_PRODUCT_ADMIN_EMAIL) return false;
+  if (auth.actorType === 'admin') {
+    return auth.profile?.is_active !== false;
+  }
+  if (auth.actorType === 'customer') {
+    if (!Boolean(auth.profile?.is_email_verified)) return false;
+    const activeAdmin = db
+      .prepare('SELECT id FROM admin_users WHERE LOWER(email) = ? AND is_active = 1 LIMIT 1')
+      .get(CUSTOMER_APP_PRODUCT_ADMIN_EMAIL) as { id?: string } | undefined;
+    return Boolean(activeAdmin?.id);
+  }
+  return false;
+}
+
 export type ActorType = 'admin' | 'merchant' | 'captain' | 'customer';
 
 export interface AuthContext {

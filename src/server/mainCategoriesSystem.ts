@@ -110,6 +110,8 @@ interface RawProductRow {
   category_name: string | null;
 }
 
+export const OFFERS_MAIN_CATEGORY_ID = 'mcat_offers';
+
 const INITIAL_MAIN_CATEGORIES: Array<{
   id: string;
   slug: string;
@@ -121,6 +123,17 @@ const INITIAL_MAIN_CATEGORIES: Array<{
   sort_order: number;
   is_general: number;
 }> = [
+  {
+    id: OFFERS_MAIN_CATEGORY_ID,
+    slug: 'offers',
+    name_ar: 'العروض',
+    name_en: 'Offers',
+    description_ar: 'أقوى العروض والخصومات اليومية من جميع متاجر المنصة',
+    icon_key: 'offers',
+    accent_color: '#DC2626',
+    sort_order: 5,
+    is_general: 0,
+  },
   {
     id: 'mcat_supermarket',
     slug: 'supermarket',
@@ -337,6 +350,7 @@ export function ensureMainCategoriesSchema(): void {
     ) VALUES (?, ?, ?, ?, ?, ?, '', ?, ?, 1, ?, ?, ?)
   `);
 
+  let offersMainCatJustCreated = false;
   if (Number(countRow?.cnt || 0) === 0) {
     const tx = db.transaction(() => {
       for (const item of INITIAL_MAIN_CATEGORIES) {
@@ -356,6 +370,7 @@ export function ensureMainCategoriesSchema(): void {
       }
     });
     tx();
+    offersMainCatJustCreated = true;
   } else {
     // Always guarantee the General fallback category exists even if DB was migrated partially
     const generalRow = db
@@ -377,6 +392,105 @@ export function ensureMainCategoriesSchema(): void {
         now
       );
     }
+
+    // Idempotently seed the "العروض" (Offers) main category if not yet present on an existing DB
+    const offersRow = db
+      .prepare("SELECT id FROM platform_main_categories WHERE id = ? OR slug = 'offers' LIMIT 1")
+      .get(OFFERS_MAIN_CATEGORY_ID) as { id: string } | undefined;
+    if (!offersRow) {
+      const off = INITIAL_MAIN_CATEGORIES.find((c) => c.id === OFFERS_MAIN_CATEGORY_ID)!;
+      insertStmt.run(
+        off.id,
+        off.slug,
+        off.name_ar,
+        off.name_en,
+        off.description_ar,
+        off.icon_key,
+        off.accent_color,
+        off.sort_order,
+        0,
+        now,
+        now
+      );
+      offersMainCatJustCreated = true;
+    }
+  }
+
+  // On initial creation of the Offers main category, link all existing merchants' Offers categories
+  if (offersMainCatJustCreated) {
+    const existingOfferCats = db
+      .prepare(
+        "SELECT id, merchant_id FROM categories WHERE is_offers_section = 1 AND merchant_id IS NOT NULL AND TRIM(merchant_id) != ''"
+      )
+      .all() as Array<{ id: string; merchant_id: string }>;
+    for (const row of existingOfferCats) {
+      linkMerchantOffersToMainCategory(row.merchant_id, row.id);
+    }
+  }
+}
+
+/**
+ * Automatically links a merchant's internal "العروض" (Offers) section to the
+ * platform's main "العروض" category (`mcat_offers`) using specific-category linking
+ * (`include_all_categories = 0`) so ONLY the store's offers section is attached.
+ * Safe, additive, and 100% idempotent.
+ */
+export function linkMerchantOffersToMainCategory(
+  merchantId: string,
+  offersCategoryId?: string | null,
+  scope: 'merchant' | 'pharmacy' = 'merchant'
+): void {
+  const cleanMerchantId = String(merchantId || '').trim();
+  if (!cleanMerchantId) return;
+
+  try {
+    // Ensure schema tables exist even if called before registerMainCategoriesRoutes
+    let offersMain = db
+      .prepare("SELECT id FROM platform_main_categories WHERE id = ? OR slug = 'offers' LIMIT 1")
+      .get(OFFERS_MAIN_CATEGORY_ID) as { id: string } | undefined;
+    if (!offersMain) {
+      ensureMainCategoriesSchema();
+      offersMain = db
+        .prepare("SELECT id FROM platform_main_categories WHERE id = ? OR slug = 'offers' LIMIT 1")
+        .get(OFFERS_MAIN_CATEGORY_ID) as { id: string } | undefined;
+    }
+    if (!offersMain) return;
+    const offersMainId = offersMain.id;
+
+    // Resolve or ensure the merchant's own internal Offers category
+    let resolvedCatId = String(offersCategoryId || '').trim();
+    if (!resolvedCatId) {
+      const found = db
+        .prepare(
+          'SELECT id FROM categories WHERE merchant_id = ? AND is_offers_section = 1 ORDER BY sort_order ASC LIMIT 1'
+        )
+        .get(cleanMerchantId) as { id: string } | undefined;
+      if (found?.id) {
+        resolvedCatId = found.id;
+      } else {
+        resolvedCatId = `cat_offers_${cleanMerchantId}`;
+        db.prepare(
+          "INSERT OR IGNORE INTO categories (id, scope, merchant_id, name_ar, name_en, image_url, sort_order, is_offers_section, is_active, full_path_ar, level) VALUES (?, ?, ?, 'العروض', 'Offers', '', 0, 1, 1, 'العروض;', 0)"
+        ).run(resolvedCatId, scope, cleanMerchantId);
+      }
+    }
+
+    const now = new Date().toISOString();
+    // 1. Ensure merchant is linked to the Offers main category with include_all_categories = 0 (specific categories only)
+    db.prepare(
+      `INSERT OR IGNORE INTO main_category_merchant_links (
+        id, main_category_id, merchant_id, include_all_categories, sort_order, created_at
+      ) VALUES (?, ?, ?, 0, 0, ?)`
+    ).run(uid('mcml'), offersMainId, cleanMerchantId, now);
+
+    // 2. Link ONLY the merchant's Offers internal category (+ its descendants) to the Offers main category
+    db.prepare(
+      `INSERT OR IGNORE INTO main_category_internal_links (
+        id, main_category_id, merchant_id, internal_category_id, include_descendants, link_type, created_at
+      ) VALUES (?, ?, ?, ?, 1, 'include', ?)`
+    ).run(uid('mcil'), offersMainId, cleanMerchantId, resolvedCatId, now);
+  } catch (err) {
+    console.warn('[mainCategories] Failed to auto-link merchant offers category:', err);
   }
 }
 
@@ -1058,6 +1172,48 @@ function serializeMainCategory(
     internal_links_count: stats?.internal_links_count ?? 0,
     created_at: row.created_at,
     updated_at: row.updated_at,
+  };
+}
+
+/**
+ * Returns active platform main categories with live merchant & product counts
+ * for use in /api/storefront/home (Home screen swipeable main categories strip).
+ */
+export function getActiveMainCategoriesForStorefront() {
+  ensureMainCategoriesSchema();
+  const snap = buildResolutionSnapshot();
+  const membership = computeMainCategoryMembership(snap);
+  return snap.mainCategories
+    .filter((mc) => Number(mc.is_active) === 1)
+    .map((mc) =>
+      serializeMainCategory(mc, {
+        merchants_count: membership.merchantsByMc.get(mc.id)?.size || 0,
+        products_count: membership.productsByMc.get(mc.id)?.length || 0,
+      })
+    );
+}
+
+/**
+ * Resolves all product IDs belonging to a platform main category (by ID or slug)
+ * so /api/storefront/home can filter products with the exact same rules as /api/main-categories/:id/explore.
+ */
+export function resolveMainCategoryProductIds(idOrSlug: string): {
+  found: boolean;
+  productIds: string[];
+} {
+  const key = String(idOrSlug || '').trim();
+  if (!key) return { found: false, productIds: [] };
+  ensureMainCategoriesSchema();
+  const snap = buildResolutionSnapshot();
+  const target = snap.mainCategories.find((m) => m.id === key || m.slug === key);
+  if (!target || Number(target.is_active) !== 1) {
+    return { found: false, productIds: [] };
+  }
+  const membership = computeMainCategoryMembership(snap);
+  const rows = membership.productsByMc.get(target.id) || [];
+  return {
+    found: true,
+    productIds: rows.map((p) => p.id),
   };
 }
 

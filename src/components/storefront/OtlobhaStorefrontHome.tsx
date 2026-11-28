@@ -1,10 +1,14 @@
 import React, { useEffect, useMemo, useRef, useState } from 'react';
 import {
+  Apple,
   Bell,
   Car,
   ChefHat,
   ChevronDown,
   ChevronLeft,
+  Fish,
+  Flame,
+  Home,
   LayoutGrid,
   MapPin,
   Menu,
@@ -12,14 +16,20 @@ import {
   Package,
   Pill,
   Search,
+  Shirt,
   ShoppingBag,
+  ShoppingBasket,
   SlidersHorizontal,
+  Smartphone,
   Sparkles,
   Store,
+  Tag,
+  UtensilsCrossed,
   X,
 } from 'lucide-react';
 import type {
   MerchantRecord,
+  PlatformMainCategory,
   ServiceZone,
   StorefrontBannerRecord,
   StorefrontCategoryRecord,
@@ -28,18 +38,35 @@ import type {
 import { OtlobhaProductCard } from './OtlobhaProductCard';
 import { useTypewriterPlaceholder } from '../../hooks/useTypewriterPlaceholder';
 
+const MAIN_CAT_ICONS: Record<string, React.ComponentType<{ className?: string }>> = {
+  offers: Tag,
+  shopping_basket: ShoppingBasket,
+  meat: Flame,
+  produce: Apple,
+  fish: Fish,
+  detergents: Sparkles,
+  electronics: Smartphone,
+  perfumes: Sparkles,
+  restaurants: UtensilsCrossed,
+  home: Home,
+  clothing: Shirt,
+  general: LayoutGrid,
+};
+
 interface Props {
   zones: ServiceZone[];
   selectedZoneId: string;
   onChangeZone: (zoneId: string) => void;
   merchants: MerchantRecord[];
   banners: StorefrontBannerRecord[];
+  mainCategories: PlatformMainCategory[];
   categories: StorefrontCategoryRecord[];
   products: StorefrontProductCard[];
   brands: string[];
   loading: boolean;
   hasMore: boolean;
   activeFilter: 'for_you' | 'fresh' | 'groceries' | 'offers' | 'free_delivery';
+  selectedMainCategoryId: string;
   selectedCategoryId: string;
   selectedBrand: string;
   selectedMerchantId: string;
@@ -49,6 +76,7 @@ interface Props {
   onOpenLiveTracking?: () => void;
   onOpenMenu?: () => void;
   onChangeFilter: (f: 'for_you' | 'fresh' | 'groceries' | 'offers' | 'free_delivery') => void;
+  onSelectMainCategory: (mainCatId: string) => void;
   onSelectCategory: (catId: string) => void;
   onSelectBrand: (brand: string) => void;
   onSelectMerchant: (merchantId: string) => void;
@@ -92,11 +120,13 @@ export const OtlobhaStorefrontHome: React.FC<Props> = ({
   onChangeZone,
   merchants,
   banners,
+  mainCategories,
   categories,
   products,
   brands,
   loading,
   hasMore,
+  selectedMainCategoryId,
   selectedCategoryId,
   selectedBrand,
   selectedMerchantId,
@@ -106,6 +136,7 @@ export const OtlobhaStorefrontHome: React.FC<Props> = ({
   onOpenLiveTracking,
   onOpenMenu,
   onChangeFilter,
+  onSelectMainCategory,
   onSelectCategory,
   onSelectBrand,
   onSelectMerchant,
@@ -186,16 +217,12 @@ export const OtlobhaStorefrontHome: React.FC<Props> = ({
     };
   }, []);
 
+  const activeMainCatObj = mainCategories.find((c) => c.id === selectedMainCategoryId);
   const activeCatObj = categories.find((c) => c.id === selectedCategoryId);
   const activeMerchantObj = merchants.find((m) => m.id === selectedMerchantId);
-  const hasScopedFilter = Boolean(selectedCategoryId || selectedBrand || selectedMerchantId);
-
-  const displayCategories = useMemo(() => {
-    const allCats = categories || [];
-    const catIds = new Set(allCats.map((c) => c.id));
-    const rootCats = allCats.filter((c) => !c.parent_id || !catIds.has(c.parent_id));
-    return (rootCats.length > 0 ? rootCats : allCats).slice(0, 24);
-  }, [categories]);
+  const hasScopedFilter = Boolean(
+    selectedMainCategoryId || selectedCategoryId || selectedBrand || selectedMerchantId
+  );
 
   const handleBannerClick = (b: Partial<StorefrontBannerRecord>) => {
     const tf = String(b.target_filter || '').trim();
@@ -558,11 +585,17 @@ export const OtlobhaStorefrontHome: React.FC<Props> = ({
         </div>
       </section>
 
-      {/* Active Scoped Filter Summary (Only when Category / Brand / Merchant filter is active) */}
+      {/* Active Scoped Filter Summary (Only when Main Category / Subcategory / Brand / Merchant filter is active) */}
       {hasScopedFilter && (
         <div className="bg-white rounded-2xl border border-red-200/80 px-4 py-3 flex items-center justify-between gap-3 shadow-xs">
           <div className="text-xs font-bold text-slate-700 flex items-center gap-2 flex-wrap">
             <span className="text-[#A92224] font-black">تصفية نشطة</span>
+            {activeMainCatObj && (
+              <>
+                <span aria-hidden="true" className="text-slate-300">·</span>
+                <span className="text-slate-900 font-extrabold">{activeMainCatObj.name_ar}</span>
+              </>
+            )}
             {activeCatObj && (
               <>
                 <span aria-hidden="true" className="text-slate-300">·</span>
@@ -593,17 +626,17 @@ export const OtlobhaStorefrontHome: React.FC<Props> = ({
         </div>
       )}
 
-      {/* 3. CATEGORIES HORIZONTAL SCROLLABLE STRIP (EXACT 68px CARD HEIGHT) */}
-      <section aria-label="الأقسام" className="space-y-2.5">
+      {/* 3. PLATFORM MAIN CATEGORIES HORIZONTAL SCROLLABLE STRIP (EXACT 68px CARD HEIGHT) */}
+      <section aria-label="الأقسام الرئيسية" className="space-y-2.5">
         <div className="flex items-center justify-between px-1">
           <h2 className="text-base font-black text-slate-900">تصفح حسب القسم</h2>
           <span className="text-xs font-semibold text-slate-500 tabular-nums">
-            {displayCategories.length} قسم
+            {mainCategories.length} قسم رئيسي
           </span>
         </div>
 
         <div className="flex items-center gap-2.5 overflow-x-auto pb-1.5 no-scrollbar snap-x">
-          {/* Filter Drawer Trigger Card (68px height) */}
+          {/* Filter Drawer Trigger Card (68px height — includes Subcategories selection) */}
           <button
             type="button"
             onClick={() => setFilterDrawerOpen(true)}
@@ -627,7 +660,7 @@ export const OtlobhaStorefrontHome: React.FC<Props> = ({
                   hasScopedFilter ? 'text-white/80' : 'text-slate-400'
                 }`}
               >
-                تخصيص أدق
+                الأقسام الفرعية
               </span>
             </span>
           </button>
@@ -637,19 +670,17 @@ export const OtlobhaStorefrontHome: React.FC<Props> = ({
             type="button"
             onClick={() => {
               if (hasScopedFilter) onClearAllFilters();
-              onSelectCategory('');
+              onSelectMainCategory('');
             }}
             className={`snap-start h-[68px] px-4 rounded-[18px] border flex items-center gap-2.5 shrink-0 transition-all cursor-pointer ${
-              !selectedCategoryId && !selectedBrand && !selectedMerchantId
+              !hasScopedFilter
                 ? 'bg-[#A92224] border-[#A92224] text-white shadow-[0_8px_20px_rgba(169,34,36,0.22)]'
                 : 'bg-white border-slate-200/90 text-slate-800 hover:border-[#A92224]/50 shadow-[0_3px_12px_rgba(15,23,42,0.04)]'
             }`}
           >
             <span
               className={`w-10 h-10 rounded-xl flex items-center justify-center shrink-0 ${
-                !selectedCategoryId && !selectedBrand && !selectedMerchantId
-                  ? 'bg-white/15 text-white'
-                  : 'bg-slate-100 text-slate-700'
+                !hasScopedFilter ? 'bg-white/15 text-white' : 'bg-slate-100 text-slate-700'
               }`}
             >
               <LayoutGrid className="w-4 h-4" />
@@ -657,46 +688,52 @@ export const OtlobhaStorefrontHome: React.FC<Props> = ({
             <span className="text-xs font-black whitespace-nowrap">الكل</span>
           </button>
 
-          {/* Dynamic Categories Cards (68px height) */}
-          {displayCategories.map((cat) => {
-            const active = selectedCategoryId === cat.id;
-            const thumb = (cat as unknown as { image_url?: string }).image_url;
+          {/* Platform Main Categories Cards (68px height — replaces subcategories in swipeable strip) */}
+          {mainCategories.map((mc) => {
+            const active = selectedMainCategoryId === mc.id;
+            const Icon = MAIN_CAT_ICONS[mc.icon_key] || LayoutGrid;
+            const accent = mc.accent_color || '#A92224';
             return (
               <button
-                key={cat.id}
+                key={mc.id}
                 type="button"
-                onClick={() => onSelectCategory(active ? '' : cat.id)}
+                onClick={() => onSelectMainCategory(active ? '' : mc.id)}
                 className={`snap-start h-[68px] px-3.5 rounded-[18px] border flex items-center gap-2.5 shrink-0 transition-all cursor-pointer ${
                   active
                     ? 'bg-[#A92224] border-[#A92224] text-white shadow-[0_8px_20px_rgba(169,34,36,0.22)]'
                     : 'bg-white border-slate-200/90 text-slate-800 hover:border-[#A92224]/50 shadow-[0_3px_12px_rgba(15,23,42,0.04)]'
                 }`}
               >
-                {thumb ? (
+                {mc.image_url ? (
                   <img
-                    src={thumb}
-                    alt={cat.name_ar}
+                    src={mc.image_url}
+                    alt={mc.name_ar}
                     referrerPolicy="no-referrer"
                     className="w-10 h-10 rounded-xl object-cover bg-slate-100 shrink-0"
                   />
                 ) : (
                   <span
-                    className={`w-10 h-10 rounded-xl flex items-center justify-center shrink-0 text-sm font-black ${
-                      active ? 'bg-white/15 text-white' : 'bg-[#FEF2F2] text-[#A92224]'
+                    className={`w-10 h-10 rounded-xl flex items-center justify-center shrink-0 ${
+                      active ? 'bg-white/15 text-white' : ''
                     }`}
+                    style={
+                      active
+                        ? undefined
+                        : { backgroundColor: `${accent}14`, color: accent }
+                    }
                   >
-                    {cat.name_ar.trim().slice(0, 1)}
+                    <Icon className="w-5 h-5" />
                   </span>
                 )}
                 <span className="text-right">
-                  <span className="block text-xs font-extrabold whitespace-nowrap">{cat.name_ar}</span>
-                  {typeof cat.products_count === 'number' && cat.products_count > 0 && (
+                  <span className="block text-xs font-extrabold whitespace-nowrap">{mc.name_ar}</span>
+                  {typeof mc.products_count === 'number' && mc.products_count > 0 && (
                     <span
                       className={`block text-[10px] font-medium tabular-nums whitespace-nowrap ${
                         active ? 'text-white/80' : 'text-slate-400'
                       }`}
                     >
-                      {cat.products_count} منتج
+                      {mc.products_count} منتج
                     </span>
                   )}
                 </span>
@@ -822,17 +859,35 @@ export const OtlobhaStorefrontHome: React.FC<Props> = ({
                 </select>
               </div>
 
+              {mainCategories.length > 0 && (
+                <div>
+                  <label className="text-xs font-black text-slate-700 block mb-1.5">القسم الرئيسي</label>
+                  <select
+                    value={selectedMainCategoryId}
+                    onChange={(e) => onSelectMainCategory(e.target.value)}
+                    className="w-full px-3 py-2.5 rounded-xl border border-slate-200 text-sm bg-white"
+                  >
+                    <option value="">كل الأقسام الرئيسية</option>
+                    {mainCategories.map((mc) => (
+                      <option key={mc.id} value={mc.id}>
+                        {mc.name_ar}
+                      </option>
+                    ))}
+                  </select>
+                </div>
+              )}
+
               <div>
-                <label className="text-xs font-black text-slate-700 block mb-1.5">القسم</label>
+                <label className="text-xs font-black text-slate-700 block mb-1.5">القسم الفرعي</label>
                 <select
                   value={selectedCategoryId}
                   onChange={(e) => onSelectCategory(e.target.value)}
                   className="w-full px-3 py-2.5 rounded-xl border border-slate-200 text-sm bg-white"
                 >
-                  <option value="">كل الأقسام</option>
+                  <option value="">كل الأقسام الفرعية</option>
                   {categories.map((c) => (
                     <option key={c.id} value={c.id}>
-                      {c.full_path_ar || c.name_ar}
+                      {(c.full_path_ar || c.name_ar).replace(/;$/, '')}
                     </option>
                   ))}
                 </select>

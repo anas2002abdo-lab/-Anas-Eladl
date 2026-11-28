@@ -106,7 +106,7 @@ export const api = {
         body: JSON.stringify({ email, password }),
       }
     ),
-  getMe: () => request<{ ok: boolean; authenticated: boolean; user: any }>('/api/auth/me'),
+  getMe: () => request<{ ok: boolean; authenticated: boolean; can_admin_edit_products?: boolean; user: any }>('/api/auth/me'),
   refreshSession: (refresh_token?: string) =>
     request<{ ok: boolean; user: any; tokens?: { access_token: string; refresh_token: string; token_type: string; expires_in: number } }>(
       '/api/auth/refresh',
@@ -236,6 +236,28 @@ export const api = {
     request<{ id: string }>('/api/products', { method: 'POST', body: JSON.stringify(body) }),
   updateProduct: (id: string, body: Record<string, unknown>) =>
     request('/api/products/' + id, { method: 'PATCH', body: JSON.stringify(body) }),
+  getCustomerAdminProductEditMeta: (id: string) =>
+    request<{
+      ok: boolean;
+      product: Record<string, any>;
+      categories: Array<{
+        id: string;
+        name_ar: string;
+        full_path_ar: string;
+        parent_id: string | null;
+        is_offers_section: boolean;
+      }>;
+    }>('/api/storefront/admin/products/' + encodeURIComponent(id) + '/edit-meta'),
+  updateProductAsCustomerAdmin: (id: string, body: Record<string, unknown>) =>
+    request<{
+      ok: boolean;
+      is_offer: boolean;
+      product: Record<string, any> | null;
+      details: any;
+    }>('/api/storefront/admin/products/' + encodeURIComponent(id), {
+      method: 'PATCH',
+      body: JSON.stringify(body),
+    }),
   deleteProduct: (id: string) => request('/api/products/' + id, { method: 'DELETE' }),
   getMarket: () => request<any[]>('/api/market'),
   createMarketListing: (body: Record<string, unknown>) =>
@@ -860,6 +882,7 @@ export const api = {
   // =========================================================================
   getStorefrontHome: (params?: {
     filter?: string;
+    main_category_id?: string;
     category_id?: string;
     merchant_id?: string;
     brand?: string;
@@ -869,6 +892,7 @@ export const api = {
   }) => {
     const qs = new URLSearchParams();
     if (params?.filter) qs.set('filter', params.filter);
+    if (params?.main_category_id) qs.set('main_category_id', params.main_category_id);
     if (params?.category_id) qs.set('category_id', params.category_id);
     if (params?.merchant_id) qs.set('merchant_id', params.merchant_id);
     if (params?.brand) qs.set('brand', params.brand);
@@ -878,6 +902,7 @@ export const api = {
     const suffix = qs.toString() ? `?${qs.toString()}` : '';
     return request<{
       banners: any[];
+      main_categories?: import('../shared/types').PlatformMainCategory[];
       categories: any[];
       products: any[];
       brands: string[];

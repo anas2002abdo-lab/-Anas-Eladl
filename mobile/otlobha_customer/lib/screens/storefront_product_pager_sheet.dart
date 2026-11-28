@@ -271,6 +271,70 @@ class _StorefrontProductPagerOverlayState extends State<_StorefrontProductPagerO
     });
   }
 
+  Future<void> _openAdminEditProduct(String targetProductId, String cardProductId) async {
+    if (!widget.api.canAdminEditProducts) return;
+    final updated = await showModalBottomSheet<Map<String, dynamic>>(
+      context: context,
+      isScrollControlled: true,
+      backgroundColor: Colors.transparent,
+      builder: (_) => _AdminProductEditBottomSheet(
+        api: widget.api,
+        productId: targetProductId,
+      ),
+    );
+    if (updated == null || !mounted) return;
+
+    _sessionDetailsCache.remove(targetProductId);
+    _sessionDetailsCache.remove(cardProductId);
+
+    final freshDetails = updated['details'] is Map
+        ? Map<String, dynamic>.from(updated['details'] as Map)
+        : null;
+    final updatedProduct = updated['product'] is Map
+        ? Map<String, dynamic>.from(updated['product'] as Map)
+        : null;
+
+    setState(() {
+      if (freshDetails != null) {
+        _sessionDetailsCache[targetProductId] = freshDetails;
+        _detailsMap[targetProductId] = freshDetails;
+        if (cardProductId == targetProductId) {
+          _savedStates[cardProductId]?.activeImage =
+              OtlobhaCustomerApi.resolveMediaUrl((freshDetails['product'] as Map?)?['image_url']);
+        }
+      }
+      if (updatedProduct != null) {
+        for (int i = 0; i < _products.length; i++) {
+          if (_products[i]['id']?.toString() == targetProductId) {
+            final basePrice = updatedProduct['base_price'];
+            final salePrice = updatedProduct['sale_price'];
+            final baseNum = basePrice is num ? basePrice.toDouble() : double.tryParse('$basePrice') ?? 0;
+            final saleNum = salePrice is num ? salePrice.toDouble() : double.tryParse('$salePrice');
+            final effPrice = (saleNum != null && saleNum > 0 && saleNum < baseNum) ? saleNum : baseNum;
+            _products[i] = {
+              ..._products[i],
+              'name_ar': updatedProduct['name_ar'] ?? _products[i]['name_ar'],
+              'name_en': updatedProduct['name_en'] ?? _products[i]['name_en'],
+              'brand': updatedProduct['brand'] ?? _products[i]['brand'],
+              'size_label': updatedProduct['size_label'] ?? _products[i]['size_label'],
+              'image_url': updatedProduct['image_url'] ?? _products[i]['image_url'],
+              'base_price': baseNum,
+              'sale_price': saleNum,
+              'effective_price': effPrice,
+              'is_available': updatedProduct['is_available'] ?? _products[i]['is_available'],
+            };
+          }
+        }
+      }
+    });
+
+    if (cardProductId != targetProductId) {
+      await _fetchDetails(cardProductId);
+    } else if (freshDetails == null) {
+      await _fetchDetails(targetProductId);
+    }
+  }
+
   void _openZoomLightbox(String imageUrl, String title) {
     showDialog<void>(
       context: context,
@@ -486,6 +550,10 @@ class _StorefrontProductPagerOverlayState extends State<_StorefrontProductPagerO
                               _liveCartCount = widget.getCartCount();
                             });
                           },
+                          canAdminEdit: widget.api.canAdminEditProducts,
+                          onAdminEditProduct: widget.api.canAdminEditProducts
+                              ? (targetId) => _openAdminEditProduct(targetId, pid)
+                              : null,
                         ),
                       );
                     },
@@ -520,6 +588,8 @@ class _ProductDetailPageCard extends StatefulWidget {
   final void Function(String brand) onSelectBrand;
   final void Function(String merchantId, String merchantName) onSelectStore;
   final void Function(Map<String, dynamic> product, int quantity) onAddToCart;
+  final bool canAdminEdit;
+  final void Function(String productId)? onAdminEditProduct;
 
   const _ProductDetailPageCard({
     super.key,
@@ -542,6 +612,8 @@ class _ProductDetailPageCard extends StatefulWidget {
     required this.onSelectBrand,
     required this.onSelectStore,
     required this.onAddToCart,
+    this.canAdminEdit = false,
+    this.onAdminEditProduct,
   });
 
   @override
@@ -752,11 +824,7 @@ class _ProductDetailPageCardState extends State<_ProductDetailPageCard> {
                                       child: Padding(
                                         padding: const EdgeInsets.symmetric(horizontal: 42, vertical: 8),
                                         child: displayImage.isNotEmpty
-                                            ? Image.network(
-                                                displayImage,
-                                                fit: BoxFit.contain,
-                                                errorBuilder: (_, __, ___) => _heroPlaceholder(),
-                                              )
+                                            ? _buildSmartImage(displayImage)
                                             : _heroPlaceholder(),
                                       ),
                                     ),
@@ -834,6 +902,27 @@ class _ProductDetailPageCardState extends State<_ProductDetailPageCard> {
                                           );
                                         },
                                       ),
+                                      if (widget.canAdminEdit && widget.onAdminEditProduct != null) ...[
+                                        const SizedBox(height: 8),
+                                        Material(
+                                          color: const Color(0xFFA92224),
+                                          shape: const CircleBorder(),
+                                          elevation: 3,
+                                          child: InkWell(
+                                            customBorder: const CircleBorder(),
+                                            onTap: () => widget.onAdminEditProduct!(activeListingId),
+                                            child: const SizedBox(
+                                              width: 38,
+                                              height: 38,
+                                              child: Icon(
+                                                Icons.edit_rounded,
+                                                size: 18,
+                                                color: Colors.white,
+                                              ),
+                                            ),
+                                          ),
+                                        ),
+                                      ],
                                     ],
                                   ),
                                 ),
@@ -2677,4 +2766,575 @@ class _ProductReviewsSectionState extends State<_ProductReviewsSection> {
       ),
     );
   }
+
+  Widget _buildSmartImage(String src) {
+    if (src.startsWith('data:image/')) {
+      final commaIdx = src.indexOf(',');
+      if (commaIdx > 0) {
+        try {
+          final bytes = base64Decode(src.substring(commaIdx + 1));
+          return Image.memory(
+            bytes,
+            fit: BoxFit.contain,
+            errorBuilder: (_, __, ___) => _heroPlaceholder(),
+          );
+        } catch (_) {
+          return _heroPlaceholder();
+        }
+      }
+    }
+    return Image.network(
+      src,
+      fit: BoxFit.contain,
+      errorBuilder: (_, __, ___) => _heroPlaceholder(),
+    );
+  }
 }
+
+class _AdminProductEditBottomSheet extends StatefulWidget {
+  final OtlobhaCustomerApi api;
+  final String productId;
+
+  const _AdminProductEditBottomSheet({
+    required this.api,
+    required this.productId,
+  });
+
+  @override
+  State<_AdminProductEditBottomSheet> createState() => _AdminProductEditBottomSheetState();
+}
+
+class _AdminProductEditBottomSheetState extends State<_AdminProductEditBottomSheet> {
+  final _nameArCtrl = TextEditingController();
+  final _nameEnCtrl = TextEditingController();
+  final _basePriceCtrl = TextEditingController();
+  final _salePriceCtrl = TextEditingController();
+  final _stockCtrl = TextEditingController();
+  final _brandCtrl = TextEditingController();
+  final _sizeCtrl = TextEditingController();
+  final _barcodeCtrl = TextEditingController();
+  final _descCtrl = TextEditingController();
+  final _imageUrlCtrl = TextEditingController();
+
+  bool _loading = true;
+  bool _saving = false;
+  String? _error;
+  String _merchantName = '';
+  String _selectedCategoryId = '';
+  List<Map<String, dynamic>> _categories = [];
+  bool _isAvailable = true;
+  bool _isOffer = false;
+
+  @override
+  void initState() {
+    super.initState();
+    _loadMeta();
+  }
+
+  @override
+  void dispose() {
+    _nameArCtrl.dispose();
+    _nameEnCtrl.dispose();
+    _basePriceCtrl.dispose();
+    _salePriceCtrl.dispose();
+    _stockCtrl.dispose();
+    _brandCtrl.dispose();
+    _sizeCtrl.dispose();
+    _barcodeCtrl.dispose();
+    _descCtrl.dispose();
+    _imageUrlCtrl.dispose();
+    super.dispose();
+  }
+
+  Future<void> _loadMeta() async {
+    setState(() {
+      _loading = true;
+      _error = null;
+    });
+    try {
+      final res = await widget.api.getCustomerAdminProductEditMeta(widget.productId);
+      if (!mounted) return;
+      final p = res['product'] is Map
+          ? Map<String, dynamic>.from(res['product'] as Map)
+          : <String, dynamic>{};
+      final cats = ((res['categories'] as List?) ?? [])
+          .whereType<Map>()
+          .map((e) => Map<String, dynamic>.from(e))
+          .toList();
+
+      _merchantName = (p['merchant_name'] ?? '').toString();
+      _categories = cats;
+      _nameArCtrl.text = (p['name_ar'] ?? '').toString();
+      _nameEnCtrl.text = (p['name_en'] ?? '').toString();
+      _basePriceCtrl.text = p['base_price'] != null ? '${p['base_price']}' : '0';
+      _salePriceCtrl.text =
+          p['sale_price'] != null && p['sale_price'].toString().isNotEmpty ? '${p['sale_price']}' : '';
+      _stockCtrl.text = p['stock_quantity'] != null ? '${p['stock_quantity']}' : '0';
+      _brandCtrl.text = (p['brand'] ?? '').toString();
+      _sizeCtrl.text = (p['size_label'] ?? '').toString();
+      _barcodeCtrl.text = (p['barcode'] ?? '').toString();
+      _descCtrl.text = (p['description'] ?? '').toString();
+      _imageUrlCtrl.text = (p['image_url'] ?? '').toString();
+      _selectedCategoryId = (p['category_id'] ?? '').toString();
+      _isAvailable = p['is_available'] == true || p['is_available'] == 1;
+      _isOffer = p['is_offer'] == true || p['is_offer'] == 1;
+
+      setState(() => _loading = false);
+    } catch (e) {
+      if (!mounted) return;
+      setState(() {
+        _loading = false;
+        _error = e.toString().replaceFirst('Exception: ', '');
+      });
+    }
+  }
+
+  Future<void> _pickImageFromGallery() async {
+    try {
+      final picker = ImagePicker();
+      final picked = await picker.pickImage(
+        source: ImageSource.gallery,
+        maxWidth: 900,
+        maxHeight: 900,
+        imageQuality: 80,
+      );
+      if (picked == null) return;
+      final bytes = await picked.readAsBytes();
+      final encoded = base64Encode(bytes);
+      final lower = picked.path.toLowerCase();
+      final mime = lower.endsWith('.png')
+          ? 'image/png'
+          : lower.endsWith('.webp')
+              ? 'image/webp'
+              : 'image/jpeg';
+      if (!mounted) return;
+      setState(() {
+        _imageUrlCtrl.text = 'data:$mime;base64,$encoded';
+      });
+    } catch (e) {
+      if (!mounted) return;
+      setState(() {
+        _error = 'تعذر اختيار الصورة من المعرض';
+      });
+    }
+  }
+
+  Future<void> _save() async {
+    final nameAr = _nameArCtrl.text.trim();
+    if (nameAr.isEmpty) {
+      setState(() => _error = 'اسم المنتج بالعربية مطلوب');
+      return;
+    }
+    final basePrice = double.tryParse(_basePriceCtrl.text.trim());
+    if (basePrice == null || basePrice < 0) {
+      setState(() => _error = 'السعر الأساسي غير صالح');
+      return;
+    }
+    final rawSale = _salePriceCtrl.text.trim();
+    final double? salePrice = rawSale.isEmpty ? null : double.tryParse(rawSale);
+    if (rawSale.isNotEmpty && (salePrice == null || salePrice < 0 || salePrice > basePrice)) {
+      setState(() => _error = 'سعر العرض يجب أن يكون أقل من أو يساوي السعر الأساسي');
+      return;
+    }
+    final stockQty = int.tryParse(_stockCtrl.text.trim()) ?? 0;
+
+    setState(() {
+      _saving = true;
+      _error = null;
+    });
+    try {
+      final res = await widget.api.updateProductAsCustomerAdmin(widget.productId, {
+        'name_ar': nameAr,
+        'name_en': _nameEnCtrl.text.trim(),
+        'base_price': basePrice,
+        'sale_price': salePrice,
+        'stock_quantity': stockQty < 0 ? 0 : stockQty,
+        if (_selectedCategoryId.isNotEmpty) 'category_id': _selectedCategoryId,
+        'brand': _brandCtrl.text.trim(),
+        'size_label': _sizeCtrl.text.trim(),
+        'barcode': _barcodeCtrl.text.trim(),
+        'description': _descCtrl.text.trim(),
+        'image_url': _imageUrlCtrl.text.trim(),
+        'is_available': _isAvailable,
+        'is_offer': _isOffer,
+      });
+      if (!mounted) return;
+      ScaffoldMessenger.of(context).showSnackBar(
+        const SnackBar(
+          duration: Duration(milliseconds: 1800),
+          content: Text('تم حفظ تعديلات المنتج بنجاح'),
+        ),
+      );
+      Navigator.of(context).pop(res);
+    } catch (e) {
+      if (!mounted) return;
+      setState(() {
+        _saving = false;
+        _error = e.toString().replaceFirst('Exception: ', '');
+      });
+    }
+  }
+
+  Widget _buildPreviewThumb(String rawUrl) {
+    final trimmed = rawUrl.trim();
+    if (trimmed.isEmpty) {
+      return const Icon(Icons.image_outlined, color: Color(0xFF94A3B8), size: 26);
+    }
+    if (trimmed.startsWith('data:image/')) {
+      final idx = trimmed.indexOf(',');
+      if (idx > 0) {
+        try {
+          return Image.memory(
+            base64Decode(trimmed.substring(idx + 1)),
+            fit: BoxFit.contain,
+            errorBuilder: (_, __, ___) => const Icon(Icons.broken_image_outlined, color: Color(0xFF94A3B8)),
+          );
+        } catch (_) {
+          return const Icon(Icons.broken_image_outlined, color: Color(0xFF94A3B8));
+        }
+      }
+    }
+    final resolved = OtlobhaCustomerApi.resolveMediaUrl(trimmed);
+    return Image.network(
+      resolved,
+      fit: BoxFit.contain,
+      errorBuilder: (_, __, ___) => const Icon(Icons.broken_image_outlined, color: Color(0xFF94A3B8)),
+    );
+  }
+
+  @override
+  Widget build(BuildContext context) {
+    final bottomInset = MediaQuery.of(context).viewInsets.bottom;
+    final hasValidCategory = _categories.any((c) => (c['id'] ?? '').toString() == _selectedCategoryId);
+
+    return Directionality(
+      textDirection: TextDirection.rtl,
+      child: Container(
+        margin: EdgeInsets.only(top: MediaQuery.of(context).padding.top + 28),
+        padding: EdgeInsets.only(bottom: bottomInset),
+        decoration: const BoxDecoration(
+          color: Colors.white,
+          borderRadius: BorderRadius.vertical(top: Radius.circular(28)),
+        ),
+        child: Column(
+          mainAxisSize: MainAxisSize.min,
+          children: [
+            Container(
+              padding: const EdgeInsets.fromLTRB(16, 14, 16, 14),
+              decoration: const BoxDecoration(
+                color: Color(0xFFA92224),
+                borderRadius: BorderRadius.vertical(top: Radius.circular(28)),
+              ),
+              child: Row(
+                children: [
+                  Container(
+                    width: 34,
+                    height: 34,
+                    decoration: BoxDecoration(
+                      color: Colors.white.withOpacity(0.18),
+                      borderRadius: BorderRadius.circular(11),
+                    ),
+                    child: const Icon(Icons.edit_rounded, color: Colors.white, size: 18),
+                  ),
+                  const SizedBox(width: 10),
+                  Expanded(
+                    child: Column(
+                      crossAxisAlignment: CrossAxisAlignment.start,
+                      children: [
+                        const Text(
+                          'تعديل المنتج (صلاحية الإدارة)',
+                          style: TextStyle(color: Colors.white, fontSize: 14, fontWeight: FontWeight.w900),
+                        ),
+                        if (_merchantName.isNotEmpty)
+                          Text(
+                            _merchantName,
+                            maxLines: 1,
+                            overflow: TextOverflow.ellipsis,
+                            style: const TextStyle(color: Color(0xFFFECACA), fontSize: 11, fontWeight: FontWeight.w600),
+                          ),
+                      ],
+                    ),
+                  ),
+                  IconButton(
+                    onPressed: _saving ? null : () => Navigator.of(context).pop(),
+                    icon: const Icon(Icons.close_rounded, color: Colors.white),
+                  ),
+                ],
+              ),
+            ),
+            Flexible(
+              child: _loading
+                  ? const Padding(
+                      padding: EdgeInsets.symmetric(vertical: 48),
+                      child: CircularProgressIndicator(color: Color(0xFFA92224)),
+                    )
+                  : SingleChildScrollView(
+                      padding: const EdgeInsets.fromLTRB(16, 14, 16, 20),
+                      child: Column(
+                        crossAxisAlignment: CrossAxisAlignment.stretch,
+                        children: [
+                          if (_error != null) ...[
+                            Container(
+                              padding: const EdgeInsets.all(10),
+                              decoration: BoxDecoration(
+                                color: const Color(0xFFFEF2F2),
+                                borderRadius: BorderRadius.circular(12),
+                                border: Border.all(color: const Color(0xFFFECACA)),
+                              ),
+                              child: Text(
+                                _error!,
+                                style: const TextStyle(
+                                  color: Color(0xFFB91C1C),
+                                  fontSize: 12,
+                                  fontWeight: FontWeight.w700,
+                                ),
+                              ),
+                            ),
+                            const SizedBox(height: 12),
+                          ],
+                          Container(
+                            padding: const EdgeInsets.all(10),
+                            decoration: BoxDecoration(
+                              color: const Color(0xFFF8FAFC),
+                              borderRadius: BorderRadius.circular(14),
+                              border: Border.all(color: const Color(0xFFE2E8F0)),
+                            ),
+                            child: Row(
+                              children: [
+                                Container(
+                                  width: 58,
+                                  height: 58,
+                                  decoration: BoxDecoration(
+                                    color: Colors.white,
+                                    borderRadius: BorderRadius.circular(12),
+                                    border: Border.all(color: const Color(0xFFE2E8F0)),
+                                  ),
+                                  clipBehavior: Clip.antiAlias,
+                                  child: _buildPreviewThumb(_imageUrlCtrl.text),
+                                ),
+                                const SizedBox(width: 10),
+                                Expanded(
+                                  child: TextField(
+                                    controller: _imageUrlCtrl,
+                                    textDirection: TextDirection.ltr,
+                                    onChanged: (_) => setState(() {}),
+                                    decoration: const InputDecoration(
+                                      labelText: 'رابط الصورة',
+                                      isDense: true,
+                                      border: OutlineInputBorder(),
+                                    ),
+                                    style: const TextStyle(fontSize: 11.5),
+                                  ),
+                                ),
+                                const SizedBox(width: 8),
+                                ElevatedButton.icon(
+                                  onPressed: _saving ? null : _pickImageFromGallery,
+                                  style: ElevatedButton.styleFrom(
+                                    backgroundColor: const Color(0xFF0F172A),
+                                    foregroundColor: Colors.white,
+                                    padding: const EdgeInsets.symmetric(horizontal: 10, vertical: 10),
+                                    shape: RoundedRectangleBorder(borderRadius: BorderRadius.circular(12)),
+                                  ),
+                                  icon: const Icon(Icons.photo_library_outlined, size: 16),
+                                  label: const Text('صورة', style: TextStyle(fontSize: 11.5, fontWeight: FontWeight.w800)),
+                                ),
+                              ],
+                            ),
+                          ),
+                          const SizedBox(height: 12),
+                          TextField(
+                            controller: _nameArCtrl,
+                            decoration: const InputDecoration(
+                              labelText: 'اسم المنتج بالعربية *',
+                              border: OutlineInputBorder(),
+                              isDense: true,
+                            ),
+                          ),
+                          const SizedBox(height: 10),
+                          Row(
+                            children: [
+                              Expanded(
+                                child: TextField(
+                                  controller: _basePriceCtrl,
+                                  keyboardType: const TextInputType.numberWithOptions(decimal: true),
+                                  decoration: const InputDecoration(
+                                    labelText: 'السعر الأساسي (ج.م) *',
+                                    border: OutlineInputBorder(),
+                                    isDense: true,
+                                  ),
+                                ),
+                              ),
+                              const SizedBox(width: 10),
+                              Expanded(
+                                child: TextField(
+                                  controller: _salePriceCtrl,
+                                  keyboardType: const TextInputType.numberWithOptions(decimal: true),
+                                  decoration: const InputDecoration(
+                                    labelText: 'سعر العرض (اختياري)',
+                                    border: OutlineInputBorder(),
+                                    isDense: true,
+                                  ),
+                                ),
+                              ),
+                            ],
+                          ),
+                          const SizedBox(height: 10),
+                          Row(
+                            children: [
+                              Expanded(
+                                child: TextField(
+                                  controller: _stockCtrl,
+                                  keyboardType: TextInputType.number,
+                                  decoration: const InputDecoration(
+                                    labelText: 'المخزون',
+                                    border: OutlineInputBorder(),
+                                    isDense: true,
+                                  ),
+                                ),
+                              ),
+                              const SizedBox(width: 10),
+                              Expanded(
+                                child: TextField(
+                                  controller: _sizeCtrl,
+                                  decoration: const InputDecoration(
+                                    labelText: 'الحجم / الوزن',
+                                    border: OutlineInputBorder(),
+                                    isDense: true,
+                                  ),
+                                ),
+                              ),
+                            ],
+                          ),
+                          const SizedBox(height: 10),
+                          if (_categories.isNotEmpty) ...[
+                            DropdownButtonFormField<String>(
+                              value: hasValidCategory ? _selectedCategoryId : null,
+                              isExpanded: true,
+                              decoration: const InputDecoration(
+                                labelText: 'القسم داخل المتجر',
+                                border: OutlineInputBorder(),
+                                isDense: true,
+                              ),
+                              items: _categories
+                                  .map(
+                                    (c) => DropdownMenuItem<String>(
+                                      value: (c['id'] ?? '').toString(),
+                                      child: Text(
+                                        (c['full_path_ar'] ?? c['name_ar'] ?? '').toString(),
+                                        overflow: TextOverflow.ellipsis,
+                                        style: const TextStyle(fontSize: 12.5),
+                                      ),
+                                    ),
+                                  )
+                                  .toList(),
+                              onChanged: (v) {
+                                if (v != null) setState(() => _selectedCategoryId = v);
+                              },
+                            ),
+                            const SizedBox(height: 10),
+                          ],
+                          Row(
+                            children: [
+                              Expanded(
+                                child: TextField(
+                                  controller: _brandCtrl,
+                                  decoration: const InputDecoration(
+                                    labelText: 'الماركة',
+                                    border: OutlineInputBorder(),
+                                    isDense: true,
+                                  ),
+                                ),
+                              ),
+                              const SizedBox(width: 10),
+                              Expanded(
+                                child: TextField(
+                                  controller: _barcodeCtrl,
+                                  textDirection: TextDirection.ltr,
+                                  decoration: const InputDecoration(
+                                    labelText: 'الباركود',
+                                    border: OutlineInputBorder(),
+                                    isDense: true,
+                                  ),
+                                ),
+                              ),
+                            ],
+                          ),
+                          const SizedBox(height: 10),
+                          TextField(
+                            controller: _nameEnCtrl,
+                            textDirection: TextDirection.ltr,
+                            decoration: const InputDecoration(
+                              labelText: 'الاسم بالإنجليزية',
+                              border: OutlineInputBorder(),
+                              isDense: true,
+                            ),
+                          ),
+                          const SizedBox(height: 10),
+                          TextField(
+                            controller: _descCtrl,
+                            maxLines: 2,
+                            decoration: const InputDecoration(
+                              labelText: 'وصف المنتج',
+                              border: OutlineInputBorder(),
+                              isDense: true,
+                            ),
+                          ),
+                          const SizedBox(height: 8),
+                          Row(
+                            children: [
+                              Expanded(
+                                child: CheckboxListTile(
+                                  contentPadding: EdgeInsets.zero,
+                                  dense: true,
+                                  activeColor: const Color(0xFFA92224),
+                                  title: const Text('متاح للطلب', style: TextStyle(fontSize: 12.5, fontWeight: FontWeight.w800)),
+                                  value: _isAvailable,
+                                  onChanged: (v) => setState(() => _isAvailable = v ?? true),
+                                ),
+                              ),
+                              Expanded(
+                                child: CheckboxListTile(
+                                  contentPadding: EdgeInsets.zero,
+                                  dense: true,
+                                  activeColor: const Color(0xFFA92224),
+                                  title: const Text('ضمن العروض', style: TextStyle(fontSize: 12.5, fontWeight: FontWeight.w800)),
+                                  value: _isOffer,
+                                  onChanged: (v) => setState(() => _isOffer = v ?? false),
+                                ),
+                              ),
+                            ],
+                          ),
+                          const SizedBox(height: 12),
+                          SizedBox(
+                            height: 48,
+                            child: ElevatedButton.icon(
+                              onPressed: _saving ? null : _save,
+                              style: ElevatedButton.styleFrom(
+                                backgroundColor: const Color(0xFFA92224),
+                                foregroundColor: Colors.white,
+                                shape: RoundedRectangleBorder(borderRadius: BorderRadius.circular(14)),
+                              ),
+                              icon: _saving
+                                  ? const SizedBox(
+                                      width: 18,
+                                      height: 18,
+                                      child: CircularProgressIndicator(strokeWidth: 2, color: Colors.white),
+                                    )
+                                  : const Icon(Icons.save_rounded, size: 18),
+                              label: Text(
+                                _saving ? 'جاري الحفظ...' : 'حفظ التعديلات',
+                                style: const TextStyle(fontSize: 14, fontWeight: FontWeight.w900),
+                              ),
+                            ),
+                          ),
+                        ],
+                      ),
+                    ),
+            ),
+          ],
+        ),
+      ),
+    );
+  }
+}
+

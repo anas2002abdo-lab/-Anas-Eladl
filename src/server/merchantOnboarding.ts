@@ -16,6 +16,7 @@ function attachOptionalAuth(req: Request, _res: Response, next: NextFunction): v
   next();
 }
 import { db, hashPassword, recordAuditLog, uid } from './db.ts';
+import { linkMerchantOffersToMainCategory } from './mainCategoriesSystem.ts';
 import {
   MERCHANT_ACTIVITY_REGISTRY,
   MERCHANT_STAFF_ROLES,
@@ -1327,11 +1328,19 @@ export function registerMerchantOnboardingRoutes(app: Express, deps: MerchantOnb
             String(details.health_cert_no || '').trim()
           );
 
-          // Create merchant wallet (do NOT touch platform categories hierarchy!)
+          // Create merchant wallet
           db.prepare(
             `INSERT OR IGNORE INTO wallets (id, user_id, owner_name, owner_type, available_balance, pending_balance, is_frozen)
              VALUES (?, ?, ?, 'merchant', 0, 0, 0)`
           ).run(uid('wal'), finalMerchantId, String(existing.business_name_ar || '').trim());
+
+          // Ensure default Offers category exists for this new store & auto-link it to the platform's main "العروض" category
+          const catScope: 'merchant' | 'pharmacy' = isPharmacy ? 'pharmacy' : 'merchant';
+          const offersCatId = `cat_offers_${finalMerchantId}`;
+          db.prepare(
+            "INSERT OR IGNORE INTO categories (id, scope, merchant_id, name_ar, name_en, image_url, sort_order, is_offers_section, is_active, full_path_ar, level) VALUES (?, ?, ?, 'العروض', 'Offers', '', 0, 1, 1, 'العروض;', 0)"
+          ).run(offersCatId, catScope, finalMerchantId);
+          linkMerchantOffersToMainCategory(finalMerchantId, offersCatId, catScope);
 
           const createdMer = db.prepare('SELECT * FROM merchants WHERE id = ?').get(finalMerchantId) as Record<string, unknown>;
           ensureMerchantOwnerStaffRow(createdMer);

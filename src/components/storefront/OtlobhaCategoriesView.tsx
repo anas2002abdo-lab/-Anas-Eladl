@@ -15,6 +15,7 @@ import {
   Smartphone,
   Sparkles,
   Store,
+  Tag,
   UtensilsCrossed,
 } from 'lucide-react';
 import { api } from '../../lib/api';
@@ -44,6 +45,7 @@ interface Props {
 }
 
 const MAIN_CAT_ICONS: Record<string, React.ComponentType<any>> = {
+  offers: Tag,
   shopping_basket: ShoppingBasket,
   meat: Flame,
   produce: Apple,

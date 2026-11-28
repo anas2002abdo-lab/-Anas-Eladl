@@ -124,6 +124,8 @@ class _CustomerShellState extends State<CustomerShell> with WidgetsBindingObserv
   Map<String, dynamic> _bootstrap = {};
   List<Map<String, dynamic>> _storefrontCategories = [];
   String _storefrontFilter = 'for_you';
+  String _storefrontMainCategoryId = '';
+  String _storefrontMainCategoryName = '';
   String _storefrontCategoryId = '';
   String _storefrontCategoryName = '';
   String _storefrontBrand = '';
@@ -201,12 +203,15 @@ class _CustomerShellState extends State<CustomerShell> with WidgetsBindingObserv
 
     // 2. If currently on Home tab with any active filter/category/brand/merchant, clear it first
     if (_index == 0 &&
-        (_storefrontCategoryId.isNotEmpty ||
+        (_storefrontMainCategoryId.isNotEmpty ||
+            _storefrontCategoryId.isNotEmpty ||
             _storefrontBrand.isNotEmpty ||
             _storefrontMerchantId.isNotEmpty ||
             _storefrontFilter != 'for_you')) {
       setState(() {
         _storefrontFilter = 'for_you';
+        _storefrontMainCategoryId = '';
+        _storefrontMainCategoryName = '';
         _storefrontCategoryId = '';
         _storefrontCategoryName = '';
         _storefrontBrand = '';
@@ -1283,6 +1288,22 @@ class _CustomerShellState extends State<CustomerShell> with WidgetsBindingObserv
     return 'المنزلة';
   }
 
+  void _selectStorefrontMainCategory(String mainCategoryId, String mainCategoryName) {
+    setState(() {
+      _storefrontMainCategoryId = mainCategoryId;
+      _storefrontMainCategoryName = mainCategoryName;
+      if (mainCategoryId.isNotEmpty) {
+        _storefrontCategoryId = '';
+        _storefrontCategoryName = '';
+      }
+      _storefrontBrand = '';
+      _storefrontMerchantId = '';
+      _storefrontMerchantName = '';
+      _index = 0;
+    });
+    _persistNavState(tabIndex: 0);
+  }
+
   void _selectStorefrontCategory(String categoryId, String categoryName) {
     setState(() {
       _storefrontCategoryId = categoryId;
@@ -1298,6 +1319,8 @@ class _CustomerShellState extends State<CustomerShell> with WidgetsBindingObserv
   void _selectStorefrontBrand(String brand) {
     setState(() {
       _storefrontBrand = brand;
+      _storefrontMainCategoryId = '';
+      _storefrontMainCategoryName = '';
       _storefrontCategoryId = '';
       _storefrontCategoryName = '';
       _storefrontMerchantId = '';
@@ -1372,6 +1395,8 @@ class _CustomerShellState extends State<CustomerShell> with WidgetsBindingObserv
 
   void _clearStorefrontFilters() {
     setState(() {
+      _storefrontMainCategoryId = '';
+      _storefrontMainCategoryName = '';
       _storefrontCategoryId = '';
       _storefrontCategoryName = '';
       _storefrontBrand = '';
@@ -1983,12 +2008,15 @@ class _CustomerShellState extends State<CustomerShell> with WidgetsBindingObserv
         cart: _quickCart,
         cartProductsCache: _cartProductsCache,
         storefrontFilter: _storefrontFilter,
+        selectedMainCategoryId: _storefrontMainCategoryId,
+        selectedMainCategoryName: _storefrontMainCategoryName,
         selectedCategoryId: _storefrontCategoryId,
         selectedCategoryName: _storefrontCategoryName,
         selectedBrand: _storefrontBrand,
         selectedMerchantId: _storefrontMerchantId,
         selectedMerchantName: _storefrontMerchantName,
         onChangeFilter: (f) => setState(() => _storefrontFilter = f),
+        onSelectMainCategory: _selectStorefrontMainCategory,
         onSelectCategory: _selectStorefrontCategory,
         onSelectBrand: _selectStorefrontBrand,
         onSelectMerchant: _selectStorefrontMerchant,

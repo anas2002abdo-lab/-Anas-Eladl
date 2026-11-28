@@ -39,6 +39,7 @@ import {
   registerMasterCatalogRoutes,
   extractSize,
   ensureMasterProductForListing,
+  getStorefrontProductDetailsData,
   reconcileAllExistingProductsToMasterCatalog,
 } from './src/server/masterCatalog.ts';
 import { registerRidesRoutes } from './src/server/ridesSystem.ts';
@@ -48,7 +49,10 @@ import {
 } from './src/server/storesReviewsSystem.ts';
 import { registerMerchantOnboardingRoutes } from './src/server/merchantOnboarding.ts';
 import { registerRecipesRoutes } from './src/server/recipesSystem.ts';
-import { registerMainCategoriesRoutes } from './src/server/mainCategoriesSystem.ts';
+import {
+  linkMerchantOffersToMainCategory,
+  registerMainCategoriesRoutes,
+} from './src/server/mainCategoriesSystem.ts';
 import {
   createCategoryPathResolver,
   enrichAndOrderCategories,
@@ -64,6 +68,7 @@ import {
   extractRefreshToken,
   hasAuthPermission,
   isAdminAuth,
+  isCustomerAppProductAdmin,
   issueSessionForUser,
   optionalAuth,
   registerSessionWebSocket,
@@ -1057,6 +1062,7 @@ function ensureSuperAdminMerchantAccount(admin: Record<string, unknown>): Record
     db.prepare(
       "INSERT OR IGNORE INTO categories (id, scope, merchant_id, name_ar, name_en, image_url, sort_order, is_offers_section, is_active) VALUES (?, 'merchant', ?, 'العروض', 'Offers', '', 0, 1, 1)"
     ).run(`cat_offers_${merId}`, merId);
+    linkMerchantOffersToMainCategory(merId, `cat_offers_${merId}`, 'merchant');
 
     existing = db.prepare('SELECT * FROM merchants WHERE id = ?').get(merId) as Record<string, unknown>;
   } else {
@@ -1209,10 +1215,15 @@ app.post('/api/auth/logout', (req, res) => {
 
 app.get('/api/auth/me', requireAuth, (req, res) => {
   res.setHeader('Cache-Control', 'no-store, no-cache, must-revalidate');
+  const canAdminEditProducts = isCustomerAppProductAdmin(req.auth);
   res.json({
     ok: true,
     authenticated: true,
-    user: req.auth!.profile,
+    can_admin_edit_products: canAdminEditProducts,
+    user: {
+      ...req.auth!.profile,
+      can_admin_edit_products: canAdminEditProducts,
+    },
   });
 });
 
@@ -4702,6 +4713,13 @@ app.post('/api/categories', requireAuth, requireRole('merchant', ...ALL_ADMIN_RO
     isOffers ? 1 : 0
   );
   recomputeAllCategoryPaths();
+  if (isOffers && effectiveMerchantId) {
+    linkMerchantOffersToMainCategory(
+      effectiveMerchantId,
+      id,
+      effectiveScope === 'pharmacy' ? 'pharmacy' : 'merchant'
+    );
+  }
   recordAuditLog({
     actor_name: auth.fullName,
     actor_role: auth.role,
@@ -5807,6 +5825,323 @@ app.patch('/api/products/:id', requireAuth, requireRole('merchant', ...ALL_ADMIN
   }
 
   res.json({ ok: true, is_offer: Boolean(nextIsOffer) });
+});
+
+function isSafeProductImageUrl(raw: string): boolean {
+  const val = raw.trim();
+  if (!val) return true;
+  if (val.length > 4_500_000) return false;
+  if (val.startsWith('/')) {
+    return !val.startsWith('//') && !val.includes('..') && !/[\r\n\0]/.test(val);
+  }
+  if (/^data:image\/(jpeg|jpg|png|webp|gif);base64,[A-Za-z0-9+/=\s]+$/i.test(val)) {
+    return true;
+  }
+  try {
+    const parsed = new URL(val);
+    return parsed.protocol === 'https:' || parsed.protocol === 'http:';
+  } catch {
+    return false;
+  }
+}
+
+app.get('/api/storefront/admin/products/:id/edit-meta', requireAuth, (req, res) => {
+  const auth = req.auth!;
+  if (!isCustomerAppProductAdmin(auth)) {
+    return res.status(403).json({ error: 'صلاحية تعديل المنتجات من تطبيق العميل مقصورة على حساب الإدارة المعتمد فقط' });
+  }
+
+  const id = String(req.params.id || '').trim();
+  const product = db
+    .prepare(
+      `SELECT p.*, m.business_name_ar AS merchant_name, c.name_ar AS category_name, c.full_path_ar AS category_full_path_ar
+       FROM products p
+       LEFT JOIN merchants m ON m.id = p.merchant_id
+       LEFT JOIN categories c ON c.id = p.category_id
+       WHERE p.id = ?`
+    )
+    .get(id) as Record<string, unknown> | undefined;
+  if (!product) {
+    return res.status(404).json({ error: 'المنتج غير موجود' });
+  }
+
+  const merchantId = String(product.merchant_id || '');
+  const merchantCategories = db
+    .prepare(
+      `SELECT id, name_ar, full_path_ar, parent_id, is_offers_section
+       FROM categories
+       WHERE merchant_id = ? OR merchant_id IS NULL
+       ORDER BY COALESCE(NULLIF(full_path_ar, ''), name_ar) ASC`
+    )
+    .all(merchantId) as Array<Record<string, unknown>>;
+
+  res.setHeader('Cache-Control', 'no-store');
+  res.json({
+    ok: true,
+    product: {
+      ...product,
+      is_available: Boolean(product.is_available),
+      is_offer: Boolean(product.is_offer),
+      is_weighted: Boolean(product.is_weighted),
+      requires_prescription: Boolean(product.requires_prescription),
+    },
+    categories: merchantCategories.map((c) => ({
+      id: String(c.id),
+      name_ar: String(c.name_ar || ''),
+      full_path_ar: String(c.full_path_ar || c.name_ar || ''),
+      parent_id: c.parent_id ? String(c.parent_id) : null,
+      is_offers_section: Boolean(c.is_offers_section),
+    })),
+  });
+});
+
+app.patch('/api/storefront/admin/products/:id', requireAuth, (req, res) => {
+  const auth = req.auth!;
+  if (!isCustomerAppProductAdmin(auth)) {
+    return res.status(403).json({ error: 'صلاحية تعديل المنتجات من تطبيق العميل مقصورة على حساب الإدارة المعتمد فقط' });
+  }
+
+  const id = String(req.params.id || '').trim();
+  const existing = db.prepare('SELECT * FROM products WHERE id = ?').get(id) as Record<string, unknown> | undefined;
+  if (!existing) {
+    return res.status(404).json({ error: 'المنتج غير موجود' });
+  }
+
+  const b = (req.body && typeof req.body === 'object' ? req.body : {}) as Record<string, unknown>;
+
+  const nextNameAr =
+    b.name_ar !== undefined ? String(b.name_ar || '').trim().slice(0, 240) : String(existing.name_ar || '').trim();
+  if (!nextNameAr) {
+    return res.status(400).json({ error: 'اسم المنتج بالعربية مطلوب' });
+  }
+  const nextNameEn =
+    b.name_en !== undefined ? String(b.name_en || '').trim().slice(0, 240) : String(existing.name_en || '').trim();
+  const nextDescription =
+    b.description !== undefined ? String(b.description || '').trim().slice(0, 4000) : String(existing.description || '');
+  const nextImageUrl =
+    b.image_url !== undefined ? String(b.image_url || '').trim() : String(existing.image_url || '').trim();
+  if (!isSafeProductImageUrl(nextImageUrl)) {
+    return res.status(400).json({ error: 'رابط أو صيغة صورة المنتج غير صالحة' });
+  }
+
+  const nextCode =
+    b.product_code !== undefined ? String(b.product_code || '').trim().slice(0, 80) : String(existing.product_code || '');
+  if (nextCode) {
+    const dup = db
+      .prepare('SELECT id FROM products WHERE LOWER(product_code) = LOWER(?) AND id != ?')
+      .get(nextCode, id);
+    if (dup) {
+      return res.status(409).json({ error: `كود المنتج "${nextCode}" مستخدم بالفعل لمنتج آخر` });
+    }
+  }
+
+  const nextBase =
+    b.base_price !== undefined
+      ? Number(b.base_price)
+      : b.price !== undefined
+      ? Number(b.price)
+      : Number(existing.base_price);
+  if (!Number.isFinite(nextBase) || nextBase < 0) {
+    return res.status(400).json({ error: 'السعر الأساسي غير صالح' });
+  }
+
+  const nextSale =
+    b.sale_price === '' || b.sale_price === null
+      ? null
+      : b.sale_price !== undefined
+      ? Number(b.sale_price)
+      : existing.sale_price !== null && existing.sale_price !== undefined
+      ? Number(existing.sale_price)
+      : null;
+  if (nextSale !== null && (!Number.isFinite(nextSale) || nextSale < 0 || nextSale > nextBase)) {
+    return res.status(400).json({ error: 'سعر العرض غير صالح أو يتجاوز السعر الأساسي' });
+  }
+
+  const nextCatId =
+    b.category_id !== undefined && String(b.category_id || '').trim()
+      ? String(b.category_id).trim()
+      : String(existing.category_id || '');
+  const catRow = db
+    .prepare('SELECT id, merchant_id, is_offers_section, name_ar FROM categories WHERE id = ?')
+    .get(nextCatId) as { id?: string; merchant_id?: string | null; is_offers_section?: number; name_ar?: string } | undefined;
+  if (!catRow) {
+    return res.status(400).json({ error: 'القسم المحدد غير موجود' });
+  }
+
+  const catIsOffers =
+    Boolean(catRow.is_offers_section) ||
+    ['العروض', 'عروض', 'عروض المتجر', 'offers'].includes(String(catRow.name_ar || '').trim().toLowerCase());
+  const requestedIsOffer = b.is_offer !== undefined ? Boolean(b.is_offer) : Boolean(existing.is_offer);
+  const nextIsOffer = requestedIsOffer || catIsOffers || (nextSale !== null && nextSale < nextBase) ? 1 : 0;
+
+  const nextBrand =
+    b.brand !== undefined ? String(b.brand || '').trim().slice(0, 120) : String(existing.brand || '').trim();
+  const nextSizeLabel =
+    b.size_label !== undefined ? String(b.size_label || '').trim().slice(0, 80) : String(existing.size_label || '').trim();
+  const nextParsedSize = extractSize({
+    size_label: nextSizeLabel,
+    name_ar: nextNameAr,
+    name_en: nextNameEn || nextNameAr,
+  });
+  const nextBarcode: string | null =
+    b.barcode !== undefined
+      ? String(b.barcode || '').trim().slice(0, 80) || null
+      : existing.barcode
+      ? String(existing.barcode).trim()
+      : null;
+  const nextAddonsText =
+    b.addons_text !== undefined ? String(b.addons_text || '').trim().slice(0, 1000) : String(existing.addons_text || '');
+
+  const nextIsWeighted =
+    b.is_weighted !== undefined ? (Boolean(b.is_weighted) ? 1 : 0) : Boolean(existing.is_weighted) ? 1 : 0;
+  const rawNextStep = b.weight_step !== undefined ? Number(b.weight_step) : Number(existing.weight_step || 0.25);
+  const nextWeightStep =
+    Number.isFinite(rawNextStep) && rawNextStep >= 0.05 && rawNextStep <= 10
+      ? Math.round(rawNextStep * 1000) / 1000
+      : 0.25;
+  const nextWeightUnit =
+    b.weight_unit !== undefined
+      ? String(b.weight_unit || 'كجم').trim().slice(0, 30) || 'كجم'
+      : String(existing.weight_unit || 'كجم').trim() || 'كجم';
+  const rawNextMinQty =
+    b.min_order_qty !== undefined
+      ? Number(b.min_order_qty)
+      : Number(existing.min_order_qty || (nextIsWeighted ? nextWeightStep : 1));
+  const nextMinQty = nextIsWeighted
+    ? Math.max(
+        nextWeightStep,
+        Math.round((Number.isFinite(rawNextMinQty) && rawNextMinQty > 0 ? rawNextMinQty : nextWeightStep) * 1000) / 1000
+      )
+    : Math.max(1, Math.floor(Number.isFinite(rawNextMinQty) ? rawNextMinQty : 1));
+
+  const nextStock =
+    b.stock_quantity !== undefined && Number.isFinite(Number(b.stock_quantity))
+      ? Math.max(0, Math.floor(Number(b.stock_quantity)))
+      : Number(existing.stock_quantity ?? 0);
+  const nextAvailable =
+    b.is_available !== undefined ? (Boolean(b.is_available) ? 1 : 0) : Boolean(existing.is_available) ? 1 : 0;
+
+  let nextMasterId = existing.master_product_id ? String(existing.master_product_id).trim() : null;
+  const nameChanged = nextNameAr !== String(existing.name_ar || '').trim();
+  const brandChanged = nextBrand !== String(existing.brand || '').trim();
+  const sizeChanged = nextSizeLabel !== String(existing.size_label || '').trim();
+  const barcodeChanged = (nextBarcode || '') !== String(existing.barcode || '').trim();
+
+  if (!nextMasterId || nameChanged || brandChanged || sizeChanged || barcodeChanged) {
+    const syncRes = ensureMasterProductForListing({
+      id,
+      name_ar: nextNameAr,
+      name_en: nextNameEn || nextNameAr,
+      brand: nextBrand,
+      category_id: nextCatId,
+      barcode: nextBarcode,
+      size_value: nextParsedSize?.canonicalValue ?? null,
+      size_unit: nextParsedSize?.canonicalUnit ?? '',
+      size_label: nextSizeLabel || nextParsedSize?.displayLabel || '',
+      image_url: nextImageUrl,
+      description: nextDescription,
+      merchant_id: String(existing.merchant_id),
+      master_product_id: nextMasterId,
+    });
+    nextMasterId = syncRes.master_product_id;
+  }
+
+  db.prepare(`
+    UPDATE products SET
+      product_code = ?, category_id = ?, master_product_id = ?, name_ar = ?, name_en = ?, description = ?, image_url = ?,
+      brand = ?, size_label = ?, size_value = ?, size_unit = ?, barcode = ?, min_order_qty = ?,
+      is_weighted = ?, weight_step = ?, weight_unit = ?,
+      base_price = ?, sale_price = ?, is_offer = ?, stock_quantity = ?,
+      addons_text = ?, is_available = ?, updated_at = datetime('now')
+    WHERE id = ?
+  `).run(
+    nextCode || existing.product_code || null,
+    nextCatId,
+    nextMasterId,
+    nextNameAr,
+    nextNameEn,
+    nextDescription,
+    nextImageUrl,
+    nextBrand,
+    nextSizeLabel || nextParsedSize?.displayLabel || '',
+    nextParsedSize?.canonicalValue ?? existing.size_value ?? null,
+    nextParsedSize?.canonicalUnit ?? existing.size_unit ?? '',
+    nextBarcode,
+    nextMinQty,
+    nextIsWeighted,
+    nextWeightStep,
+    nextWeightUnit,
+    nextBase,
+    nextSale,
+    nextIsOffer,
+    nextStock,
+    nextAddonsText,
+    nextAvailable,
+    id
+  );
+
+  recordAuditLog({
+    actor_name: `${auth.fullName} (${auth.email || ''})`,
+    actor_role: 'customer_app_admin',
+    action: 'CUSTOMER_APP_ADMIN_PRODUCT_UPDATED',
+    entity_type: 'products',
+    entity_id: id,
+    details: `تعديل المنتج من تطبيق العميل بواسطة حساب الإدارة: ${nextNameAr}`,
+  });
+
+  try {
+    const targetMerchantId = String(existing.merchant_id || '');
+    const prevAvailable = Boolean(existing.is_available);
+    const nowAvailable = Boolean(nextAvailable);
+    const prevEffective =
+      existing.sale_price != null && Number(existing.sale_price) > 0 && Number(existing.sale_price) < Number(existing.base_price)
+        ? Number(existing.sale_price)
+        : Number(existing.base_price || 0);
+    const nowSale = nextSale != null && Number(nextSale) > 0 && Number(nextSale) < Number(nextBase) ? Number(nextSale) : null;
+
+    if (targetMerchantId && nextNameAr) {
+      const mRow = db.prepare('SELECT business_name_ar FROM merchants WHERE id = ?').get(targetMerchantId) as
+        | { business_name_ar?: string }
+        | undefined;
+      const storeName = String(mRow?.business_name_ar || 'متجر تتابعه');
+      if (!prevAvailable && nowAvailable) {
+        notifyStoreFollowers({
+          merchantId: targetMerchantId,
+          eventType: 'back_in_stock',
+          titleAr: `عاد للتوفر في ${storeName}`,
+          bodyAr: `المنتج "${nextNameAr}" عاد متوفراً الآن في المخزون بسعر ${nowSale ?? nextBase} ج.م.`,
+          refId: id,
+        });
+      } else if (nowAvailable && nowSale !== null && nowSale < prevEffective) {
+        notifyStoreFollowers({
+          merchantId: targetMerchantId,
+          eventType: 'limited_discount',
+          titleAr: `تخفيض جديد في ${storeName}`,
+          bodyAr: `"${nextNameAr}" أصبح بسعر ${nowSale} ج.م بدلاً من ${nextBase} ج.م.`,
+          refId: id,
+        });
+      }
+    }
+  } catch {
+    // non-blocking follower notification
+  }
+
+  const updatedRow = db.prepare('SELECT * FROM products WHERE id = ?').get(id) as Record<string, unknown> | undefined;
+  const freshDetails = getStorefrontProductDetailsData(id);
+
+  res.json({
+    ok: true,
+    is_offer: Boolean(nextIsOffer),
+    product: updatedRow
+      ? {
+          ...updatedRow,
+          is_available: Boolean(updatedRow.is_available),
+          is_offer: Boolean(updatedRow.is_offer),
+          is_weighted: Boolean(updatedRow.is_weighted),
+        }
+      : null,
+    details: freshDetails,
+  });
 });
 
 app.delete('/api/products/:id', requireAuth, requireRole('merchant', ...ALL_ADMIN_ROLES), (req, res) => {
@@ -7042,8 +7377,15 @@ app.get('/api/mobile/customer/bootstrap', (req, res) => {
     pendingRatings = ratings.filter((r) => r.status === 'pending');
   }
 
+  const canAdminEditProducts = isCustomerAppProductAdmin(auth);
   const dynamicPayload = {
-    customer: customerProfile,
+    customer: customerProfile
+      ? {
+          ...customerProfile,
+          can_admin_edit_products: canAdminEditProducts,
+        }
+      : null,
+    can_admin_edit_products: canAdminEditProducts,
     orders,
     trips,
     parcels,
@@ -13467,11 +13809,13 @@ app.post('/api/auth/merchant/register', (req, res) => {
       isPharmacy ? synNo : null
     );
 
-    // Ensure default Offers category ("العروض") exists for this merchant
-    const catScope = isPharmacy ? 'pharmacy' : 'merchant';
+    // Ensure default Offers category ("العروض") exists for this merchant & auto-link to main "العروض" category
+    const catScope: 'merchant' | 'pharmacy' = isPharmacy ? 'pharmacy' : 'merchant';
+    const offersCatId = `cat_offers_${merId}`;
     db.prepare(
       "INSERT OR IGNORE INTO categories (id, scope, merchant_id, name_ar, name_en, image_url, sort_order, is_offers_section, is_active) VALUES (?, ?, ?, 'العروض', 'Offers', '', 0, 1, 1)"
-    ).run(`cat_offers_${merId}`, catScope, merId);
+    ).run(offersCatId, catScope, merId);
+    linkMerchantOffersToMainCategory(merId, offersCatId, catScope);
 
     // Create merchant financial wallet
     db.prepare(

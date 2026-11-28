@@ -83,6 +83,7 @@ import type {
   NotificationRecord,
   OrderRecord,
   PaymentSettings,
+  PlatformMainCategory,
   ProductRecord,
   ServiceConfig,
   ServiceZone,
@@ -123,6 +124,7 @@ export const CustomerMobilePreview: React.FC<Props> = ({ lang, onNotify, onRefre
     }
   });
   const [isGuest, setIsGuest] = useState<boolean>(false);
+  const [canAdminEditProducts, setCanAdminEditProducts] = useState<boolean>(false);
   const [showAuthScreen, setShowAuthScreen] = useState<boolean>(false);
   const [tab, setTab] = useState<BottomTab>('home');
   const [serviceView, setServiceView] = useState<ServiceSubView>('hub');
@@ -223,6 +225,7 @@ export const CustomerMobilePreview: React.FC<Props> = ({ lang, onNotify, onRefre
   const handleCustomerLogout = () => {
     api.logoutSession().catch(() => {});
     setCustomerSession(null);
+    setCanAdminEditProducts(false);
     setIsGuest(false);
     setShowAuthScreen(false);
     setActiveChatOrderId(null);
@@ -258,6 +261,7 @@ export const CustomerMobilePreview: React.FC<Props> = ({ lang, onNotify, onRefre
 
   // Flagship Storefront State (Home, Categories, Smart Search, Product Details Sheet, Smart Assistant)
   const [storefrontBanners, setStorefrontBanners] = useState<StorefrontBannerRecord[]>([]);
+  const [storefrontMainCategories, setStorefrontMainCategories] = useState<PlatformMainCategory[]>([]);
   const [storefrontCategories, setStorefrontCategories] = useState<StorefrontCategoryRecord[]>([]);
   const [storefrontProducts, setStorefrontProducts] = useState<StorefrontProductCard[]>([]);
   const [storefrontBrands, setStorefrontBrands] = useState<string[]>([]);
@@ -268,6 +272,7 @@ export const CustomerMobilePreview: React.FC<Props> = ({ lang, onNotify, onRefre
   const [storefrontFilter, setStorefrontFilter] = useState<
     'for_you' | 'fresh' | 'groceries' | 'offers' | 'free_delivery'
   >('for_you');
+  const [storefrontMainCategoryId, setStorefrontMainCategoryId] = useState('');
   const [storefrontCategoryId, setStorefrontCategoryId] = useState('');
   const [storefrontBrand, setStorefrontBrand] = useState('');
   const [storefrontMerchantId, setStorefrontMerchantId] = useState('');
@@ -365,6 +370,7 @@ export const CustomerMobilePreview: React.FC<Props> = ({ lang, onNotify, onRefre
       (tab === 'services' && serviceView !== 'hub') ||
       (tab === 'home' &&
         (storefrontFilter !== 'for_you' ||
+          Boolean(storefrontMainCategoryId) ||
           Boolean(storefrontCategoryId) ||
           Boolean(storefrontBrand) ||
           Boolean(storefrontMerchantId) ||
@@ -425,12 +431,14 @@ export const CustomerMobilePreview: React.FC<Props> = ({ lang, onNotify, onRefre
     if (
       tab === 'home' &&
       (storefrontFilter !== 'for_you' ||
+        storefrontMainCategoryId ||
         storefrontCategoryId ||
         storefrontBrand ||
         storefrontMerchantId ||
         homeSearch.trim())
     ) {
       setStorefrontFilter('for_you');
+      setStorefrontMainCategoryId('');
       setStorefrontCategoryId('');
       setStorefrontBrand('');
       setStorefrontMerchantId('');
@@ -503,6 +511,9 @@ export const CustomerMobilePreview: React.FC<Props> = ({ lang, onNotify, onRefre
     setNotifications(notifs);
     if (boot.wallet && typeof boot.wallet.available_balance === 'number') {
       setWalletBalance(boot.wallet.available_balance);
+    }
+    if (isAuthed) {
+      setCanAdminEditProducts(Boolean(boot.can_admin_edit_products));
     }
     if (boot.customer) {
       if (boot.customer.full_name && !customerName) setCustomerName(String(boot.customer.full_name));
@@ -623,6 +634,7 @@ export const CustomerMobilePreview: React.FC<Props> = ({ lang, onNotify, onRefre
       .getMe()
       .then((res) => {
         if (cancelled) return;
+        setCanAdminEditProducts(Boolean(res.can_admin_edit_products));
         if (res.authenticated && res.user?.actorType === 'customer') {
           handleCustomerVerified(res.user);
           loadBootstrap(true).catch(() => {});
@@ -637,6 +649,7 @@ export const CustomerMobilePreview: React.FC<Props> = ({ lang, onNotify, onRefre
       })
       .catch(() => {
         if (cancelled) return;
+        setCanAdminEditProducts(false);
         setCustomerSession(null);
         try {
           localStorage.removeItem(CUSTOMER_SESSION_KEY);
@@ -931,12 +944,15 @@ export const CustomerMobilePreview: React.FC<Props> = ({ lang, onNotify, onRefre
     page?: number;
     append?: boolean;
     filter?: 'for_you' | 'fresh' | 'groceries' | 'offers' | 'free_delivery';
+    mainCategoryId?: string;
     categoryId?: string;
     brand?: string;
     merchantId?: string;
   }) => {
     const nextPage = opts?.page ?? 1;
     const nextFilter = opts?.filter ?? storefrontFilter;
+    const nextMainCat =
+      opts?.mainCategoryId !== undefined ? opts.mainCategoryId : storefrontMainCategoryId;
     const nextCat = opts?.categoryId !== undefined ? opts.categoryId : storefrontCategoryId;
     const nextBrand = opts?.brand !== undefined ? opts.brand : storefrontBrand;
     const nextMerchant = opts?.merchantId !== undefined ? opts.merchantId : storefrontMerchantId;
@@ -947,6 +963,7 @@ export const CustomerMobilePreview: React.FC<Props> = ({ lang, onNotify, onRefre
     try {
       const res = await api.getStorefrontHome({
         filter: nextFilter,
+        main_category_id: nextMainCat || undefined,
         category_id: nextCat || undefined,
         brand: nextBrand || undefined,
         merchant_id: nextMerchant || undefined,
@@ -955,6 +972,9 @@ export const CustomerMobilePreview: React.FC<Props> = ({ lang, onNotify, onRefre
         shuffle_seed: storefrontShuffleSeedRef.current,
       });
       setStorefrontBanners(res.banners || []);
+      if (Array.isArray(res.main_categories)) {
+        setStorefrontMainCategories(res.main_categories);
+      }
       setStorefrontCategories(res.categories || []);
       setStorefrontBrands(res.brands || []);
       setStorefrontProducts((prev) =>
@@ -974,11 +994,19 @@ export const CustomerMobilePreview: React.FC<Props> = ({ lang, onNotify, onRefre
       page: 1,
       append: false,
       filter: storefrontFilter,
+      mainCategoryId: storefrontMainCategoryId,
       categoryId: storefrontCategoryId,
       brand: storefrontBrand,
       merchantId: storefrontMerchantId,
     });
-  }, [storefrontFilter, storefrontCategoryId, storefrontBrand, storefrontMerchantId, tab]);
+  }, [
+    storefrontFilter,
+    storefrontMainCategoryId,
+    storefrontCategoryId,
+    storefrontBrand,
+    storefrontMerchantId,
+    tab,
+  ]);
 
   const ensureProductInCatalogState = (p: {
     id: string;
@@ -2823,12 +2851,14 @@ export const CustomerMobilePreview: React.FC<Props> = ({ lang, onNotify, onRefre
               onChangeZone={setSelectedZoneId}
               merchants={merchants}
               banners={storefrontBanners}
+              mainCategories={storefrontMainCategories}
               categories={storefrontCategories}
               products={storefrontProducts}
               brands={storefrontBrands}
               loading={storefrontLoading}
               hasMore={storefrontHasMore}
               activeFilter={storefrontFilter}
+              selectedMainCategoryId={storefrontMainCategoryId}
               selectedCategoryId={storefrontCategoryId}
               selectedBrand={storefrontBrand}
               selectedMerchantId={storefrontMerchantId}
@@ -2846,9 +2876,10 @@ export const CustomerMobilePreview: React.FC<Props> = ({ lang, onNotify, onRefre
                 setShowLiveTracking(false);
               }}
               onChangeFilter={(f) => setStorefrontFilter(f)}
-              onSelectCategory={(catId) => {
+              onSelectMainCategory={(mainCatId) => {
                 if (
-                  !catId &&
+                  !mainCatId &&
+                  !storefrontMainCategoryId &&
                   !storefrontCategoryId &&
                   !storefrontBrand &&
                   !storefrontMerchantId &&
@@ -2858,6 +2889,32 @@ export const CustomerMobilePreview: React.FC<Props> = ({ lang, onNotify, onRefre
                     page: 1,
                     append: false,
                     filter: 'for_you',
+                    mainCategoryId: '',
+                    categoryId: '',
+                    brand: '',
+                    merchantId: '',
+                  });
+                } else {
+                  setStorefrontMainCategoryId(mainCatId);
+                  if (mainCatId) {
+                    setStorefrontCategoryId('');
+                  }
+                }
+              }}
+              onSelectCategory={(catId) => {
+                if (
+                  !catId &&
+                  !storefrontMainCategoryId &&
+                  !storefrontCategoryId &&
+                  !storefrontBrand &&
+                  !storefrontMerchantId &&
+                  storefrontFilter === 'for_you'
+                ) {
+                  void loadStorefrontData({
+                    page: 1,
+                    append: false,
+                    filter: 'for_you',
+                    mainCategoryId: '',
                     categoryId: '',
                     brand: '',
                     merchantId: '',
@@ -2871,10 +2928,12 @@ export const CustomerMobilePreview: React.FC<Props> = ({ lang, onNotify, onRefre
               onClearAllFilters={() => {
                 const alreadyAll =
                   storefrontFilter === 'for_you' &&
+                  !storefrontMainCategoryId &&
                   !storefrontCategoryId &&
                   !storefrontBrand &&
                   !storefrontMerchantId;
                 setStorefrontFilter('for_you');
+                setStorefrontMainCategoryId('');
                 setStorefrontCategoryId('');
                 setStorefrontBrand('');
                 setStorefrontMerchantId('');
@@ -2883,6 +2942,7 @@ export const CustomerMobilePreview: React.FC<Props> = ({ lang, onNotify, onRefre
                     page: 1,
                     append: false,
                     filter: 'for_you',
+                    mainCategoryId: '',
                     categoryId: '',
                     brand: '',
                     merchantId: '',
@@ -5381,6 +5441,12 @@ export const CustomerMobilePreview: React.FC<Props> = ({ lang, onNotify, onRefre
           }));
         }}
         onNotify={onNotify}
+        canAdminEdit={canAdminEditProducts}
+        onProductUpdated={() => {
+          void loadStorefrontData({ page: 1, append: false });
+          void loadBootstrap(Boolean(customerSession)).catch(() => {});
+          void onRefreshCore().catch(() => {});
+        }}
       />
 
       <OtlobhaSmartAssistantModal

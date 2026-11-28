@@ -25,6 +25,7 @@ import {
   Smartphone,
   Sparkles,
   Store,
+  Tag,
   Trash2,
   UtensilsCrossed,
   X,
@@ -49,6 +50,7 @@ const ICON_OPTIONS: Array<{
   label: string;
   icon: React.ComponentType<any>;
 }> = [
+  { key: 'offers', label: 'العروض', icon: Tag },
   { key: 'shopping_basket', label: 'سوبر ماركت', icon: ShoppingBasket },
   { key: 'meat', label: 'لحوم', icon: Flame },
   { key: 'produce', label: 'خضار وفاكهة', icon: Apple },

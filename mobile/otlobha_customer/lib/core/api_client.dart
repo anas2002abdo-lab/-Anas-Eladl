@@ -35,6 +35,7 @@ class OtlobhaCustomerApi {
 
   String? _accessToken;
   String? _refreshToken;
+  bool _canAdminEditProducts = false;
   Future<bool>? _refreshFuture;
   DateTime? _refreshStartedAt;
 
@@ -47,6 +48,7 @@ class OtlobhaCustomerApi {
   }
 
   bool get hasTokens => (_accessToken ?? '').isNotEmpty || (_refreshToken ?? '').isNotEmpty;
+  bool get canAdminEditProducts => _canAdminEditProducts && hasTokens;
 
   Map<String, String> get wsHeaders =>
       (_accessToken != null && _accessToken!.isNotEmpty)
@@ -158,6 +160,7 @@ class OtlobhaCustomerApi {
   void clearTokens() {
     _accessToken = null;
     _refreshToken = null;
+    _canAdminEditProducts = false;
     _clearPersistedTokensAsync();
   }
 
@@ -402,10 +405,13 @@ class OtlobhaCustomerApi {
       queryParameters: lite ? const {'lite': '1'} : null,
     );
     final res = await _sendWithAuth((h) => http.get(uri, headers: h));
-    return _decode(res, endpointHint: '/api/mobile/customer/bootstrap');
+    final data = _decode(res, endpointHint: '/api/mobile/customer/bootstrap');
+    _canAdminEditProducts = data['can_admin_edit_products'] == true;
+    return data;
   }
 
   Future<Map<String, dynamic>> guestBootstrap() async {
+    _canAdminEditProducts = false;
     final res = await _execute(
       () => http.get(
         _apiUri('/api/mobile/customer/guest-bootstrap'),
@@ -1539,6 +1545,7 @@ class OtlobhaCustomerApi {
 
   Future<Map<String, dynamic>> getStorefrontHome({
     String? filter,
+    String? mainCategoryId,
     String? categoryId,
     String? brand,
     String? merchantId,
@@ -1550,6 +1557,7 @@ class OtlobhaCustomerApi {
       'page': '$page',
       'limit': '$limit',
       if (filter != null && filter.isNotEmpty) 'filter': filter,
+      if (mainCategoryId != null && mainCategoryId.isNotEmpty) 'main_category_id': mainCategoryId,
       if (categoryId != null && categoryId.isNotEmpty) 'category_id': categoryId,
       if (brand != null && brand.isNotEmpty) 'brand': brand,
       if (merchantId != null && merchantId.isNotEmpty) 'merchant_id': merchantId,
@@ -1602,6 +1610,33 @@ class OtlobhaCustomerApi {
       ),
     );
     return _decode(res, endpointHint: '/api/storefront/products/$productId');
+  }
+
+  Future<Map<String, dynamic>> getCustomerAdminProductEditMeta(String productId) async {
+    final encId = Uri.encodeComponent(productId);
+    final res = await _sendWithAuth(
+      (h) => http.get(
+        _apiUri('/api/storefront/admin/products/$encId/edit-meta'),
+        headers: h,
+      ),
+    );
+    return _decode(res, endpointHint: '/api/storefront/admin/products/$productId/edit-meta');
+  }
+
+  Future<Map<String, dynamic>> updateProductAsCustomerAdmin(
+    String productId,
+    Map<String, dynamic> payload,
+  ) async {
+    final encId = Uri.encodeComponent(productId);
+    final res = await _sendWithAuth(
+      (h) => http.patch(
+        _apiUri('/api/storefront/admin/products/$encId'),
+        headers: h,
+        body: jsonEncode(payload),
+      ),
+      json: true,
+    );
+    return _decode(res, endpointHint: '/api/storefront/admin/products/$productId');
   }
 
   Future<Map<String, dynamic>> askStorefrontAssistant(

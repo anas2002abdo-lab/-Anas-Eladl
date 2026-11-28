@@ -16,12 +16,15 @@ class HomeScreen extends StatefulWidget {
   final Map<String, int> cart;
   final Map<String, Map<String, dynamic>> cartProductsCache;
   final String storefrontFilter;
+  final String selectedMainCategoryId;
+  final String selectedMainCategoryName;
   final String selectedCategoryId;
   final String selectedCategoryName;
   final String selectedBrand;
   final String selectedMerchantId;
   final String selectedMerchantName;
   final void Function(String filter) onChangeFilter;
+  final void Function(String mainCategoryId, String mainCategoryName)? onSelectMainCategory;
   final void Function(String categoryId, String categoryName) onSelectCategory;
   final void Function(String brand) onSelectBrand;
   final void Function(String merchantId, String merchantName) onSelectMerchant;
@@ -50,12 +53,15 @@ class HomeScreen extends StatefulWidget {
     required this.cart,
     required this.cartProductsCache,
     required this.storefrontFilter,
+    this.selectedMainCategoryId = '',
+    this.selectedMainCategoryName = '',
     required this.selectedCategoryId,
     required this.selectedCategoryName,
     required this.selectedBrand,
     required this.selectedMerchantId,
     required this.selectedMerchantName,
     required this.onChangeFilter,
+    this.onSelectMainCategory,
     required this.onSelectCategory,
     required this.onSelectBrand,
     required this.onSelectMerchant,
@@ -94,6 +100,7 @@ class _HomeScreenState extends State<HomeScreen> with WidgetsBindingObserver {
   String? _error;
 
   List<Map<String, dynamic>> _banners = [];
+  List<Map<String, dynamic>> _mainCategories = [];
   List<Map<String, dynamic>> _categories = [];
   List<Map<String, dynamic>> _products = [];
   List<String> _brands = [];
@@ -164,6 +171,7 @@ class _HomeScreenState extends State<HomeScreen> with WidgetsBindingObserver {
   void didUpdateWidget(covariant HomeScreen oldWidget) {
     super.didUpdateWidget(oldWidget);
     if (oldWidget.storefrontFilter != widget.storefrontFilter ||
+        oldWidget.selectedMainCategoryId != widget.selectedMainCategoryId ||
         oldWidget.selectedCategoryId != widget.selectedCategoryId ||
         oldWidget.selectedBrand != widget.selectedBrand ||
         oldWidget.selectedMerchantId != widget.selectedMerchantId) {
@@ -257,6 +265,7 @@ class _HomeScreenState extends State<HomeScreen> with WidgetsBindingObserver {
       final res = await widget.api
           .getStorefrontHome(
             filter: widget.storefrontFilter,
+            mainCategoryId: widget.selectedMainCategoryId.isNotEmpty ? widget.selectedMainCategoryId : null,
             categoryId: widget.selectedCategoryId.isNotEmpty ? widget.selectedCategoryId : null,
             brand: widget.selectedBrand.isNotEmpty ? widget.selectedBrand : null,
             merchantId: widget.selectedMerchantId.isNotEmpty ? widget.selectedMerchantId : null,
@@ -268,6 +277,7 @@ class _HomeScreenState extends State<HomeScreen> with WidgetsBindingObserver {
       if (!mounted || seq != _fetchSeq) return;
 
       final rawBanners = (res['banners'] as List?) ?? [];
+      final rawMainCats = (res['main_categories'] as List?) ?? [];
       final rawCats = (res['categories'] as List?) ?? [];
       final rawProducts = (res['products'] as List?) ?? [];
       final rawBrands = (res['brands'] as List?) ?? [];
@@ -283,6 +293,10 @@ class _HomeScreenState extends State<HomeScreen> with WidgetsBindingObserver {
       if (reset && _isAllHomeFeed && serverSeed.isEmpty && parsedProducts.length > 1) {
         parsedProducts.shuffle(math.Random());
       }
+      final parsedMainCats = rawMainCats
+          .whereType<Map>()
+          .map((e) => Map<String, dynamic>.from(e))
+          .toList();
       final parsedCats = rawCats
           .whereType<Map>()
           .map((e) => Map<String, dynamic>.from(e))
@@ -305,6 +319,7 @@ class _HomeScreenState extends State<HomeScreen> with WidgetsBindingObserver {
         if (reset) {
           _products = parsedProducts;
           _banners = parsedBanners;
+          _mainCategories = parsedMainCats;
           _categories = parsedCats;
           _brands = parsedBrands;
           if (_heroIndex >= _heroSlides.length) _heroIndex = 0;
@@ -340,6 +355,7 @@ class _HomeScreenState extends State<HomeScreen> with WidgetsBindingObserver {
   int _getCartTotalQty() => widget.cart.values.fold<int>(0, (sum, q) => sum + q);
 
   bool get _hasScopedFilter =>
+      widget.selectedMainCategoryId.isNotEmpty ||
       widget.selectedCategoryId.isNotEmpty ||
       widget.selectedBrand.isNotEmpty ||
       widget.selectedMerchantId.isNotEmpty;
@@ -352,12 +368,19 @@ class _HomeScreenState extends State<HomeScreen> with WidgetsBindingObserver {
 
   String _activeScopeLabel() {
     final parts = <String>[];
+    if (widget.selectedMainCategoryId.isNotEmpty) {
+      final found = _mainCategories.where((c) => (c['id'] ?? '').toString() == widget.selectedMainCategoryId);
+      final name = widget.selectedMainCategoryName.isNotEmpty
+          ? widget.selectedMainCategoryName
+          : (found.isNotEmpty ? (found.first['name_ar'] ?? 'القسم الرئيسي').toString() : 'قسم رئيسي');
+      parts.add('القسم الرئيسي: $name');
+    }
     if (widget.selectedCategoryId.isNotEmpty) {
       final found = _categories.where((c) => (c['id'] ?? '').toString() == widget.selectedCategoryId);
       final name = widget.selectedCategoryName.isNotEmpty
           ? widget.selectedCategoryName
-          : (found.isNotEmpty ? (found.first['name_ar'] ?? 'القسم').toString() : 'قسم محدد');
-      parts.add('القسم: $name');
+          : (found.isNotEmpty ? (found.first['name_ar'] ?? 'القسم الفرعي').toString() : 'قسم فرعي');
+      parts.add('القسم الفرعي: $name');
     }
     if (widget.selectedBrand.isNotEmpty) {
       parts.add('الماركة: ${widget.selectedBrand}');
@@ -378,6 +401,8 @@ class _HomeScreenState extends State<HomeScreen> with WidgetsBindingObserver {
         .whereType<Map>()
         .map((e) => Map<String, dynamic>.from(e))
         .toList();
+    String tempMainCatId = widget.selectedMainCategoryId;
+    String tempMainCatName = widget.selectedMainCategoryName;
     String tempCatId = widget.selectedCategoryId;
     String tempCatName = widget.selectedCategoryName;
     String tempBrand = widget.selectedBrand;
@@ -468,6 +493,41 @@ class _HomeScreenState extends State<HomeScreen> with WidgetsBindingObserver {
                     ),
                     const SizedBox(height: 12),
                   ],
+                  if (_mainCategories.isNotEmpty) ...[
+                    DropdownButtonFormField<String>(
+                      value: _mainCategories.any((c) => (c['id'] ?? '').toString() == tempMainCatId)
+                          ? tempMainCatId
+                          : '',
+                      isExpanded: true,
+                      decoration: const InputDecoration(
+                        labelText: 'تصفية حسب القسم الرئيسي',
+                        border: OutlineInputBorder(),
+                        isDense: true,
+                      ),
+                      items: [
+                        const DropdownMenuItem(value: '', child: Text('كل الأقسام الرئيسية')),
+                        ..._mainCategories.map(
+                          (c) => DropdownMenuItem(
+                            value: (c['id'] ?? '').toString(),
+                            child: Text(
+                              (c['name_ar'] ?? '').toString(),
+                              overflow: TextOverflow.ellipsis,
+                              style: const TextStyle(fontSize: 12.5),
+                            ),
+                          ),
+                        ),
+                      ],
+                      onChanged: (val) {
+                        final id = val ?? '';
+                        final match = _mainCategories.where((c) => (c['id'] ?? '').toString() == id);
+                        setModalState(() {
+                          tempMainCatId = id;
+                          tempMainCatName = match.isNotEmpty ? (match.first['name_ar'] ?? '').toString() : '';
+                        });
+                      },
+                    ),
+                    const SizedBox(height: 12),
+                  ],
                   if (_categories.isNotEmpty) ...[
                     DropdownButtonFormField<String>(
                       value: _categories.any((c) => (c['id'] ?? '').toString() == tempCatId)
@@ -475,12 +535,12 @@ class _HomeScreenState extends State<HomeScreen> with WidgetsBindingObserver {
                           : '',
                       isExpanded: true,
                       decoration: const InputDecoration(
-                        labelText: 'تصفية حسب القسم',
+                        labelText: 'تصفية حسب القسم الفرعي',
                         border: OutlineInputBorder(),
                         isDense: true,
                       ),
                       items: [
-                        const DropdownMenuItem(value: '', child: Text('كل الأقسام')),
+                        const DropdownMenuItem(value: '', child: Text('كل الأقسام الفرعية')),
                         ..._categories.map(
                           (c) => DropdownMenuItem(
                             value: (c['id'] ?? '').toString(),
@@ -536,6 +596,9 @@ class _HomeScreenState extends State<HomeScreen> with WidgetsBindingObserver {
                       ),
                       onPressed: () {
                         Navigator.pop(ctx);
+                        if (tempMainCatId != widget.selectedMainCategoryId) {
+                          widget.onSelectMainCategory?.call(tempMainCatId, tempMainCatName);
+                        }
                         if (tempMerchantId != widget.selectedMerchantId) {
                           widget.onSelectMerchant(tempMerchantId, tempMerchantName);
                         }
@@ -1286,20 +1349,64 @@ class _HomeScreenState extends State<HomeScreen> with WidgetsBindingObserver {
     );
   }
 
+  IconData _mainCategoryIconForKey(String key) {
+    switch (key) {
+      case 'offers':
+        return Icons.local_offer_rounded;
+      case 'shopping_basket':
+        return Icons.shopping_basket_rounded;
+      case 'meat':
+        return Icons.local_fire_department_rounded;
+      case 'produce':
+        return Icons.eco_rounded;
+      case 'fish':
+        return Icons.set_meal_rounded;
+      case 'detergents':
+        return Icons.cleaning_services_rounded;
+      case 'electronics':
+        return Icons.devices_other_rounded;
+      case 'perfumes':
+        return Icons.auto_awesome_rounded;
+      case 'restaurants':
+        return Icons.restaurant_rounded;
+      case 'home':
+        return Icons.kitchen_rounded;
+      case 'clothing':
+        return Icons.checkroom_rounded;
+      default:
+        return Icons.grid_view_rounded;
+    }
+  }
+
+  Color _parseMainCategoryAccent(String? hex, {Color fallback = const Color(0xFFA92224)}) {
+    final clean = (hex ?? '').trim().replaceFirst('#', '');
+    if (clean.length == 6) {
+      final val = int.tryParse('FF$clean', radix: 16);
+      if (val != null) return Color(val);
+    }
+    return fallback;
+  }
+
   Widget _buildCategoriesStrip68() {
-    final hasNoCat = widget.selectedCategoryId.isEmpty &&
+    final hasNoCat = widget.selectedMainCategoryId.isEmpty &&
+        widget.selectedCategoryId.isEmpty &&
         widget.selectedBrand.isEmpty &&
         widget.selectedMerchantId.isEmpty;
-    final trendingCats = _categories.isNotEmpty
-        ? _categories.where((c) => (c['name_ar'] ?? '').toString().trim().isNotEmpty).toList()
+    final platformMainCats = _mainCategories.isNotEmpty
+        ? _mainCategories.where((c) => (c['name_ar'] ?? '').toString().trim().isNotEmpty).toList()
         : <Map<String, dynamic>>[
-            {'id': 'supermarket', 'name_ar': 'سوبر ماركت'},
-            {'id': 'bakery', 'name_ar': 'مخبوزات'},
-            {'id': 'fresh', 'name_ar': 'خضار وفواكه'},
-            {'id': 'dairy', 'name_ar': 'ألبان وأجبان'},
-            {'id': 'meat', 'name_ar': 'لحوم ودواجن'},
-            {'id': 'drinks', 'name_ar': 'مشروبات ومياه'},
-            {'id': 'care', 'name_ar': 'عناية ومنظفات'},
+            {'id': 'mcat_offers', 'name_ar': 'العروض', 'icon_key': 'offers', 'accent_color': '#DC2626'},
+            {'id': 'mcat_supermarket', 'name_ar': 'السوبر ماركت', 'icon_key': 'shopping_basket', 'accent_color': '#A92224'},
+            {'id': 'mcat_meat', 'name_ar': 'اللحوم', 'icon_key': 'meat', 'accent_color': '#B91C1C'},
+            {'id': 'mcat_produce', 'name_ar': 'الخضار والفاكهة', 'icon_key': 'produce', 'accent_color': '#15803D'},
+            {'id': 'mcat_fish', 'name_ar': 'الأسماك', 'icon_key': 'fish', 'accent_color': '#0369A1'},
+            {'id': 'mcat_detergents', 'name_ar': 'المنظفات', 'icon_key': 'detergents', 'accent_color': '#0284C7'},
+            {'id': 'mcat_electronics', 'name_ar': 'الإلكترونيات', 'icon_key': 'electronics', 'accent_color': '#1D4ED8'},
+            {'id': 'mcat_perfumes', 'name_ar': 'العطور والبرفانات', 'icon_key': 'perfumes', 'accent_color': '#7E22CE'},
+            {'id': 'mcat_restaurants', 'name_ar': 'المطاعم', 'icon_key': 'restaurants', 'accent_color': '#EA580C'},
+            {'id': 'mcat_home_appliances', 'name_ar': 'الأدوات المنزلية', 'icon_key': 'home', 'accent_color': '#B45309'},
+            {'id': 'mcat_clothing', 'name_ar': 'الملابس', 'icon_key': 'clothing', 'accent_color': '#BE185D'},
+            {'id': 'mcat_general', 'name_ar': 'العام', 'icon_key': 'general', 'accent_color': '#334155'},
           ];
 
     return SizedBox(
@@ -1309,7 +1416,7 @@ class _HomeScreenState extends State<HomeScreen> with WidgetsBindingObserver {
         physics: const BouncingScrollPhysics(),
         padding: const EdgeInsets.symmetric(horizontal: 16),
         children: [
-          // 1. Filters Card (compact 52px height)
+          // 1. Filters Card (compact 52px height — allows selecting Subcategories, Main Category, Store, Brand)
           Padding(
             padding: const EdgeInsets.only(left: 8),
             child: InkWell(
@@ -1368,6 +1475,7 @@ class _HomeScreenState extends State<HomeScreen> with WidgetsBindingObserver {
               onTap: () {
                 final alreadyAll = _isAllHomeFeed;
                 if (_hasScopedFilter) widget.onClearAllFilters();
+                widget.onSelectMainCategory?.call('', '');
                 widget.onSelectCategory('', '');
                 widget.onChangeFilter('all');
                 if (alreadyAll) {
@@ -1423,21 +1531,23 @@ class _HomeScreenState extends State<HomeScreen> with WidgetsBindingObserver {
             ),
           ),
 
-          // 3. Dynamic Categories Cards (compact 52px height)
-          ...trendingCats.map((cat) {
-            final catId = (cat['id'] ?? '').toString();
-            final catName = (cat['name_ar'] ?? '').toString().trim();
-            final catImg = OtlobhaCustomerApi.resolveMediaUrl(cat['image_url']);
-            final active = widget.selectedCategoryId == catId;
+          // 3. Platform Main Categories Cards (compact 52px height — Subcategories live in Filters)
+          ...platformMainCats.map((cat) {
+            final mainCatId = (cat['id'] ?? '').toString();
+            final mainCatName = (cat['name_ar'] ?? '').toString().trim();
+            final mainCatImg = OtlobhaCustomerApi.resolveMediaUrl(cat['image_url']);
+            final iconKey = (cat['icon_key'] ?? '').toString().trim();
+            final accent = _parseMainCategoryAccent(cat['accent_color']?.toString());
+            final active = widget.selectedMainCategoryId == mainCatId;
 
             return Padding(
               padding: const EdgeInsets.only(left: 8),
               child: InkWell(
                 onTap: () {
                   if (active) {
-                    widget.onSelectCategory('', '');
+                    widget.onSelectMainCategory?.call('', '');
                   } else {
-                    widget.onSelectCategory(catId, catName);
+                    widget.onSelectMainCategory?.call(mainCatId, mainCatName);
                   }
                 },
                 borderRadius: BorderRadius.circular(15),
@@ -1465,42 +1575,36 @@ class _HomeScreenState extends State<HomeScreen> with WidgetsBindingObserver {
                         width: 32,
                         height: 32,
                         decoration: BoxDecoration(
-                          color: active ? Colors.white.withOpacity(0.18) : const Color(0xFFF8FAFC),
+                          color: active ? Colors.white.withOpacity(0.18) : accent.withOpacity(0.11),
                           borderRadius: BorderRadius.circular(10),
                         ),
                         clipBehavior: Clip.antiAlias,
-                        child: catImg.isNotEmpty
+                        child: mainCatImg.isNotEmpty
                             ? Image.network(
-                                catImg,
+                                mainCatImg,
                                 fit: BoxFit.cover,
                                 cacheWidth: 100,
                                 errorBuilder: (_, __, ___) => Center(
-                                  child: Text(
-                                    catName.isNotEmpty ? catName.characters.first : 'ق',
-                                    style: TextStyle(
-                                      fontSize: 13.5,
-                                      fontWeight: FontWeight.w900,
-                                      color: active ? Colors.white : const Color(0xFFA92224),
-                                    ),
+                                  child: Icon(
+                                    _mainCategoryIconForKey(iconKey),
+                                    size: 16,
+                                    color: active ? Colors.white : accent,
                                   ),
                                 ),
                               )
                             : Center(
-                                child: Text(
-                                  catName.isNotEmpty ? catName.characters.first : 'ق',
-                                  style: TextStyle(
-                                    fontSize: 13.5,
-                                    fontWeight: FontWeight.w900,
-                                    color: active ? Colors.white : const Color(0xFFA92224),
-                                  ),
+                                child: Icon(
+                                  _mainCategoryIconForKey(iconKey),
+                                  size: 16,
+                                  color: active ? Colors.white : accent,
                                 ),
                               ),
                       ),
                       const SizedBox(width: 7),
                       ConstrainedBox(
-                        constraints: const BoxConstraints(maxWidth: 118),
+                        constraints: const BoxConstraints(maxWidth: 124),
                         child: Text(
-                          catName,
+                          mainCatName,
                           maxLines: 1,
                           overflow: TextOverflow.ellipsis,
                           style: TextStyle(

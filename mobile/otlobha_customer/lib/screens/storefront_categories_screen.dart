@@ -337,6 +337,8 @@ class StorefrontCategoriesScreenState extends State<StorefrontCategoriesScreen> 
 
   IconData _iconForKey(String key) {
     switch (key) {
+      case 'offers':
+        return Icons.local_offer_rounded;
       case 'shopping_basket':
         return Icons.shopping_basket_rounded;
       case 'meat':

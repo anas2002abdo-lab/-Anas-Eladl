@@ -7,6 +7,7 @@ import {
   type ProductCardLocalState,
   type SwipeProductPreview,
 } from './ProductDetailCardContent';
+import { CustomerAdminProductEditModal } from './CustomerAdminProductEditModal';
 
 export type { SwipeProductPreview } from './ProductDetailCardContent';
 
@@ -33,6 +34,8 @@ interface Props {
     giftNote?: string;
   }) => void;
   onNotify: (msg: string) => void;
+  canAdminEdit?: boolean;
+  onProductUpdated?: (productId: string) => void;
 }
 
 const FAV_KEY = 'otlobha_favorite_products_v1';
@@ -54,6 +57,8 @@ export const OtlobhaProductDetailSheet: React.FC<Props> = ({
   onSelectStore,
   onAddToCart,
   onNotify,
+  canAdminEdit = false,
+  onProductUpdated,
 }) => {
   const stageRef = useRef<HTMLDivElement | null>(null);
   const [viewportWidth, setViewportWidth] = useState<number>(() =>
@@ -78,6 +83,7 @@ export const OtlobhaProductDetailSheet: React.FC<Props> = ({
   });
 
   const [zoomModal, setZoomModal] = useState<{ url: string; title: string } | null>(null);
+  const [editingProductId, setEditingProductId] = useState<string | null>(null);
 
   // Drag / Swipe state
   const [dragX, setDragX] = useState<number>(0);
@@ -137,6 +143,7 @@ export const OtlobhaProductDetailSheet: React.FC<Props> = ({
       setDragX(0);
       setIsDragging(false);
       setZoomModal(null);
+      setEditingProductId(null);
       lastLoadMoreLenRef.current = 0;
     }
   }, [productId]);
@@ -685,6 +692,8 @@ export const OtlobhaProductDetailSheet: React.FC<Props> = ({
                 onNotify={onNotify}
                 onZoomImage={handleZoomImage}
                 onSelectCard={!isCardActive ? () => goToIndex(index) : undefined}
+                canAdminEdit={canAdminEdit}
+                onAdminEditProduct={canAdminEdit ? (targetId) => setEditingProductId(targetId) : undefined}
               />
             </div>
           );
@@ -715,6 +724,30 @@ export const OtlobhaProductDetailSheet: React.FC<Props> = ({
             className="max-w-full max-h-[85vh] object-contain rounded-2xl bg-white p-4"
           />
         </div>
+      )}
+      {/* ADMIN PRODUCT EDIT MODAL (ONLY FOR AUTHORIZED ADMIN EMAIL) */}
+      {canAdminEdit && editingProductId && (
+        <CustomerAdminProductEditModal
+          productId={editingProductId}
+          onClose={() => setEditingProductId(null)}
+          onNotify={onNotify}
+          onSaved={(updatedId, freshDetails) => {
+            productDetailsCache.delete(updatedId);
+            if (productId && productId !== updatedId) {
+              productDetailsCache.delete(productId);
+            }
+            if (freshDetails) {
+              productDetailsCache.set(updatedId, freshDetails);
+              setDetailsMap((prev) => ({ ...prev, [updatedId]: freshDetails }));
+            } else {
+              fetchProductDetails(updatedId);
+            }
+            if (productId && productId !== updatedId) {
+              fetchProductDetails(productId);
+            }
+            onProductUpdated?.(updatedId);
+          }}
+        />
       )}
     </div>
   );

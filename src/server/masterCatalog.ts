@@ -23,6 +23,10 @@ import {
 } from './geminiAssistant.ts';
 import { notifyStoreFollowers } from './storesReviewsSystem.ts';
 import { normalizeArabicText } from './geoService.ts';
+import {
+  getActiveMainCategoriesForStorefront,
+  resolveMainCategoryProductIds,
+} from './mainCategoriesSystem.ts';
 
 // ============================================================================
 // 1. Text, Brand & Size Normalization Engine (Arabic + English + Units)
@@ -2530,6 +2534,7 @@ export function registerMasterCatalogRoutes(app: Express): void {
 
   app.get('/api/storefront/home', (req: Request, res: Response) => {
     const filter = String(req.query.filter || 'for_you').trim(); // for_you | fresh | groceries | offers | free_delivery
+    const mainCategoryId = String(req.query.main_category_id || '').trim();
     const categoryId = String(req.query.category_id || '').trim();
     const merchantId = String(req.query.merchant_id || '').trim();
     const brand = String(req.query.brand || '').trim();
@@ -2539,6 +2544,7 @@ export function registerMasterCatalogRoutes(app: Express): void {
     const offset = (page - 1) * limit;
     const isAllHomeFeed =
       (filter === '' || filter === 'for_you' || filter === 'all') &&
+      !mainCategoryId &&
       !categoryId &&
       !merchantId &&
       !brand;
@@ -2594,6 +2600,15 @@ export function registerMasterCatalogRoutes(app: Express): void {
     ];
     const params: unknown[] = [];
 
+    if (mainCategoryId) {
+      const resolved = resolveMainCategoryProductIds(mainCategoryId);
+      if (!resolved.found || resolved.productIds.length === 0) {
+        where.push('1 = 0');
+      } else {
+        where.push('p.id IN (SELECT value FROM json_each(?))');
+        params.push(JSON.stringify(resolved.productIds));
+      }
+    }
     if (categoryId) {
       const catIds = getCategoryAndDescendantIds(categoryId);
       if (catIds.length > 1) {
@@ -2761,8 +2776,11 @@ export function registerMasterCatalogRoutes(app: Express): void {
       `)
       .all() as Array<{ brand_name: string }>;
 
+    const mainCategories = getActiveMainCategoriesForStorefront();
+
     res.json({
       banners,
+      main_categories: mainCategories,
       categories: rolledCategories,
       products: enrichStorefrontProducts(dedupedRows),
       brands: brands.map((b) => b.brand_name),

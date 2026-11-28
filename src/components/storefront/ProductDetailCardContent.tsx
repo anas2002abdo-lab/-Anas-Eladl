@@ -8,6 +8,7 @@ import {
   Info,
   Minus,
   Package,
+  Pencil,
   Percent,
   Plus,
   Share2,
@@ -77,6 +78,8 @@ interface Props {
   onNotify: (msg: string) => void;
   onZoomImage: (imageUrl: string, title: string) => void;
   onSelectCard?: () => void;
+  canAdminEdit?: boolean;
+  onAdminEditProduct?: (productId: string) => void;
 }
 
 export const ProductDetailCardContent: React.FC<Props> = memo(
@@ -101,6 +104,8 @@ export const ProductDetailCardContent: React.FC<Props> = memo(
     onNotify,
     onZoomImage,
     onSelectCard,
+    canAdminEdit = false,
+    onAdminEditProduct,
   }) => {
     const [qty, setQty] = useState<number>(savedState?.qty ?? 1);
     const [selectedStoreProductId, setSelectedStoreProductId] = useState<string>(
@@ -152,6 +157,13 @@ export const ProductDetailCardContent: React.FC<Props> = memo(
         }
       }
     }, [details, productId, preview?.image_url, savedState]);
+
+    // Refresh active image immediately if the product image changes after an admin edit
+    useEffect(() => {
+      if (details?.product?.id === productId && details.product.image_url) {
+        setActiveImage(details.product.image_url);
+      }
+    }, [details?.product?.image_url, details?.product?.id, productId]);
 
     // Persist per-product local selections back to the pager map so swiping away & back preserves state
     useEffect(() => {
@@ -394,6 +406,17 @@ export const ProductDetailCardContent: React.FC<Props> = memo(
                 >
                   <Share2 className="w-4 h-4" />
                 </button>
+                {canAdminEdit && onAdminEditProduct && (
+                  <button
+                    type="button"
+                    onClick={() => onAdminEditProduct(activeListingId)}
+                    aria-label="تعديل المنتج (الإدارة)"
+                    title="تعديل المنتج"
+                    className="w-10 h-10 rounded-full bg-[#A92224] border border-red-200 shadow-md flex items-center justify-center text-white hover:bg-[#86191B] transition cursor-pointer"
+                  >
+                    <Pencil className="w-4 h-4" />
+                  </button>
+                )}
               </div>
 
               {/* Main Zoomable Product Image */}
