@@ -342,19 +342,19 @@ export const OtlobhaStorefrontHome: React.FC<Props> = ({
           <button
             type="button"
             onClick={onOpenSearch}
-            className={`w-full rounded-full backdrop-blur-xl px-5 sm:px-7 flex items-center justify-between gap-3 text-slate-500 transition-[height,background-color,box-shadow,border-color] duration-200 cursor-pointer ${
+            className={`w-full rounded-full backdrop-blur-xl px-4 sm:px-5 flex items-center justify-between gap-3 text-slate-500 transition-[height,background-color,box-shadow,border-color] duration-200 cursor-pointer ${
               isSearchPinned
-                ? 'h-[56px] sm:h-[64px] bg-white/95 border border-slate-200/90 shadow-[0_14px_38px_rgba(15,23,42,0.2)]'
-                : 'h-[64px] sm:h-[74px] lg:h-[84px] bg-white/92 border border-white/80 ring-4 ring-white/20 shadow-[0_22px_52px_rgba(0,0,0,0.34)] hover:bg-white'
+                ? 'h-[46px] sm:h-[52px] bg-white/95 border border-slate-200/90 shadow-[0_14px_38px_rgba(15,23,42,0.2)]'
+                : 'h-[50px] sm:h-[56px] lg:h-[60px] bg-white/92 border border-white/80 ring-4 ring-white/20 shadow-[0_22px_52px_rgba(0,0,0,0.34)] hover:bg-white'
             }`}
           >
-            <span className="flex-1 flex items-center gap-3 min-w-0">
+            <span className="flex-1 flex items-center gap-2.5 min-w-0">
               <span
                 className={`rounded-full bg-[#A92224] text-white flex items-center justify-center shrink-0 shadow-sm transition-all duration-200 ${
-                  isSearchPinned ? 'w-9 h-9' : 'w-10 h-10 sm:w-11 sm:h-11'
+                  isSearchPinned ? 'w-8 h-8' : 'w-8 h-8 sm:w-9 sm:h-9'
                 }`}
               >
-                <Search className={isSearchPinned ? 'w-4 h-4 stroke-[2.5]' : 'w-5 h-5 stroke-[2.3]'} />
+                <Search className="w-4 h-4 stroke-[2.4]" />
               </span>
               <span
                 dir="rtl"

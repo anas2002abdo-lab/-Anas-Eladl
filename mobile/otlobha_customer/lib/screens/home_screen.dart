@@ -700,8 +700,8 @@ class _HomeScreenState extends State<HomeScreen> with WidgetsBindingObserver {
         borderRadius: BorderRadius.circular(999),
         child: Container(
           width: barWidth,
-          height: sticky ? 56 : 64,
-          padding: const EdgeInsets.symmetric(horizontal: 14),
+          height: sticky ? 44 : 48,
+          padding: const EdgeInsets.symmetric(horizontal: 10),
           decoration: BoxDecoration(
             color: Colors.white.withOpacity(sticky ? 0.96 : 0.98),
             borderRadius: BorderRadius.circular(999),
@@ -711,17 +711,17 @@ class _HomeScreenState extends State<HomeScreen> with WidgetsBindingObserver {
             ),
             boxShadow: [
               BoxShadow(
-                color: Colors.black.withOpacity(sticky ? 0.16 : 0.24),
-                blurRadius: sticky ? 22 : 28,
-                offset: const Offset(0, 10),
+                color: Colors.black.withOpacity(sticky ? 0.16 : 0.22),
+                blurRadius: sticky ? 18 : 22,
+                offset: const Offset(0, 8),
               ),
             ],
           ),
           child: Row(
             children: [
               Container(
-                width: sticky ? 38 : 42,
-                height: sticky ? 38 : 42,
+                width: sticky ? 32 : 34,
+                height: sticky ? 32 : 34,
                 decoration: const BoxDecoration(
                   gradient: LinearGradient(
                     begin: Alignment.topRight,
@@ -730,39 +730,22 @@ class _HomeScreenState extends State<HomeScreen> with WidgetsBindingObserver {
                   ),
                   shape: BoxShape.circle,
                 ),
-                child: const Icon(Icons.search_rounded, color: Colors.white, size: 21),
+                child: const Icon(Icons.search_rounded, color: Colors.white, size: 18),
               ),
-              const SizedBox(width: 11),
+              const SizedBox(width: 9),
               Expanded(
-                child: Column(
-                  mainAxisAlignment: MainAxisAlignment.center,
-                  crossAxisAlignment: CrossAxisAlignment.start,
-                  children: [
-                    AnimatedTypewriterPlaceholderText(
-                      active: !_isFlutterTest,
-                      style: const TextStyle(
-                        fontSize: 13,
-                        color: Color(0xFF334155),
-                        fontWeight: FontWeight.w800,
-                      ),
-                    ),
-                    const SizedBox(height: 1),
-                    const Text(
-                      'بحث ذكي فوري في كل متاجر المنزلة',
-                      maxLines: 1,
-                      overflow: TextOverflow.ellipsis,
-                      style: TextStyle(
-                        fontSize: 10.5,
-                        color: Color(0xFF94A3B8),
-                        fontWeight: FontWeight.w600,
-                      ),
-                    ),
-                  ],
+                child: AnimatedTypewriterPlaceholderText(
+                  active: !_isFlutterTest,
+                  style: const TextStyle(
+                    fontSize: 13,
+                    color: Color(0xFF334155),
+                    fontWeight: FontWeight.w800,
+                  ),
                 ),
               ),
               const SizedBox(width: 6),
               Container(
-                padding: const EdgeInsets.symmetric(horizontal: 10, vertical: 6),
+                padding: const EdgeInsets.symmetric(horizontal: 9, vertical: 4),
                 decoration: BoxDecoration(
                   color: const Color(0xFFFEF2F2),
                   borderRadius: BorderRadius.circular(999),
