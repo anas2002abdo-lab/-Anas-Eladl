@@ -21,7 +21,7 @@ interface TableRegistryEntry {
   pkColumn: PgColumn;
 }
 
-// Complete parent-first ordered registry of all 44 operational Otlobha tables.
+// Complete parent-first ordered registry of all 73 operational Otlobha tables.
 // UPSERT runs forward (parents -> children); DELETE runs in reverse (children -> parents).
 const SYNCED_TABLES: TableRegistryEntry[] = [
   { name: 'service_configs', table: schema.serviceConfigs, pkName: 'service_key', pkColumn: schema.serviceConfigs.service_key },
@@ -39,6 +39,10 @@ const SYNCED_TABLES: TableRegistryEntry[] = [
   { name: 'captain_documents', table: schema.captainDocuments, pkName: 'id', pkColumn: schema.captainDocuments.id },
   { name: 'captain_ratings', table: schema.captainRatings, pkName: 'id', pkColumn: schema.captainRatings.id },
   { name: 'merchants', table: schema.merchants, pkName: 'id', pkColumn: schema.merchants.id },
+  { name: 'merchant_onboarding_applications', table: schema.merchantOnboardingApplications, pkName: 'id', pkColumn: schema.merchantOnboardingApplications.id },
+  { name: 'merchant_onboarding_documents', table: schema.merchantOnboardingDocuments, pkName: 'id', pkColumn: schema.merchantOnboardingDocuments.id },
+  { name: 'merchant_onboarding_history', table: schema.merchantOnboardingHistory, pkName: 'id', pkColumn: schema.merchantOnboardingHistory.id },
+  { name: 'merchant_staff_members', table: schema.merchantStaffMembers, pkName: 'id', pkColumn: schema.merchantStaffMembers.id },
   { name: 'categories', table: schema.categories, pkName: 'id', pkColumn: schema.categories.id },
   { name: 'master_products', table: schema.masterProducts, pkName: 'id', pkColumn: schema.masterProducts.id },
   { name: 'product_attributes', table: schema.productAttributes, pkName: 'id', pkColumn: schema.productAttributes.id },
@@ -48,10 +52,34 @@ const SYNCED_TABLES: TableRegistryEntry[] = [
   { name: 'product_deals', table: schema.productDeals, pkName: 'id', pkColumn: schema.productDeals.id },
   { name: 'catalog_merge_audit', table: schema.catalogMergeAudit, pkName: 'id', pkColumn: schema.catalogMergeAudit.id },
   { name: 'storefront_banners', table: schema.storefrontBanners, pkName: 'id', pkColumn: schema.storefrontBanners.id },
+  { name: 'platform_main_categories', table: schema.platformMainCategories, pkName: 'id', pkColumn: schema.platformMainCategories.id },
+  { name: 'main_category_merchant_links', table: schema.mainCategoryMerchantLinks, pkName: 'id', pkColumn: schema.mainCategoryMerchantLinks.id },
+  { name: 'main_category_internal_links', table: schema.mainCategoryInternalLinks, pkName: 'id', pkColumn: schema.mainCategoryInternalLinks.id },
+  { name: 'main_category_product_links', table: schema.mainCategoryProductLinks, pkName: 'id', pkColumn: schema.mainCategoryProductLinks.id },
+  { name: 'recipes', table: schema.recipes, pkName: 'id', pkColumn: schema.recipes.id },
+  { name: 'recipe_ingredient_groups', table: schema.recipeIngredientGroups, pkName: 'id', pkColumn: schema.recipeIngredientGroups.id },
+  { name: 'recipe_ingredients', table: schema.recipeIngredients, pkName: 'id', pkColumn: schema.recipeIngredients.id },
+  { name: 'recipe_ingredient_products', table: schema.recipeIngredientProducts, pkName: 'id', pkColumn: schema.recipeIngredientProducts.id },
+  { name: 'recipe_steps', table: schema.recipeSteps, pkName: 'id', pkColumn: schema.recipeSteps.id },
+  { name: 'store_review_settings', table: schema.storeReviewSettings, pkName: 'id', pkColumn: schema.storeReviewSettings.id },
+  { name: 'store_follows', table: schema.storeFollows, pkName: 'id', pkColumn: schema.storeFollows.id },
+  { name: 'store_notification_throttle', table: schema.storeNotificationThrottle, pkName: 'id', pkColumn: schema.storeNotificationThrottle.id },
   { name: 'orders', table: schema.orders, pkName: 'id', pkColumn: schema.orders.id },
   { name: 'order_stores', table: schema.orderStores, pkName: 'id', pkColumn: schema.orderStores.id },
   { name: 'order_chat_messages', table: schema.orderChatMessages, pkName: 'id', pkColumn: schema.orderChatMessages.id },
+  { name: 'store_reviews', table: schema.storeReviews, pkName: 'id', pkColumn: schema.storeReviews.id },
+  { name: 'product_reviews', table: schema.productReviews, pkName: 'id', pkColumn: schema.productReviews.id },
+  { name: 'review_reports', table: schema.reviewReports, pkName: 'id', pkColumn: schema.reviewReports.id },
+  { name: 'ride_vehicle_types', table: schema.rideVehicleTypes, pkName: 'code', pkColumn: schema.rideVehicleTypes.code },
+  { name: 'ride_fare_settings', table: schema.rideFareSettings, pkName: 'id', pkColumn: schema.rideFareSettings.id },
+  { name: 'ride_fare_history', table: schema.rideFareHistory, pkName: 'id', pkColumn: schema.rideFareHistory.id },
   { name: 'trips', table: schema.trips, pkName: 'id', pkColumn: schema.trips.id },
+  { name: 'ride_fare_snapshots', table: schema.rideFareSnapshots, pkName: 'id', pkColumn: schema.rideFareSnapshots.id },
+  { name: 'ride_offers', table: schema.rideOffers, pkName: 'id', pkColumn: schema.rideOffers.id },
+  { name: 'ride_location_logs', table: schema.rideLocationLogs, pkName: 'id', pkColumn: schema.rideLocationLogs.id },
+  { name: 'ride_status_history', table: schema.rideStatusHistory, pkName: 'id', pkColumn: schema.rideStatusHistory.id },
+  { name: 'ride_disputes', table: schema.rideDisputes, pkName: 'id', pkColumn: schema.rideDisputes.id },
+  { name: 'driver_earnings_ledger', table: schema.driverEarningsLedger, pkName: 'id', pkColumn: schema.driverEarningsLedger.id },
   { name: 'trip_chat_messages', table: schema.tripChatMessages, pkName: 'id', pkColumn: schema.tripChatMessages.id },
   { name: 'deliveries', table: schema.deliveries, pkName: 'id', pkColumn: schema.deliveries.id },
   { name: 'market_listings', table: schema.marketListings, pkName: 'id', pkColumn: schema.marketListings.id },
@@ -68,10 +96,12 @@ const SYNCED_TABLES: TableRegistryEntry[] = [
   { name: 'email_action_tokens', table: schema.emailActionTokens, pkName: 'id', pkColumn: schema.emailActionTokens.id },
   { name: 'user_sessions', table: schema.userSessions, pkName: 'id', pkColumn: schema.userSessions.id },
   { name: 'push_device_tokens', table: schema.pushDeviceTokens, pkName: 'id', pkColumn: schema.pushDeviceTokens.id },
+  { name: 'account_deletion_requests', table: schema.accountDeletionRequests, pkName: 'id', pkColumn: schema.accountDeletionRequests.id },
 ];
 
 const INITIALIZED_META_KEY = 'initialized_v1';
 const DATA_VERSION_META_KEY = 'data_version';
+const BACKFILLED_TABLES_META_KEY = 'backfilled_tables_v2';
 const JWT_ACCESS_SECRET_META_KEY = 'jwt_access_secret_v1';
 const JWT_REFRESH_SECRET_META_KEY = 'jwt_refresh_secret_v1';
 const UPSERT_CHUNK_SIZE = 150;
@@ -354,11 +384,13 @@ async function seedCloudSqlFromSqlite(sqliteDb: Database.Database): Promise<stri
       }
 
       const nowIso = new Date().toISOString();
+      const allTableNamesJson = JSON.stringify(SYNCED_TABLES.map((t) => t.name));
       await tx
         .insert(schema.cloudSqlMeta)
         .values([
           { key: INITIALIZED_META_KEY, value: nowIso, updated_at: new Date() },
           { key: DATA_VERSION_META_KEY, value: initialVersion, updated_at: new Date() },
+          { key: BACKFILLED_TABLES_META_KEY, value: allTableNamesJson, updated_at: new Date() },
         ])
         .onConflictDoUpdate({
           target: schema.cloudSqlMeta.key,
@@ -422,11 +454,31 @@ export async function ensureHydratedFromCloudSql(
           pgDb
             .select()
             .from(schema.cloudSqlMeta)
-            .where(inArray(schema.cloudSqlMeta.key, [INITIALIZED_META_KEY, DATA_VERSION_META_KEY]))
+            .where(
+              inArray(schema.cloudSqlMeta.key, [
+                INITIALIZED_META_KEY,
+                DATA_VERSION_META_KEY,
+                BACKFILLED_TABLES_META_KEY,
+              ])
+            )
         );
 
         const initMeta = metaRows.find((r) => r.key === INITIALIZED_META_KEY);
         const verMeta = metaRows.find((r) => r.key === DATA_VERSION_META_KEY);
+        const backfilledMeta = metaRows.find((r) => r.key === BACKFILLED_TABLES_META_KEY);
+        const backfilledSet = new Set<string>();
+        if (backfilledMeta?.value) {
+          try {
+            const parsed = JSON.parse(backfilledMeta.value);
+            if (Array.isArray(parsed)) {
+              for (const item of parsed) {
+                if (typeof item === 'string' && item) backfilledSet.add(item);
+              }
+            }
+          } catch {
+            // ignore malformed meta JSON
+          }
+        }
 
         let pgHasExistingData = Boolean(initMeta);
 
@@ -459,9 +511,78 @@ export async function ensureHydratedFromCloudSql(
 
         if (pgHasExistingData) {
           const preloadedTables = await fetchAllPgTables();
+
+          // Safe one-time backfill for newly added tables that start empty in PostgreSQL
+          // (e.g. platform_main_categories, recipes, ride_vehicle_types, store_review_settings)
+          // so local seed or pre-existing rows are pushed UP to Cloud SQL instead of wiped.
+          const unbackfilledEntries = SYNCED_TABLES.filter((entry) => !backfilledSet.has(entry.name));
+          let resolvedVersion = verMeta?.value ?? null;
+          if (unbackfilledEntries.length > 0) {
+            const tablesToSeedUp: Array<{ entry: TableRegistryEntry; rows: Array<Record<string, unknown>> }> = [];
+            for (const entry of unbackfilledEntries) {
+              const pgRows = preloadedTables.get(entry.name) || [];
+              if (pgRows.length > 0) continue;
+              const sqliteCols = getSqliteColumns(sqliteDb, entry.name);
+              if (sqliteCols.length === 0) continue;
+              const localRows = sqliteDb
+                .prepare(`SELECT * FROM "${entry.name}"`)
+                .all() as Array<Record<string, unknown>>;
+              const normalized = localRows
+                .filter((r) => r[entry.pkName] !== null && r[entry.pkName] !== undefined)
+                .map((r) => normalizeRowForPg(entry, r));
+              if (normalized.length > 0) {
+                tablesToSeedUp.push({ entry, rows: normalized });
+              }
+            }
+
+            const allTableNamesJson = JSON.stringify(SYNCED_TABLES.map((t) => t.name));
+            const nextBackfillVersion = tablesToSeedUp.length > 0 ? makeNextDataVersion() : resolvedVersion || makeNextDataVersion();
+            await withPgRetry('backfillNewTablesToCloudSql', async () => {
+              await pgDb.transaction(async (tx) => {
+                for (const item of tablesToSeedUp) {
+                  const conflictSet = buildConflictUpdateSet(item.entry);
+                  for (let i = 0; i < item.rows.length; i += UPSERT_CHUNK_SIZE) {
+                    const chunk = item.rows.slice(i, i + UPSERT_CHUNK_SIZE);
+                    await tx
+                      .insert(item.entry.table)
+                      .values(chunk as never)
+                      .onConflictDoUpdate({
+                        target: item.entry.pkColumn,
+                        set: conflictSet as never,
+                      });
+                  }
+                }
+                await tx
+                  .insert(schema.cloudSqlMeta)
+                  .values([
+                    { key: BACKFILLED_TABLES_META_KEY, value: allTableNamesJson, updated_at: new Date() },
+                    ...(tablesToSeedUp.length > 0
+                      ? [{ key: DATA_VERSION_META_KEY, value: nextBackfillVersion, updated_at: new Date() }]
+                      : []),
+                  ])
+                  .onConflictDoUpdate({
+                    target: schema.cloudSqlMeta.key,
+                    set: {
+                      value: sql.raw('excluded."value"'),
+                      updated_at: sql.raw('excluded."updated_at"'),
+                    },
+                  });
+              });
+            });
+
+            if (tablesToSeedUp.length > 0) {
+              for (const item of tablesToSeedUp) {
+                preloadedTables.set(item.entry.name, item.rows);
+              }
+              resolvedVersion = nextBackfillVersion;
+              console.log(
+                `[CloudSQL] Backfilled ${tablesToSeedUp.length} newly synced tables into PostgreSQL (${tablesToSeedUp.map((t) => `${t.entry.name}=${t.rows.length}`).join(', ')})`
+              );
+            }
+          }
+
           hydrateSqliteFromPgData(sqliteDb, preloadedTables, rebuildFtsFn);
 
-          let resolvedVersion = verMeta?.value ?? null;
           if (!initMeta || !resolvedVersion) {
             resolvedVersion = resolvedVersion || makeNextDataVersion();
             await withPgRetry('ensureCloudSqlMeta', async () => {
@@ -477,7 +598,7 @@ export async function ensureHydratedFromCloudSql(
 
           localDataVersion = resolvedVersion;
           lastVersionCheckAt = Date.now();
-          const countsSummary = `merchants=${preloadedTables.get('merchants')?.length ?? 0}, products=${preloadedTables.get('products')?.length ?? 0}, banners=${preloadedTables.get('storefront_banners')?.length ?? 0}, categories=${preloadedTables.get('categories')?.length ?? 0}, customers=${preloadedTables.get('customers')?.length ?? 0}, orders=${preloadedTables.get('orders')?.length ?? 0}`;
+          const countsSummary = `merchants=${preloadedTables.get('merchants')?.length ?? 0}, products=${preloadedTables.get('products')?.length ?? 0}, main_categories=${preloadedTables.get('platform_main_categories')?.length ?? 0}, banners=${preloadedTables.get('storefront_banners')?.length ?? 0}, categories=${preloadedTables.get('categories')?.length ?? 0}, customers=${preloadedTables.get('customers')?.length ?? 0}, orders=${preloadedTables.get('orders')?.length ?? 0}`;
           console.log(`[CloudSQL] Hydrated primary runtime from PostgreSQL (${countsSummary})`);
         } else {
           localDataVersion = await seedCloudSqlFromSqlite(sqliteDb);

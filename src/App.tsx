@@ -24,6 +24,7 @@ import {
   Smartphone,
   Star,
   Store,
+  Trash2,
   Truck,
   UserPlus,
   Users,
@@ -32,6 +33,7 @@ import {
   X,
 } from 'lucide-react';
 import { api } from './lib/api.ts';
+import { AccountDeletionModal } from './components/AccountDeletionModal.tsx';
 import { resolveActivityProfile } from './shared/merchantActivities.ts';
 import { AdminLoginPortal } from './components/AdminLoginPortal.tsx';
 import { AdminOnboardingReviewSection } from './components/AdminOnboardingReviewSection.tsx';
@@ -143,6 +145,7 @@ export default function App() {
     total: 0,
   });
   const cloudSyncBusyRef = useRef(false);
+  const [merchantDeleteModalOpen, setMerchantDeleteModalOpen] = useState(false);
 
   const isAr = lang === 'ar';
 
@@ -1044,8 +1047,37 @@ export default function App() {
                         <LogOut className="w-3.5 h-3.5" />
                         <span>{isAr ? 'تسجيل الخروج' : 'Sign Out'}</span>
                       </button>
+                      <button
+                        type="button"
+                        onClick={() => setMerchantDeleteModalOpen(true)}
+                        className="inline-flex items-center gap-1.5 px-3 py-1.5 bg-red-950/70 hover:bg-red-900 border border-red-700/80 rounded-lg text-xs font-semibold text-red-100 cursor-pointer"
+                      >
+                        <Trash2 className="w-3.5 h-3.5" />
+                        <span>{isAr ? 'حذف الحساب' : 'Delete Account'}</span>
+                      </button>
                     </div>
                   </div>
+                  <AccountDeletionModal
+                    open={merchantDeleteModalOpen}
+                    onClose={() => setMerchantDeleteModalOpen(false)}
+                    accountType="merchant"
+                    isAr={isAr}
+                    onDeleted={(refCode) => {
+                      setMerchantDeleteModalOpen(false);
+                      setMerchantSession(null);
+                      setOrders([]);
+                      try {
+                        localStorage.removeItem(MERCHANT_SESSION_KEY);
+                      } catch {
+                        // ignore
+                      }
+                      notify(
+                        isAr
+                          ? `تم حذف حساب التاجر نهائيًا${refCode ? ` (مرجع: ${refCode})` : ''}`
+                          : `Merchant account deleted${refCode ? ` (Ref: ${refCode})` : ''}`
+                      );
+                    }}
+                  />
                   {merchantSession.verification_status !== 'approved' && (
                     <div className="bg-amber-50 border border-amber-300 text-amber-950 rounded-xl px-4 py-2.5 text-xs font-medium">
                       {isAr

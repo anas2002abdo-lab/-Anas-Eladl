@@ -30,6 +30,7 @@ import {
   Wallet,
 } from 'lucide-react';
 import { api } from '../lib/api.ts';
+import { AccountDeletionModal } from './AccountDeletionModal.tsx';
 import {
   computeOrderStoreStats,
   getSectionItemCount,
@@ -120,6 +121,7 @@ export const CaptainMobilePreview: React.FC<Props> = ({ lang, captains, orders, 
   const [settleMethod, setSettleMethod] = useState<'vodafone_cash' | 'instapay'>('vodafone_cash');
 
   const [loggedInCaptainProfile, setLoggedInCaptainProfile] = useState<CaptainRecord | null>(null);
+  const [deleteAccountModalOpen, setDeleteAccountModalOpen] = useState(false);
   const [localOrders, setLocalOrders] = useState<OrderRecord[]>([]);
   const activeCaptain = loggedInCaptainProfile || captains.find((c) => c.id === loggedCaptainId) || null;
 
@@ -2208,8 +2210,31 @@ export const CaptainMobilePreview: React.FC<Props> = ({ lang, captains, orders, 
                       <LogOut className="w-4 h-4" />
                       <span>{isAr ? 'تسجيل الخروج وتبديل الحساب' : 'Sign Out'}</span>
                     </button>
+                    <button
+                      type="button"
+                      onClick={() => setDeleteAccountModalOpen(true)}
+                      className="w-full flex items-center justify-center gap-2 py-2 text-rose-800 hover:bg-rose-50 rounded-xl text-xs font-bold"
+                    >
+                      <Trash2 className="w-3.5 h-3.5" />
+                      <span>{isAr ? 'حذف حساب الكابتن نهائيًا' : 'Delete Captain Account'}</span>
+                    </button>
                   </div>
                 </div>
+                <AccountDeletionModal
+                  open={deleteAccountModalOpen}
+                  onClose={() => setDeleteAccountModalOpen(false)}
+                  accountType="captain"
+                  isAr={isAr}
+                  onDeleted={(refCode) => {
+                    setDeleteAccountModalOpen(false);
+                    onNotify(
+                      isAr
+                        ? `تم حذف حساب الكابتن نهائيًا${refCode ? ` (مرجع: ${refCode})` : ''}`
+                        : `Captain account deleted${refCode ? ` (Ref: ${refCode})` : ''}`
+                    );
+                    handleLogout();
+                  }}
+                />
 
                 <div className="lg:col-span-7 bg-white border border-slate-200 rounded-2xl p-5 space-y-3">
                   <h3 className="text-sm font-bold text-slate-900">مستندات التوثيق وصور المركبة ({activeCaptain.documents.length})</h3>

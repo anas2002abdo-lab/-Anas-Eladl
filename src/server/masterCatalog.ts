@@ -3130,14 +3130,28 @@ export function registerMasterCatalogRoutes(app: Express): void {
         text: String(h.text).trim().slice(0, 1200),
       }));
 
-    const queryProductsByTokens = (tokens: string[], preferCheapest: boolean, limit = 12) => {
+    const queryProductsByTokens = (tokens: string[], preferCheapest: boolean, limit = 10) => {
       const cleanTokens = tokens
         .map((t) => normalizeText(String(t || '')))
         .filter((t) => t.length >= 2)
         .slice(0, 6);
       if (cleanTokens.length === 0) return [] as Array<Record<string, any>>;
 
-      const allAvailable = db
+      const likeClauses: string[] = [];
+      const likeParams: string[] = [];
+      for (const tok of cleanTokens) {
+        const stripped = tok.startsWith('ال') && tok.length > 3 ? tok.slice(2) : tok;
+        const term = stripped.replace(/[%_]/g, '');
+        if (term.length < 2) continue;
+        const pattern = `%${term}%`;
+        likeClauses.push(
+          `(p.name_ar LIKE ? OR p.name_en LIKE ? OR p.brand LIKE ? OR c.name_ar LIKE ? OR mp.canonical_name_ar LIKE ?)`
+        );
+        likeParams.push(pattern, pattern, pattern, pattern, pattern);
+      }
+      if (likeClauses.length === 0) return [] as Array<Record<string, any>>;
+
+      const candidatePool = db
         .prepare(`
           SELECT
             p.*, m.business_name_ar AS merchant_name, m.merchant_type,
@@ -3148,12 +3162,14 @@ export function registerMasterCatalogRoutes(app: Express): void {
           JOIN merchants m ON m.id = p.merchant_id
           LEFT JOIN categories c ON c.id = p.category_id
           LEFT JOIN master_products mp ON mp.id = p.master_product_id
-          WHERE p.is_available = 1
+          WHERE p.is_available = 1 AND (${likeClauses.join(' OR ')})
+          ORDER BY p.is_offer DESC, COALESCE(p.sale_price, p.base_price) ASC
+          LIMIT 60
         `)
-        .all() as Array<Record<string, any>>;
+        .all(...likeParams) as Array<Record<string, any>>;
 
       const scored: Array<{ row: Record<string, any>; score: number; price: number }> = [];
-      for (const row of allAvailable) {
+      for (const row of candidatePool) {
         const haystack = normalizeText(
           `${row.name_ar || ''} ${row.name_en || ''} ${row.brand || ''} ${row.category_name || ''} ${row.master_name_ar || ''}`
         );

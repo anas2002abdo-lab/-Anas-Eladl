@@ -84,6 +84,10 @@ export const dispatchConfig = pgTable('dispatch_config', {
   max_radius_km: doublePrecision('max_radius_km').notNull().default(12.0),
   max_rejections_before_alert: integer('max_rejections_before_alert').notNull().default(3),
   default_cash_limit: doublePrecision('default_cash_limit').notNull().default(1000),
+  auto_dispatch_enabled: integer('auto_dispatch_enabled').notNull().default(1),
+  radius_step_km: doublePrecision('radius_step_km').notNull().default(2.0),
+  max_dispatch_attempts: integer('max_dispatch_attempts').notNull().default(8),
+  priority_mode: text('priority_mode').notNull().default('balanced'),
   updated_at: text('updated_at').notNull().default(''),
 });
 
@@ -251,6 +255,14 @@ export const captains = pgTable(
     location_updated_at: text('location_updated_at'),
     total_penalties: doublePrecision('total_penalties').notNull().default(0),
     token_version: integer('token_version').notNull().default(0),
+    email: text('email'),
+    avatar_url: text('avatar_url').notNull().default(''),
+    vehicle_brand: text('vehicle_brand').notNull().default(''),
+    vehicle_color: text('vehicle_color').notNull().default(''),
+    residence_id: text('residence_id').notNull().default(''),
+    insurance_number: text('insurance_number').notNull().default(''),
+    license_number: text('license_number').notNull().default(''),
+    registration_number: text('registration_number').notNull().default(''),
   },
   (table) => [index('pg_idx_captains_verif').on(table.verification_status, table.availability_status)]
 );
@@ -322,6 +334,15 @@ export const merchants = pgTable(
     token_version: integer('token_version').notNull().default(0),
     swipe_deck_product_id: text('swipe_deck_product_id').notNull().default(''),
     swipe_deck_index: integer('swipe_deck_index').notNull().default(0),
+    cover_image_url: text('cover_image_url').notNull().default(''),
+    description_ar: text('description_ar').notNull().default(''),
+    share_slug: text('share_slug'),
+    activity_category: text('activity_category').default(''),
+    onboarding_application_id: text('onboarding_application_id').default(''),
+    avg_prep_minutes: integer('avg_prep_minutes').default(15),
+    cuisine_type: text('cuisine_type').default(''),
+    tax_card_no: text('tax_card_no').default(''),
+    health_cert_no: text('health_cert_no').default(''),
   },
   (table) => [index('pg_idx_merchants_status').on(table.verification_status, table.merchant_type)]
 );
@@ -425,6 +446,13 @@ export const products = pgTable(
     merchant_sku: text('merchant_sku').notNull().default(''),
     min_order_qty: integer('min_order_qty').notNull().default(1),
     purchase_count: integer('purchase_count').notNull().default(0),
+    is_weighted: integer('is_weighted').notNull().default(0),
+    weight_step: doublePrecision('weight_step').notNull().default(0.25),
+    weight_unit: text('weight_unit').notNull().default('كجم'),
+    prep_time_minutes: integer('prep_time_minutes').default(15),
+    variants_json: text('variants_json').default('[]'),
+    addons_json: text('addons_json').default('[]'),
+    meal_section: text('meal_section').default(''),
   },
   (table) => [
     index('pg_idx_products_merchant').on(table.merchant_id, table.is_available),
@@ -462,6 +490,9 @@ export const productMatchingRequests = pgTable('product_matching_requests', {
   reviewed_by: text('reviewed_by'),
   reviewed_at: text('reviewed_at'),
   created_at: text('created_at').notNull().default(''),
+  is_weighted: integer('is_weighted').notNull().default(0),
+  weight_step: doublePrecision('weight_step').notNull().default(0.25),
+  weight_unit: text('weight_unit').notNull().default('كجم'),
 });
 
 export const productDeals = pgTable('product_deals', {
@@ -627,6 +658,38 @@ export const trips = pgTable('trips', {
   preferred_captain_id: text('preferred_captain_id'),
   preferred_captain_name: text('preferred_captain_name'),
   customer_id: text('customer_id'),
+  waypoint_address: text('waypoint_address'),
+  waypoint_lat: doublePrecision('waypoint_lat'),
+  waypoint_lng: doublePrecision('waypoint_lng'),
+  duration_min: doublePrecision('duration_min').notNull().default(0),
+  route_polyline_json: text('route_polyline_json'),
+  routing_source: text('routing_source').notNull().default('osrm_live'),
+  payment_method: text('payment_method').notNull().default('cash'),
+  payment_status: text('payment_status').notNull().default('pending'),
+  fare_snapshot_id: text('fare_snapshot_id'),
+  commission_rate: doublePrecision('commission_rate').notNull().default(12),
+  commission_amount: doublePrecision('commission_amount').notNull().default(0),
+  driver_net_earnings: doublePrecision('driver_net_earnings').notNull().default(0),
+  waiting_minutes: doublePrecision('waiting_minutes').notNull().default(0),
+  waiting_fee: doublePrecision('waiting_fee').notNull().default(0),
+  extra_fees: doublePrecision('extra_fees').notNull().default(0),
+  tax_amount: doublePrecision('tax_amount').notNull().default(0),
+  cancellation_fee: doublePrecision('cancellation_fee').notNull().default(0),
+  cancelled_by: text('cancelled_by'),
+  cancellation_reason: text('cancellation_reason'),
+  start_otp_hash: text('start_otp_hash'),
+  start_otp_plain_masked: text('start_otp_plain_masked'),
+  start_otp_verified_at: text('start_otp_verified_at'),
+  start_otp_attempts: integer('start_otp_attempts').notNull().default(0),
+  accepted_at: text('accepted_at'),
+  arrived_at: text('arrived_at'),
+  started_at: text('started_at'),
+  completed_at: text('completed_at'),
+  cancelled_at: text('cancelled_at'),
+  dispatch_radius_km: doublePrecision('dispatch_radius_km').notNull().default(2.0),
+  dispatch_attempts: integer('dispatch_attempts').notNull().default(0),
+  dispatch_expires_at: text('dispatch_expires_at'),
+  share_token: text('share_token'),
 });
 
 export const tripChatMessages = pgTable('trip_chat_messages', {
@@ -820,3 +883,468 @@ export const emailActionTokens = pgTable('email_action_tokens', {
   expires_at: text('expires_at').notNull(),
   created_at: text('created_at').notNull().default(''),
 });
+
+// 6. Platform Main Categories & Storefront Taxonomy Links
+export const platformMainCategories = pgTable(
+  'platform_main_categories',
+  {
+    id: text('id').primaryKey(),
+    slug: text('slug').notNull(),
+    name_ar: text('name_ar').notNull(),
+    name_en: text('name_en').default(''),
+    description_ar: text('description_ar').default(''),
+    icon_key: text('icon_key').default('general'),
+    image_url: text('image_url').default(''),
+    accent_color: text('accent_color').default('#A92224'),
+    sort_order: integer('sort_order').notNull().default(0),
+    is_active: integer('is_active').notNull().default(1),
+    is_general: integer('is_general').notNull().default(0),
+    created_at: text('created_at').notNull().default(''),
+    updated_at: text('updated_at').notNull().default(''),
+  },
+  (table) => [index('pg_idx_platform_main_categories_sort').on(table.sort_order, table.is_active)]
+);
+
+export const mainCategoryMerchantLinks = pgTable(
+  'main_category_merchant_links',
+  {
+    id: text('id').primaryKey(),
+    main_category_id: text('main_category_id').notNull(),
+    merchant_id: text('merchant_id').notNull(),
+    include_all_categories: integer('include_all_categories').notNull().default(1),
+    sort_order: integer('sort_order').notNull().default(0),
+    created_at: text('created_at').notNull().default(''),
+  },
+  (table) => [
+    index('pg_idx_mc_merchant_links_mc').on(table.main_category_id),
+    index('pg_idx_mc_merchant_links_mer').on(table.merchant_id),
+  ]
+);
+
+export const mainCategoryInternalLinks = pgTable(
+  'main_category_internal_links',
+  {
+    id: text('id').primaryKey(),
+    main_category_id: text('main_category_id').notNull(),
+    merchant_id: text('merchant_id').notNull().default(''),
+    internal_category_id: text('internal_category_id').notNull(),
+    include_descendants: integer('include_descendants').notNull().default(1),
+    link_type: text('link_type').notNull().default('include'),
+    created_at: text('created_at').notNull().default(''),
+  },
+  (table) => [
+    index('pg_idx_mc_internal_links_mc').on(table.main_category_id),
+    index('pg_idx_mc_internal_links_cat').on(table.internal_category_id),
+  ]
+);
+
+export const mainCategoryProductLinks = pgTable(
+  'main_category_product_links',
+  {
+    id: text('id').primaryKey(),
+    main_category_id: text('main_category_id').notNull(),
+    product_id: text('product_id').notNull(),
+    created_at: text('created_at').notNull().default(''),
+  },
+  (table) => [
+    index('pg_idx_mc_product_links_mc').on(table.main_category_id),
+    index('pg_idx_mc_product_links_prod').on(table.product_id),
+  ]
+);
+
+// 7. Recipes & Shoppable Ingredients
+export const recipes = pgTable('recipes', {
+  id: text('id').primaryKey(),
+  title_ar: text('title_ar').notNull(),
+  description_ar: text('description_ar').notNull().default(''),
+  source_name: text('source_name').notNull().default('مطبخ اطلبها'),
+  category_ar: text('category_ar').notNull().default('وجبات رئيسية'),
+  image_url: text('image_url').notNull().default(''),
+  video_url: text('video_url').notNull().default(''),
+  prep_time_minutes: integer('prep_time_minutes').notNull().default(30),
+  servings: integer('servings').notNull().default(4),
+  difficulty_ar: text('difficulty_ar').notNull().default('متوسط'),
+  is_active: integer('is_active').notNull().default(1),
+  sort_order: integer('sort_order').notNull().default(0),
+  created_by: text('created_by').default(''),
+  created_at: text('created_at').notNull().default(''),
+  updated_at: text('updated_at').notNull().default(''),
+});
+
+export const recipeIngredientGroups = pgTable('recipe_ingredient_groups', {
+  id: text('id').primaryKey(),
+  recipe_id: text('recipe_id').notNull(),
+  title_ar: text('title_ar').notNull(),
+  sort_order: integer('sort_order').notNull().default(0),
+});
+
+export const recipeIngredients = pgTable('recipe_ingredients', {
+  id: text('id').primaryKey(),
+  recipe_id: text('recipe_id').notNull(),
+  group_id: text('group_id').notNull(),
+  name_ar: text('name_ar').notNull(),
+  quantity: doublePrecision('quantity').notNull().default(1),
+  unit_ar: text('unit_ar').notNull().default('عبوة'),
+  notes_ar: text('notes_ar').notNull().default(''),
+  is_optional: integer('is_optional').notNull().default(0),
+  sort_order: integer('sort_order').notNull().default(0),
+});
+
+export const recipeIngredientProducts = pgTable('recipe_ingredient_products', {
+  id: text('id').primaryKey(),
+  ingredient_id: text('ingredient_id').notNull(),
+  product_id: text('product_id').notNull(),
+  is_recommended: integer('is_recommended').notNull().default(0),
+  is_alternative: integer('is_alternative').notNull().default(0),
+  default_qty: doublePrecision('default_qty').notNull().default(1),
+  sort_order: integer('sort_order').notNull().default(0),
+});
+
+export const recipeSteps = pgTable('recipe_steps', {
+  id: text('id').primaryKey(),
+  recipe_id: text('recipe_id').notNull(),
+  step_number: integer('step_number').notNull(),
+  title_ar: text('title_ar').notNull().default(''),
+  instruction_ar: text('instruction_ar').notNull(),
+  timer_seconds: integer('timer_seconds').notNull().default(0),
+  tip_ar: text('tip_ar').notNull().default(''),
+});
+
+// 8. Store Follows, Reviews & Moderation
+export const storeReviewSettings = pgTable('store_review_settings', {
+  id: text('id').primaryKey(),
+  edit_window_hours: integer('edit_window_hours').notNull().default(72),
+  notification_cooldown_minutes: integer('notification_cooldown_minutes').notNull().default(120),
+  max_daily_store_notifications: integer('max_daily_store_notifications').notNull().default(3),
+  updated_at: text('updated_at').notNull().default(''),
+});
+
+export const storeFollows = pgTable(
+  'store_follows',
+  {
+    id: text('id').primaryKey(),
+    customer_id: text('customer_id').notNull(),
+    merchant_id: text('merchant_id').notNull(),
+    notify_new_offers: integer('notify_new_offers').notNull().default(1),
+    notify_discounts: integer('notify_discounts').notNull().default(1),
+    notify_new_products: integer('notify_new_products').notNull().default(1),
+    notify_back_in_stock: integer('notify_back_in_stock').notNull().default(1),
+    created_at: text('created_at').notNull().default(''),
+  },
+  (table) => [index('pg_idx_store_follows_customer').on(table.customer_id, table.merchant_id)]
+);
+
+export const storeNotificationThrottle = pgTable('store_notification_throttle', {
+  id: text('id').primaryKey(),
+  merchant_id: text('merchant_id').notNull(),
+  customer_id: text('customer_id').notNull(),
+  event_type: text('event_type').notNull(),
+  ref_id: text('ref_id'),
+  sent_at: text('sent_at').notNull().default(''),
+});
+
+export const storeReviews = pgTable(
+  'store_reviews',
+  {
+    id: text('id').primaryKey(),
+    merchant_id: text('merchant_id').notNull(),
+    customer_id: text('customer_id').notNull(),
+    order_id: text('order_id').notNull(),
+    customer_name_display: text('customer_name_display').notNull(),
+    rating: integer('rating').notNull(),
+    comment: text('comment').notNull().default(''),
+    status: text('status').notNull().default('visible'),
+    hidden_reason: text('hidden_reason'),
+    moderated_by: text('moderated_by'),
+    moderated_at: text('moderated_at'),
+    editable_until: text('editable_until'),
+    created_at: text('created_at').notNull().default(''),
+    updated_at: text('updated_at').notNull().default(''),
+  },
+  (table) => [index('pg_idx_store_reviews_merchant').on(table.merchant_id, table.status)]
+);
+
+export const productReviews = pgTable(
+  'product_reviews',
+  {
+    id: text('id').primaryKey(),
+    product_id: text('product_id').notNull(),
+    merchant_id: text('merchant_id').notNull(),
+    customer_id: text('customer_id').notNull(),
+    order_id: text('order_id').notNull(),
+    customer_name_display: text('customer_name_display').notNull(),
+    rating: integer('rating').notNull(),
+    comment: text('comment').notNull().default(''),
+    image_urls_json: text('image_urls_json').notNull().default('[]'),
+    status: text('status').notNull().default('visible'),
+    hidden_reason: text('hidden_reason'),
+    moderated_by: text('moderated_by'),
+    moderated_at: text('moderated_at'),
+    editable_until: text('editable_until'),
+    created_at: text('created_at').notNull().default(''),
+    updated_at: text('updated_at').notNull().default(''),
+  },
+  (table) => [index('pg_idx_product_reviews_product').on(table.product_id, table.status)]
+);
+
+export const reviewReports = pgTable('review_reports', {
+  id: text('id').primaryKey(),
+  review_type: text('review_type').notNull(),
+  review_id: text('review_id').notNull(),
+  merchant_id: text('merchant_id').notNull(),
+  reporter_id: text('reporter_id').notNull(),
+  reporter_role: text('reporter_role').notNull(),
+  reason: text('reason').notNull(),
+  details: text('details').notNull().default(''),
+  status: text('status').notNull().default('open'),
+  resolved_by: text('resolved_by'),
+  resolved_at: text('resolved_at'),
+  created_at: text('created_at').notNull().default(''),
+});
+
+// 9. Merchant Onboarding & Staff Accounts
+export const merchantOnboardingApplications = pgTable('merchant_onboarding_applications', {
+  id: text('id').primaryKey(),
+  application_number: text('application_number').notNull(),
+  applicant_secret_hash: text('applicant_secret_hash').notNull(),
+  status: text('status').notNull().default('draft'),
+  activity_category: text('activity_category').notNull().default('store'),
+  merchant_type: text('merchant_type').notNull().default('supermarket'),
+  custom_activity_label: text('custom_activity_label').default(''),
+  business_name_ar: text('business_name_ar').default(''),
+  business_name_en: text('business_name_en').default(''),
+  branch_name: text('branch_name').default(''),
+  zone_name: text('zone_name').default(''),
+  address_detail: text('address_detail').default(''),
+  lat: doublePrecision('lat'),
+  lng: doublePrecision('lng'),
+  working_hours: text('working_hours').default(''),
+  description_ar: text('description_ar').default(''),
+  owner_name: text('owner_name').default(''),
+  owner_national_id: text('owner_national_id').default(''),
+  phone: text('phone').default(''),
+  whatsapp_phone: text('whatsapp_phone').default(''),
+  email: text('email').default(''),
+  password_hash: text('password_hash').default(''),
+  commercial_reg_no: text('commercial_reg_no').default(''),
+  tax_card_no: text('tax_card_no').default(''),
+  payout_method: text('payout_method').default('vodafone_cash'),
+  payout_account: text('payout_account').default(''),
+  supports_free_order: integer('supports_free_order').default(1),
+  activity_details_json: text('activity_details_json').default('{}'),
+  terms_accepted: integer('terms_accepted').default(0),
+  review_note: text('review_note').default(''),
+  requested_changes_json: text('requested_changes_json').default('[]'),
+  rejection_reason: text('rejection_reason').default(''),
+  reviewed_by: text('reviewed_by').default(''),
+  reviewed_at: text('reviewed_at'),
+  linked_merchant_id: text('linked_merchant_id'),
+  existing_match_merchant_id: text('existing_match_merchant_id'),
+  submitted_at: text('submitted_at'),
+  activated_at: text('activated_at'),
+  created_at: text('created_at').notNull().default(''),
+  updated_at: text('updated_at').notNull().default(''),
+});
+
+export const merchantOnboardingDocuments = pgTable('merchant_onboarding_documents', {
+  id: text('id').primaryKey(),
+  application_id: text('application_id').notNull(),
+  doc_type: text('doc_type').notNull(),
+  doc_label_ar: text('doc_label_ar').notNull().default(''),
+  file_name: text('file_name').notNull().default(''),
+  mime_type: text('mime_type').notNull().default('image/jpeg'),
+  file_size: integer('file_size').notNull().default(0),
+  data_url: text('data_url').notNull(),
+  uploaded_at: text('uploaded_at').notNull().default(''),
+});
+
+export const merchantOnboardingHistory = pgTable('merchant_onboarding_history', {
+  id: text('id').primaryKey(),
+  application_id: text('application_id').notNull(),
+  from_status: text('from_status').default(''),
+  to_status: text('to_status').notNull(),
+  actor_name: text('actor_name').notNull().default(''),
+  actor_role: text('actor_role').notNull().default(''),
+  note: text('note').default(''),
+  created_at: text('created_at').notNull().default(''),
+});
+
+export const merchantStaffMembers = pgTable(
+  'merchant_staff_members',
+  {
+    id: text('id').primaryKey(),
+    merchant_id: text('merchant_id').notNull(),
+    full_name: text('full_name').notNull(),
+    email: text('email').notNull().default(''),
+    phone: text('phone').notNull().default(''),
+    password_hash: text('password_hash').default(''),
+    staff_role: text('staff_role').notNull().default('orders_staff'),
+    permissions_json: text('permissions_json').notNull().default('[]'),
+    is_active: integer('is_active').notNull().default(1),
+    created_by: text('created_by').default(''),
+    created_at: text('created_at').notNull().default(''),
+    updated_at: text('updated_at').notNull().default(''),
+  },
+  (table) => [index('pg_idx_merchant_staff_merchant').on(table.merchant_id)]
+);
+
+// 10. Ride-Hailing Engine & Driver Earnings
+export const rideVehicleTypes = pgTable('ride_vehicle_types', {
+  code: text('code').primaryKey(),
+  name_ar: text('name_ar').notNull(),
+  name_en: text('name_en').notNull(),
+  description_ar: text('description_ar').notNull().default(''),
+  icon_key: text('icon_key').notNull().default('car'),
+  image_url: text('image_url').notNull().default(''),
+  max_passengers: integer('max_passengers').notNull().default(4),
+  required_docs_json: text('required_docs_json').notNull().default('[]'),
+  routing_profile: text('routing_profile').notNull().default('car'),
+  is_active: integer('is_active').notNull().default(1),
+  available_zones_json: text('available_zones_json').notNull().default('["all"]'),
+  sort_order: integer('sort_order').notNull().default(1),
+  updated_at: text('updated_at').notNull().default(''),
+});
+
+export const rideFareSettings = pgTable('ride_fare_settings', {
+  id: text('id').primaryKey(),
+  vehicle_type: text('vehicle_type').notNull(),
+  base_fare: doublePrecision('base_fare').notNull().default(10),
+  per_km_rate: doublePrecision('per_km_rate').notNull().default(4),
+  per_min_rate: doublePrecision('per_min_rate').notNull().default(0.5),
+  min_fare: doublePrecision('min_fare').notNull().default(15),
+  waiting_grace_min: integer('waiting_grace_min').notNull().default(3),
+  waiting_per_min_rate: doublePrecision('waiting_per_min_rate').notNull().default(1),
+  cancellation_fee: doublePrecision('cancellation_fee').notNull().default(5),
+  commission_rate: doublePrecision('commission_rate').notNull().default(12),
+  tax_rate: doublePrecision('tax_rate').notNull().default(0),
+  extra_fee: doublePrecision('extra_fee').notNull().default(0),
+  extra_fee_label_ar: text('extra_fee_label_ar').notNull().default(''),
+  peak_multiplier: doublePrecision('peak_multiplier').notNull().default(1.0),
+  is_active: integer('is_active').notNull().default(1),
+  updated_by: text('updated_by').notNull().default('النظام'),
+  updated_at: text('updated_at').notNull().default(''),
+});
+
+export const rideFareHistory = pgTable('ride_fare_history', {
+  id: text('id').primaryKey(),
+  vehicle_type: text('vehicle_type').notNull(),
+  previous_json: text('previous_json').notNull().default('{}'),
+  new_json: text('new_json').notNull().default('{}'),
+  changed_by_id: text('changed_by_id'),
+  changed_by_name: text('changed_by_name').notNull(),
+  reason: text('reason').notNull().default(''),
+  created_at: text('created_at').notNull().default(''),
+});
+
+export const rideFareSnapshots = pgTable('ride_fare_snapshots', {
+  id: text('id').primaryKey(),
+  trip_id: text('trip_id').notNull(),
+  vehicle_type: text('vehicle_type').notNull(),
+  distance_km: doublePrecision('distance_km').notNull(),
+  duration_min: doublePrecision('duration_min').notNull(),
+  base_fare: doublePrecision('base_fare').notNull(),
+  distance_cost: doublePrecision('distance_cost').notNull(),
+  duration_cost: doublePrecision('duration_cost').notNull(),
+  waiting_fee: doublePrecision('waiting_fee').notNull().default(0),
+  extra_fees: doublePrecision('extra_fees').notNull().default(0),
+  tax_amount: doublePrecision('tax_amount').notNull().default(0),
+  min_fare_applied: integer('min_fare_applied').notNull().default(0),
+  total_estimated_fare: doublePrecision('total_estimated_fare').notNull(),
+  commission_rate: doublePrecision('commission_rate').notNull(),
+  settings_json: text('settings_json').notNull(),
+  created_at: text('created_at').notNull().default(''),
+});
+
+export const rideOffers = pgTable('ride_offers', {
+  id: text('id').primaryKey(),
+  trip_id: text('trip_id').notNull(),
+  captain_id: text('captain_id').notNull(),
+  attempt_number: integer('attempt_number').notNull().default(1),
+  distance_to_pickup_km: doublePrecision('distance_to_pickup_km').notNull().default(0),
+  eta_to_pickup_min: integer('eta_to_pickup_min').notNull().default(3),
+  radius_km: doublePrecision('radius_km').notNull().default(2.0),
+  status: text('status').notNull().default('pending'),
+  offered_at: text('offered_at').notNull().default(''),
+  expires_at: text('expires_at').notNull(),
+  responded_at: text('responded_at'),
+});
+
+export const rideLocationLogs = pgTable('ride_location_logs', {
+  id: text('id').primaryKey(),
+  trip_id: text('trip_id'),
+  captain_id: text('captain_id').notNull(),
+  lat: doublePrecision('lat').notNull(),
+  lng: doublePrecision('lng').notNull(),
+  heading: doublePrecision('heading').default(0),
+  speed_kmh: doublePrecision('speed_kmh').default(0),
+  created_at: text('created_at').notNull().default(''),
+  expires_at: text('expires_at').notNull().default(''),
+});
+
+export const rideStatusHistory = pgTable('ride_status_history', {
+  id: text('id').primaryKey(),
+  trip_id: text('trip_id').notNull(),
+  from_status: text('from_status'),
+  to_status: text('to_status').notNull(),
+  actor_role: text('actor_role').notNull(),
+  actor_id: text('actor_id'),
+  actor_name: text('actor_name').notNull(),
+  note: text('note').notNull().default(''),
+  lat: doublePrecision('lat'),
+  lng: doublePrecision('lng'),
+  created_at: text('created_at').notNull().default(''),
+});
+
+export const rideDisputes = pgTable('ride_disputes', {
+  id: text('id').primaryKey(),
+  trip_id: text('trip_id').notNull(),
+  trip_number: text('trip_number').notNull().default(''),
+  reporter_role: text('reporter_role').notNull(),
+  reporter_id: text('reporter_id'),
+  reporter_name: text('reporter_name').notNull(),
+  category: text('category').notNull().default('other'),
+  description: text('description').notNull(),
+  status: text('status').notNull().default('open'),
+  admin_decision: text('admin_decision').notNull().default(''),
+  resolved_by: text('resolved_by'),
+  created_at: text('created_at').notNull().default(''),
+  updated_at: text('updated_at').notNull().default(''),
+});
+
+export const driverEarningsLedger = pgTable('driver_earnings_ledger', {
+  id: text('id').primaryKey(),
+  trip_id: text('trip_id').notNull(),
+  captain_id: text('captain_id').notNull(),
+  gross_fare: doublePrecision('gross_fare').notNull(),
+  commission_rate: doublePrecision('commission_rate').notNull(),
+  commission_amount: doublePrecision('commission_amount').notNull(),
+  tax_amount: doublePrecision('tax_amount').notNull().default(0),
+  net_driver_amount: doublePrecision('net_driver_amount').notNull(),
+  payment_method: text('payment_method').notNull().default('cash'),
+  settlement_status: text('settlement_status').notNull().default('unsettled'),
+  created_at: text('created_at').notNull().default(''),
+});
+
+// 11. Google Play Account Deletion Requests & Audit
+export const accountDeletionRequests = pgTable(
+  'account_deletion_requests',
+  {
+    id: text('id').primaryKey(),
+    reference_code: text('reference_code').notNull(),
+    account_type: text('account_type').notNull(),
+    user_id: text('user_id'),
+    identifier_masked: text('identifier_masked').notNull(),
+    reason: text('reason'),
+    source: text('source').notNull(),
+    status: text('status').notNull().default('completed'),
+    verification_code_hash: text('verification_code_hash'),
+    code_attempts: integer('code_attempts').notNull().default(0),
+    expires_at: text('expires_at'),
+    requested_at: text('requested_at').notNull().default(''),
+    completed_at: text('completed_at'),
+    ip_address: text('ip_address'),
+    summary_json: text('summary_json'),
+  },
+  (table) => [index('pg_idx_account_deletion_ref').on(table.reference_code)]
+);
+

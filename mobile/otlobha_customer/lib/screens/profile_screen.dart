@@ -13,6 +13,7 @@ class ProfileScreen extends StatefulWidget {
   final void Function(String tripId) onOpenTripChat;
   final Future<void> Function(Map<String, dynamic> target) onRateCaptain;
   final VoidCallback onLogout;
+  final VoidCallback? onDeleteAccount;
   final VoidCallback? onOpenFollowedStores;
   final bool isGuest;
   final VoidCallback? onRequireAuth;
@@ -31,6 +32,7 @@ class ProfileScreen extends StatefulWidget {
     required this.onOpenTripChat,
     required this.onRateCaptain,
     required this.onLogout,
+    this.onDeleteAccount,
     this.onOpenFollowedStores,
     this.isGuest = false,
     this.onRequireAuth,
@@ -260,6 +262,23 @@ class _ProfileScreenState extends State<ProfileScreen> {
                     label: const Text('تسجيل الخروج'),
                   ),
                 ),
+                if (widget.onDeleteAccount != null) ...[
+                  const SizedBox(height: 6),
+                  SizedBox(
+                    width: double.infinity,
+                    child: TextButton.icon(
+                      style: TextButton.styleFrom(
+                        foregroundColor: const Color(0xFF991B1B),
+                      ),
+                      onPressed: widget.onDeleteAccount,
+                      icon: const Icon(Icons.delete_forever_outlined, size: 18),
+                      label: const Text(
+                        'حذف الحساب نهائيًا',
+                        style: TextStyle(fontWeight: FontWeight.w700, fontSize: 13),
+                      ),
+                    ),
+                  ),
+                ],
               ],
             ),
           ),

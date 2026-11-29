@@ -9,6 +9,7 @@ class CaptainProfileScreen extends StatelessWidget {
   final void Function(String captainId) onCaptainSelected;
   final Future<void> Function() onRefresh;
   final VoidCallback onLogout;
+  final VoidCallback onDeleteAccount;
 
   const CaptainProfileScreen({
     super.key,
@@ -17,6 +18,7 @@ class CaptainProfileScreen extends StatelessWidget {
     required this.onCaptainSelected,
     required this.onRefresh,
     required this.onLogout,
+    required this.onDeleteAccount,
   });
 
   Widget _docPreview(String? imageUrl) {
@@ -136,6 +138,22 @@ class CaptainProfileScreen extends StatelessWidget {
             onPressed: onLogout,
             icon: const Icon(Icons.logout),
             label: const Text('تسجيل الخروج'),
+          ),
+        ),
+        const SizedBox(height: 6),
+        SizedBox(
+          width: double.infinity,
+          child: TextButton.icon(
+            style: TextButton.styleFrom(
+              foregroundColor: const Color(0xFF991B1B),
+              minimumSize: const Size.fromHeight(42),
+            ),
+            onPressed: onDeleteAccount,
+            icon: const Icon(Icons.delete_forever_outlined, size: 19),
+            label: const Text(
+              'حذف الحساب نهائيًا',
+              style: TextStyle(fontWeight: FontWeight.w700),
+            ),
           ),
         ),
         const SizedBox(height: 14),

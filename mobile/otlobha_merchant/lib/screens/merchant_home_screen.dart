@@ -2113,8 +2113,207 @@ class _MerchantHomeScreenState extends State<MerchantHomeScreen> with WidgetsBin
           icon: const Icon(Icons.logout),
           label: const Text('تسجيل الخروج من تطبيق التاجر', style: TextStyle(fontWeight: FontWeight.w800)),
         ),
+        const SizedBox(height: 8),
+        TextButton.icon(
+          style: TextButton.styleFrom(
+            foregroundColor: const Color(0xFF991B1B),
+            padding: const EdgeInsets.symmetric(vertical: 12),
+            shape: RoundedRectangleBorder(borderRadius: BorderRadius.circular(14)),
+          ),
+          onPressed: _showDeleteAccountSheet,
+          icon: const Icon(Icons.delete_forever_outlined, size: 20),
+          label: const Text('حذف حساب التاجر نهائيًا', style: TextStyle(fontWeight: FontWeight.w800)),
+        ),
       ],
     );
+  }
+
+  Future<void> _showDeleteAccountSheet() async {
+    Map<String, dynamic> info = {};
+    try {
+      info = await widget.api.getAccountDeletionInfo();
+    } catch (_) {}
+    if (!mounted) return;
+
+    final blockers = (info['blockers'] as List?) ?? [];
+    final canDelete = blockers.isEmpty;
+    final pwCtrl = TextEditingController();
+    final reasonCtrl = TextEditingController();
+    bool confirmed = false;
+    bool submitting = false;
+    String? errorMsg;
+
+    await showModalBottomSheet<void>(
+      context: context,
+      isScrollControlled: true,
+      backgroundColor: Colors.white,
+      shape: const RoundedRectangleBorder(
+        borderRadius: BorderRadius.vertical(top: Radius.circular(22)),
+      ),
+      builder: (ctx) => StatefulBuilder(
+        builder: (ctx, setModalState) => Directionality(
+          textDirection: TextDirection.rtl,
+          child: Padding(
+            padding: EdgeInsets.fromLTRB(18, 18, 18, MediaQuery.of(ctx).viewInsets.bottom + 20),
+            child: SingleChildScrollView(
+              child: Column(
+                mainAxisSize: MainAxisSize.min,
+                crossAxisAlignment: CrossAxisAlignment.start,
+                children: [
+                  Row(
+                    children: [
+                      const Icon(Icons.warning_amber_rounded, color: Color(0xFFB91C1C), size: 26),
+                      const SizedBox(width: 8),
+                      const Expanded(
+                        child: Text(
+                          'حذف حساب التاجر نهائيًا',
+                          style: TextStyle(fontSize: 16, fontWeight: FontWeight.w900, color: Color(0xFF991B1B)),
+                        ),
+                      ),
+                      IconButton(
+                        onPressed: submitting ? null : () => Navigator.pop(ctx),
+                        icon: const Icon(Icons.close),
+                      ),
+                    ],
+                  ),
+                  const SizedBox(height: 8),
+                  Container(
+                    padding: const EdgeInsets.all(12),
+                    decoration: BoxDecoration(
+                      color: const Color(0xFFFEF2F2),
+                      borderRadius: BorderRadius.circular(12),
+                      border: Border.all(color: const Color(0xFFFECACA)),
+                    ),
+                    child: const Column(
+                      crossAxisAlignment: CrossAxisAlignment.start,
+                      children: [
+                        Text(
+                          'هذا الإجراء نهائي ولا يمكن التراجع عنه:',
+                          style: TextStyle(fontWeight: FontWeight.w800, fontSize: 12.5, color: Color(0xFF991B1B)),
+                        ),
+                        SizedBox(height: 4),
+                        Text(
+                          '• سيتم حذف حساب المتجر، بيانات المالك، المنتجات، الأقسام، حسابات الموظفين، مستندات الانضمام، وجلسات الدخول ورموز الإشعارات نهائيًا.\n'
+                          '• يتم الاحتفاظ فقط بسجلات الطلبات والفواتير والتسويات المالية بصورة مجهولة الهوية للامتثال القانوني والضريبي.',
+                          style: TextStyle(fontSize: 12, color: Color(0xFF7F1D1D), height: 1.5),
+                        ),
+                      ],
+                    ),
+                  ),
+                  if (!canDelete) ...[
+                    const SizedBox(height: 10),
+                    Container(
+                      padding: const EdgeInsets.all(12),
+                      decoration: BoxDecoration(
+                        color: const Color(0xFFFFFBEB),
+                        borderRadius: BorderRadius.circular(12),
+                        border: Border.all(color: const Color(0xFFFDE68A)),
+                      ),
+                      child: Column(
+                        crossAxisAlignment: CrossAxisAlignment.start,
+                        children: blockers
+                            .map((b) => Text(
+                                  '• ${b is Map ? (b['message_ar'] ?? '') : b}',
+                                  style: const TextStyle(fontSize: 12.5, fontWeight: FontWeight.w700, color: Color(0xFF92400E)),
+                                ))
+                            .toList(),
+                      ),
+                    ),
+                  ] else ...[
+                    const SizedBox(height: 12),
+                    TextField(
+                      controller: pwCtrl,
+                      obscureText: true,
+                      decoration: const InputDecoration(
+                        border: OutlineInputBorder(),
+                        labelText: 'أدخل كلمة المرور الحالية لتأكيد الهوية',
+                      ),
+                    ),
+                    const SizedBox(height: 10),
+                    TextField(
+                      controller: reasonCtrl,
+                      decoration: const InputDecoration(
+                        border: OutlineInputBorder(),
+                        labelText: 'سبب الحذف (اختياري)',
+                      ),
+                    ),
+                    const SizedBox(height: 8),
+                    CheckboxListTile(
+                      value: confirmed,
+                      contentPadding: EdgeInsets.zero,
+                      activeColor: const Color(0xFFB91C1C),
+                      onChanged: submitting ? null : (v) => setModalState(() => confirmed = v == true),
+                      title: const Text(
+                        'أقرّ برغبتي في حذف حساب التاجر نهائيًا وأفهم أن هذا الإجراء لا يمكن التراجع عنه.',
+                        style: TextStyle(fontSize: 12, fontWeight: FontWeight.w700),
+                      ),
+                    ),
+                    if (errorMsg != null) ...[
+                      const SizedBox(height: 6),
+                      Text(errorMsg!, style: const TextStyle(color: Color(0xFFB91C1C), fontSize: 12.5, fontWeight: FontWeight.w700)),
+                    ],
+                    const SizedBox(height: 10),
+                    SizedBox(
+                      width: double.infinity,
+                      child: ElevatedButton.icon(
+                        style: ElevatedButton.styleFrom(
+                          backgroundColor: const Color(0xFFB91C1C),
+                          foregroundColor: Colors.white,
+                          minimumSize: const Size.fromHeight(48),
+                          shape: RoundedRectangleBorder(borderRadius: BorderRadius.circular(12)),
+                        ),
+                        onPressed: (!confirmed || submitting)
+                            ? null
+                            : () async {
+                                final pw = pwCtrl.text;
+                                if (pw.trim().isEmpty) {
+                                  setModalState(() => errorMsg = 'يرجى إدخال كلمة المرور الحالية');
+                                  return;
+                                }
+                                setModalState(() {
+                                  submitting = true;
+                                  errorMsg = null;
+                                });
+                                try {
+                                  final res = await widget.api.deleteMyAccount(
+                                    password: pw,
+                                    reason: reasonCtrl.text.trim(),
+                                  );
+                                  final refCode = res['reference_code']?.toString() ?? '';
+                                  if (ctx.mounted) Navigator.pop(ctx);
+                                  _snack('تم حذف حساب التاجر نهائيًا${refCode.isNotEmpty ? ' (مرجع: $refCode)' : ''}');
+                                  widget.onLogout();
+                                } catch (e) {
+                                  setModalState(() {
+                                    submitting = false;
+                                    errorMsg = e.toString().replaceFirst('Exception: ', '');
+                                  });
+                                }
+                              },
+                        icon: submitting
+                            ? const SizedBox(
+                                width: 16,
+                                height: 16,
+                                child: CircularProgressIndicator(strokeWidth: 2, color: Colors.white),
+                              )
+                            : const Icon(Icons.delete_forever),
+                        label: Text(
+                          submitting ? 'جاري حذف الحساب...' : 'تأكيد الحذف النهائي للحساب',
+                          style: const TextStyle(fontWeight: FontWeight.w800),
+                        ),
+                      ),
+                    ),
+                  ],
+                ],
+              ),
+            ),
+          ),
+        ),
+      ),
+    ).whenComplete(() {
+      pwCtrl.dispose();
+      reasonCtrl.dispose();
+    });
   }
 
   static const Map<String, String> _staffRoleLabels = {

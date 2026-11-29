@@ -48,6 +48,7 @@ import {
   XCircle,
 } from 'lucide-react';
 import { api } from '../lib/api.ts';
+import { AccountDeletionModal } from './AccountDeletionModal.tsx';
 import {
   computeLiveEta,
   computeOrderStoreStats,
@@ -173,6 +174,7 @@ export const CustomerMobilePreview: React.FC<Props> = ({ lang, onNotify, onRefre
   const [customerPhone, setCustomerPhone] = useState(customerSession?.phone || '');
   const [selectedZoneId, setSelectedZoneId] = useState('zn_city_center');
   const [addressLandmark, setAddressLandmark] = useState('');
+  const [deleteAccountModalOpen, setDeleteAccountModalOpen] = useState(false);
   const [savingProfile, setSavingProfile] = useState(false);
 
   const handleCustomerVerified = (user: any) => {
@@ -4788,9 +4790,32 @@ export const CustomerMobilePreview: React.FC<Props> = ({ lang, onNotify, onRefre
                       <LogOut className="w-4 h-4" />
                       <span>{isAr ? 'تسجيل الخروج وتغيير الحساب' : 'Sign Out'}</span>
                     </button>
+                    <button
+                      type="button"
+                      onClick={() => setDeleteAccountModalOpen(true)}
+                      className="w-full flex items-center justify-center gap-2 py-2 text-rose-800 hover:bg-rose-50 rounded-xl text-xs font-bold"
+                    >
+                      <Trash2 className="w-3.5 h-3.5" />
+                      <span>{isAr ? 'حذف الحساب نهائيًا' : 'Delete Account Permanently'}</span>
+                    </button>
                   </div>
                 </div>
               )}
+              <AccountDeletionModal
+                open={deleteAccountModalOpen}
+                onClose={() => setDeleteAccountModalOpen(false)}
+                accountType="customer"
+                isAr={isAr}
+                onDeleted={(refCode) => {
+                  setDeleteAccountModalOpen(false);
+                  onNotify(
+                    isAr
+                      ? `تم حذف حسابك وبياناتك نهائيًا${refCode ? ` (مرجع: ${refCode})` : ''}`
+                      : `Account deleted permanently${refCode ? ` (Ref: ${refCode})` : ''}`
+                  );
+                  handleCustomerLogout();
+                }}
+              />
 
               {/* Wallet Card */}
               <div className="bg-white border border-slate-200 rounded-2xl p-5 space-y-3">

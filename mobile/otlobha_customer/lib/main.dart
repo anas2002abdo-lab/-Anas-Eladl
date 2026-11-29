@@ -1569,6 +1569,244 @@ class _CustomerShellState extends State<CustomerShell> with WidgetsBindingObserv
     });
   }
 
+  Future<void> _showDeleteAccountSheet() async {
+    if (_isGuest || !_isAuthenticated) return;
+    Map<String, dynamic> info = {};
+    try {
+      info = await api.getAccountDeletionInfo();
+    } catch (_) {}
+    if (!mounted) return;
+
+    final requiresPassword = info['requires_password'] != false;
+    final blockers = (info['blockers'] as List?) ?? [];
+    final canDelete = blockers.isEmpty;
+    final pwCtrl = TextEditingController();
+    final confirmPhraseCtrl = TextEditingController();
+    final reasonCtrl = TextEditingController();
+    bool confirmed = false;
+    bool submitting = false;
+    String? errorMsg;
+
+    await showModalBottomSheet<void>(
+      context: context,
+      isScrollControlled: true,
+      backgroundColor: Colors.white,
+      shape: const RoundedRectangleBorder(
+        borderRadius: BorderRadius.vertical(top: Radius.circular(22)),
+      ),
+      builder: (ctx) => StatefulBuilder(
+        builder: (ctx, setModalState) => Directionality(
+          textDirection: TextDirection.rtl,
+          child: Padding(
+            padding: EdgeInsets.fromLTRB(18, 18, 18, MediaQuery.of(ctx).viewInsets.bottom + 20),
+            child: SingleChildScrollView(
+              child: Column(
+                mainAxisSize: MainAxisSize.min,
+                crossAxisAlignment: CrossAxisAlignment.start,
+                children: [
+                  Row(
+                    children: [
+                      const Icon(Icons.warning_amber_rounded, color: Color(0xFFB91C1C), size: 26),
+                      const SizedBox(width: 8),
+                      const Expanded(
+                        child: Text(
+                          'حذف الحساب نهائيًا',
+                          style: TextStyle(fontSize: 16, fontWeight: FontWeight.w900, color: Color(0xFF991B1B)),
+                        ),
+                      ),
+                      IconButton(
+                        onPressed: submitting ? null : () => Navigator.pop(ctx),
+                        icon: const Icon(Icons.close),
+                      ),
+                    ],
+                  ),
+                  const SizedBox(height: 8),
+                  Container(
+                    padding: const EdgeInsets.all(12),
+                    decoration: BoxDecoration(
+                      color: const Color(0xFFFEF2F2),
+                      borderRadius: BorderRadius.circular(12),
+                      border: Border.all(color: const Color(0xFFFECACA)),
+                    ),
+                    child: const Column(
+                      crossAxisAlignment: CrossAxisAlignment.start,
+                      children: [
+                        Text(
+                          'هذا الإجراء نهائي ولا يمكن التراجع عنه:',
+                          style: TextStyle(fontWeight: FontWeight.w800, fontSize: 12.5, color: Color(0xFF991B1B)),
+                        ),
+                        SizedBox(height: 4),
+                        Text(
+                          '• سيتم حذف حسابك وبياناتك الشخصية (الاسم، البريد، الهاتف، العنوان) وجميع جلسات الدخول ورموز الإشعارات والمتابعات والتقييمات وتذاكر الدعم نهائيًا.\n'
+                          '• يتم الاحتفاظ فقط بسجلات الطلبات والفواتير المالية بصورة مجهولة الهوية للامتثال القانوني والضريبي بعد إزالة بياناتك الشخصية منها.',
+                          style: TextStyle(fontSize: 12, color: Color(0xFF7F1D1D), height: 1.5),
+                        ),
+                      ],
+                    ),
+                  ),
+                  if (!canDelete) ...[
+                    const SizedBox(height: 10),
+                    Container(
+                      padding: const EdgeInsets.all(12),
+                      decoration: BoxDecoration(
+                        color: const Color(0xFFFFFBEB),
+                        borderRadius: BorderRadius.circular(12),
+                        border: Border.all(color: const Color(0xFFFDE68A)),
+                      ),
+                      child: Column(
+                        crossAxisAlignment: CrossAxisAlignment.start,
+                        children: blockers
+                            .map((b) => Text(
+                                  '• ${b is Map ? (b['message_ar'] ?? '') : b}',
+                                  style: const TextStyle(fontSize: 12.5, fontWeight: FontWeight.w700, color: Color(0xFF92400E)),
+                                ))
+                            .toList(),
+                      ),
+                    ),
+                  ] else ...[
+                    const SizedBox(height: 12),
+                    if (requiresPassword)
+                      TextField(
+                        controller: pwCtrl,
+                        obscureText: true,
+                        decoration: const InputDecoration(
+                          border: OutlineInputBorder(),
+                          labelText: 'كلمة المرور الحالية لتأكيد الهوية',
+                        ),
+                      )
+                    else
+                      TextField(
+                        controller: confirmPhraseCtrl,
+                        decoration: const InputDecoration(
+                          border: OutlineInputBorder(),
+                          labelText: 'اكتب «حذف حسابي» للتأكيد النهائي',
+                          hintText: 'حذف حسابي',
+                        ),
+                      ),
+                    const SizedBox(height: 10),
+                    TextField(
+                      controller: reasonCtrl,
+                      decoration: const InputDecoration(
+                        border: OutlineInputBorder(),
+                        labelText: 'سبب الحذف (اختياري)',
+                      ),
+                    ),
+                    const SizedBox(height: 8),
+                    CheckboxListTile(
+                      value: confirmed,
+                      contentPadding: EdgeInsets.zero,
+                      activeColor: const Color(0xFFB91C1C),
+                      onChanged: submitting ? null : (v) => setModalState(() => confirmed = v == true),
+                      title: const Text(
+                        'أقرّ برغبتي في حذف حسابي وبياناتي الشخصية نهائيًا دون إمكانية استرجاعها.',
+                        style: TextStyle(fontSize: 12, fontWeight: FontWeight.w700),
+                      ),
+                    ),
+                    if (errorMsg != null) ...[
+                      const SizedBox(height: 6),
+                      Text(errorMsg!, style: const TextStyle(color: Color(0xFFB91C1C), fontSize: 12.5, fontWeight: FontWeight.w700)),
+                    ],
+                    const SizedBox(height: 10),
+                    SizedBox(
+                      width: double.infinity,
+                      child: ElevatedButton.icon(
+                        style: ElevatedButton.styleFrom(
+                          backgroundColor: const Color(0xFFB91C1C),
+                          foregroundColor: Colors.white,
+                          minimumSize: const Size.fromHeight(48),
+                          shape: RoundedRectangleBorder(borderRadius: BorderRadius.circular(12)),
+                        ),
+                        onPressed: (!confirmed || submitting)
+                            ? null
+                            : () async {
+                                if (requiresPassword && pwCtrl.text.trim().isEmpty) {
+                                  setModalState(() => errorMsg = 'يرجى إدخال كلمة المرور الحالية');
+                                  return;
+                                }
+                                if (!requiresPassword && confirmPhraseCtrl.text.trim().isEmpty) {
+                                  setModalState(() => errorMsg = 'يرجى كتابة «حذف حسابي» للتأكيد');
+                                  return;
+                                }
+                                setModalState(() {
+                                  submitting = true;
+                                  errorMsg = null;
+                                });
+                                try {
+                                  final res = await api.deleteMyAccount(
+                                    password: requiresPassword ? pwCtrl.text : null,
+                                    confirmationText: requiresPassword ? 'حذف حسابي' : confirmPhraseCtrl.text.trim(),
+                                    reason: reasonCtrl.text.trim(),
+                                  );
+                                  final refCode = res['reference_code']?.toString() ?? '';
+                                  _ridesSub?.cancel();
+                                  _ridesWs?.sink.close();
+                                  try {
+                                    await CustomerPushNotificationService.instance.unregisterOnLogout(api);
+                                  } catch (_) {}
+                                  try {
+                                    final prefs = await SharedPreferences.getInstance();
+                                    await prefs.clear();
+                                  } catch (_) {}
+                                  if (ctx.mounted) Navigator.pop(ctx);
+                                  if (!mounted) return;
+                                  setState(() {
+                                    _isAuthenticated = false;
+                                    _isGuest = false;
+                                    _showAuthScreen = true;
+                                    _needsProfileCompletion = false;
+                                    _isEmailVerified = true;
+                                    _verifyNotifShownForSession = false;
+                                    _currentUserSnapshot = {};
+                                    _customerName = '';
+                                    _customerEmail = '';
+                                    _customerPhone = '';
+                                    _addressLandmark = '';
+                                    _bootstrap = {};
+                                    _quickCart.clear();
+                                    _cartProductsCache.clear();
+                                    _index = 0;
+                                  });
+                                  ScaffoldMessenger.of(context).showSnackBar(
+                                    SnackBar(
+                                      content: Text(
+                                        'تم حذف حسابك وبياناتك نهائيًا${refCode.isNotEmpty ? ' (مرجع: $refCode)' : ''}',
+                                      ),
+                                    ),
+                                  );
+                                } catch (e) {
+                                  setModalState(() {
+                                    submitting = false;
+                                    errorMsg = e.toString().replaceFirst('Exception: ', '');
+                                  });
+                                }
+                              },
+                        icon: submitting
+                            ? const SizedBox(
+                                width: 16,
+                                height: 16,
+                                child: CircularProgressIndicator(strokeWidth: 2, color: Colors.white),
+                              )
+                            : const Icon(Icons.delete_forever),
+                        label: Text(
+                          submitting ? 'جاري حذف الحساب...' : 'تأكيد الحذف النهائي للحساب',
+                          style: const TextStyle(fontWeight: FontWeight.w800),
+                        ),
+                      ),
+                    ),
+                  ],
+                ],
+              ),
+            ),
+          ),
+        ),
+      ),
+    ).whenComplete(() {
+      pwCtrl.dispose();
+      confirmPhraseCtrl.dispose();
+      reasonCtrl.dispose();
+    });
+  }
+
   void _showLiveTrackingSheet() {
     final activeOrders = ((_bootstrap['orders'] as List?) ?? [])
         .where((o) => o['captain_id'] != null && o['status'] != 'delivered' && o['status'] != 'cancelled')
@@ -1865,6 +2103,21 @@ class _CustomerShellState extends State<CustomerShell> with WidgetsBindingObserv
                       label: Text(_isGuest ? 'تسجيل الدخول أو إنشاء حساب' : 'تسجيل الخروج'),
                     ),
                   ),
+                  if (!_isGuest && _isAuthenticated)
+                    SizedBox(
+                      width: double.infinity,
+                      child: TextButton.icon(
+                        style: TextButton.styleFrom(
+                          foregroundColor: const Color(0xFF991B1B),
+                        ),
+                        onPressed: () {
+                          Navigator.pop(ctx);
+                          _showDeleteAccountSheet();
+                        },
+                        icon: const Icon(Icons.delete_forever_outlined, size: 18),
+                        label: const Text('حذف الحساب نهائيًا', style: TextStyle(fontWeight: FontWeight.w700)),
+                      ),
+                    ),
                 ],
               ),
             ),
@@ -2166,6 +2419,7 @@ class _CustomerShellState extends State<CustomerShell> with WidgetsBindingObserv
         onOpenTripChat: _openTripChat,
         onRateCaptain: _showCaptainRatingDialog,
         onLogout: _logout,
+        onDeleteAccount: _isGuest ? null : _showDeleteAccountSheet,
       ),
       OffersScreen(
         api: api,
@@ -2616,6 +2870,19 @@ class _CustomerShellState extends State<CustomerShell> with WidgetsBindingObserv
                 }
               },
             ),
+            if (!_isGuest && _isAuthenticated)
+              ListTile(
+                dense: true,
+                leading: const Icon(Icons.delete_forever_outlined, color: Color(0xFF991B1B)),
+                title: const Text(
+                  'حذف الحساب نهائيًا',
+                  style: TextStyle(color: Color(0xFF991B1B), fontWeight: FontWeight.bold),
+                ),
+                onTap: () {
+                  Navigator.pop(context);
+                  _showDeleteAccountSheet();
+                },
+              ),
           ],
         ),
       ),

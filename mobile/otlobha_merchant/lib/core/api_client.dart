@@ -963,6 +963,35 @@ class MerchantApiClient {
     final res = await _authedRequest(() => http.delete(uri, headers: _headers()).timeout(const Duration(seconds: 15)));
     _decode(res);
   }
+
+  Future<Map<String, dynamic>> getAccountDeletionInfo() async {
+    final uri = Uri.parse('${MerchantAppConfig.normalizedBaseUrl}/api/account/deletion-info');
+    final res = await _authedRequest(() => http.get(uri, headers: _headers()).timeout(const Duration(seconds: 15)));
+    final data = _decode(res);
+    return data is Map ? Map<String, dynamic>.from(data) : <String, dynamic>{};
+  }
+
+  Future<Map<String, dynamic>> deleteMyAccount({
+    required String password,
+    String? reason,
+  }) async {
+    final uri = Uri.parse('${MerchantAppConfig.normalizedBaseUrl}/api/account/delete');
+    final res = await _authedRequest(() => http
+        .post(
+          uri,
+          headers: _headers(),
+          body: jsonEncode({
+            'confirm': true,
+            'password': password,
+            if (reason != null && reason.trim().isNotEmpty) 'reason': reason.trim(),
+          }),
+        )
+        .timeout(const Duration(seconds: 25)));
+    final data = _decode(res);
+    accessToken = null;
+    refreshToken = null;
+    return data is Map ? Map<String, dynamic>.from(data) : <String, dynamic>{};
+  }
 }
 
 class MerchantProductsPageResult {

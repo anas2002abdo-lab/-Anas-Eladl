@@ -1123,3 +1123,51 @@ export async function verifyGoogleOrFirebaseToken(idToken: string): Promise<Veri
     return null;
   }
 }
+
+/**
+ * Best-effort deletion of a Firebase Auth identity when a user permanently deletes their Otlobha account.
+ * Safe when Firebase Admin is not configured or the user does not exist in Firebase Auth.
+ */
+export async function deleteFirebaseAuthUserBestEffort(params: {
+  uid?: string | null;
+  email?: string | null;
+}): Promise<{ attempted: boolean; deleted: boolean; reason?: string }> {
+  const fbApp = ensureFirebaseAdmin();
+  if (!fbApp) {
+    return { attempted: false, deleted: false, reason: 'firebase_admin_not_configured' };
+  }
+  const auth = getAuth(fbApp);
+  const rawUid = String(params.uid || '').trim();
+  const rawEmail = String(params.email || '').trim().toLowerCase();
+
+  try {
+    if (rawUid && !rawUid.startsWith('google_')) {
+      try {
+        await auth.deleteUser(rawUid);
+        return { attempted: true, deleted: true };
+      } catch (err: any) {
+        if (err?.code !== 'auth/user-not-found') {
+          // Fall through to try email lookup if available
+        }
+      }
+    }
+    if (rawEmail) {
+      try {
+        const fbUser = await auth.getUserByEmail(rawEmail);
+        if (fbUser?.uid) {
+          await auth.deleteUser(fbUser.uid);
+          return { attempted: true, deleted: true };
+        }
+      } catch (err: any) {
+        if (err?.code === 'auth/user-not-found') {
+          return { attempted: true, deleted: false, reason: 'user_not_found' };
+        }
+        return { attempted: true, deleted: false, reason: String(err?.code || err?.message || 'error') };
+      }
+    }
+    return { attempted: false, deleted: false, reason: 'no_firebase_identifier' };
+  } catch (err: any) {
+    return { attempted: true, deleted: false, reason: String(err?.code || err?.message || 'error') };
+  }
+}
+

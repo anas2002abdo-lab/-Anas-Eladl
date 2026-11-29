@@ -1,11 +1,10 @@
 import { GoogleGenAI, ThinkingLevel, Type } from '@google/genai';
 
-export const OTLOBHA_ASSISTANT_MODEL = 'gemini-3.5-flash';
-export const OTLOBHA_ASSISTANT_FALLBACK_MODEL = 'gemini-3.6-flash';
-export const OTLOBHA_ASSISTANT_TERTIARY_MODEL = 'gemini-3.5-flash-lite';
+export const OTLOBHA_ASSISTANT_MODEL = 'gemini-3.1-flash-lite';
+export const OTLOBHA_ASSISTANT_FALLBACK_MODEL = 'gemini-4-hydrogen';
 
-const PER_ATTEMPT_TIMEOUT_MS = 18_000;
-const TOTAL_REQUEST_BUDGET_MS = 38_000;
+const PER_ATTEMPT_TIMEOUT_MS = 10_000;
+const TOTAL_REQUEST_BUDGET_MS = 18_000;
 const MODEL_OVERLOAD_COOLDOWN_MS = 45_000;
 const MODEL_QUOTA_COOLDOWN_MS = 120_000;
 
@@ -15,11 +14,8 @@ interface ModelCandidate {
 }
 
 const ASSISTANT_MODEL_CANDIDATES: ModelCandidate[] = [
-  { model: OTLOBHA_ASSISTANT_MODEL, thinkingLevel: ThinkingLevel.LOW },
+  { model: OTLOBHA_ASSISTANT_MODEL, thinkingLevel: ThinkingLevel.MINIMAL },
   { model: OTLOBHA_ASSISTANT_FALLBACK_MODEL, thinkingLevel: ThinkingLevel.LOW },
-  { model: OTLOBHA_ASSISTANT_TERTIARY_MODEL, thinkingLevel: ThinkingLevel.MINIMAL },
-  { model: 'gemini-4-hydrogen', thinkingLevel: ThinkingLevel.LOW },
-  { model: 'gemini-3.1-flash-lite', thinkingLevel: ThinkingLevel.MINIMAL },
 ];
 
 // Circuit breaker: deprioritize models returning 503 (45s), 429 (2m), or 404 (10m)
@@ -483,10 +479,8 @@ export async function runOtlobhaGeminiAssistant(
   const steps: Array<{ candidate: ModelCandidate; waitBeforeMs: number }> = [
     ...round1.map((candidate, idx) => ({
       candidate,
-      waitBeforeMs: idx === 0 ? 0 : 250,
+      waitBeforeMs: idx === 0 ? 0 : 120,
     })),
-    { candidate: ASSISTANT_MODEL_CANDIDATES[0], waitBeforeMs: 1_200 },
-    { candidate: ASSISTANT_MODEL_CANDIDATES[1], waitBeforeMs: 1_500 },
   ];
 
   for (const step of steps) {
@@ -495,15 +489,15 @@ export async function runOtlobhaGeminiAssistant(
       continue;
     }
     const remainingBeforeWait = TOTAL_REQUEST_BUDGET_MS - (Date.now() - startedAt);
-    if (remainingBeforeWait < 5_000) {
+    if (remainingBeforeWait < 3_500) {
       break;
     }
     if (waitBeforeMs > 0) {
-      const actualWait = Math.min(waitBeforeMs, Math.max(0, remainingBeforeWait - 5_000));
+      const actualWait = Math.min(waitBeforeMs, Math.max(0, remainingBeforeWait - 3_500));
       if (actualWait > 0) await delay(actualWait);
     }
     const remaining = TOTAL_REQUEST_BUDGET_MS - (Date.now() - startedAt);
-    const effTimeout = Math.min(PER_ATTEMPT_TIMEOUT_MS, Math.max(5_000, remaining));
+    const effTimeout = Math.min(PER_ATTEMPT_TIMEOUT_MS, Math.max(3_500, remaining));
     try {
       return await invokeCandidate(candidate, effTimeout);
     } catch (err) {

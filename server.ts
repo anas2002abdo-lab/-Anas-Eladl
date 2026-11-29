@@ -53,6 +53,7 @@ import {
   linkMerchantOffersToMainCategory,
   registerMainCategoriesRoutes,
 } from './src/server/mainCategoriesSystem.ts';
+import { registerAccountDeletionRoutes } from './src/server/accountDeletionSystem.ts';
 import {
   createCategoryPathResolver,
   enrichAndOrderCategories,
@@ -13964,6 +13965,16 @@ registerMerchantOnboardingRoutes(app, {
   broadcastToRooms,
   checkRateLimit,
   getClientIp,
+});
+
+// Register Google Play-compliant Account Deletion APIs & Public Web Portal (/account-deletion)
+registerAccountDeletionRoutes(app, {
+  sendEmailOtp: dispatchEmailOtp,
+  syncAfterMutation: async (reason) => {
+    if (isCloudSqlConfigured()) {
+      await syncChangesToCloudSql(db, reason, rebuildProductsFtsIndex);
+    }
+  },
 });
 
 // Serve generated culinary recipe photography across Web dev, Web prod, and Flutter mobile apps

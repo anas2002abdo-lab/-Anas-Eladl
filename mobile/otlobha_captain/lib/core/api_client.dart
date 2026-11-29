@@ -442,6 +442,34 @@ class OtlobhaCaptainApi {
     }
   }
 
+  Future<Map<String, dynamic>> getAccountDeletionInfo() async {
+    final res = await _sendWithAuth(
+      (h) => http.get(_apiUri('/api/account/deletion-info'), headers: h),
+    );
+    return _decode(res, endpointHint: '/api/account/deletion-info');
+  }
+
+  Future<Map<String, dynamic>> deleteMyAccount({
+    required String password,
+    String? reason,
+  }) async {
+    final res = await _sendWithAuth(
+      (h) => http.post(
+        _apiUri('/api/account/delete'),
+        headers: h,
+        body: jsonEncode({
+          'confirm': true,
+          'password': password,
+          if (reason != null && reason.trim().isNotEmpty) 'reason': reason.trim(),
+        }),
+      ),
+      json: true,
+    );
+    final data = _decode(res, endpointHint: '/api/account/delete');
+    clearTokens();
+    return data;
+  }
+
   Future<Map<String, dynamic>> registerPushToken({
     required String fcmToken,
     String? deviceId,
