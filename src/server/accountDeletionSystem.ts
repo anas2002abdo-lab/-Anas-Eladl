@@ -8,10 +8,32 @@ import {
   closeSocketsForSession,
   isAdminAuth,
   requireAuth,
+  validateAuthConfiguration,
 } from './auth.ts';
-import { deleteFirebaseAuthUserBestEffort } from './pushService.ts';
+import {
+  deleteCloudStorageObjects,
+  deleteFirebaseAuthUserGuaranteed,
+  extractCloudStorageTarget,
+  verifyGoogleOrFirebaseToken,
+  type CloudStorageDeletionResult,
+  type CloudStorageObjectTarget,
+  type FirebaseAuthDeletionResult,
+} from './pushService.ts';
 
 export type DeletableAccountType = 'customer' | 'merchant' | 'captain';
+
+export const ACCOUNT_DELETION_RETENTION_POLICY = {
+  pending_verification_days: 7,
+  ip_and_reason_days: 90,
+  audit_record_days: 180,
+  financial_records_years: 5,
+  ip_hash_purpose_ar:
+    'يُحفظ تجزئة غير قابلة للعكس (HMAC-SHA256) لعنوان IP لمدة 90 يومًا فقط لمنع إساءة الاستخدام والتحقيق الأمني، ثم تُحذف تلقائيًا.',
+  audit_record_purpose_ar:
+    'يُحفظ سجل امتثال مجهول الهوية (برقم المرجع فقط) لمدة 180 يومًا لإثبات تنفيذ الحذف وفق متطلبات Google Play، ثم يُحذف تلقائيًا.',
+  financial_records_purpose_ar:
+    'تُحفظ سجلات الطلبات والفواتير والتسويات المالية فقط لمدة تصل إلى 5 سنوات بصورة مجهولة الهوية للامتثال القانوني والضريبي.',
+} as const;
 
 export interface AccountDeletionEmailSender {
   (
@@ -32,7 +54,23 @@ interface DeletionBlocker {
   message_ar: string;
 }
 
-interface DeletionExecutionSummary {
+interface PendingExternalCleanupState {
+  attempts: number;
+  last_attempt_at: string;
+  next_retry_at: string;
+  firebase_auth_pending: boolean;
+  cloud_storage_pending: boolean;
+  last_error?: string;
+  encrypted_payload?: string;
+}
+
+interface ExternalRetryPayload {
+  firebase_uid?: string | null;
+  email?: string | null;
+  storage_targets?: CloudStorageObjectTarget[];
+}
+
+export interface DeletionExecutionSummary {
   account_type: DeletableAccountType;
   sessions_revoked: number;
   push_tokens_deleted: number;
@@ -40,7 +78,14 @@ interface DeletionExecutionSummary {
   personal_records_deleted: Record<string, number>;
   legal_records_anonymized: Record<string, number>;
   local_files_removed: number;
-  firebase_auth_cleanup: { attempted: boolean; deleted: boolean; reason?: string };
+  cloud_storage_cleanup: CloudStorageDeletionResult;
+  firebase_auth_cleanup: FirebaseAuthDeletionResult;
+  external_cleanup_pending: boolean;
+  retention_policy: {
+    ip_and_reason_days: number;
+    audit_record_days: number;
+    financial_records_years: number;
+  };
 }
 
 const VALID_ACCOUNT_TYPES = new Set<DeletableAccountType>(['customer', 'merchant', 'captain']);
@@ -54,7 +99,7 @@ const ACCEPTED_CONFIRM_PHRASES = new Set([
   'delete my account',
 ]);
 
-// Lightweight per-IP rate limiter for public deletion endpoints (prevents brute force & account enumeration)
+// Lightweight per-IP rate limiter for public deletion endpoints (in-memory only; never persisted raw)
 const publicRateLimitBuckets = new Map<string, { count: number; resetAt: number }>();
 
 function checkPublicRateLimit(req: Request, bucketKey: string, maxRequests: number, windowMs: number): boolean {
@@ -84,6 +129,55 @@ function getClientIp(req: Request): string {
     req.socket?.remoteAddress ||
     ''
   ).slice(0, 80);
+}
+
+function deriveDeletionKey(purpose: string): Buffer {
+  const { refreshSecret } = validateAuthConfiguration();
+  return crypto.createHash('sha256').update(`otlobha-account-deletion:${purpose}:${refreshSecret}`).digest();
+}
+
+export function hashIpForAudit(rawIp: string): string | null {
+  const clean = String(rawIp || '').trim();
+  if (!clean) return null;
+  const mac = crypto.createHmac('sha256', deriveDeletionKey('ip-audit-v1')).update(clean).digest('hex').slice(0, 24);
+  return `ip_hash:${mac}`;
+}
+
+function encryptRetryPayload(payload: ExternalRetryPayload): string {
+  const key = deriveDeletionKey('external-retry-aes256gcm-v1');
+  const iv = crypto.randomBytes(12);
+  const cipher = crypto.createCipheriv('aes-256-gcm', key, iv);
+  const plaintext = Buffer.from(JSON.stringify(payload), 'utf8');
+  const encrypted = Buffer.concat([cipher.update(plaintext), cipher.final()]);
+  const tag = cipher.getAuthTag();
+  return `v1.${iv.toString('base64url')}.${tag.toString('base64url')}.${encrypted.toString('base64url')}`;
+}
+
+function decryptRetryPayload(token: string): ExternalRetryPayload | null {
+  try {
+    const parts = String(token || '').split('.');
+    if (parts.length !== 4 || parts[0] !== 'v1') return null;
+    const key = deriveDeletionKey('external-retry-aes256gcm-v1');
+    const iv = Buffer.from(parts[1], 'base64url');
+    const tag = Buffer.from(parts[2], 'base64url');
+    const ciphertext = Buffer.from(parts[3], 'base64url');
+    const decipher = crypto.createDecipheriv('aes-256-gcm', key, iv);
+    decipher.setAuthTag(tag);
+    const decrypted = Buffer.concat([decipher.update(ciphertext), decipher.final()]).toString('utf8');
+    return JSON.parse(decrypted) as ExternalRetryPayload;
+  } catch {
+    return null;
+  }
+}
+
+function computeNextRetryIso(attemptCount: number): string {
+  const backoffMinutes = [1, 5, 15, 60, 360];
+  const idx = Math.min(Math.max(attemptCount - 1, 0), backoffMinutes.length - 1);
+  return new Date(Date.now() + backoffMinutes[idx] * 60_000).toISOString();
+}
+
+function computeRetentionExpiryIso(days: number): string {
+  return new Date(Date.now() + days * 24 * 60 * 60_000).toISOString();
 }
 
 function sha256Hex(value: string): string {
@@ -139,6 +233,46 @@ function collectSafeUploadFile(urlOrPath: unknown, outSet: Set<string>): void {
   outSet.add(resolved);
 }
 
+function collectUserOwnedAsset(
+  urlOrPath: unknown,
+  localSet: Set<string>,
+  cloudMap: Map<string, CloudStorageObjectTarget>
+): void {
+  const raw = String(urlOrPath || '').trim();
+  if (!raw || raw.startsWith('data:')) return;
+  if (raw.startsWith('/uploads/')) {
+    collectSafeUploadFile(raw, localSet);
+    return;
+  }
+  const cloudTarget = extractCloudStorageTarget(raw);
+  if (cloudTarget) {
+    cloudMap.set(`${cloudTarget.bucket}/${cloudTarget.objectPath}`, cloudTarget);
+  }
+}
+
+function collectUserOwnedAssetsFromJson(
+  rawJson: unknown,
+  localSet: Set<string>,
+  cloudMap: Map<string, CloudStorageObjectTarget>
+): void {
+  const text = String(rawJson || '').trim();
+  if (!text) return;
+  try {
+    const parsed = JSON.parse(text);
+    if (Array.isArray(parsed)) {
+      for (const item of parsed) {
+        if (typeof item === 'string') {
+          collectUserOwnedAsset(item, localSet, cloudMap);
+        } else if (item && typeof item === 'object' && typeof (item as { url?: unknown }).url === 'string') {
+          collectUserOwnedAsset((item as { url: string }).url, localSet, cloudMap);
+        }
+      }
+    }
+  } catch {
+    // ignore malformed JSON
+  }
+}
+
 function removeCollectedLocalUploads(pathsSet: Set<string>): number {
   let removed = 0;
   const uploadsRoot = path.resolve(process.cwd(), 'uploads');
@@ -155,6 +289,23 @@ function removeCollectedLocalUploads(pathsSet: Set<string>): number {
     }
   }
   return removed;
+}
+
+function sanitizeSummaryForApi(rawSummaryJson: unknown): Record<string, unknown> | null {
+  if (!rawSummaryJson) return null;
+  try {
+    const parsed =
+      typeof rawSummaryJson === 'string'
+        ? (JSON.parse(rawSummaryJson) as Record<string, unknown>)
+        : (rawSummaryJson as Record<string, unknown>);
+    if (parsed && typeof parsed === 'object' && parsed.pending_external_cleanup && typeof parsed.pending_external_cleanup === 'object') {
+      const { encrypted_payload: _redacted, ...safePending } = parsed.pending_external_cleanup as Record<string, unknown>;
+      return { ...parsed, pending_external_cleanup: safePending };
+    }
+    return parsed;
+  } catch {
+    return null;
+  }
 }
 
 export function ensureAccountDeletionSchema(): void {
@@ -361,7 +512,14 @@ export async function executePermanentAccountDeletion(params: {
   existingRequestId?: string;
   deps?: AccountDeletionDeps;
 }): Promise<
-  | { ok: true; reference_code: string; deleted_at: string; summary: DeletionExecutionSummary }
+  | {
+      ok: true;
+      status: 'completed' | 'pending_external_cleanup';
+      external_cleanup_pending: boolean;
+      reference_code: string;
+      deleted_at: string;
+      summary: DeletionExecutionSummary;
+    }
   | { ok: false; status: number; error: string; blockers?: DeletionBlocker[] }
 > {
   const { accountType, userId, source, req, res, existingRequestId, deps } = params;
@@ -388,8 +546,19 @@ export async function executePermanentAccountDeletion(params: {
   const rawGoogleUid = String(accountRow.google_uid || '').trim();
   const maskedId = maskIdentifier(rawEmail || rawPhone || String(accountRow.username || userId));
   const localUploadsToRemove = new Set<string>();
-  const referenceCode = generateReferenceCode();
+  const cloudStorageTargets = new Map<string, CloudStorageObjectTarget>();
+  const requestRecordId = existingRequestId || uid('adel');
+  let referenceCode = generateReferenceCode();
+  if (existingRequestId) {
+    const existingRow = db
+      .prepare('SELECT reference_code FROM account_deletion_requests WHERE id = ?')
+      .get(existingRequestId) as { reference_code?: string } | undefined;
+    if (existingRow?.reference_code) {
+      referenceCode = existingRow.reference_code;
+    }
+  }
   const deletedAtIso = new Date().toISOString();
+  const ipHash = hashIpForAudit(getClientIp(req));
 
   // Gather active session IDs before deleting so live WebSockets are terminated immediately
   const activeSessions = db
@@ -417,18 +586,77 @@ export async function executePermanentAccountDeletion(params: {
       .run(userId).changes;
 
     if (accountType === 'customer') {
-      // Collect any uploaded proof/prescription files on customer orders before scrubbing
+      // Collect any uploaded proof/prescription files on customer orders & order_stores before scrubbing
       const custOrders = db
         .prepare(
           `SELECT id, prescription_image_url, payment_proof_image_url FROM orders WHERE customer_id = ?`
         )
         .all(userId) as Array<{ id: string; prescription_image_url?: string; payment_proof_image_url?: string }>;
       for (const ord of custOrders) {
-        collectSafeUploadFile(ord.prescription_image_url, localUploadsToRemove);
-        collectSafeUploadFile(ord.payment_proof_image_url, localUploadsToRemove);
+        collectUserOwnedAsset(ord.prescription_image_url, localUploadsToRemove, cloudStorageTargets);
+        collectUserOwnedAsset(ord.payment_proof_image_url, localUploadsToRemove, cloudStorageTargets);
       }
 
-      // Anonymize legally retained order, trip, delivery, invoice, rating & wallet records
+      if (custOrders.length > 0) {
+        const orderPlaceholders = custOrders.map(() => '?').join(',');
+        const orderIds = custOrders.map((o) => o.id);
+
+        const ordStores = db
+          .prepare(`SELECT prescription_image_url FROM order_stores WHERE order_id IN (${orderPlaceholders})`)
+          .all(...orderIds) as Array<{ prescription_image_url?: string }>;
+        for (const os of ordStores) {
+          collectUserOwnedAsset(os.prescription_image_url, localUploadsToRemove, cloudStorageTargets);
+        }
+        legalAnonymized.order_stores = db
+          .prepare(
+            `UPDATE order_stores
+             SET prescription_image_url = NULL,
+                 free_order_text = NULL
+             WHERE order_id IN (${orderPlaceholders})`
+          )
+          .run(...orderIds).changes;
+
+        // Collect non-proof customer chat images before scrubbing personal chat content
+        const nonProofOrderChatImgs = db
+          .prepare(
+            `SELECT image_url FROM order_chat_messages
+             WHERE sender_role = 'customer'
+               AND COALESCE(is_delivery_proof, 0) = 0
+               AND COALESCE(image_url, '') != ''
+               AND order_id IN (${orderPlaceholders})`
+          )
+          .all(...orderIds) as Array<{ image_url?: string }>;
+        for (const msg of nonProofOrderChatImgs) {
+          collectUserOwnedAsset(msg.image_url, localUploadsToRemove, cloudStorageTargets);
+        }
+
+        // Scrub non-proof customer chat messages (content + attachment), while preserving legal delivery proofs (only anonymizing sender_name)
+        const scrubbedChatCount = db
+          .prepare(
+            `UPDATE order_chat_messages
+             SET sender_name = 'عميل محذوف',
+                 message_text = '[تم حذف محتوى الرسالة بناءً على طلب حذف الحساب]',
+                 image_url = NULL
+             WHERE sender_role = 'customer'
+               AND COALESCE(is_delivery_proof, 0) = 0
+               AND order_id IN (${orderPlaceholders})`
+          )
+          .run(...orderIds).changes;
+
+        const proofChatCount = db
+          .prepare(
+            `UPDATE order_chat_messages
+             SET sender_name = 'عميل محذوف'
+             WHERE sender_role = 'customer'
+               AND COALESCE(is_delivery_proof, 0) = 1
+               AND order_id IN (${orderPlaceholders})`
+          )
+          .run(...orderIds).changes;
+
+        legalAnonymized.order_chat_messages = scrubbedChatCount + proofChatCount;
+      }
+
+      // Anonymize legally retained order records (financial totals & timestamps remain intact)
       legalAnonymized.orders = db
         .prepare(
           `UPDATE orders
@@ -439,53 +667,101 @@ export async function executePermanentAccountDeletion(params: {
                customer_lat = NULL,
                customer_lng = NULL,
                prescription_image_url = '',
-               payment_proof_image_url = ''
+               payment_proof_image_url = '',
+               free_order_text = NULL,
+               substitution_note = NULL,
+               pharmacist_notes = NULL
            WHERE customer_id = ?`
         )
         .run(userId).changes;
-
-      legalAnonymized.order_chat_messages = db
-        .prepare(
-          `UPDATE order_chat_messages
-           SET sender_name = 'عميل محذوف'
-           WHERE sender_role = 'customer'
-             AND order_id IN (${custOrders.length > 0 ? custOrders.map(() => '?').join(',') : "''"})`
-        )
-        .run(...(custOrders.length > 0 ? custOrders.map((o) => o.id) : [])).changes;
 
       const custTrips = db
         .prepare('SELECT id FROM trips WHERE customer_id = ?')
         .all(userId) as Array<{ id: string }>;
 
+      // Complete PII & location anonymization on trips (retaining financial/operational columns only)
       legalAnonymized.trips = db
         .prepare(
           `UPDATE trips
            SET customer_id = NULL,
                customer_name = 'عميل محذوف',
                customer_phone = '',
-               share_token = NULL
+               pickup_address = '',
+               dropoff_address = '',
+               pickup_lat = NULL,
+               pickup_lng = NULL,
+               dropoff_lat = NULL,
+               dropoff_lng = NULL,
+               waypoint_address = NULL,
+               waypoint_lat = NULL,
+               waypoint_lng = NULL,
+               route_polyline_json = NULL,
+               start_otp_hash = NULL,
+               start_otp_plain_masked = NULL,
+               share_token = NULL,
+               cancellation_reason = NULL
            WHERE customer_id = ?`
         )
         .run(userId).changes;
 
       if (custTrips.length > 0) {
-        legalAnonymized.trip_chat_messages = db
-          .prepare(
-            `UPDATE trip_chat_messages
-             SET sender_name = 'عميل محذوف'
-             WHERE sender_role = 'customer'
-               AND trip_id IN (${custTrips.map(() => '?').join(',')})`
-          )
-          .run(...custTrips.map((t) => t.id)).changes;
+        const tripIds = custTrips.map((t) => t.id);
+        const tripPlaceholders = tripIds.map(() => '?').join(',');
+        const disputedRows = db
+          .prepare(`SELECT DISTINCT trip_id FROM ride_disputes WHERE trip_id IN (${tripPlaceholders})`)
+          .all(...tripIds) as Array<{ trip_id: string }>;
+        const disputedSet = new Set(disputedRows.map((d) => d.trip_id));
+        const disputedTripIds = tripIds.filter((id) => disputedSet.has(id));
+        const nonDisputedTripIds = tripIds.filter((id) => !disputedSet.has(id));
+
+        // On non-disputed trips: collect attachments & delete customer's personal chat messages
+        if (nonDisputedTripIds.length > 0) {
+          const ndPlaceholders = nonDisputedTripIds.map(() => '?').join(',');
+          const tripImgs = db
+            .prepare(
+              `SELECT image_url FROM trip_chat_messages
+               WHERE sender_role = 'customer'
+                 AND COALESCE(image_url, '') != ''
+                 AND trip_id IN (${ndPlaceholders})`
+            )
+            .all(...nonDisputedTripIds) as Array<{ image_url?: string }>;
+          for (const m of tripImgs) {
+            collectUserOwnedAsset(m.image_url, localUploadsToRemove, cloudStorageTargets);
+          }
+          personalDeleted.trip_chat_messages = db
+            .prepare(
+              `DELETE FROM trip_chat_messages
+               WHERE sender_role = 'customer'
+                 AND trip_id IN (${ndPlaceholders})`
+            )
+            .run(...nonDisputedTripIds).changes;
+        }
+
+        // On disputed trips: preserve dispute trail legally while anonymizing sender identity
+        if (disputedTripIds.length > 0) {
+          const dPlaceholders = disputedTripIds.map(() => '?').join(',');
+          legalAnonymized.trip_chat_messages = db
+            .prepare(
+              `UPDATE trip_chat_messages
+               SET sender_name = 'عميل محذوف'
+               WHERE sender_role = 'customer'
+                 AND trip_id IN (${dPlaceholders})`
+            )
+            .run(...disputedTripIds).changes;
+        }
       }
 
+      // Complete PII, address & OTP anonymization on parcel deliveries (retaining financial totals/status)
       legalAnonymized.deliveries = db
         .prepare(
           `UPDATE deliveries
            SET customer_id = NULL,
                sender_name = 'عميل محذوف',
                sender_phone = '',
-               receiver_phone = ''
+               receiver_phone = '',
+               pickup_address = '',
+               dropoff_address = '',
+               delivery_otp = ''
            WHERE customer_id = ?`
         )
         .run(userId).changes;
@@ -531,7 +807,7 @@ export async function executePermanentAccountDeletion(params: {
       legalAnonymized.ride_status_history = db
         .prepare(
           `UPDATE ride_status_history
-           SET actor_id = ?, actor_name = 'عميل محذوف'
+           SET actor_id = ?, actor_name = 'عميل محذوف', lat = NULL, lng = NULL
            WHERE actor_id = ?`
         )
         .run(`deleted_customer_${anonTag}`, userId).changes;
@@ -545,7 +821,17 @@ export async function executePermanentAccountDeletion(params: {
         )
         .run(`deleted_customer_${anonTag}`, userId).changes;
 
-      // Permanently delete personal & non-financial customer records
+      if (accountRow.full_name) {
+        legalAnonymized.complaints = db
+          .prepare(
+            `UPDATE complaints
+             SET complainant_name = 'عميل محذوف'
+             WHERE complainant_name = ?`
+          )
+          .run(String(accountRow.full_name)).changes;
+      }
+
+      // Permanently delete personal & non-financial customer records + collect review/listing attachments
       personalDeleted.store_follows = db
         .prepare('DELETE FROM store_follows WHERE customer_id = ?')
         .run(userId).changes;
@@ -558,6 +844,12 @@ export async function executePermanentAccountDeletion(params: {
         .prepare('DELETE FROM store_reviews WHERE customer_id = ?')
         .run(userId).changes;
 
+      const custReviewImgs = db
+        .prepare('SELECT image_urls_json FROM product_reviews WHERE customer_id = ?')
+        .all(userId) as Array<{ image_urls_json?: string }>;
+      for (const rev of custReviewImgs) {
+        collectUserOwnedAssetsFromJson(rev.image_urls_json, localUploadsToRemove, cloudStorageTargets);
+      }
       personalDeleted.product_reviews = db
         .prepare('DELETE FROM product_reviews WHERE customer_id = ?')
         .run(userId).changes;
@@ -566,20 +858,40 @@ export async function executePermanentAccountDeletion(params: {
         .prepare("DELETE FROM review_reports WHERE reporter_id = ? AND reporter_role = 'customer'")
         .run(userId).changes;
 
-      personalDeleted.support_tickets = db
-        .prepare('DELETE FROM support_tickets WHERE customer_id = ?')
-        .run(userId).changes;
+      const matchingTickets = db
+        .prepare(
+          `SELECT id FROM support_tickets
+           WHERE customer_id = ?
+              OR (? != '' AND LOWER(COALESCE(customer_email, '')) = ?)
+              OR (? != '' AND customer_phone = ?)`
+        )
+        .all(userId, rawEmail, rawEmail, rawPhone, rawPhone) as Array<{ id: string }>;
+      if (matchingTickets.length > 0) {
+        const ticketIds = matchingTickets.map((t) => t.id);
+        const ticketPlaceholders = ticketIds.map(() => '?').join(',');
+        personalDeleted.support_messages = db
+          .prepare(`DELETE FROM support_messages WHERE ticket_id IN (${ticketPlaceholders})`)
+          .run(...ticketIds).changes;
+        personalDeleted.support_tickets = db
+          .prepare(`DELETE FROM support_tickets WHERE id IN (${ticketPlaceholders})`)
+          .run(...ticketIds).changes;
+      } else {
+        personalDeleted.support_messages = 0;
+        personalDeleted.support_tickets = 0;
+      }
 
       const listings = db
         .prepare('SELECT image_url FROM market_listings WHERE seller_id = ?')
         .all(userId) as Array<{ image_url?: string }>;
-      for (const l of listings) collectSafeUploadFile(l.image_url, localUploadsToRemove);
+      for (const l of listings) {
+        collectUserOwnedAsset(l.image_url, localUploadsToRemove, cloudStorageTargets);
+      }
       personalDeleted.market_listings = db
         .prepare('DELETE FROM market_listings WHERE seller_id = ?')
         .run(userId).changes;
 
       personalDeleted.email_action_tokens = db
-        .prepare('DELETE FROM email_action_tokens WHERE customer_id = ? OR (LOWER(email) = ? AND ? != \'\')')
+        .prepare("DELETE FROM email_action_tokens WHERE customer_id = ? OR (LOWER(email) = ? AND ? != '')")
         .run(userId, rawEmail, rawEmail).changes;
 
       if (rawEmail) {
@@ -593,14 +905,58 @@ export async function executePermanentAccountDeletion(params: {
         .prepare('DELETE FROM customers WHERE id = ?')
         .run(userId).changes;
     } else if (accountType === 'merchant') {
-      collectSafeUploadFile(accountRow.image_url, localUploadsToRemove);
-      collectSafeUploadFile(accountRow.cover_image_url, localUploadsToRemove);
-      collectSafeUploadFile(accountRow.license_doc_url, localUploadsToRemove);
+      collectUserOwnedAsset(accountRow.image_url, localUploadsToRemove, cloudStorageTargets);
+      collectUserOwnedAsset(accountRow.cover_image_url, localUploadsToRemove, cloudStorageTargets);
+      collectUserOwnedAsset(accountRow.license_doc_url, localUploadsToRemove, cloudStorageTargets);
 
       const merchantProducts = db
         .prepare('SELECT id, image_url FROM products WHERE merchant_id = ?')
         .all(userId) as Array<{ id: string; image_url?: string }>;
-      for (const p of merchantProducts) collectSafeUploadFile(p.image_url, localUploadsToRemove);
+      for (const p of merchantProducts) {
+        collectUserOwnedAsset(p.image_url, localUploadsToRemove, cloudStorageTargets);
+      }
+
+      // Collect & scrub merchant's non-proof order chat messages while preserving legal delivery proofs
+      const merchantOrders = db
+        .prepare('SELECT id FROM orders WHERE merchant_id = ?')
+        .all(userId) as Array<{ id: string }>;
+      if (merchantOrders.length > 0) {
+        const orderIds = merchantOrders.map((o) => o.id);
+        const orderPlaceholders = orderIds.map(() => '?').join(',');
+        const nonProofMerchantImgs = db
+          .prepare(
+            `SELECT image_url FROM order_chat_messages
+             WHERE sender_role = 'merchant'
+               AND COALESCE(is_delivery_proof, 0) = 0
+               AND COALESCE(image_url, '') != ''
+               AND order_id IN (${orderPlaceholders})`
+          )
+          .all(...orderIds) as Array<{ image_url?: string }>;
+        for (const msg of nonProofMerchantImgs) {
+          collectUserOwnedAsset(msg.image_url, localUploadsToRemove, cloudStorageTargets);
+        }
+        const scrubbedMerchantChat = db
+          .prepare(
+            `UPDATE order_chat_messages
+             SET sender_name = 'متجر محذوف',
+                 message_text = '[تم حذف محتوى الرسالة بناءً على طلب حذف الحساب]',
+                 image_url = NULL
+             WHERE sender_role = 'merchant'
+               AND COALESCE(is_delivery_proof, 0) = 0
+               AND order_id IN (${orderPlaceholders})`
+          )
+          .run(...orderIds).changes;
+        const proofMerchantChat = db
+          .prepare(
+            `UPDATE order_chat_messages
+             SET sender_name = 'متجر محذوف'
+             WHERE sender_role = 'merchant'
+               AND COALESCE(is_delivery_proof, 0) = 1
+               AND order_id IN (${orderPlaceholders})`
+          )
+          .run(...orderIds).changes;
+        legalAnonymized.order_chat_messages = scrubbedMerchantChat + proofMerchantChat;
+      }
 
       // Anonymize legally retained order, order_stores, wallet, and settlement records
       legalAnonymized.orders = db
@@ -638,20 +994,53 @@ export async function executePermanentAccountDeletion(params: {
              WHERE beneficiary_type = 'merchant' AND beneficiary_name = ?`
           )
           .run(String(accountRow.business_name_ar)).changes;
+
+        legalAnonymized.complaints = db
+          .prepare(
+            `UPDATE complaints
+             SET complainant_name = 'متجر محذوف'
+             WHERE complainant_name = ?`
+          )
+          .run(String(accountRow.business_name_ar)).changes;
       }
 
-      // Delete merchant personal/storefront/onboarding data
+      // Delete merchant personal/storefront/onboarding data + explicit onboarding documents & history
       personalDeleted.merchant_staff_members = db
         .prepare('DELETE FROM merchant_staff_members WHERE merchant_id = ?')
         .run(userId).changes;
 
-      personalDeleted.merchant_onboarding_applications = db
+      const onboardingApps = db
         .prepare(
-          `DELETE FROM merchant_onboarding_applications
+          `SELECT id FROM merchant_onboarding_applications
            WHERE linked_merchant_id = ?
               OR (? != '' AND LOWER(COALESCE(email, '')) = ?)`
         )
-        .run(userId, rawEmail, rawEmail).changes;
+        .all(userId, rawEmail, rawEmail) as Array<{ id: string }>;
+      if (onboardingApps.length > 0) {
+        const appIds = onboardingApps.map((a) => a.id);
+        const appPlaceholders = appIds.map(() => '?').join(',');
+        const onbDocs = db
+          .prepare(
+            `SELECT data_url FROM merchant_onboarding_documents WHERE application_id IN (${appPlaceholders})`
+          )
+          .all(...appIds) as Array<{ data_url?: string }>;
+        for (const doc of onbDocs) {
+          collectUserOwnedAsset(doc.data_url, localUploadsToRemove, cloudStorageTargets);
+        }
+        personalDeleted.merchant_onboarding_documents = db
+          .prepare(`DELETE FROM merchant_onboarding_documents WHERE application_id IN (${appPlaceholders})`)
+          .run(...appIds).changes;
+        personalDeleted.merchant_onboarding_history = db
+          .prepare(`DELETE FROM merchant_onboarding_history WHERE application_id IN (${appPlaceholders})`)
+          .run(...appIds).changes;
+        personalDeleted.merchant_onboarding_applications = db
+          .prepare(`DELETE FROM merchant_onboarding_applications WHERE id IN (${appPlaceholders})`)
+          .run(...appIds).changes;
+      } else {
+        personalDeleted.merchant_onboarding_documents = 0;
+        personalDeleted.merchant_onboarding_history = 0;
+        personalDeleted.merchant_onboarding_applications = 0;
+      }
 
       personalDeleted.store_follows = db
         .prepare('DELETE FROM store_follows WHERE merchant_id = ?')
@@ -690,6 +1079,12 @@ export async function executePermanentAccountDeletion(params: {
         .prepare('DELETE FROM store_reviews WHERE merchant_id = ?')
         .run(userId).changes;
 
+      const merchantReviewImgs = db
+        .prepare('SELECT image_urls_json FROM product_reviews WHERE merchant_id = ?')
+        .all(userId) as Array<{ image_urls_json?: string }>;
+      for (const rev of merchantReviewImgs) {
+        collectUserOwnedAssetsFromJson(rev.image_urls_json, localUploadsToRemove, cloudStorageTargets);
+      }
       personalDeleted.product_reviews = db
         .prepare('DELETE FROM product_reviews WHERE merchant_id = ?')
         .run(userId).changes;
@@ -722,11 +1117,102 @@ export async function executePermanentAccountDeletion(params: {
         .prepare('DELETE FROM merchants WHERE id = ?')
         .run(userId).changes;
     } else if (accountType === 'captain') {
-      collectSafeUploadFile(accountRow.avatar_url, localUploadsToRemove);
+      collectUserOwnedAsset(accountRow.avatar_url, localUploadsToRemove, cloudStorageTargets);
       const capDocs = db
         .prepare('SELECT image_url FROM captain_documents WHERE captain_id = ?')
         .all(userId) as Array<{ image_url?: string }>;
-      for (const d of capDocs) collectSafeUploadFile(d.image_url, localUploadsToRemove);
+      for (const d of capDocs) {
+        collectUserOwnedAsset(d.image_url, localUploadsToRemove, cloudStorageTargets);
+      }
+
+      // Scrub captain non-proof order chat messages while preserving legal delivery proofs
+      const capOrders = db
+        .prepare('SELECT id FROM orders WHERE captain_id = ?')
+        .all(userId) as Array<{ id: string }>;
+      if (capOrders.length > 0) {
+        const orderIds = capOrders.map((o) => o.id);
+        const orderPlaceholders = orderIds.map(() => '?').join(',');
+        const nonProofCapImgs = db
+          .prepare(
+            `SELECT image_url FROM order_chat_messages
+             WHERE sender_role = 'captain'
+               AND COALESCE(is_delivery_proof, 0) = 0
+               AND COALESCE(image_url, '') != ''
+               AND order_id IN (${orderPlaceholders})`
+          )
+          .all(...orderIds) as Array<{ image_url?: string }>;
+        for (const msg of nonProofCapImgs) {
+          collectUserOwnedAsset(msg.image_url, localUploadsToRemove, cloudStorageTargets);
+        }
+        const scrubbedCapChat = db
+          .prepare(
+            `UPDATE order_chat_messages
+             SET sender_name = 'مندوب محذوف',
+                 message_text = '[تم حذف محتوى الرسالة بناءً على طلب حذف الحساب]',
+                 image_url = NULL
+             WHERE sender_role = 'captain'
+               AND COALESCE(is_delivery_proof, 0) = 0
+               AND order_id IN (${orderPlaceholders})`
+          )
+          .run(...orderIds).changes;
+        const proofCapChat = db
+          .prepare(
+            `UPDATE order_chat_messages
+             SET sender_name = 'مندوب محذوف'
+             WHERE sender_role = 'captain'
+               AND COALESCE(is_delivery_proof, 0) = 1
+               AND order_id IN (${orderPlaceholders})`
+          )
+          .run(...orderIds).changes;
+        legalAnonymized.order_chat_messages = scrubbedCapChat + proofCapChat;
+      }
+
+      const capTrips = db
+        .prepare('SELECT id FROM trips WHERE captain_id = ?')
+        .all(userId) as Array<{ id: string }>;
+      if (capTrips.length > 0) {
+        const tripIds = capTrips.map((t) => t.id);
+        const tripPlaceholders = tripIds.map(() => '?').join(',');
+        const disputedRows = db
+          .prepare(`SELECT DISTINCT trip_id FROM ride_disputes WHERE trip_id IN (${tripPlaceholders})`)
+          .all(...tripIds) as Array<{ trip_id: string }>;
+        const disputedSet = new Set(disputedRows.map((d) => d.trip_id));
+        const disputedTripIds = tripIds.filter((id) => disputedSet.has(id));
+        const nonDisputedTripIds = tripIds.filter((id) => !disputedSet.has(id));
+
+        if (nonDisputedTripIds.length > 0) {
+          const ndPlaceholders = nonDisputedTripIds.map(() => '?').join(',');
+          const capTripImgs = db
+            .prepare(
+              `SELECT image_url FROM trip_chat_messages
+               WHERE sender_role = 'captain'
+                 AND COALESCE(image_url, '') != ''
+                 AND trip_id IN (${ndPlaceholders})`
+            )
+            .all(...nonDisputedTripIds) as Array<{ image_url?: string }>;
+          for (const m of capTripImgs) {
+            collectUserOwnedAsset(m.image_url, localUploadsToRemove, cloudStorageTargets);
+          }
+          personalDeleted.trip_chat_messages = db
+            .prepare(
+              `DELETE FROM trip_chat_messages
+               WHERE sender_role = 'captain'
+                 AND trip_id IN (${ndPlaceholders})`
+            )
+            .run(...nonDisputedTripIds).changes;
+        }
+        if (disputedTripIds.length > 0) {
+          const dPlaceholders = disputedTripIds.map(() => '?').join(',');
+          legalAnonymized.trip_chat_messages = db
+            .prepare(
+              `UPDATE trip_chat_messages
+               SET sender_name = 'مندوب محذوف'
+               WHERE sender_role = 'captain'
+                 AND trip_id IN (${dPlaceholders})`
+            )
+            .run(...disputedTripIds).changes;
+        }
+      }
 
       // Anonymize legally retained orders, trips, deliveries, POS invoices, disputes & wallets
       legalAnonymized.orders = db
@@ -743,7 +1229,10 @@ export async function executePermanentAccountDeletion(params: {
           `UPDATE trips
            SET captain_id = NULL,
                captain_name = 'مندوب محذوف',
-               captain_phone = ''
+               captain_phone = '',
+               start_otp_hash = NULL,
+               start_otp_plain_masked = NULL,
+               share_token = NULL
            WHERE captain_id = ?`
         )
         .run(userId).changes;
@@ -756,7 +1245,8 @@ export async function executePermanentAccountDeletion(params: {
         .prepare(
           `UPDATE deliveries
            SET captain_id = NULL,
-               captain_name = 'مندوب محذوف'
+               captain_name = 'مندوب محذوف',
+               delivery_otp = ''
            WHERE captain_id = ?`
         )
         .run(userId).changes;
@@ -785,7 +1275,7 @@ export async function executePermanentAccountDeletion(params: {
       legalAnonymized.ride_status_history = db
         .prepare(
           `UPDATE ride_status_history
-           SET actor_id = ?, actor_name = 'مندوب محذوف'
+           SET actor_id = ?, actor_name = 'مندوب محذوف', lat = NULL, lng = NULL
            WHERE actor_id = ?`
         )
         .run(`deleted_captain_${anonTag}`, userId).changes;
@@ -805,6 +1295,14 @@ export async function executePermanentAccountDeletion(params: {
             `UPDATE settlements
              SET beneficiary_name = 'مندوب محذوف'
              WHERE beneficiary_type = 'captain' AND beneficiary_name = ?`
+          )
+          .run(String(accountRow.full_name)).changes;
+
+        legalAnonymized.complaints = db
+          .prepare(
+            `UPDATE complaints
+             SET complainant_name = 'مندوب محذوف'
+             WHERE complainant_name = ?`
           )
           .run(String(accountRow.full_name)).changes;
       }
@@ -828,45 +1326,54 @@ export async function executePermanentAccountDeletion(params: {
           .run(rawEmail).changes;
       }
 
-      // Permanently delete the captain account row (cascades captain_ratings & driver_earnings_ledger; financial totals stay in trips/orders/ledger_entries/settlements)
+      // Permanently delete the captain account row (financial totals stay in trips/orders/ledger_entries/settlements)
       personalDeleted.captain_account = db
         .prepare('DELETE FROM captains WHERE id = ?')
         .run(userId).changes;
     }
 
-    const summaryPreview = {
+    // Record initial state as pending_external_cleanup until external Firebase Auth & Cloud Storage checks finish
+    const initialSummary = {
       account_type: accountType,
       sessions_revoked: sessionsRevoked,
       push_tokens_deleted: pushTokensDeleted,
       notifications_deleted: notificationsDeleted,
       personal_records_deleted: personalDeleted,
       legal_records_anonymized: legalAnonymized,
+      retention_policy: {
+        ip_and_reason_days: ACCOUNT_DELETION_RETENTION_POLICY.ip_and_reason_days,
+        audit_record_days: ACCOUNT_DELETION_RETENTION_POLICY.audit_record_days,
+        financial_records_years: ACCOUNT_DELETION_RETENTION_POLICY.financial_records_years,
+      },
     };
 
     if (existingRequestId) {
       db.prepare(
         `UPDATE account_deletion_requests
-         SET status = 'completed',
-             completed_at = datetime('now'),
+         SET status = 'pending_external_cleanup',
+             user_id = NULL,
+             completed_at = NULL,
+             expires_at = NULL,
              verification_code_hash = NULL,
+             ip_address = COALESCE(?, ip_address),
              reason = COALESCE(NULLIF(?, ''), reason),
              summary_json = ?
          WHERE id = ?`
-      ).run(cleanReason, JSON.stringify(summaryPreview), existingRequestId);
+      ).run(ipHash, cleanReason, JSON.stringify(initialSummary), existingRequestId);
     } else {
       db.prepare(
         `INSERT INTO account_deletion_requests
-          (id, reference_code, account_type, user_id, identifier_masked, reason, source, status, completed_at, ip_address, summary_json)
-         VALUES (?, ?, ?, NULL, ?, ?, ?, 'completed', datetime('now'), ?, ?)`
+          (id, reference_code, account_type, user_id, identifier_masked, reason, source, status, completed_at, expires_at, ip_address, summary_json)
+         VALUES (?, ?, ?, NULL, ?, ?, ?, 'pending_external_cleanup', NULL, NULL, ?, ?)`
       ).run(
-        uid('adel'),
+        requestRecordId,
         referenceCode,
         accountType,
         maskedId,
         cleanReason || null,
         source,
-        getClientIp(req),
-        JSON.stringify(summaryPreview)
+        ipHash,
+        JSON.stringify(initialSummary)
       );
     }
 
@@ -896,11 +1403,92 @@ export async function executePermanentAccountDeletion(params: {
   // Remove local disk uploads owned by the deleted account
   const localFilesRemoved = removeCollectedLocalUploads(localUploadsToRemove);
 
-  // Best-effort Firebase Auth identity cleanup
-  const firebaseCleanup = await deleteFirebaseAuthUserBestEffort({
-    uid: rawGoogleUid || null,
-    email: rawEmail || null,
-  });
+  // Execute external Cloud/Firebase Storage & Firebase Auth cleanup with strict failure tracking
+  const cloudTargetsList = Array.from(cloudStorageTargets.values());
+  const [firebaseCleanup, cloudStorageCleanup] = await Promise.all([
+    deleteFirebaseAuthUserGuaranteed({
+      uid: rawGoogleUid || null,
+      email: rawEmail || null,
+    }),
+    deleteCloudStorageObjects(cloudTargetsList),
+  ]);
+
+  const firebasePending = firebaseCleanup.status === 'failed';
+  const cloudStoragePending = cloudStorageCleanup.status === 'failed';
+  const externalCleanupPending = firebasePending || cloudStoragePending;
+  const finalStatus: 'completed' | 'pending_external_cleanup' = externalCleanupPending
+    ? 'pending_external_cleanup'
+    : 'completed';
+
+  const summary: DeletionExecutionSummary = {
+    account_type: accountType,
+    sessions_revoked: sessionsRevoked,
+    push_tokens_deleted: pushTokensDeleted,
+    notifications_deleted: notificationsDeleted,
+    personal_records_deleted: personalDeleted,
+    legal_records_anonymized: legalAnonymized,
+    local_files_removed: localFilesRemoved,
+    cloud_storage_cleanup: cloudStorageCleanup,
+    firebase_auth_cleanup: firebaseCleanup,
+    external_cleanup_pending: externalCleanupPending,
+    retention_policy: {
+      ip_and_reason_days: ACCOUNT_DELETION_RETENTION_POLICY.ip_and_reason_days,
+      audit_record_days: ACCOUNT_DELETION_RETENTION_POLICY.audit_record_days,
+      financial_records_years: ACCOUNT_DELETION_RETENTION_POLICY.financial_records_years,
+    },
+  };
+
+  if (externalCleanupPending) {
+    const failedCloudTargets: CloudStorageObjectTarget[] = cloudStoragePending
+      ? cloudStorageCleanup.failed
+          .map((f) => cloudStorageTargets.get(`${f.bucket}/${f.objectPath}`))
+          .filter((t): t is CloudStorageObjectTarget => Boolean(t))
+      : [];
+
+    const retryPayload: ExternalRetryPayload = {
+      firebase_uid: firebasePending ? rawGoogleUid || null : null,
+      email: firebasePending ? rawEmail || null : null,
+      storage_targets: failedCloudTargets,
+    };
+
+    const pendingState: PendingExternalCleanupState = {
+      attempts: 1,
+      last_attempt_at: new Date().toISOString(),
+      next_retry_at: computeNextRetryIso(1),
+      firebase_auth_pending: firebasePending,
+      cloud_storage_pending: cloudStoragePending,
+      last_error: [firebasePending ? firebaseCleanup.reason : null, cloudStoragePending ? cloudStorageCleanup.reason : null]
+        .filter(Boolean)
+        .join(' | ')
+        .slice(0, 300),
+      encrypted_payload: encryptRetryPayload(retryPayload),
+    };
+
+    db.prepare(
+      `UPDATE account_deletion_requests
+       SET status = 'pending_external_cleanup',
+           completed_at = NULL,
+           expires_at = NULL,
+           summary_json = ?
+       WHERE id = ?`
+    ).run(
+      JSON.stringify({
+        ...summary,
+        pending_external_cleanup: pendingState,
+      }),
+      requestRecordId
+    );
+  } else {
+    const auditExpiresAt = computeRetentionExpiryIso(ACCOUNT_DELETION_RETENTION_POLICY.audit_record_days);
+    db.prepare(
+      `UPDATE account_deletion_requests
+       SET status = 'completed',
+           completed_at = datetime('now'),
+           expires_at = ?,
+           summary_json = ?
+       WHERE id = ?`
+    ).run(auditExpiresAt, JSON.stringify(summary), requestRecordId);
+  }
 
   if (deps?.syncAfterMutation) {
     try {
@@ -912,19 +1500,283 @@ export async function executePermanentAccountDeletion(params: {
 
   return {
     ok: true,
+    status: finalStatus,
+    external_cleanup_pending: externalCleanupPending,
     reference_code: referenceCode,
     deleted_at: deletedAtIso,
-    summary: {
-      account_type: accountType,
-      sessions_revoked: sessionsRevoked,
-      push_tokens_deleted: pushTokensDeleted,
-      notifications_deleted: notificationsDeleted,
-      personal_records_deleted: personalDeleted,
-      legal_records_anonymized: legalAnonymized,
-      local_files_removed: localFilesRemoved,
-      firebase_auth_cleanup: firebaseCleanup,
-    },
+    summary,
   };
+}
+
+let externalRetryInFlight = false;
+
+export async function processPendingExternalCleanups(
+  deps?: AccountDeletionDeps,
+  options?: { force?: boolean; limit?: number }
+): Promise<{
+  checked: number;
+  completed: number;
+  still_pending: number;
+  skipped_not_due: number;
+}> {
+  if (externalRetryInFlight) {
+    return { checked: 0, completed: 0, still_pending: 0, skipped_not_due: 0 };
+  }
+  externalRetryInFlight = true;
+  let checked = 0;
+  let completed = 0;
+  let stillPending = 0;
+  let skippedNotDue = 0;
+  let anyMutated = false;
+
+  try {
+    const limit = Math.min(Math.max(Number(options?.limit || 25), 1), 100);
+    const rows = db
+      .prepare(
+        `SELECT id, reference_code, account_type, summary_json
+         FROM account_deletion_requests
+         WHERE status = 'pending_external_cleanup'
+         ORDER BY requested_at ASC
+         LIMIT ?`
+      )
+      .all(limit) as Array<{
+        id: string;
+        reference_code: string;
+        account_type: string;
+        summary_json: string | null;
+      }>;
+
+    const nowMs = Date.now();
+    for (const row of rows) {
+      let parsedSummary: Record<string, any> = {};
+      try {
+        parsedSummary = row.summary_json ? JSON.parse(row.summary_json) : {};
+      } catch {
+        parsedSummary = {};
+      }
+      const pending = parsedSummary.pending_external_cleanup as PendingExternalCleanupState | undefined;
+      if (!pending) {
+        continue;
+      }
+      if (!options?.force && pending.next_retry_at && Date.parse(pending.next_retry_at) > nowMs) {
+        skippedNotDue += 1;
+        continue;
+      }
+
+      checked += 1;
+      const payload = pending.encrypted_payload ? decryptRetryPayload(pending.encrypted_payload) : null;
+      if (!payload) {
+        stillPending += 1;
+        const nextAttempts = Number(pending.attempts || 1) + 1;
+        parsedSummary.pending_external_cleanup = {
+          ...pending,
+          attempts: nextAttempts,
+          last_attempt_at: new Date().toISOString(),
+          next_retry_at: computeNextRetryIso(nextAttempts),
+          last_error: 'retry_payload_unavailable_or_key_mismatch',
+        };
+        db.prepare('UPDATE account_deletion_requests SET summary_json = ? WHERE id = ?').run(
+          JSON.stringify(parsedSummary),
+          row.id
+        );
+        anyMutated = true;
+        continue;
+      }
+
+      let fbRes: FirebaseAuthDeletionResult = parsedSummary.firebase_auth_cleanup || {
+        attempted: false,
+        deleted: false,
+        status: 'not_applicable',
+      };
+      let storageRes: CloudStorageDeletionResult = parsedSummary.cloud_storage_cleanup || {
+        attempted: 0,
+        deleted: 0,
+        not_found: 0,
+        failed: [],
+        status: 'not_applicable',
+      };
+
+      if (pending.firebase_auth_pending) {
+        fbRes = await deleteFirebaseAuthUserGuaranteed({
+          uid: payload.firebase_uid || null,
+          email: payload.email || null,
+        });
+      }
+
+      if (pending.cloud_storage_pending) {
+        storageRes = await deleteCloudStorageObjects(payload.storage_targets || []);
+      }
+
+      const stillFbPending = pending.firebase_auth_pending && fbRes.status === 'failed';
+      const stillStoragePending = pending.cloud_storage_pending && storageRes.status === 'failed';
+
+      if (!stillFbPending && !stillStoragePending) {
+        const cleanSummary: Record<string, unknown> = {
+          ...parsedSummary,
+          firebase_auth_cleanup: fbRes,
+          cloud_storage_cleanup: storageRes,
+          external_cleanup_pending: false,
+          external_cleanup_completed_at: new Date().toISOString(),
+        };
+        delete cleanSummary.pending_external_cleanup;
+
+        const auditExpiresAt = computeRetentionExpiryIso(ACCOUNT_DELETION_RETENTION_POLICY.audit_record_days);
+        db.prepare(
+          `UPDATE account_deletion_requests
+           SET status = 'completed',
+               completed_at = datetime('now'),
+               expires_at = ?,
+               summary_json = ?
+           WHERE id = ?`
+        ).run(auditExpiresAt, JSON.stringify(cleanSummary), row.id);
+        completed += 1;
+        anyMutated = true;
+      } else {
+        const nextAttempts = Number(pending.attempts || 1) + 1;
+        const remainingStorageTargets = stillStoragePending
+          ? (payload.storage_targets || []).filter((t) =>
+              storageRes.failed.some((f) => f.bucket === t.bucket && f.objectPath === t.objectPath)
+            )
+          : [];
+        const updatedPayload: ExternalRetryPayload = {
+          firebase_uid: stillFbPending ? payload.firebase_uid || null : null,
+          email: stillFbPending ? payload.email || null : null,
+          storage_targets: remainingStorageTargets,
+        };
+        const updatedPending: PendingExternalCleanupState = {
+          attempts: nextAttempts,
+          last_attempt_at: new Date().toISOString(),
+          next_retry_at: computeNextRetryIso(nextAttempts),
+          firebase_auth_pending: stillFbPending,
+          cloud_storage_pending: stillStoragePending,
+          last_error: [stillFbPending ? fbRes.reason : null, stillStoragePending ? storageRes.reason : null]
+            .filter(Boolean)
+            .join(' | ')
+            .slice(0, 300),
+          encrypted_payload: encryptRetryPayload(updatedPayload),
+        };
+        const updatedSummary = {
+          ...parsedSummary,
+          firebase_auth_cleanup: fbRes,
+          cloud_storage_cleanup: storageRes,
+          external_cleanup_pending: true,
+          pending_external_cleanup: updatedPending,
+        };
+        db.prepare('UPDATE account_deletion_requests SET summary_json = ? WHERE id = ?').run(
+          JSON.stringify(updatedSummary),
+          row.id
+        );
+        stillPending += 1;
+        anyMutated = true;
+      }
+    }
+
+    if (anyMutated && deps?.syncAfterMutation) {
+      try {
+        await deps.syncAfterMutation('account_deletion:external_retry');
+      } catch {
+        // Non-fatal mirror sync warning
+      }
+    }
+  } finally {
+    externalRetryInFlight = false;
+  }
+
+  return { checked, completed, still_pending: stillPending, skipped_not_due: skippedNotDue };
+}
+
+export async function purgeExpiredAccountDeletionRecords(
+  deps?: AccountDeletionDeps
+): Promise<{
+  deleted_abandoned_pending: number;
+  scrubbed_ip_and_reason: number;
+  deleted_expired_completed: number;
+}> {
+  const nowIso = new Date().toISOString();
+  const pendingCutoff = `-${ACCOUNT_DELETION_RETENTION_POLICY.pending_verification_days} days`;
+  const ipReasonCutoff = `-${ACCOUNT_DELETION_RETENTION_POLICY.ip_and_reason_days} days`;
+  const completedFallbackCutoff = `-${ACCOUNT_DELETION_RETENTION_POLICY.audit_record_days} days`;
+
+  const result = db.transaction(() => {
+    // 1. Delete old abandoned/rejected verification requests after 7 days (or expired > 1 day)
+    const deletedAbandonedPending = db
+      .prepare(
+        `DELETE FROM account_deletion_requests
+         WHERE status IN ('pending_verification', 'rejected')
+           AND (
+             requested_at <= datetime('now', ?)
+             OR (expires_at IS NOT NULL AND expires_at != '' AND datetime(expires_at) <= datetime('now', '-1 days'))
+           )`
+      )
+      .run(pendingCutoff).changes;
+
+    // 2. Scrub IP hash, optional reason, and masked identifier on completed compliance rows after 90 days
+    const scrubbedIpAndReason = db
+      .prepare(
+        `UPDATE account_deletion_requests
+         SET ip_address = NULL,
+             reason = NULL,
+             identifier_masked = '[منتهي الاحتفاظ]'
+         WHERE status = 'completed'
+           AND completed_at IS NOT NULL
+           AND datetime(completed_at) <= datetime('now', ?)
+           AND (ip_address IS NOT NULL OR reason IS NOT NULL OR identifier_masked != '[منتهي الاحتفاظ]')`
+      )
+      .run(ipReasonCutoff).changes;
+
+    // 3. Delete completed anonymized compliance rows after their 180-day retention period expires
+    const deletedExpiredCompleted = db
+      .prepare(
+        `DELETE FROM account_deletion_requests
+         WHERE status = 'completed'
+           AND (
+             (expires_at IS NOT NULL AND expires_at != '' AND datetime(expires_at) <= datetime(?))
+             OR (expires_at IS NULL AND completed_at IS NOT NULL AND datetime(completed_at) <= datetime('now', ?))
+           )`
+      )
+      .run(nowIso, completedFallbackCutoff).changes;
+
+    return {
+      deleted_abandoned_pending: deletedAbandonedPending,
+      scrubbed_ip_and_reason: scrubbedIpAndReason,
+      deleted_expired_completed: deletedExpiredCompleted,
+    };
+  })();
+
+  const totalChanged =
+    result.deleted_abandoned_pending + result.scrubbed_ip_and_reason + result.deleted_expired_completed;
+  if (totalChanged > 0 && deps?.syncAfterMutation) {
+    try {
+      await deps.syncAfterMutation('account_deletion:retention_purge');
+    } catch {
+      // Non-fatal mirror sync warning
+    }
+  }
+
+  return result;
+}
+
+let maintenanceStarted = false;
+
+export function startAccountDeletionMaintenance(deps: AccountDeletionDeps = {}): void {
+  if (maintenanceStarted) return;
+  maintenanceStarted = true;
+
+  // Retry pending external Firebase Auth / Cloud Storage cleanups every 10 minutes
+  const retryTimer = setInterval(() => {
+    processPendingExternalCleanups(deps).catch((err) => {
+      console.warn('[AccountDeletion] Scheduled external retry failed:', err instanceof Error ? err.message : err);
+    });
+  }, 10 * 60_000);
+  retryTimer.unref?.();
+
+  // Purge expired account deletion records & scrub 90-day IP/reason metadata every 6 hours
+  const purgeTimer = setInterval(() => {
+    purgeExpiredAccountDeletionRecords(deps).catch((err) => {
+      console.warn('[AccountDeletion] Scheduled retention purge failed:', err instanceof Error ? err.message : err);
+    });
+  }, 6 * 60 * 60_000);
+  purgeTimer.unref?.();
 }
 
 function buildPublicDeletionHtmlPage(baseUrl: string): string {
@@ -1245,38 +2097,40 @@ function buildPublicDeletionHtmlPage(baseUrl: string): string {
         <h2>ماذا يتم حذفه وماذا يتم الاحتفاظ به قانونيًا؟</h2>
         <div class="grid-2">
           <div class="info-box danger">
-            <h3 style="color:#991B1B;margin-top:0;">البيانات التي يتم حذفها نهائيًا فورًا</h3>
+            <h3 style="color:#991B1B;margin-top:0;">البيانات التي يتم حذفها نهائيًا</h3>
             <ul>
-              <li>سجل الحساب الشخصي (الاسم، البريد الإلكتروني، رقم الهاتف، العنوان، كلمة المرور، ومعرّف تسجيل الدخول عبر Google / Firebase Auth).</li>
+              <li>سجل الحساب الشخصي (الاسم، البريد الإلكتروني، رقم الهاتف، العنوان، كلمة المرور، وهوية تسجيل الدخول عبر Google / Firebase Auth مع إعادة محاولة آمنة تلقائية عند أي تعذر خارجي).</li>
               <li>جميع جلسات الدخول النشطة ورموز الإشعارات (FCM Push Tokens) والإشعارات الموجهة للحساب.</li>
-              <li>المتابعات، التقييمات، تذاكر الدعم الفني، وإعلانات سوق اطلبها المرتبطة بالحساب.</li>
+              <li>المحادثات والمرفقات غير المطلوبة قانونيًا، صور التقييمات، تذاكر ورسائل الدعم الفني، المتابعات، والملفات المرتبطة بالحساب من التخزين المحلي والسحابي (Firebase Storage / GCS).</li>
+              <li>عناوين الاستلام والتسليم والإحداثيات والمسارات ورموز التسليم (OTP) من سجلات المشاوير والطرود.</li>
               <li>لحسابات الكابتن/المندوب: جميع مستندات التوثيق وصور البطاقة والرخصة والمركبة وسجل مواقع GPS.</li>
               <li>لحسابات التاجر: بيانات المتجر والمنتجات والأقسام والموظفين ومستندات الانضمام.</li>
             </ul>
           </div>
           <div class="info-box">
-            <h3 style="color:#0F172A;margin-top:0;">السجلات المحتفظ بها قانونيًا (بصورة مجهولة الهوية)</h3>
+            <h3 style="color:#0F172A;margin-top:0;">السجلات المحتفظ بها قانونيًا ومدد الاحتفاظ</h3>
             <ul>
-              <li>سجلات الطلبات السابقة، الفواتير، المشاوير، التسويات المالية، وقيود الدفاتر المحاسبية.</li>
-              <li>تُزال منها البيانات التعريفية الشخصية (الاسم، رقم الهاتف، العنوان، الإحداثيات، وصور الإيصالات) وتُستبدل بوسم مجهول الهوية.</li>
-              <li>مدة الاحتفاظ بالسجلات المالية المجهولة: حتى 5 سنوات للامتثال للمتطلبات القانونية والضريبية ومنع الاحتيال.</li>
+              <li>سجلات الطلبات والفواتير والمشاوير والتسويات المالية وقيود الدفاتر المحاسبية: تُحفظ بصورة مجهولة الهوية حتى <strong>5 سنوات</strong> للامتثال القانوني والضريبي ومنع الاحتيال.</li>
+              <li>مرفقات إثبات التسليم وسجلات النزاعات القائمة فقط تُحفظ قانونيًا بعد إزالة الاسم الشخصي منها.</li>
+              <li>تجزئة غير قابلة للعكس لعنوان IP وسبب الحذف: تُحفظ لمدة <strong>90 يومًا</strong> فقط لأغراض الأمن ومنع إساءة الاستخدام ثم تُمسح تلقائيًا.</li>
+              <li>سجل الامتثال المجهول (برقم المرجع): يُحفظ لمدة <strong>180 يومًا</strong> لإثبات تنفيذ الحذف ثم يُحذف تلقائيًا من النظام.</li>
             </ul>
           </div>
         </div>
 
         <h3>كيفية حذف الحساب من داخل التطبيقات</h3>
         <ol>
-          <li><strong>تطبيق اطلبها (العميل):</strong> افتح «حسابي» أو «الإعدادات» ← اختر «حذف الحساب» ← راجع التفاصيل وأكد الحذف.</li>
-          <li><strong>تطبيق اطلبها للتجار:</strong> افتح تبويب «الإعدادات» ← اختر «حذف الحساب نهائيًا» ← أدخل كلمة المرور وأكد الحذف.</li>
-          <li><strong>تطبيق اطلبها كابتن (المندوب):</strong> افتح «الملف الشخصي» أو «الإعدادات» ← اختر «حذف الحساب نهائيًا» ← أدخل كلمة المرور وأكد الحذف.</li>
+          <li><strong>تطبيق اطلبها (العميل):</strong> افتح «حسابي» أو «الإعدادات» ← اختر «حذف الحساب» ← أكّد هويتك (بكلمة المرور أو Google أو عبارة التأكيد) وأكد الحذف.</li>
+          <li><strong>تطبيق اطلبها للتجار:</strong> افتح تبويب «الإعدادات» ← اختر «حذف الحساب نهائيًا» ← أكّد هويتك (بكلمة المرور أو عبارة التأكيد لحسابات Google) وأكد الحذف.</li>
+          <li><strong>تطبيق اطلبها كابتن (المندوب):</strong> افتح «الملف الشخصي» أو «الإعدادات» ← اختر «حذف الحساب نهائيًا» ← أكّد هويتك (بكلمة المرور أو عبارة التأكيد لحسابات Google) وأكد الحذف.</li>
         </ol>
 
         <div class="en-block">
           <h3>Otlobha Account &amp; Data Deletion Policy (Google Play Compliance)</h3>
           <p>This official page allows users of <strong>Otlobha Customer</strong>, <strong>Otlobha Merchant</strong>, and <strong>Otlobha Captain</strong> apps to permanently delete their account and personal data directly from the web or in-app settings.</p>
           <ul>
-            <li><strong>Immediately Deleted Data:</strong> Account profile (name, email, phone, address, credentials, linked Google/Firebase Auth identity), active auth sessions, push notification tokens, personal notifications, store follows, support tickets, merchant onboarding documents, captain KYC/vehicle documents, and GPS location logs.</li>
-            <li><strong>Legally Retained Anonymized Records:</strong> Completed order totals, trip/delivery accounting records, POS invoices, and financial settlement ledger entries are retained for up to 5 years as required by commercial and tax law, with personal identifiers stripped and anonymized.</li>
+            <li><strong>Immediately Deleted / Scrubbed Data:</strong> Account profile, credentials, linked Google/Firebase Auth identity (with automatic safe retry if external cleanup fails), active sessions, push tokens, non-legal chats &amp; attachments, support tickets/messages, pickup/dropoff addresses, coordinates, route polylines, delivery/start OTPs, local &amp; cloud storage files (Firebase Storage / GCS), merchant onboarding docs, captain KYC docs, and GPS logs.</li>
+            <li><strong>Legally Retained Anonymized Records &amp; Retention Schedule:</strong> Completed financial/order/trip/delivery accounting records &amp; settlements are retained anonymized for up to 5 years for commercial/tax compliance. Non-reversible IP hashes and optional reasons are scrubbed automatically after 90 days, and anonymized compliance receipts are purged automatically after 180 days.</li>
             <li><strong>Active Operations:</strong> Any currently in-progress order, trip, or delivery must be completed or cancelled before deletion can proceed.</li>
           </ul>
         </div>
@@ -1340,7 +2194,7 @@ function buildPublicDeletionHtmlPage(baseUrl: string): string {
           } else {
             showAlert(
               alertEl,
-              'تم حذف حسابك وبياناتك الشخصية نهائيًا بنجاح. رقم المرجع: ' + (data.reference_code || ''),
+              (data.message || 'تم حذف حسابك وبياناتك الشخصية نهائيًا.') + ' رقم المرجع: ' + (data.reference_code || ''),
               true
             );
             passwordForm.reset();
@@ -1413,7 +2267,7 @@ function buildPublicDeletionHtmlPage(baseUrl: string): string {
           } else {
             showAlert(
               alertEl,
-              'تم حذف حسابك وبياناتك الشخصية نهائيًا بنجاح. رقم المرجع: ' + (data.reference_code || ''),
+              (data.message || 'تم حذف حسابك وبياناتك الشخصية نهائيًا.') + ' رقم المرجع: ' + (data.reference_code || ''),
               true
             );
             confirmCodeForm.reset();
@@ -1470,27 +2324,45 @@ export function registerAccountDeletionRoutes(app: Express, deps: AccountDeletio
       return res.status(404).json({ error: 'الحساب غير موجود' });
     }
     const hasPassword = Boolean(String(row.password_hash || '').trim());
+    const hasGoogleUid = Boolean(String(row.google_uid || '').trim());
+    const hasEmail = Boolean(String(row.email || '').trim());
+    const authProvider: 'google' | 'email' | 'phone' = hasGoogleUid
+      ? 'google'
+      : hasEmail
+        ? 'email'
+        : 'phone';
+    const supportsGoogleReauth = hasGoogleUid || (authProvider === 'google' && hasEmail);
+    const verificationMethods: string[] = [];
+    if (hasPassword) verificationMethods.push('password');
+    if (supportsGoogleReauth) verificationMethods.push('google_id_token');
+    if (!hasPassword) verificationMethods.push('confirmation_phrase');
+
     const blockers = checkActiveOperationsBeforeDeletion(accountType, auth.id);
 
     return res.json({
       ok: true,
       account_type: accountType,
+      auth_provider: authProvider,
       has_password: hasPassword,
       requires_password: hasPassword,
+      supports_google_reauth: supportsGoogleReauth,
+      verification_methods: verificationMethods,
       can_delete: blockers.length === 0,
       blockers,
       public_deletion_url: `${resolvePublicBaseUrl(req)}/account-deletion`,
+      retention_policy: ACCOUNT_DELETION_RETENTION_POLICY,
       deleted_data_ar: [
-        'البيانات الشخصية وبيانات الدخول (الاسم، البريد الإلكتروني، رقم الهاتف، العنوان، وحساب المصادقة).',
+        'البيانات الشخصية وبيانات الدخول (الاسم، البريد الإلكتروني، رقم الهاتف، العنوان، وحساب المصادقة في Firebase / Google).',
         'جميع جلسات الدخول النشطة ورموز إشعارات الجهاز والإشعارات الخاصة بالحساب.',
+        'المحادثات والمرفقات غير المطلوبة قانونيًا، وعناوين وإحداثيات ورموز التسليم في المشاوير والطرود، والملفات المخزنة محليًا وسحابيًا.',
         accountType === 'captain'
           ? 'مستندات التوثيق وصور البطاقة والرخصة والمركبة وسجل مواقع GPS.'
           : accountType === 'merchant'
             ? 'ملف المتجر والمنتجات والأقسام وحسابات الموظفين ومستندات الانضمام.'
-            : 'المتابعات والتقييمات وتذاكر الدعم الفني وإعلانات سوق اطلبها.',
+            : 'المتابعات والتقييمات وصورها وتذاكر ورسائل الدعم الفني وإعلانات سوق اطلبها.',
       ],
       retained_data_ar:
-        'تُحفظ سجلات الطلبات والفواتير والتسويات المالية فقط لمدة تصل إلى 5 سنوات وفق المتطلبات القانونية والضريبية بعد إزالة اسمك ورقم هاتفك وبريدك وعنوانك منها بالكامل.',
+        'تُحفظ سجلات الطلبات والفواتير والتسويات المالية فقط لمدة تصل إلى 5 سنوات وفق المتطلبات القانونية والضريبية بعد إزالة اسمك ورقم هاتفك وبريدك وعنوانك منها بالكامل. وتُحذف تجزئة IP بعد 90 يومًا وسجل امتثال الحذف بعد 180 يومًا تلقائيًا.',
     });
   });
 
@@ -1506,6 +2378,7 @@ export function registerAccountDeletionRoutes(app: Express, deps: AccountDeletio
       const accountType = auth.actorType as DeletableAccountType;
       const body = (req.body || {}) as {
         password?: unknown;
+        google_id_token?: unknown;
         confirm?: unknown;
         confirmation_text?: unknown;
         reason?: unknown;
@@ -1523,21 +2396,46 @@ export function registerAccountDeletionRoutes(app: Express, deps: AccountDeletio
       }
 
       const storedHash = String(row.password_hash || '').trim();
-      if (storedHash) {
-        const rawPassword = String(body.password || '');
-        if (!rawPassword) {
-          return res.status(400).json({ error: 'يرجى إدخال كلمة المرور الحالية لتأكيد حذف الحساب' });
-        }
-        if (!verifyPassword(rawPassword, storedHash)) {
-          return res.status(403).json({ error: 'كلمة المرور غير صحيحة' });
-        }
-      } else {
-        // Google-only account without local password: require explicit Arabic/English confirmation phrase
-        const phrase = String(body.confirmation_text || '').trim().toLowerCase();
-        if (!ACCEPTED_CONFIRM_PHRASES.has(phrase)) {
-          return res.status(400).json({
-            error: 'يرجى كتابة عبارة «حذف حسابي» للتأكيد النهائي قبل الحذف',
+      const rawEmail = String(row.email || '').trim().toLowerCase();
+      const rawGoogleUid = String(row.google_uid || '').trim();
+      const googleIdToken = String(body.google_id_token || '').trim();
+
+      let identityVerified = false;
+      if (googleIdToken) {
+        const verified = await verifyGoogleOrFirebaseToken(googleIdToken);
+        const uidMatched = Boolean(
+          verified &&
+            rawGoogleUid &&
+            (verified.uid === rawGoogleUid || verified.uid === `google_${rawGoogleUid}`)
+        );
+        const emailMatched = Boolean(
+          verified && rawEmail && verified.email === rawEmail && verified.emailVerified
+        );
+        if (!verified || (!uidMatched && !emailMatched)) {
+          return res.status(403).json({
+            error: 'تعذر التحقق من هوية Google المرتبطة بهذا الحساب؛ يرجى إعادة المصادقة بحسابك والمحاولة مرة أخرى.',
           });
+        }
+        identityVerified = true;
+      }
+
+      if (!identityVerified) {
+        if (storedHash) {
+          const rawPassword = String(body.password || '');
+          if (!rawPassword) {
+            return res.status(400).json({ error: 'يرجى إدخال كلمة المرور الحالية لتأكيد حذف الحساب' });
+          }
+          if (!verifyPassword(rawPassword, storedHash)) {
+            return res.status(403).json({ error: 'كلمة المرور غير صحيحة' });
+          }
+        } else {
+          // Google/passwordless account without local password: require explicit confirmation phrase
+          const phrase = String(body.confirmation_text || '').trim().toLowerCase();
+          if (!ACCEPTED_CONFIRM_PHRASES.has(phrase)) {
+            return res.status(400).json({
+              error: 'يرجى كتابة عبارة «حذف حسابي» أو إعادة المصادقة بحساب Google للتأكيد النهائي قبل الحذف',
+            });
+          }
         }
       }
 
@@ -1558,9 +2456,15 @@ export function registerAccountDeletionRoutes(app: Express, deps: AccountDeletio
         });
       }
 
+      const message = result.external_cleanup_pending
+        ? 'تم حذف حسابك وبياناتك الشخصية وإلغاء جلساتك من منصة اطلبها، وجارٍ استكمال حذف الهوية/الملفات السحابية الخارجية تلقائيًا عبر آلية إعادة المحاولة الآمنة.'
+        : 'تم حذف حسابك وبياناتك الشخصية نهائيًا بنجاح.';
+
       return res.json({
         ok: true,
-        message: 'تم حذف حسابك وبياناتك الشخصية نهائيًا بنجاح.',
+        status: result.status,
+        external_cleanup_pending: result.external_cleanup_pending,
+        message,
         reference_code: result.reference_code,
         deleted_at: result.deleted_at,
         summary: result.summary,
@@ -1634,7 +2538,11 @@ export function registerAccountDeletionRoutes(app: Express, deps: AccountDeletio
 
       return res.json({
         ok: true,
-        message: 'تم حذف الحساب وبياناته الشخصية نهائيًا بنجاح.',
+        status: result.status,
+        external_cleanup_pending: result.external_cleanup_pending,
+        message: result.external_cleanup_pending
+          ? 'تم حذف الحساب وبياناته الشخصية من منصة اطلبها، وجارٍ استكمال التنظيف الخارجي تلقائيًا.'
+          : 'تم حذف الحساب وبياناته الشخصية نهائيًا بنجاح.',
         reference_code: result.reference_code,
         deleted_at: result.deleted_at,
       });
@@ -1703,7 +2611,7 @@ export function registerAccountDeletionRoutes(app: Express, deps: AccountDeletio
         reason || null,
         codeHash,
         expiresAt,
-        getClientIp(req)
+        hashIpForAudit(getClientIp(req))
       );
 
       if (deps.sendEmailOtp) {
@@ -1829,7 +2737,11 @@ export function registerAccountDeletionRoutes(app: Express, deps: AccountDeletio
 
       return res.json({
         ok: true,
-        message: 'تم حذف حسابك وبياناتك الشخصية نهائيًا بنجاح.',
+        status: result.status,
+        external_cleanup_pending: result.external_cleanup_pending,
+        message: result.external_cleanup_pending
+          ? 'تم حذف حسابك وبياناتك الشخصية من منصة اطلبها، وجارٍ استكمال التنظيف الخارجي تلقائيًا.'
+          : 'تم حذف حسابك وبياناتك الشخصية نهائيًا بنجاح.',
         reference_code: pendingReq.reference_code,
         deleted_at: result.deleted_at,
       });
@@ -1839,19 +2751,46 @@ export function registerAccountDeletionRoutes(app: Express, deps: AccountDeletio
     }
   });
 
-  // 7. Admin audit list of anonymized account deletion records
+  // 7. Admin audit list of anonymized account deletion records (redacting any encrypted retry payload)
   app.get('/api/admin/account-deletion-requests', requireAuth, (req: Request, res: Response) => {
     if (!isAdminAuth(req.auth)) {
       return res.status(403).json({ error: 'غير مصرح بالوصول إلى سجل طلبات حذف الحساب' });
     }
     const rows = db
       .prepare(
-        `SELECT id, reference_code, account_type, identifier_masked, reason, source, status, requested_at, completed_at, summary_json
+        `SELECT id, reference_code, account_type, identifier_masked, reason, source, status, requested_at, completed_at, expires_at, summary_json
          FROM account_deletion_requests
          ORDER BY requested_at DESC
          LIMIT 200`
       )
-      .all();
-    return res.json({ ok: true, requests: rows });
+      .all() as Array<Record<string, unknown>>;
+    const sanitized = rows.map((r) => ({
+      ...r,
+      summary_json: sanitizeSummaryForApi(r.summary_json),
+    }));
+    return res.json({
+      ok: true,
+      retention_policy: ACCOUNT_DELETION_RETENTION_POLICY,
+      requests: sanitized,
+    });
+  });
+
+  // 8. Admin trigger to retry pending external Firebase Auth / Cloud Storage cleanups
+  app.post('/api/admin/account-deletion-requests/retry-pending', requireAuth, async (req: Request, res: Response) => {
+    if (!isAdminAuth(req.auth)) {
+      return res.status(403).json({ error: 'غير مصرح بهذا الإجراء' });
+    }
+    const force = req.body?.force === true;
+    const result = await processPendingExternalCleanups(deps, { force });
+    return res.json({ ok: true, ...result });
+  });
+
+  // 9. Admin trigger to purge expired retention records immediately
+  app.post('/api/admin/account-deletion-requests/purge-expired', requireAuth, async (req: Request, res: Response) => {
+    if (!isAdminAuth(req.auth)) {
+      return res.status(403).json({ error: 'غير مصرح بهذا الإجراء' });
+    }
+    const result = await purgeExpiredAccountDeletionRecords(deps);
+    return res.json({ ok: true, ...result });
   });
 }

@@ -629,9 +629,12 @@ class _CaptainShellState extends State<CaptainShell> with WidgetsBindingObserver
     } catch (_) {}
     if (!mounted) return;
 
+    final requiresPassword = info['requires_password'] != false;
+    final authProvider = (info['auth_provider'] ?? '').toString();
     final blockers = (info['blockers'] as List?) ?? [];
     final canDelete = blockers.isEmpty;
     final pwCtrl = TextEditingController();
+    final confirmPhraseCtrl = TextEditingController();
     final reasonCtrl = TextEditingController();
     bool confirmed = false;
     bool submitting = false;
@@ -687,7 +690,7 @@ class _CaptainShellState extends State<CaptainShell> with WidgetsBindingObserver
                         ),
                         SizedBox(height: 4),
                         Text(
-                          '• سيتم حذف حسابك، بياناتك الشخصية، صور البطاقة والرخصة والمركبة، سجل مواقع GPS، جلسات الدخول ورموز الإشعارات نهائيًا.\n'
+                          '• سيتم حذف حسابك، بياناتك الشخصية، صور البطاقة والرخصة والمركبة، الملفات المحلية والسحابية، سجل مواقع GPS، جلسات الدخول ورموز الإشعارات نهائيًا.\n'
                           '• يتم الاحتفاظ فقط بسجلات الطلبات والمشاوير والفواتير والتسويات المالية بصورة مجهولة الهوية للامتثال القانوني والضريبي.',
                           style: TextStyle(fontSize: 12, color: Color(0xFF7F1D1D), height: 1.5),
                         ),
@@ -715,14 +718,33 @@ class _CaptainShellState extends State<CaptainShell> with WidgetsBindingObserver
                     ),
                   ] else ...[
                     const SizedBox(height: 12),
-                    TextField(
-                      controller: pwCtrl,
-                      obscureText: true,
-                      decoration: const InputDecoration(
-                        border: OutlineInputBorder(),
-                        labelText: 'أدخل كلمة المرور الحالية لتأكيد الهوية',
+                    if (requiresPassword)
+                      TextField(
+                        controller: pwCtrl,
+                        obscureText: true,
+                        decoration: const InputDecoration(
+                          border: OutlineInputBorder(),
+                          labelText: 'أدخل كلمة المرور الحالية لتأكيد الهوية',
+                        ),
+                      )
+                    else ...[
+                      if (authProvider == 'google')
+                        const Padding(
+                          padding: EdgeInsets.only(bottom: 8),
+                          child: Text(
+                            'هذا الحساب مسجّل عبر Google بدون كلمة مرور محلية؛ اكتب عبارة التأكيد بالأسفل لإتمام الحذف.',
+                            style: TextStyle(fontSize: 12, color: Color(0xFF475569), fontWeight: FontWeight.w600),
+                          ),
+                        ),
+                      TextField(
+                        controller: confirmPhraseCtrl,
+                        decoration: const InputDecoration(
+                          border: OutlineInputBorder(),
+                          labelText: 'اكتب «حذف حسابي» للتأكيد النهائي',
+                          hintText: 'حذف حسابي',
+                        ),
                       ),
-                    ),
+                    ],
                     const SizedBox(height: 10),
                     TextField(
                       controller: reasonCtrl,
@@ -759,8 +781,12 @@ class _CaptainShellState extends State<CaptainShell> with WidgetsBindingObserver
                         onPressed: (!confirmed || submitting)
                             ? null
                             : () async {
-                                if (pwCtrl.text.trim().isEmpty) {
+                                if (requiresPassword && pwCtrl.text.trim().isEmpty) {
                                   setModalState(() => errorMsg = 'يرجى إدخال كلمة المرور الحالية');
+                                  return;
+                                }
+                                if (!requiresPassword && confirmPhraseCtrl.text.trim().isEmpty) {
+                                  setModalState(() => errorMsg = 'يرجى كتابة عبارة «حذف حسابي» للتأكيد');
                                   return;
                                 }
                                 setModalState(() {
@@ -769,10 +795,12 @@ class _CaptainShellState extends State<CaptainShell> with WidgetsBindingObserver
                                 });
                                 try {
                                   final res = await api.deleteMyAccount(
-                                    password: pwCtrl.text,
+                                    password: requiresPassword ? pwCtrl.text : null,
+                                    confirmationText: requiresPassword ? 'حذف حسابي' : confirmPhraseCtrl.text.trim(),
                                     reason: reasonCtrl.text.trim(),
                                   );
                                   final refCode = res['reference_code']?.toString() ?? '';
+                                  final serverMsg = res['message']?.toString().trim() ?? '';
                                   _stopForegroundTimers();
                                   _closeRidesWs();
                                   try {
@@ -794,10 +822,11 @@ class _CaptainShellState extends State<CaptainShell> with WidgetsBindingObserver
                                     _index = 0;
                                     _notifications = [];
                                   });
+                                  final fallbackMsg = 'تم حذف حساب الكابتن نهائيًا';
                                   ScaffoldMessenger.of(context).showSnackBar(
                                     SnackBar(
                                       content: Text(
-                                        'تم حذف حساب الكابتن نهائيًا${refCode.isNotEmpty ? ' (مرجع: $refCode)' : ''}',
+                                        '${serverMsg.isNotEmpty ? serverMsg : fallbackMsg}${refCode.isNotEmpty ? ' (مرجع: $refCode)' : ''}',
                                       ),
                                     ),
                                   );
@@ -830,6 +859,7 @@ class _CaptainShellState extends State<CaptainShell> with WidgetsBindingObserver
       ),
     ).whenComplete(() {
       pwCtrl.dispose();
+      confirmPhraseCtrl.dispose();
       reasonCtrl.dispose();
     });
   }

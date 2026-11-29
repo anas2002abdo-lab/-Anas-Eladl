@@ -2,11 +2,13 @@ import 'dart:async';
 import 'dart:convert';
 import 'dart:io';
 import 'dart:ui';
+import 'package:firebase_auth/firebase_auth.dart';
 import 'package:firebase_core/firebase_core.dart';
 import 'package:firebase_messaging/firebase_messaging.dart';
 import 'package:flutter/material.dart';
 import 'package:flutter/services.dart';
 import 'package:flutter_localizations/flutter_localizations.dart';
+import 'package:google_sign_in/google_sign_in.dart';
 import 'package:shared_preferences/shared_preferences.dart';
 import 'package:url_launcher/url_launcher.dart';
 import 'package:web_socket_channel/io.dart';
@@ -1578,6 +1580,8 @@ class _CustomerShellState extends State<CustomerShell> with WidgetsBindingObserv
     if (!mounted) return;
 
     final requiresPassword = info['requires_password'] != false;
+    final authProvider = (info['auth_provider'] ?? '').toString();
+    final supportsGoogleReauth = info['supports_google_reauth'] == true || authProvider == 'google';
     final blockers = (info['blockers'] as List?) ?? [];
     final canDelete = blockers.isEmpty;
     final pwCtrl = TextEditingController();
@@ -1585,6 +1589,8 @@ class _CustomerShellState extends State<CustomerShell> with WidgetsBindingObserv
     final reasonCtrl = TextEditingController();
     bool confirmed = false;
     bool submitting = false;
+    bool verifyingGoogle = false;
+    String? verifiedGoogleIdToken;
     String? errorMsg;
 
     await showModalBottomSheet<void>(
@@ -1637,7 +1643,7 @@ class _CustomerShellState extends State<CustomerShell> with WidgetsBindingObserv
                         ),
                         SizedBox(height: 4),
                         Text(
-                          '• سيتم حذف حسابك وبياناتك الشخصية (الاسم، البريد، الهاتف، العنوان) وجميع جلسات الدخول ورموز الإشعارات والمتابعات والتقييمات وتذاكر الدعم نهائيًا.\n'
+                          '• سيتم حذف حسابك وبياناتك الشخصية (الاسم، البريد، الهاتف، العنوان) وجميع جلسات الدخول ورموز الإشعارات والمحادثات غير القانونية والملفات المحلية والسحابية والمتابعات والتقييمات وتذاكر الدعم نهائيًا.\n'
                           '• يتم الاحتفاظ فقط بسجلات الطلبات والفواتير المالية بصورة مجهولة الهوية للامتثال القانوني والضريبي بعد إزالة بياناتك الشخصية منها.',
                           style: TextStyle(fontSize: 12, color: Color(0xFF7F1D1D), height: 1.5),
                         ),
@@ -1665,24 +1671,98 @@ class _CustomerShellState extends State<CustomerShell> with WidgetsBindingObserv
                     ),
                   ] else ...[
                     const SizedBox(height: 12),
-                    if (requiresPassword)
-                      TextField(
-                        controller: pwCtrl,
-                        obscureText: true,
-                        decoration: const InputDecoration(
-                          border: OutlineInputBorder(),
-                          labelText: 'كلمة المرور الحالية لتأكيد الهوية',
-                        ),
-                      )
-                    else
-                      TextField(
-                        controller: confirmPhraseCtrl,
-                        decoration: const InputDecoration(
-                          border: OutlineInputBorder(),
-                          labelText: 'اكتب «حذف حسابي» للتأكيد النهائي',
-                          hintText: 'حذف حسابي',
+                    if (supportsGoogleReauth) ...[
+                      SizedBox(
+                        width: double.infinity,
+                        child: OutlinedButton.icon(
+                          style: OutlinedButton.styleFrom(
+                            foregroundColor: verifiedGoogleIdToken != null ? const Color(0xFF065F46) : const Color(0xFF0F172A),
+                            side: BorderSide(
+                              color: verifiedGoogleIdToken != null ? const Color(0xFF10B981) : const Color(0xFFCBD5E1),
+                            ),
+                            minimumSize: const Size.fromHeight(44),
+                            shape: RoundedRectangleBorder(borderRadius: BorderRadius.circular(12)),
+                          ),
+                          onPressed: (submitting || verifyingGoogle)
+                              ? null
+                              : () async {
+                                  setModalState(() {
+                                    verifyingGoogle = true;
+                                    errorMsg = null;
+                                  });
+                                  try {
+                                    String? token;
+                                    try {
+                                      final fbUser = FirebaseAuth.instance.currentUser;
+                                      if (fbUser != null) {
+                                        token = await fbUser.getIdToken(true);
+                                      }
+                                    } catch (_) {}
+                                    if (token == null || token.trim().isEmpty) {
+                                      final gUser = await GoogleSignIn(scopes: const ['email']).signIn();
+                                      if (gUser != null) {
+                                        final gAuth = await gUser.authentication;
+                                        token = gAuth.idToken;
+                                      }
+                                    }
+                                    if (token != null && token.trim().isNotEmpty) {
+                                      setModalState(() {
+                                        verifiedGoogleIdToken = token!.trim();
+                                        verifyingGoogle = false;
+                                      });
+                                    } else {
+                                      setModalState(() {
+                                        verifyingGoogle = false;
+                                        errorMsg = 'لم يتم إكمال التحقق عبر Google؛ يمكنك استخدام كلمة المرور أو عبارة التأكيد بالأسفل.';
+                                      });
+                                    }
+                                  } catch (_) {
+                                    setModalState(() {
+                                      verifyingGoogle = false;
+                                      errorMsg = 'تعذر التحقق عبر Google؛ يمكنك استخدام كلمة المرور أو عبارة التأكيد بالأسفل.';
+                                    });
+                                  }
+                                },
+                          icon: verifyingGoogle
+                              ? const SizedBox(
+                                  width: 15,
+                                  height: 15,
+                                  child: CircularProgressIndicator(strokeWidth: 2),
+                                )
+                              : Icon(
+                                  verifiedGoogleIdToken != null ? Icons.verified_user : Icons.g_mobiledata_rounded,
+                                  size: 22,
+                                ),
+                          label: Text(
+                            verifiedGoogleIdToken != null
+                                ? 'تم تأكيد الهوية بحساب Google'
+                                : 'تأكيد الهوية بحساب Google',
+                            style: const TextStyle(fontWeight: FontWeight.w800, fontSize: 13),
+                          ),
                         ),
                       ),
+                      const SizedBox(height: 10),
+                    ],
+                    if (verifiedGoogleIdToken == null) ...[
+                      if (requiresPassword)
+                        TextField(
+                          controller: pwCtrl,
+                          obscureText: true,
+                          decoration: const InputDecoration(
+                            border: OutlineInputBorder(),
+                            labelText: 'كلمة المرور الحالية لتأكيد الهوية',
+                          ),
+                        )
+                      else
+                        TextField(
+                          controller: confirmPhraseCtrl,
+                          decoration: const InputDecoration(
+                            border: OutlineInputBorder(),
+                            labelText: 'اكتب «حذف حسابي» للتأكيد النهائي',
+                            hintText: 'حذف حسابي',
+                          ),
+                        ),
+                    ],
                     const SizedBox(height: 10),
                     TextField(
                       controller: reasonCtrl,
@@ -1719,12 +1799,13 @@ class _CustomerShellState extends State<CustomerShell> with WidgetsBindingObserv
                         onPressed: (!confirmed || submitting)
                             ? null
                             : () async {
-                                if (requiresPassword && pwCtrl.text.trim().isEmpty) {
+                                final hasGoogleToken = verifiedGoogleIdToken != null && verifiedGoogleIdToken!.isNotEmpty;
+                                if (!hasGoogleToken && requiresPassword && pwCtrl.text.trim().isEmpty) {
                                   setModalState(() => errorMsg = 'يرجى إدخال كلمة المرور الحالية');
                                   return;
                                 }
-                                if (!requiresPassword && confirmPhraseCtrl.text.trim().isEmpty) {
-                                  setModalState(() => errorMsg = 'يرجى كتابة «حذف حسابي» للتأكيد');
+                                if (!hasGoogleToken && !requiresPassword && confirmPhraseCtrl.text.trim().isEmpty) {
+                                  setModalState(() => errorMsg = 'يرجى كتابة «حذف حسابي» أو تأكيد الهوية بحساب Google');
                                   return;
                                 }
                                 setModalState(() {
@@ -1733,15 +1814,25 @@ class _CustomerShellState extends State<CustomerShell> with WidgetsBindingObserv
                                 });
                                 try {
                                   final res = await api.deleteMyAccount(
-                                    password: requiresPassword ? pwCtrl.text : null,
-                                    confirmationText: requiresPassword ? 'حذف حسابي' : confirmPhraseCtrl.text.trim(),
+                                    password: (!hasGoogleToken && requiresPassword) ? pwCtrl.text : null,
+                                    confirmationText: (hasGoogleToken || requiresPassword)
+                                        ? 'حذف حسابي'
+                                        : confirmPhraseCtrl.text.trim(),
+                                    googleIdToken: hasGoogleToken ? verifiedGoogleIdToken : null,
                                     reason: reasonCtrl.text.trim(),
                                   );
                                   final refCode = res['reference_code']?.toString() ?? '';
+                                  final serverMsg = res['message']?.toString().trim() ?? '';
                                   _ridesSub?.cancel();
                                   _ridesWs?.sink.close();
                                   try {
                                     await CustomerPushNotificationService.instance.unregisterOnLogout(api);
+                                  } catch (_) {}
+                                  try {
+                                    await GoogleSignIn().signOut();
+                                  } catch (_) {}
+                                  try {
+                                    await FirebaseAuth.instance.signOut();
                                   } catch (_) {}
                                   try {
                                     final prefs = await SharedPreferences.getInstance();
@@ -1766,10 +1857,11 @@ class _CustomerShellState extends State<CustomerShell> with WidgetsBindingObserv
                                     _cartProductsCache.clear();
                                     _index = 0;
                                   });
+                                  final fallbackMsg = 'تم حذف حسابك وبياناتك نهائيًا';
                                   ScaffoldMessenger.of(context).showSnackBar(
                                     SnackBar(
                                       content: Text(
-                                        'تم حذف حسابك وبياناتك نهائيًا${refCode.isNotEmpty ? ' (مرجع: $refCode)' : ''}',
+                                        '${serverMsg.isNotEmpty ? serverMsg : fallbackMsg}${refCode.isNotEmpty ? ' (مرجع: $refCode)' : ''}',
                                       ),
                                     ),
                                   );

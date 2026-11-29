@@ -7,7 +7,7 @@ interface AccountDeletionModalProps {
   onClose: () => void;
   accountType: 'customer' | 'merchant' | 'captain';
   isAr?: boolean;
-  onDeleted: (referenceCode: string) => void;
+  onDeleted: (referenceCode: string, message?: string) => void;
 }
 
 export const AccountDeletionModal: React.FC<AccountDeletionModalProps> = ({
@@ -19,6 +19,7 @@ export const AccountDeletionModal: React.FC<AccountDeletionModalProps> = ({
 }) => {
   const [loadingInfo, setLoadingInfo] = useState(false);
   const [requiresPassword, setRequiresPassword] = useState(true);
+  const [authProvider, setAuthProvider] = useState<'google' | 'email' | 'phone'>('email');
   const [blockers, setBlockers] = useState<Array<{ code: string; message_ar: string }>>([]);
   const [password, setPassword] = useState('');
   const [confirmationText, setConfirmationText] = useState('');
@@ -39,10 +40,12 @@ export const AccountDeletionModal: React.FC<AccountDeletionModalProps> = ({
       .getAccountDeletionInfo()
       .then((info) => {
         setRequiresPassword(info.requires_password !== false);
+        setAuthProvider(info.auth_provider || (info.requires_password === false ? 'google' : 'email'));
         setBlockers(Array.isArray(info.blockers) ? info.blockers : []);
       })
       .catch(() => {
         setRequiresPassword(true);
+        setAuthProvider('email');
         setBlockers([]);
       })
       .finally(() => setLoadingInfo(false));
@@ -82,7 +85,7 @@ export const AccountDeletionModal: React.FC<AccountDeletionModalProps> = ({
         confirmation_text: requiresPassword ? 'حذف حسابي' : confirmationText.trim(),
         reason: reason.trim() || undefined,
       });
-      onDeleted(res.reference_code || '');
+      onDeleted(res.reference_code || '', res.message);
     } catch (err) {
       setError((err as Error).message || (isAr ? 'تعذر حذف الحساب حاليًا' : 'Failed to delete account'));
       setSubmitting(false);
@@ -117,13 +120,13 @@ export const AccountDeletionModal: React.FC<AccountDeletionModalProps> = ({
             </p>
             <p>
               {isAr
-                ? '• سيتم حذف حسابك وبياناتك الشخصية وجلسات الدخول ورموز الإشعارات والملفات المرتبطة به نهائيًا.'
-                : '• Your account, personal details, active sessions, push tokens, and linked personal data will be permanently deleted.'}
+                ? '• سيتم حذف حسابك وبياناتك الشخصية وجلسات الدخول ورموز الإشعارات والمحادثات غير القانونية والملفات المحلية والسحابية وهوية Firebase المرتبطة به نهائيًا.'
+                : '• Your account, personal details, sessions, push tokens, non-legal chats, local/cloud files, and linked Firebase identity will be permanently deleted.'}
             </p>
             <p>
               {isAr
-                ? '• تُحفظ سجلات الطلبات والفواتير المالية فقط بصورة مجهولة الهوية للامتثال القانوني والضريبي.'
-                : '• Only legally required order/invoice records are retained in anonymized form for tax and accounting compliance.'}
+                ? '• تُحفظ سجلات الطلبات والفواتير المالية فقط بصورة مجهولة الهوية حتى 5 سنوات للامتثال القانوني والضريبي، بينما تُحذف تجزئة IP بعد 90 يومًا وسجل الامتثال بعد 180 يومًا تلقائيًا.'
+                : '• Only legally required order/invoice records are retained anonymized for up to 5 years; IP hashes scrub after 90 days and compliance receipts purge after 180 days.'}
             </p>
           </div>
 
@@ -156,7 +159,14 @@ export const AccountDeletionModal: React.FC<AccountDeletionModalProps> = ({
                   />
                 </div>
               ) : (
-                <div>
+                <div className="space-y-1.5">
+                  {authProvider === 'google' && (
+                    <p className="text-[11px] font-semibold text-slate-600 bg-slate-50 border border-slate-200 rounded-lg px-2.5 py-1.5">
+                      {isAr
+                        ? 'هذا الحساب مسجّل عبر Google بدون كلمة مرور محلية؛ أدخل عبارة التأكيد لإتمام الحذف.'
+                        : 'This account uses Google Sign-In without a local password. Enter the confirmation phrase below.'}
+                    </p>
+                  )}
                   <label className="block text-xs font-bold text-slate-700 mb-1">
                     {isAr ? 'اكتب عبارة «حذف حسابي» للتأكيد النهائي' : 'Type "DELETE" to confirm'}
                   </label>

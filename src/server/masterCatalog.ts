@@ -2412,6 +2412,285 @@ export function getStorefrontProductDetailsData(productId: string) {
   };
 }
 
+function expandArabicFtsTokenVariants(rawToken: string): string[] {
+  const safeBase = normalizeText(rawToken).replace(/["'*^():\-\[\]{}\\]/g, '').trim();
+  if (safeBase.length < 2) return [];
+
+  const seeds = new Set<string>([safeBase]);
+  if (safeBase.startsWith('ال') && safeBase.length > 3) {
+    seeds.add(safeBase.slice(2));
+  }
+
+  const variants = new Set<string>();
+  const addVariant = (v: string) => {
+    const clean = v.trim();
+    if (clean.length >= 2 && variants.size < 8) {
+      variants.add(clean);
+    }
+  };
+
+  for (const seed of seeds) {
+    addVariant(seed);
+    // Leading alef variants (unicode61 does not fold أ/إ/آ into ا)
+    if (seed.startsWith('ا')) {
+      addVariant(`أ${seed.slice(1)}`);
+      addVariant(`إ${seed.slice(1)}`);
+    }
+    // Trailing ta-marbuta / ha variants
+    if (seed.endsWith('ه')) {
+      addVariant(`${seed.slice(0, -1)}ة`);
+    } else if (seed.endsWith('ة')) {
+      addVariant(`${seed.slice(0, -1)}ه`);
+    }
+    // Trailing alef-maqsura / ya variants
+    if (seed.endsWith('ي')) {
+      addVariant(`${seed.slice(0, -1)}ى`);
+    } else if (seed.endsWith('ى')) {
+      addVariant(`${seed.slice(0, -1)}ي`);
+    }
+  }
+
+  return Array.from(variants);
+}
+
+export function buildAssistantFtsQueries(tokens: string[]): { andQuery: string; orQuery: string } {
+  const groups: string[] = [];
+  for (const tok of tokens.slice(0, 6)) {
+    const variants = expandArabicFtsTokenVariants(tok);
+    if (variants.length === 0) continue;
+    const clause = variants.map((v) => `"${v}"*`).join(' OR ');
+    groups.push(variants.length > 1 ? `(${clause})` : clause);
+  }
+  if (groups.length === 0) {
+    return { andQuery: '', orQuery: '' };
+  }
+  return {
+    andQuery: groups.length > 1 ? groups.join(' AND ') : groups[0],
+    orQuery: groups.join(' OR '),
+  };
+}
+
+/**
+ * Scalable product candidate search for the Smart Shopping Assistant.
+ * Uses SQLite FTS5 (products_fts + bm25) with Arabic orthographic variant expansion,
+ * indexed category lookup, and strict candidate bounds so it never loads all products
+ * into memory or performs unbounded full-table scans as the catalog grows.
+ */
+export function searchAssistantCandidateProducts(
+  tokens: string[],
+  preferCheapest: boolean,
+  limit = 12
+): Array<Record<string, any>> {
+  const cleanTokens = Array.from(
+    new Set(
+      tokens
+        .map((t) => normalizeText(String(t || '')))
+        .filter((t) => t.length >= 2)
+    )
+  ).slice(0, 6);
+  if (cleanTokens.length === 0) return [];
+
+  const candidateMap = new Map<string, { row: Record<string, any>; ftsBoost: number }>();
+  const addCandidate = (row: Record<string, any>, ftsBoost: number) => {
+    const id = String(row.id || '');
+    if (!id) return;
+    const prev = candidateMap.get(id);
+    if (!prev || ftsBoost > prev.ftsBoost) {
+      candidateMap.set(id, { row, ftsBoost });
+    }
+  };
+
+  // Tier 1: O(log N) SQLite FTS5 inverted index search with Arabic orthographic variants
+  if (isProductsFtsReady()) {
+    const { andQuery, orQuery } = buildAssistantFtsQueries(cleanTokens);
+    const ftsStmt = db.prepare(`
+      SELECT
+        p.*, m.business_name_ar AS merchant_name, m.merchant_type,
+        c.name_ar AS category_name, c.group_key AS category_group_key,
+        mp.canonical_name_ar AS master_name_ar, mp.brand AS master_brand,
+        mp.size_label AS master_size_label, mp.image_url AS master_image_url,
+        bm25(products_fts) AS fts_rank
+      FROM products_fts
+      JOIN products p ON p.id = products_fts.product_id
+      JOIN merchants m ON m.id = p.merchant_id
+      LEFT JOIN categories c ON c.id = p.category_id
+      LEFT JOIN master_products mp ON mp.id = p.master_product_id
+      WHERE products_fts MATCH ? AND p.is_available = 1
+      ORDER BY fts_rank ASC, p.is_offer DESC, p.base_price ASC
+      LIMIT ?
+    `);
+
+    if (andQuery && cleanTokens.length > 1) {
+      try {
+        const andRows = ftsStmt.all(andQuery, 40) as Array<Record<string, any>>;
+        for (const row of andRows) {
+          addCandidate(row, 8);
+        }
+      } catch {
+        // Fallback cleanly to OR query if FTS5 rejects expression
+      }
+    }
+
+    if (orQuery && candidateMap.size < Math.max(limit * 2, 24)) {
+      try {
+        const orRows = ftsStmt.all(orQuery, 60) as Array<Record<string, any>>;
+        for (const row of orRows) {
+          addCandidate(row, 4);
+        }
+      } catch {
+        // Ignore malformed FTS5 query and continue to indexed category lookup
+      }
+    }
+  }
+
+  // Tier 2: Indexed category lookup (matches small categories table, then hits idx_products_category_avail)
+  if (candidateMap.size < Math.max(limit * 2, 24)) {
+    const allCats = db
+      .prepare('SELECT id, name_ar FROM categories WHERE COALESCE(is_active, 1) = 1')
+      .all() as Array<{ id: string; name_ar: string }>;
+    const matchedCatIds: string[] = [];
+    for (const cat of allCats) {
+      const catNorm = normalizeText(cat.name_ar || '');
+      if (!catNorm) continue;
+      for (const tok of cleanTokens) {
+        const stripped = tok.startsWith('ال') && tok.length > 3 ? tok.slice(2) : tok;
+        if (catNorm.includes(tok) || (stripped !== tok && catNorm.includes(stripped))) {
+          matchedCatIds.push(cat.id);
+          break;
+        }
+      }
+      if (matchedCatIds.length >= 8) break;
+    }
+
+    if (matchedCatIds.length > 0) {
+      const ph = matchedCatIds.map(() => '?').join(',');
+      const catRows = db
+        .prepare(`
+          SELECT
+            p.*, m.business_name_ar AS merchant_name, m.merchant_type,
+            c.name_ar AS category_name, c.group_key AS category_group_key,
+            mp.canonical_name_ar AS master_name_ar, mp.brand AS master_brand,
+            mp.size_label AS master_size_label, mp.image_url AS master_image_url
+          FROM products p
+          JOIN merchants m ON m.id = p.merchant_id
+          LEFT JOIN categories c ON c.id = p.category_id
+          LEFT JOIN master_products mp ON mp.id = p.master_product_id
+          WHERE p.category_id IN (${ph}) AND p.is_available = 1
+          ORDER BY p.is_offer DESC, p.base_price ASC
+          LIMIT 24
+        `)
+        .all(...matchedCatIds) as Array<Record<string, any>>;
+      for (const row of catRows) {
+        addCandidate(row, 2);
+      }
+    }
+  }
+
+  // Tier 3: Indexed brand prefix lookup (uses idx_products_brand_avail when still under limit)
+  if (candidateMap.size < limit) {
+    const brandClauses: string[] = [];
+    const brandParams: string[] = [];
+    for (const tok of cleanTokens) {
+      const stripped = tok.startsWith('ال') && tok.length > 3 ? tok.slice(2) : tok;
+      const safe = stripped.replace(/[%_]/g, '');
+      if (safe.length < 2) continue;
+      brandClauses.push('p.brand LIKE ?');
+      brandParams.push(`${safe}%`);
+    }
+    if (brandClauses.length > 0) {
+      const brandRows = db
+        .prepare(`
+          SELECT
+            p.*, m.business_name_ar AS merchant_name, m.merchant_type,
+            c.name_ar AS category_name, c.group_key AS category_group_key,
+            mp.canonical_name_ar AS master_name_ar, mp.brand AS master_brand,
+            mp.size_label AS master_size_label, mp.image_url AS master_image_url
+          FROM products p
+          JOIN merchants m ON m.id = p.merchant_id
+          LEFT JOIN categories c ON c.id = p.category_id
+          LEFT JOIN master_products mp ON mp.id = p.master_product_id
+          WHERE p.is_available = 1 AND (${brandClauses.join(' OR ')})
+          ORDER BY p.is_offer DESC, p.base_price ASC
+          LIMIT 20
+        `)
+        .all(...brandParams) as Array<Record<string, any>>;
+      for (const row of brandRows) {
+        addCandidate(row, 3);
+      }
+    }
+  }
+
+  // Tier 4: Strictly bounded fallback ONLY when FTS5 is disabled/unavailable or yielded zero matches
+  if (candidateMap.size === 0) {
+    const likeClauses: string[] = [];
+    const likeParams: string[] = [];
+    for (const tok of cleanTokens.slice(0, 3)) {
+      const stripped = tok.startsWith('ال') && tok.length > 3 ? tok.slice(2) : tok;
+      const safe = stripped.replace(/[%_]/g, '');
+      if (safe.length < 2) continue;
+      const pattern = `%${safe}%`;
+      likeClauses.push('(p.name_ar LIKE ? OR p.name_en LIKE ? OR mp.canonical_name_ar LIKE ?)');
+      likeParams.push(pattern, pattern, pattern);
+    }
+    if (likeClauses.length > 0) {
+      const fallbackRows = db
+        .prepare(`
+          SELECT
+            p.*, m.business_name_ar AS merchant_name, m.merchant_type,
+            c.name_ar AS category_name, c.group_key AS category_group_key,
+            mp.canonical_name_ar AS master_name_ar, mp.brand AS master_brand,
+            mp.size_label AS master_size_label, mp.image_url AS master_image_url
+          FROM products p
+          JOIN merchants m ON m.id = p.merchant_id
+          LEFT JOIN categories c ON c.id = p.category_id
+          LEFT JOIN master_products mp ON mp.id = p.master_product_id
+          WHERE p.is_available = 1 AND (${likeClauses.join(' OR ')})
+          ORDER BY p.is_offer DESC, p.base_price ASC
+          LIMIT 30
+        `)
+        .all(...likeParams) as Array<Record<string, any>>;
+      for (const row of fallbackRows) {
+        addCandidate(row, 1);
+      }
+    }
+  }
+
+  // Re-rank ONLY the bounded candidate pool (never the full products table)
+  const scored: Array<{ row: Record<string, any>; hits: number; score: number; price: number }> = [];
+  for (const { row, ftsBoost } of candidateMap.values()) {
+    const haystack = normalizeText(
+      `${row.name_ar || ''} ${row.name_en || ''} ${row.brand || ''} ${row.category_name || ''} ${row.master_name_ar || ''}`
+    );
+    let hits = 0;
+    for (const tok of cleanTokens) {
+      const stripped = tok.startsWith('ال') && tok.length > 3 ? tok.slice(2) : tok;
+      if (haystack.includes(tok) || (stripped !== tok && haystack.includes(stripped))) {
+        hits += 1;
+      }
+    }
+    if (hits > 0 || ftsBoost >= 4) {
+      const effPrice = Number(row.sale_price ?? row.base_price ?? 0);
+      scored.push({
+        row,
+        hits,
+        score: hits * 10 + ftsBoost + (row.is_offer ? 2 : 0),
+        price: Number.isFinite(effPrice) ? effPrice : 999999,
+      });
+    }
+  }
+
+  scored.sort((a, b) => {
+    if (preferCheapest) {
+      if (b.hits !== a.hits) return b.hits - a.hits;
+      return a.price - b.price;
+    }
+    if (b.score !== a.score) return b.score - a.score;
+    return a.price - b.price;
+  });
+
+  return scored.slice(0, limit).map((s) => s.row);
+}
+
 // ============================================================================
 // 5. Register Express Routes (Storefront + Merchant Master + Admin Master)
 // ============================================================================
@@ -3130,79 +3409,8 @@ export function registerMasterCatalogRoutes(app: Express): void {
         text: String(h.text).trim().slice(0, 1200),
       }));
 
-    const queryProductsByTokens = (tokens: string[], preferCheapest: boolean, limit = 10) => {
-      const cleanTokens = tokens
-        .map((t) => normalizeText(String(t || '')))
-        .filter((t) => t.length >= 2)
-        .slice(0, 6);
-      if (cleanTokens.length === 0) return [] as Array<Record<string, any>>;
-
-      const likeClauses: string[] = [];
-      const likeParams: string[] = [];
-      for (const tok of cleanTokens) {
-        const stripped = tok.startsWith('ال') && tok.length > 3 ? tok.slice(2) : tok;
-        const term = stripped.replace(/[%_]/g, '');
-        if (term.length < 2) continue;
-        const pattern = `%${term}%`;
-        likeClauses.push(
-          `(p.name_ar LIKE ? OR p.name_en LIKE ? OR p.brand LIKE ? OR c.name_ar LIKE ? OR mp.canonical_name_ar LIKE ?)`
-        );
-        likeParams.push(pattern, pattern, pattern, pattern, pattern);
-      }
-      if (likeClauses.length === 0) return [] as Array<Record<string, any>>;
-
-      const candidatePool = db
-        .prepare(`
-          SELECT
-            p.*, m.business_name_ar AS merchant_name, m.merchant_type,
-            c.name_ar AS category_name, c.group_key AS category_group_key,
-            mp.canonical_name_ar AS master_name_ar, mp.brand AS master_brand,
-            mp.size_label AS master_size_label, mp.image_url AS master_image_url
-          FROM products p
-          JOIN merchants m ON m.id = p.merchant_id
-          LEFT JOIN categories c ON c.id = p.category_id
-          LEFT JOIN master_products mp ON mp.id = p.master_product_id
-          WHERE p.is_available = 1 AND (${likeClauses.join(' OR ')})
-          ORDER BY p.is_offer DESC, COALESCE(p.sale_price, p.base_price) ASC
-          LIMIT 60
-        `)
-        .all(...likeParams) as Array<Record<string, any>>;
-
-      const scored: Array<{ row: Record<string, any>; score: number; price: number }> = [];
-      for (const row of candidatePool) {
-        const haystack = normalizeText(
-          `${row.name_ar || ''} ${row.name_en || ''} ${row.brand || ''} ${row.category_name || ''} ${row.master_name_ar || ''}`
-        );
-        let hits = 0;
-        for (const tok of cleanTokens) {
-          const stripped = tok.startsWith('ال') && tok.length > 3 ? tok.slice(2) : tok;
-          if (haystack.includes(tok) || (stripped !== tok && haystack.includes(stripped))) {
-            hits++;
-          }
-        }
-        if (hits > 0) {
-          const effPrice = Number(row.sale_price ?? row.base_price ?? 0);
-          scored.push({
-            row,
-            score: hits * 10 + (row.is_offer ? 2 : 0),
-            price: Number.isFinite(effPrice) ? effPrice : 999999,
-          });
-        }
-      }
-
-      scored.sort((a, b) => {
-        if (preferCheapest) {
-          if (b.score !== a.score && Math.floor(b.score / 10) !== Math.floor(a.score / 10)) {
-            return b.score - a.score;
-          }
-          return a.price - b.price;
-        }
-        if (b.score !== a.score) return b.score - a.score;
-        return a.price - b.price;
-      });
-
-      return scored.slice(0, limit).map((s) => s.row);
-    };
+    const queryProductsByTokens = (tokens: string[], preferCheapest: boolean, limit = 10) =>
+      searchAssistantCandidateProducts(tokens, preferCheapest, limit);
 
     try {
       const norm = normalizeText(message);
@@ -3230,7 +3438,7 @@ export function registerMasterCatalogRoutes(app: Express): void {
             LEFT JOIN categories c ON c.id = p.category_id
             LEFT JOIN master_products mp ON mp.id = p.master_product_id
             WHERE p.is_available = 1
-            ORDER BY p.is_offer DESC, COALESCE(p.sale_price, p.base_price) ASC
+            ORDER BY p.is_offer DESC, p.base_price ASC
             LIMIT 12
           `)
           .all() as Array<Record<string, any>>;

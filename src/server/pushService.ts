@@ -1,3 +1,5 @@
+import fs from 'fs';
+import path from 'path';
 import {
   applicationDefault,
   cert,
@@ -8,6 +10,7 @@ import {
 } from 'firebase-admin/app';
 import { getAuth } from 'firebase-admin/auth';
 import { getMessaging } from 'firebase-admin/messaging';
+import { getStorage } from 'firebase-admin/storage';
 import { db, uid } from './db.ts';
 
 export type PushUserRole = 'customer' | 'captain' | 'merchant';
@@ -1124,50 +1127,338 @@ export async function verifyGoogleOrFirebaseToken(idToken: string): Promise<Veri
   }
 }
 
-/**
- * Best-effort deletion of a Firebase Auth identity when a user permanently deletes their Otlobha account.
- * Safe when Firebase Admin is not configured or the user does not exist in Firebase Auth.
- */
-export async function deleteFirebaseAuthUserBestEffort(params: {
-  uid?: string | null;
-  email?: string | null;
-}): Promise<{ attempted: boolean; deleted: boolean; reason?: string }> {
-  const fbApp = ensureFirebaseAdmin();
-  if (!fbApp) {
-    return { attempted: false, deleted: false, reason: 'firebase_admin_not_configured' };
+export interface FirebaseAuthDeletionResult {
+  attempted: boolean;
+  deleted: boolean;
+  status: 'deleted' | 'not_found' | 'not_applicable' | 'failed';
+  reason?: string;
+  error_code?: string;
+}
+
+export interface CloudStorageObjectTarget {
+  bucket: string;
+  objectPath: string;
+  sourceUrl: string;
+}
+
+export interface CloudStorageDeletionResult {
+  attempted: number;
+  deleted: number;
+  not_found: number;
+  failed: Array<{ bucket: string; objectPath: string; reason: string }>;
+  status: 'deleted' | 'not_applicable' | 'failed';
+  reason?: string;
+}
+
+interface ExternalCleanupTestHandlers {
+  deleteFirebaseAuth?: (params: { uid?: string | null; email?: string | null }) => Promise<FirebaseAuthDeletionResult>;
+  deleteStorageObjects?: (targets: CloudStorageObjectTarget[]) => Promise<CloudStorageDeletionResult>;
+}
+
+let externalCleanupTestHandlers: ExternalCleanupTestHandlers | null = null;
+
+export function setExternalCleanupHandlersForTest(handlers: ExternalCleanupTestHandlers | null): void {
+  externalCleanupTestHandlers = handlers;
+}
+
+let cachedAllowedStorageBuckets: Set<string> | null = null;
+
+export function getAllowedCloudStorageBuckets(): Set<string> {
+  if (cachedAllowedStorageBuckets) return cachedAllowedStorageBuckets;
+  const buckets = new Set<string>();
+  const addBucket = (raw?: string | null) => {
+    const clean = String(raw || '')
+      .trim()
+      .replace(/^gs:\/\//i, '')
+      .replace(/\/.*$/, '')
+      .toLowerCase();
+    if (clean && /^[a-z0-9._-]+$/.test(clean)) {
+      buckets.add(clean);
+    }
+  };
+
+  addBucket(process.env.FIREBASE_STORAGE_BUCKET);
+  addBucket(process.env.GCS_MEDIA_BUCKET);
+  addBucket(process.env.GCS_UPLOADS_BUCKET);
+
+  const envProjectId = String(
+    process.env.FIREBASE_PROJECT_ID || process.env.FCM_PROJECT_ID || initProjectId || ''
+  ).trim();
+  if (envProjectId) {
+    addBucket(`${envProjectId}.appspot.com`);
+    addBucket(`${envProjectId}.firebasestorage.app`);
   }
-  const auth = getAuth(fbApp);
-  const rawUid = String(params.uid || '').trim();
-  const rawEmail = String(params.email || '').trim().toLowerCase();
 
   try {
-    if (rawUid && !rawUid.startsWith('google_')) {
-      try {
-        await auth.deleteUser(rawUid);
-        return { attempted: true, deleted: true };
-      } catch (err: any) {
-        if (err?.code !== 'auth/user-not-found') {
-          // Fall through to try email lookup if available
-        }
+    const cfgPath = path.resolve(process.cwd(), 'firebase-applet-config.json');
+    if (fs.existsSync(cfgPath)) {
+      const parsed = JSON.parse(fs.readFileSync(cfgPath, 'utf8')) as {
+        projectId?: string;
+        storageBucket?: string;
+      };
+      if (parsed.storageBucket) addBucket(parsed.storageBucket);
+      if (parsed.projectId && parsed.projectId !== 'remixed-project-id') {
+        addBucket(`${parsed.projectId}.appspot.com`);
+        addBucket(`${parsed.projectId}.firebasestorage.app`);
       }
     }
-    if (rawEmail) {
-      try {
-        const fbUser = await auth.getUserByEmail(rawEmail);
-        if (fbUser?.uid) {
-          await auth.deleteUser(fbUser.uid);
-          return { attempted: true, deleted: true };
-        }
-      } catch (err: any) {
-        if (err?.code === 'auth/user-not-found') {
-          return { attempted: true, deleted: false, reason: 'user_not_found' };
-        }
-        return { attempted: true, deleted: false, reason: String(err?.code || err?.message || 'error') };
-      }
-    }
-    return { attempted: false, deleted: false, reason: 'no_firebase_identifier' };
-  } catch (err: any) {
-    return { attempted: true, deleted: false, reason: String(err?.code || err?.message || 'error') };
+  } catch {
+    // ignore unreadable config
   }
+
+  cachedAllowedStorageBuckets = buckets;
+  return buckets;
 }
+
+/**
+ * Extracts a trusted Firebase Storage / GCS object reference from a stored URL or gs:// URI.
+ * Strictly validates the bucket against the project's configured storage bucket allowlist
+ * to prevent deleting arbitrary external URLs or SSRF.
+ */
+export function extractCloudStorageTarget(rawUrl: unknown): CloudStorageObjectTarget | null {
+  const raw = String(rawUrl || '').trim();
+  if (!raw || raw.startsWith('data:') || raw.startsWith('/')) return null;
+
+  const allowedBuckets = getAllowedCloudStorageBuckets();
+  if (allowedBuckets.size === 0) return null;
+
+  const finalize = (bucketRaw: string, objectPathRaw: string): CloudStorageObjectTarget | null => {
+    const bucket = bucketRaw.trim().toLowerCase();
+    if (!bucket || !allowedBuckets.has(bucket)) return null;
+    let decodedPath = objectPathRaw;
+    try {
+      decodedPath = decodeURIComponent(objectPathRaw);
+    } catch {
+      return null;
+    }
+    const cleanPath = decodedPath.replace(/^\/+/, '').trim();
+    if (!cleanPath || cleanPath.includes('\0') || cleanPath.split('/').some((seg) => seg === '..')) {
+      return null;
+    }
+    return { bucket, objectPath: cleanPath, sourceUrl: raw };
+  };
+
+  if (raw.toLowerCase().startsWith('gs://')) {
+    const rest = raw.slice(5);
+    const slashIdx = rest.indexOf('/');
+    if (slashIdx <= 0) return null;
+    return finalize(rest.slice(0, slashIdx), rest.slice(slashIdx + 1));
+  }
+
+  try {
+    const u = new URL(raw);
+    if (u.protocol !== 'https:' && u.protocol !== 'http:') return null;
+    const host = u.hostname.toLowerCase();
+
+    // https://firebasestorage.googleapis.com/v0/b/<bucket>/o/<encodedPath>?alt=media...
+    if (host === 'firebasestorage.googleapis.com') {
+      const m = u.pathname.match(/^\/v\d+\/b\/([^/]+)\/o\/(.+)$/i);
+      if (m) return finalize(m[1], m[2]);
+      return null;
+    }
+
+    // https://storage.googleapis.com/<bucket>/<objectPath>
+    if (host === 'storage.googleapis.com' || host === 'storage.cloud.google.com') {
+      const parts = u.pathname.replace(/^\/+/, '').split('/');
+      if (parts.length >= 2) {
+        return finalize(parts[0], parts.slice(1).join('/'));
+      }
+      return null;
+    }
+
+    // https://<bucket>.storage.googleapis.com/<objectPath>
+    if (host.endsWith('.storage.googleapis.com')) {
+      const bucket = host.slice(0, -'.storage.googleapis.com'.length);
+      return finalize(bucket, u.pathname.replace(/^\/+/, ''));
+    }
+  } catch {
+    return null;
+  }
+
+  return null;
+}
+
+/**
+ * Deletes Firebase Auth identity with strict outcome reporting.
+ * Never reports success if Firebase Admin is unconfigured or an external error occurs.
+ */
+export async function deleteFirebaseAuthUserGuaranteed(params: {
+  uid?: string | null;
+  email?: string | null;
+}): Promise<FirebaseAuthDeletionResult> {
+  if (externalCleanupTestHandlers?.deleteFirebaseAuth) {
+    return externalCleanupTestHandlers.deleteFirebaseAuth(params);
+  }
+
+  const rawUid = String(params.uid || '').trim();
+  const rawEmail = String(params.email || '').trim().toLowerCase();
+  const hasRealFirebaseUid = Boolean(rawUid && !rawUid.startsWith('google_'));
+
+  if (!hasRealFirebaseUid && !rawEmail) {
+    return {
+      attempted: false,
+      deleted: false,
+      status: 'not_applicable',
+      reason: 'no_firebase_identifier',
+    };
+  }
+
+  const fbApp = ensureFirebaseAdmin();
+  if (!fbApp) {
+    return {
+      attempted: false,
+      deleted: false,
+      status: 'failed',
+      error_code: 'firebase_admin_not_configured',
+      reason: 'firebase_admin_not_configured',
+    };
+  }
+
+  const auth = getAuth(fbApp);
+  let uidError: { code: string; message: string } | null = null;
+  let uidNotFound = false;
+
+  if (hasRealFirebaseUid) {
+    try {
+      await auth.deleteUser(rawUid);
+      return { attempted: true, deleted: true, status: 'deleted' };
+    } catch (err: any) {
+      const code = String(err?.code || 'unknown');
+      if (code === 'auth/user-not-found') {
+        uidNotFound = true;
+      } else {
+        uidError = { code, message: String(err?.message || code) };
+      }
+    }
+  }
+
+  if (rawEmail) {
+    try {
+      const fbUser = await auth.getUserByEmail(rawEmail);
+      if (fbUser?.uid) {
+        await auth.deleteUser(fbUser.uid);
+        return { attempted: true, deleted: true, status: 'deleted' };
+      }
+      return { attempted: true, deleted: false, status: 'not_found', reason: 'user_not_found' };
+    } catch (err: any) {
+      const code = String(err?.code || 'unknown');
+      if (code === 'auth/user-not-found') {
+        if (uidError) {
+          return {
+            attempted: true,
+            deleted: false,
+            status: 'failed',
+            error_code: uidError.code,
+            reason: uidError.message,
+          };
+        }
+        return { attempted: true, deleted: false, status: 'not_found', reason: 'user_not_found' };
+      }
+      return {
+        attempted: true,
+        deleted: false,
+        status: 'failed',
+        error_code: code,
+        reason: String(err?.message || code),
+      };
+    }
+  }
+
+  if (uidNotFound) {
+    return { attempted: true, deleted: false, status: 'not_found', reason: 'user_not_found' };
+  }
+
+  return {
+    attempted: true,
+    deleted: false,
+    status: 'failed',
+    error_code: uidError?.code || 'unknown',
+    reason: uidError?.message || 'firebase_auth_delete_failed',
+  };
+}
+
+/** Backwards-compatible alias */
+export const deleteFirebaseAuthUserBestEffort = deleteFirebaseAuthUserGuaranteed;
+
+/**
+ * Deletes user-owned objects from Firebase Storage / Google Cloud Storage.
+ * Strictly validates buckets and reports failed targets honestly for retry.
+ */
+export async function deleteCloudStorageObjects(
+  targets: CloudStorageObjectTarget[]
+): Promise<CloudStorageDeletionResult> {
+  if (externalCleanupTestHandlers?.deleteStorageObjects) {
+    return externalCleanupTestHandlers.deleteStorageObjects(targets);
+  }
+
+  const dedupedMap = new Map<string, CloudStorageObjectTarget>();
+  for (const t of targets) {
+    if (!t?.bucket || !t?.objectPath) continue;
+    dedupedMap.set(`${t.bucket}/${t.objectPath}`, t);
+  }
+  const uniqueTargets = Array.from(dedupedMap.values());
+  if (uniqueTargets.length === 0) {
+    return {
+      attempted: 0,
+      deleted: 0,
+      not_found: 0,
+      failed: [],
+      status: 'not_applicable',
+    };
+  }
+
+  const allowedBuckets = getAllowedCloudStorageBuckets();
+  const fbApp = ensureFirebaseAdmin();
+  if (!fbApp) {
+    return {
+      attempted: uniqueTargets.length,
+      deleted: 0,
+      not_found: 0,
+      failed: uniqueTargets.map((t) => ({
+        bucket: t.bucket,
+        objectPath: t.objectPath,
+        reason: 'firebase_admin_not_configured',
+      })),
+      status: 'failed',
+      reason: 'firebase_admin_not_configured',
+    };
+  }
+
+  const storage = getStorage(fbApp);
+  let deleted = 0;
+  let notFound = 0;
+  const failed: Array<{ bucket: string; objectPath: string; reason: string }> = [];
+
+  for (const t of uniqueTargets) {
+    if (!allowedBuckets.has(t.bucket.toLowerCase())) {
+      continue;
+    }
+    try {
+      await storage.bucket(t.bucket).file(t.objectPath).delete({ ignoreNotFound: false });
+      deleted += 1;
+    } catch (err: any) {
+      const code = Number(err?.code || err?.status || 0);
+      const msg = String(err?.message || err?.code || 'storage_delete_failed');
+      if (code === 404 || msg.toLowerCase().includes('no such object') || msg.toLowerCase().includes('not found')) {
+        notFound += 1;
+      } else {
+        failed.push({
+          bucket: t.bucket,
+          objectPath: t.objectPath,
+          reason: msg.slice(0, 220),
+        });
+      }
+    }
+  }
+
+  return {
+    attempted: uniqueTargets.length,
+    deleted,
+    not_found: notFound,
+    failed,
+    status: failed.length === 0 ? 'deleted' : 'failed',
+    reason: failed.length > 0 ? failed[0].reason : undefined,
+  };
+}
+
 

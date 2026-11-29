@@ -2135,9 +2135,12 @@ class _MerchantHomeScreenState extends State<MerchantHomeScreen> with WidgetsBin
     } catch (_) {}
     if (!mounted) return;
 
+    final requiresPassword = info['requires_password'] != false;
+    final authProvider = (info['auth_provider'] ?? '').toString();
     final blockers = (info['blockers'] as List?) ?? [];
     final canDelete = blockers.isEmpty;
     final pwCtrl = TextEditingController();
+    final confirmPhraseCtrl = TextEditingController();
     final reasonCtrl = TextEditingController();
     bool confirmed = false;
     bool submitting = false;
@@ -2193,7 +2196,7 @@ class _MerchantHomeScreenState extends State<MerchantHomeScreen> with WidgetsBin
                         ),
                         SizedBox(height: 4),
                         Text(
-                          '• سيتم حذف حساب المتجر، بيانات المالك، المنتجات، الأقسام، حسابات الموظفين، مستندات الانضمام، وجلسات الدخول ورموز الإشعارات نهائيًا.\n'
+                          '• سيتم حذف حساب المتجر، بيانات المالك، المنتجات، الأقسام، حسابات الموظفين، مستندات الانضمام، الملفات المخزنة محليًا وسحابيًا، وجلسات الدخول ورموز الإشعارات نهائيًا.\n'
                           '• يتم الاحتفاظ فقط بسجلات الطلبات والفواتير والتسويات المالية بصورة مجهولة الهوية للامتثال القانوني والضريبي.',
                           style: TextStyle(fontSize: 12, color: Color(0xFF7F1D1D), height: 1.5),
                         ),
@@ -2221,14 +2224,33 @@ class _MerchantHomeScreenState extends State<MerchantHomeScreen> with WidgetsBin
                     ),
                   ] else ...[
                     const SizedBox(height: 12),
-                    TextField(
-                      controller: pwCtrl,
-                      obscureText: true,
-                      decoration: const InputDecoration(
-                        border: OutlineInputBorder(),
-                        labelText: 'أدخل كلمة المرور الحالية لتأكيد الهوية',
+                    if (requiresPassword)
+                      TextField(
+                        controller: pwCtrl,
+                        obscureText: true,
+                        decoration: const InputDecoration(
+                          border: OutlineInputBorder(),
+                          labelText: 'أدخل كلمة المرور الحالية لتأكيد الهوية',
+                        ),
+                      )
+                    else ...[
+                      if (authProvider == 'google')
+                        const Padding(
+                          padding: EdgeInsets.only(bottom: 8),
+                          child: Text(
+                            'هذا الحساب مسجّل عبر Google بدون كلمة مرور محلية؛ اكتب عبارة التأكيد بالأسفل لإتمام الحذف.',
+                            style: TextStyle(fontSize: 12, color: Color(0xFF475569), fontWeight: FontWeight.w600),
+                          ),
+                        ),
+                      TextField(
+                        controller: confirmPhraseCtrl,
+                        decoration: const InputDecoration(
+                          border: OutlineInputBorder(),
+                          labelText: 'اكتب «حذف حسابي» للتأكيد النهائي',
+                          hintText: 'حذف حسابي',
+                        ),
                       ),
-                    ),
+                    ],
                     const SizedBox(height: 10),
                     TextField(
                       controller: reasonCtrl,
@@ -2265,9 +2287,12 @@ class _MerchantHomeScreenState extends State<MerchantHomeScreen> with WidgetsBin
                         onPressed: (!confirmed || submitting)
                             ? null
                             : () async {
-                                final pw = pwCtrl.text;
-                                if (pw.trim().isEmpty) {
+                                if (requiresPassword && pwCtrl.text.trim().isEmpty) {
                                   setModalState(() => errorMsg = 'يرجى إدخال كلمة المرور الحالية');
+                                  return;
+                                }
+                                if (!requiresPassword && confirmPhraseCtrl.text.trim().isEmpty) {
+                                  setModalState(() => errorMsg = 'يرجى كتابة عبارة «حذف حسابي» للتأكيد');
                                   return;
                                 }
                                 setModalState(() {
@@ -2276,12 +2301,15 @@ class _MerchantHomeScreenState extends State<MerchantHomeScreen> with WidgetsBin
                                 });
                                 try {
                                   final res = await widget.api.deleteMyAccount(
-                                    password: pw,
+                                    password: requiresPassword ? pwCtrl.text : null,
+                                    confirmationText: requiresPassword ? 'حذف حسابي' : confirmPhraseCtrl.text.trim(),
                                     reason: reasonCtrl.text.trim(),
                                   );
                                   final refCode = res['reference_code']?.toString() ?? '';
+                                  final serverMsg = res['message']?.toString().trim() ?? '';
                                   if (ctx.mounted) Navigator.pop(ctx);
-                                  _snack('تم حذف حساب التاجر نهائيًا${refCode.isNotEmpty ? ' (مرجع: $refCode)' : ''}');
+                                  final fallbackMsg = 'تم حذف حساب التاجر نهائيًا';
+                                  _snack('${serverMsg.isNotEmpty ? serverMsg : fallbackMsg}${refCode.isNotEmpty ? ' (مرجع: $refCode)' : ''}');
                                   widget.onLogout();
                                 } catch (e) {
                                   setModalState(() {
@@ -2312,6 +2340,7 @@ class _MerchantHomeScreenState extends State<MerchantHomeScreen> with WidgetsBin
       ),
     ).whenComplete(() {
       pwCtrl.dispose();
+      confirmPhraseCtrl.dispose();
       reasonCtrl.dispose();
     });
   }

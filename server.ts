@@ -53,7 +53,12 @@ import {
   linkMerchantOffersToMainCategory,
   registerMainCategoriesRoutes,
 } from './src/server/mainCategoriesSystem.ts';
-import { registerAccountDeletionRoutes } from './src/server/accountDeletionSystem.ts';
+import {
+  processPendingExternalCleanups,
+  purgeExpiredAccountDeletionRecords,
+  registerAccountDeletionRoutes,
+  startAccountDeletionMaintenance,
+} from './src/server/accountDeletionSystem.ts';
 import {
   createCategoryPathResolver,
   enrichAndOrderCategories,
@@ -14308,28 +14313,42 @@ export class ErrorOverlay extends HTMLElement {}
   const sqlitePersist = isCloudSqlConfigured() ? null : startSqlitePersistSync(db, dbPath);
   sqlitePersistRef = sqlitePersist;
 
+  const accountDeletionMaintenanceDeps = {
+    syncAfterMutation: async (reason: string) => {
+      if (isCloudSqlConfigured()) {
+        await syncChangesToCloudSql(db, reason, rebuildProductsFtsIndex);
+      }
+    },
+  };
+
   httpServer.listen(PORT, '0.0.0.0', () => {
     console.log(`Otlobha Full-Stack & WebSocket Server running on http://0.0.0.0:${PORT}`);
     if (isCloudSqlConfigured()) {
       // Non-blocking warm hydration right after listening so Cloud SQL wakes up immediately on cold start
       ensureHydratedFromCloudSql(db, rebuildProductsFtsIndex)
-        .then(() => {
+        .then(async () => {
           if (!postHydrationReconciled) {
             postHydrationReconciled = true;
             const bootRes = ensureBootstrapSuperAdmin();
             const recon = reconcileAllExistingProductsToMasterCatalog();
             if (bootRes.created || recon.reconciled > 0 || recon.new_masters > 0) {
-              return syncChangesToCloudSql(db, 'startup:post_hydration_init', rebuildProductsFtsIndex);
+              await syncChangesToCloudSql(db, 'startup:post_hydration_init', rebuildProductsFtsIndex);
             }
           }
-          return undefined;
+          startAccountDeletionMaintenance(accountDeletionMaintenanceDeps);
+          await purgeExpiredAccountDeletionRecords(accountDeletionMaintenanceDeps).catch(() => undefined);
+          await processPendingExternalCleanups(accountDeletionMaintenanceDeps).catch(() => undefined);
         })
         .catch((err) => {
           console.warn(
             '[CloudSQL] Startup background hydration deferred to first API request:',
             err instanceof Error ? err.message : err
           );
+          startAccountDeletionMaintenance(accountDeletionMaintenanceDeps);
         });
+    } else {
+      startAccountDeletionMaintenance(accountDeletionMaintenanceDeps);
+      purgeExpiredAccountDeletionRecords(accountDeletionMaintenanceDeps).catch(() => undefined);
     }
   });
 

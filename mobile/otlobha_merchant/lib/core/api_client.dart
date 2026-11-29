@@ -972,7 +972,9 @@ class MerchantApiClient {
   }
 
   Future<Map<String, dynamic>> deleteMyAccount({
-    required String password,
+    String? password,
+    String? confirmationText,
+    String? googleIdToken,
     String? reason,
   }) async {
     final uri = Uri.parse('${MerchantAppConfig.normalizedBaseUrl}/api/account/delete');
@@ -982,7 +984,11 @@ class MerchantApiClient {
           headers: _headers(),
           body: jsonEncode({
             'confirm': true,
-            'password': password,
+            if (password != null && password.isNotEmpty) 'password': password,
+            if (confirmationText != null && confirmationText.trim().isNotEmpty)
+              'confirmation_text': confirmationText.trim(),
+            if (googleIdToken != null && googleIdToken.trim().isNotEmpty)
+              'google_id_token': googleIdToken.trim(),
             if (reason != null && reason.trim().isNotEmpty) 'reason': reason.trim(),
           }),
         )

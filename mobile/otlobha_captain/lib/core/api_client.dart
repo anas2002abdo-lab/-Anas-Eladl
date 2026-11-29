@@ -450,7 +450,9 @@ class OtlobhaCaptainApi {
   }
 
   Future<Map<String, dynamic>> deleteMyAccount({
-    required String password,
+    String? password,
+    String? confirmationText,
+    String? googleIdToken,
     String? reason,
   }) async {
     final res = await _sendWithAuth(
@@ -459,7 +461,11 @@ class OtlobhaCaptainApi {
         headers: h,
         body: jsonEncode({
           'confirm': true,
-          'password': password,
+          if (password != null && password.isNotEmpty) 'password': password,
+          if (confirmationText != null && confirmationText.trim().isNotEmpty)
+            'confirmation_text': confirmationText.trim(),
+          if (googleIdToken != null && googleIdToken.trim().isNotEmpty)
+            'google_id_token': googleIdToken.trim(),
           if (reason != null && reason.trim().isNotEmpty) 'reason': reason.trim(),
         }),
       ),

@@ -124,14 +124,35 @@ export const api = {
     request<{
       ok: boolean;
       account_type: 'customer' | 'merchant' | 'captain';
+      auth_provider?: 'google' | 'email' | 'phone';
       has_password: boolean;
       requires_password: boolean;
+      supports_google_reauth?: boolean;
+      verification_methods?: string[];
       can_delete: boolean;
       blockers: Array<{ code: string; count: number; message_ar: string }>;
       public_deletion_url: string;
+      retention_policy?: {
+        pending_verification_days: number;
+        ip_and_reason_days: number;
+        audit_record_days: number;
+        financial_records_years: number;
+      };
     }>('/api/account/deletion-info'),
-  deleteMyAccount: (body: { password?: string; confirmation_text?: string; reason?: string }) =>
-    request<{ ok: boolean; message: string; reference_code: string; deleted_at: string }>('/api/account/delete', {
+  deleteMyAccount: (body: {
+    password?: string;
+    confirmation_text?: string;
+    google_id_token?: string;
+    reason?: string;
+  }) =>
+    request<{
+      ok: boolean;
+      status?: 'completed' | 'pending_external_cleanup';
+      external_cleanup_pending?: boolean;
+      message: string;
+      reference_code: string;
+      deleted_at: string;
+    }>('/api/account/delete', {
       method: 'POST',
       body: JSON.stringify({
         confirm: true,

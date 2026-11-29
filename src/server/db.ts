@@ -1184,6 +1184,9 @@ export function initDatabase(): void {
     CREATE INDEX IF NOT EXISTS idx_pos_invoices_captain_created ON pos_invoices(captain_id, created_at DESC);
     CREATE INDEX IF NOT EXISTS idx_support_tickets_cust_created ON support_tickets(customer_id, created_at DESC);
     CREATE INDEX IF NOT EXISTS idx_support_messages_ticket_created ON support_messages(ticket_id, created_at ASC);
+    CREATE INDEX IF NOT EXISTS idx_products_avail_offer_price ON products(is_available, is_offer DESC, base_price ASC);
+    CREATE INDEX IF NOT EXISTS idx_products_category_avail ON products(category_id, is_available);
+    CREATE INDEX IF NOT EXISTS idx_products_brand_avail ON products(brand, is_available);
   `);
 
   // Full-Text Search (FTS5) virtual table & sync triggers for instant <5ms search across 500,000+ products
