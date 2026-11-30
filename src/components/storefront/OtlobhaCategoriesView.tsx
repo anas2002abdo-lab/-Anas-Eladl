@@ -10,6 +10,7 @@ import {
   MapPin,
   Package,
   Search,
+  Settings2,
   Shirt,
   ShoppingBasket,
   Smartphone,
@@ -42,6 +43,9 @@ interface Props {
   onSelectGroup?: (groupKey: string) => void;
   onSelectStore?: (merchantId: string, merchantName: string) => void;
   onOpenAllStores?: () => void;
+  canAdminManageMainCategories?: boolean;
+  onOpenManageMainCategories?: () => void;
+  refreshKey?: number;
 }
 
 const MAIN_CAT_ICONS: Record<string, React.ComponentType<any>> = {
@@ -66,6 +70,9 @@ export const OtlobhaCategoriesView: React.FC<Props> = ({
   onOpenProduct,
   onAddProduct,
   onDecrementProduct,
+  canAdminManageMainCategories = false,
+  onOpenManageMainCategories,
+  refreshKey = 0,
 }) => {
   // Step 1: Platform Main Categories
   const [mainCategories, setMainCategories] = useState<PlatformMainCategory[]>([]);
@@ -109,7 +116,7 @@ export const OtlobhaCategoriesView: React.FC<Props> = ({
 
   useEffect(() => {
     void loadMainCategories();
-  }, [loadMainCategories]);
+  }, [loadMainCategories, refreshKey]);
 
   const activeInternalCategoryId =
     internalPathIds.length > 0 ? internalPathIds[internalPathIds.length - 1] : null;
@@ -439,9 +446,21 @@ export const OtlobhaCategoriesView: React.FC<Props> = ({
                   </div>
                 </div>
               </div>
-              <span className="text-xs font-bold text-slate-500 tabular-nums shrink-0">
-                {mainCategories.length} قسم رئيسي
-              </span>
+              <div className="flex items-center gap-2 shrink-0">
+                {canAdminManageMainCategories && onOpenManageMainCategories && (
+                  <button
+                    type="button"
+                    onClick={onOpenManageMainCategories}
+                    className="inline-flex items-center gap-1 px-2.5 py-1.5 rounded-xl bg-[#A92224] hover:bg-[#86191B] text-white text-[11px] font-black shadow-xs transition cursor-pointer"
+                  >
+                    <Settings2 className="w-3.5 h-3.5" />
+                    <span>إدارة الأقسام</span>
+                  </button>
+                )}
+                <span className="text-xs font-bold text-slate-500 tabular-nums shrink-0">
+                  {mainCategories.length} قسم رئيسي
+                </span>
+              </div>
             </div>
 
             <button

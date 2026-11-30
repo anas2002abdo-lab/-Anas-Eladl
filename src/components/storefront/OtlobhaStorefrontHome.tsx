@@ -16,6 +16,7 @@ import {
   Package,
   Pill,
   Search,
+  Settings2,
   Shirt,
   ShoppingBag,
   ShoppingBasket,
@@ -88,6 +89,8 @@ interface Props {
   onOpenService: (service: 'pharmacy' | 'rides' | 'parcels' | 'market' | 'free_order' | 'stores' | 'recipes' | 'hub') => void;
   onAddProduct: (product: StorefrontProductCard) => void;
   onDecrementProduct: (productId: string) => void;
+  canAdminManageMainCategories?: boolean;
+  onOpenManageMainCategories?: () => void;
 }
 
 const FALLBACK_HERO_IMAGES = [
@@ -148,6 +151,8 @@ export const OtlobhaStorefrontHome: React.FC<Props> = ({
   onOpenService,
   onAddProduct,
   onDecrementProduct,
+  canAdminManageMainCategories = false,
+  onOpenManageMainCategories,
 }) => {
   const [zonePickerOpen, setZonePickerOpen] = useState(false);
   const [filterDrawerOpen, setFilterDrawerOpen] = useState(false);
@@ -628,11 +633,23 @@ export const OtlobhaStorefrontHome: React.FC<Props> = ({
 
       {/* 3. PLATFORM MAIN CATEGORIES HORIZONTAL SCROLLABLE STRIP (EXACT 68px CARD HEIGHT) */}
       <section aria-label="الأقسام الرئيسية" className="space-y-2.5">
-        <div className="flex items-center justify-between px-1">
+        <div className="flex items-center justify-between gap-2 px-1">
           <h2 className="text-base font-black text-slate-900">تصفح حسب القسم</h2>
-          <span className="text-xs font-semibold text-slate-500 tabular-nums">
-            {mainCategories.length} قسم رئيسي
-          </span>
+          <div className="flex items-center gap-2 shrink-0">
+            {canAdminManageMainCategories && onOpenManageMainCategories && (
+              <button
+                type="button"
+                onClick={onOpenManageMainCategories}
+                className="inline-flex items-center gap-1 px-2.5 py-1 rounded-xl bg-[#A92224] hover:bg-[#86191B] text-white text-[11px] font-black shadow-xs transition cursor-pointer"
+              >
+                <Settings2 className="w-3.5 h-3.5" />
+                <span>إدارة الأقسام</span>
+              </button>
+            )}
+            <span className="text-xs font-semibold text-slate-500 tabular-nums">
+              {mainCategories.length} قسم رئيسي
+            </span>
+          </div>
         </div>
 
         <div className="flex items-center gap-2.5 overflow-x-auto pb-1.5 no-scrollbar snap-x">

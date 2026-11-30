@@ -1916,6 +1916,13 @@ export const api = {
   adminGetMainCategories: () =>
     request<{
       main_categories: import('../shared/types').PlatformMainCategory[];
+      merchants?: Array<{
+        id: string;
+        business_name_ar: string;
+        merchant_type?: string;
+        image_url?: string;
+        is_open_now?: boolean;
+      }>;
       summary: {
         total_main_categories: number;
         active_main_categories: number;

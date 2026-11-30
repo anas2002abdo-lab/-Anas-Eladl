@@ -2815,6 +2815,8 @@ class _AdminProductEditBottomSheetState extends State<_AdminProductEditBottomShe
   final _barcodeCtrl = TextEditingController();
   final _descCtrl = TextEditingController();
   final _imageUrlCtrl = TextEditingController();
+  final _weightStepCtrl = TextEditingController(text: '0.25');
+  final _minOrderQtyCtrl = TextEditingController(text: '1');
 
   bool _loading = true;
   bool _saving = false;
@@ -2824,6 +2826,8 @@ class _AdminProductEditBottomSheetState extends State<_AdminProductEditBottomShe
   List<Map<String, dynamic>> _categories = [];
   bool _isAvailable = true;
   bool _isOffer = false;
+  bool _isWeighted = false;
+  String _weightUnit = 'كجم';
 
   @override
   void initState() {
@@ -2843,6 +2847,8 @@ class _AdminProductEditBottomSheetState extends State<_AdminProductEditBottomShe
     _barcodeCtrl.dispose();
     _descCtrl.dispose();
     _imageUrlCtrl.dispose();
+    _weightStepCtrl.dispose();
+    _minOrderQtyCtrl.dispose();
     super.dispose();
   }
 
@@ -2878,6 +2884,21 @@ class _AdminProductEditBottomSheetState extends State<_AdminProductEditBottomShe
       _selectedCategoryId = (p['category_id'] ?? '').toString();
       _isAvailable = p['is_available'] == true || p['is_available'] == 1;
       _isOffer = p['is_offer'] == true || p['is_offer'] == 1;
+      _isWeighted = p['is_weighted'] == true || p['is_weighted'] == 1;
+      final loadedStep = (p['weight_step'] is num)
+          ? (p['weight_step'] as num).toDouble()
+          : double.tryParse((p['weight_step'] ?? '').toString());
+      _weightStepCtrl.text = (loadedStep != null && loadedStep > 0)
+          ? '$loadedStep'
+          : (_isWeighted ? '0.25' : '1');
+      final rawUnit = (p['weight_unit'] ?? 'كجم').toString().trim();
+      _weightUnit = rawUnit.isNotEmpty ? rawUnit : 'كجم';
+      final loadedMinQty = (p['min_order_qty'] is num)
+          ? (p['min_order_qty'] as num).toDouble()
+          : double.tryParse((p['min_order_qty'] ?? '').toString());
+      _minOrderQtyCtrl.text = (loadedMinQty != null && loadedMinQty > 0)
+          ? '$loadedMinQty'
+          : (_isWeighted ? '0.25' : '1');
 
       setState(() => _loading = false);
     } catch (e) {
@@ -2937,6 +2958,20 @@ class _AdminProductEditBottomSheetState extends State<_AdminProductEditBottomShe
       return;
     }
     final stockQty = int.tryParse(_stockCtrl.text.trim()) ?? 0;
+    final parsedWeightStep = _isWeighted
+        ? (double.tryParse(_weightStepCtrl.text.trim()) ?? -1)
+        : 1.0;
+    if (_isWeighted && (parsedWeightStep < 0.05 || parsedWeightStep > 10)) {
+      setState(() => _error = 'مقدار الزيادة بالوزن يجب أن يكون بين 0.05 و 10');
+      return;
+    }
+    final parsedMinQty = _isWeighted
+        ? (double.tryParse(_minOrderQtyCtrl.text.trim()) ?? parsedWeightStep)
+        : 1.0;
+    if (_isWeighted && (parsedMinQty < 0.05 || parsedMinQty > 100)) {
+      setState(() => _error = 'أقل كمية بالوزن غير صالحة');
+      return;
+    }
 
     setState(() {
       _saving = true;
@@ -2957,6 +2992,10 @@ class _AdminProductEditBottomSheetState extends State<_AdminProductEditBottomShe
         'image_url': _imageUrlCtrl.text.trim(),
         'is_available': _isAvailable,
         'is_offer': _isOffer,
+        'is_weighted': _isWeighted,
+        'weight_step': _isWeighted ? parsedWeightStep : 1,
+        'weight_unit': _weightUnit,
+        'min_order_qty': _isWeighted ? parsedMinQty : 1,
       });
       if (!mounted) return;
       ScaffoldMessenger.of(context).showSnackBar(
@@ -3303,6 +3342,156 @@ class _AdminProductEditBottomSheetState extends State<_AdminProductEditBottomShe
                                 ),
                               ),
                             ],
+                          ),
+                          const SizedBox(height: 8),
+                          Container(
+                            padding: const EdgeInsets.all(12),
+                            decoration: BoxDecoration(
+                              color: const Color(0xFFF8FAFC),
+                              borderRadius: BorderRadius.circular(14),
+                              border: Border.all(color: const Color(0xFFE2E8F0)),
+                            ),
+                            child: Column(
+                              crossAxisAlignment: CrossAxisAlignment.stretch,
+                              children: [
+                                Row(
+                                  children: [
+                                    const Expanded(
+                                      child: Column(
+                                        crossAxisAlignment: CrossAxisAlignment.start,
+                                        children: [
+                                          Text(
+                                            'البيع بالوزن',
+                                            style: TextStyle(
+                                              fontSize: 12.5,
+                                              fontWeight: FontWeight.w900,
+                                              color: Color(0xFF0F172A),
+                                            ),
+                                          ),
+                                          SizedBox(height: 2),
+                                          Text(
+                                            'فعّل الخيار إذا كان المنتج يُباع بالربع أو النصف أو الكيلو',
+                                            style: TextStyle(
+                                              fontSize: 10.5,
+                                              color: Color(0xFF64748B),
+                                              fontWeight: FontWeight.w600,
+                                            ),
+                                          ),
+                                        ],
+                                      ),
+                                    ),
+                                    Switch(
+                                      value: _isWeighted,
+                                      activeColor: const Color(0xFFA92224),
+                                      onChanged: (val) {
+                                        setState(() {
+                                          _isWeighted = val;
+                                          if (val) {
+                                            final cur = double.tryParse(_weightStepCtrl.text.trim()) ?? 0;
+                                            if (cur <= 0 || cur >= 1) {
+                                              _weightStepCtrl.text = '0.25';
+                                              _minOrderQtyCtrl.text = '0.25';
+                                            }
+                                            if (_weightUnit.trim().isEmpty) _weightUnit = 'كجم';
+                                          } else {
+                                            _minOrderQtyCtrl.text = '1';
+                                          }
+                                        });
+                                      },
+                                    ),
+                                  ],
+                                ),
+                                if (_isWeighted) ...[
+                                  const SizedBox(height: 8),
+                                  Wrap(
+                                    spacing: 6,
+                                    runSpacing: 6,
+                                    children: [
+                                      for (final opt in const [
+                                        {'v': '0.25', 'l': 'ربع (0.25)'},
+                                        {'v': '0.5', 'l': 'نص (0.5)'},
+                                        {'v': '1', 'l': 'واحد (1)'},
+                                      ])
+                                        ChoiceChip(
+                                          label: Text(
+                                            opt['l']!,
+                                            style: TextStyle(
+                                              fontSize: 11,
+                                              fontWeight: FontWeight.w800,
+                                              color: _weightStepCtrl.text.trim() == opt['v']
+                                                  ? Colors.white
+                                                  : const Color(0xFF334155),
+                                            ),
+                                          ),
+                                          selected: _weightStepCtrl.text.trim() == opt['v'],
+                                          selectedColor: const Color(0xFFA92224),
+                                          backgroundColor: Colors.white,
+                                          onSelected: (_) {
+                                            setState(() {
+                                              _weightStepCtrl.text = opt['v']!;
+                                              _minOrderQtyCtrl.text = opt['v']!;
+                                            });
+                                          },
+                                        ),
+                                    ],
+                                  ),
+                                  const SizedBox(height: 10),
+                                  Row(
+                                    children: [
+                                      Expanded(
+                                        child: TextField(
+                                          controller: _weightStepCtrl,
+                                          keyboardType: const TextInputType.numberWithOptions(decimal: true),
+                                          decoration: const InputDecoration(
+                                            labelText: 'الزيادة',
+                                            border: OutlineInputBorder(),
+                                            isDense: true,
+                                            filled: true,
+                                            fillColor: Colors.white,
+                                          ),
+                                        ),
+                                      ),
+                                      const SizedBox(width: 8),
+                                      Expanded(
+                                        child: DropdownButtonFormField<String>(
+                                          value: const ['كجم', 'جم', 'لتر', 'علبة'].contains(_weightUnit)
+                                              ? _weightUnit
+                                              : 'كجم',
+                                          isExpanded: true,
+                                          decoration: const InputDecoration(
+                                            labelText: 'الوحدة',
+                                            border: OutlineInputBorder(),
+                                            isDense: true,
+                                            filled: true,
+                                            fillColor: Colors.white,
+                                          ),
+                                          items: const ['كجم', 'جم', 'لتر', 'علبة']
+                                              .map((u) => DropdownMenuItem<String>(value: u, child: Text(u)))
+                                              .toList(),
+                                          onChanged: (v) {
+                                            if (v != null) setState(() => _weightUnit = v);
+                                          },
+                                        ),
+                                      ),
+                                      const SizedBox(width: 8),
+                                      Expanded(
+                                        child: TextField(
+                                          controller: _minOrderQtyCtrl,
+                                          keyboardType: const TextInputType.numberWithOptions(decimal: true),
+                                          decoration: const InputDecoration(
+                                            labelText: 'أقل كمية',
+                                            border: OutlineInputBorder(),
+                                            isDense: true,
+                                            filled: true,
+                                            fillColor: Colors.white,
+                                          ),
+                                        ),
+                                      ),
+                                    ],
+                                  ),
+                                ],
+                              ],
+                            ),
                           ),
                           const SizedBox(height: 12),
                           SizedBox(

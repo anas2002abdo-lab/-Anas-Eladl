@@ -83,6 +83,10 @@ export const CustomerAdminProductEditModal: React.FC<Props> = ({
   const [imageUrl, setImageUrl] = useState('');
   const [isAvailable, setIsAvailable] = useState(true);
   const [isOffer, setIsOffer] = useState(false);
+  const [isWeighted, setIsWeighted] = useState(false);
+  const [weightStep, setWeightStep] = useState('0.25');
+  const [weightUnit, setWeightUnit] = useState('كجم');
+  const [minOrderQty, setMinOrderQty] = useState('1');
 
   useEffect(() => {
     if (!productId) return;
@@ -112,6 +116,21 @@ export const CustomerAdminProductEditModal: React.FC<Props> = ({
         setImageUrl(String(p.image_url || ''));
         setIsAvailable(Boolean(p.is_available));
         setIsOffer(Boolean(p.is_offer));
+        const weighted = Boolean(p.is_weighted);
+        setIsWeighted(weighted);
+        const loadedStep = Number(p.weight_step);
+        setWeightStep(
+          Number.isFinite(loadedStep) && loadedStep > 0 ? String(loadedStep) : weighted ? '0.25' : '1'
+        );
+        setWeightUnit(String(p.weight_unit || 'كجم').trim() || 'كجم');
+        const loadedMinQty = Number(p.min_order_qty);
+        setMinOrderQty(
+          Number.isFinite(loadedMinQty) && loadedMinQty > 0
+            ? String(loadedMinQty)
+            : weighted
+            ? '0.25'
+            : '1'
+        );
       })
       .catch((err) => {
         if (cancelled) return;
@@ -147,6 +166,17 @@ export const CustomerAdminProductEditModal: React.FC<Props> = ({
       return;
     }
     const parsedStock = Math.max(0, Math.floor(Number(stockQty || 0)));
+    const parsedStep = isWeighted ? Number(weightStep || 0.25) : 1;
+    if (isWeighted && (!Number.isFinite(parsedStep) || parsedStep < 0.05 || parsedStep > 10)) {
+      setError('مقدار الزيادة بالوزن يجب أن يكون بين 0.05 و 10');
+      return;
+    }
+    const parsedMinQty = isWeighted ? Number(minOrderQty || parsedStep) : 1;
+    if (isWeighted && (!Number.isFinite(parsedMinQty) || parsedMinQty < 0.05 || parsedMinQty > 100)) {
+      setError('الحد الأدنى للطلب بالوزن يجب أن يكون قيمة موجبة صالحة');
+      return;
+    }
+    const cleanWeightUnit = weightUnit.trim() || 'كجم';
 
     setSaving(true);
     setError(null);
@@ -167,6 +197,10 @@ export const CustomerAdminProductEditModal: React.FC<Props> = ({
         image_url: imageUrl.trim(),
         is_available: isAvailable,
         is_offer: isOffer,
+        is_weighted: isWeighted,
+        weight_step: isWeighted ? parsedStep : 1,
+        weight_unit: cleanWeightUnit,
+        min_order_qty: isWeighted ? parsedMinQty : 1,
       });
       onNotify('تم حفظ تعديلات المنتج بنجاح');
       onSaved(productId, (res.details as StorefrontProductDetailsResponse) || null);
@@ -413,6 +447,117 @@ export const CustomerAdminProductEditModal: React.FC<Props> = ({
                     />
                     <span>ضمن العروض</span>
                   </label>
+                </div>
+
+                {/* Weighted product controls */}
+                <div className="sm:col-span-2 rounded-2xl border border-slate-200 bg-slate-50/90 p-3 space-y-3">
+                  <div className="flex items-center justify-between gap-2">
+                    <div>
+                      <div className="text-xs font-black text-slate-900">البيع بالوزن</div>
+                      <div className="text-[11px] font-medium text-slate-500">
+                        فعّل هذا الخيار إذا كان المنتج يُباع بالربع أو النصف أو الكيلو
+                      </div>
+                    </div>
+                    <label className="inline-flex items-center gap-2 cursor-pointer shrink-0">
+                      <input
+                        type="checkbox"
+                        checked={isWeighted}
+                        onChange={(e) => {
+                          const checked = e.target.checked;
+                          setIsWeighted(checked);
+                          if (checked) {
+                            const curStep = Number(weightStep);
+                            if (!Number.isFinite(curStep) || curStep <= 0 || curStep >= 1) {
+                              setWeightStep('0.25');
+                              setMinOrderQty('0.25');
+                            }
+                            if (!weightUnit.trim()) setWeightUnit('كجم');
+                          } else {
+                            setMinOrderQty('1');
+                          }
+                        }}
+                        className="w-4 h-4 accent-[#A92224] rounded"
+                      />
+                      <span className="text-xs font-black text-[#A92224]">
+                        {isWeighted ? 'يُباع بالوزن' : 'بالقطعة'}
+                      </span>
+                    </label>
+                  </div>
+
+                  {isWeighted && (
+                    <div className="space-y-2.5 pt-2 border-t border-slate-200/80">
+                      <div className="flex items-center gap-1.5 flex-wrap">
+                        <span className="text-[11px] font-bold text-slate-600 ml-1">زيادة سريعة:</span>
+                        {[
+                          { val: '0.25', label: 'ربع (0.25)' },
+                          { val: '0.5', label: 'نص (0.5)' },
+                          { val: '1', label: 'واحد (1)' },
+                        ].map((opt) => (
+                          <button
+                            key={opt.val}
+                            type="button"
+                            onClick={() => {
+                              setWeightStep(opt.val);
+                              setMinOrderQty(opt.val);
+                            }}
+                            className={`px-2.5 py-1 rounded-lg text-[11px] font-extrabold border transition cursor-pointer ${
+                              weightStep === opt.val
+                                ? 'bg-[#A92224] text-white border-[#A92224]'
+                                : 'bg-white text-slate-700 border-slate-200 hover:border-[#A92224]/50'
+                            }`}
+                          >
+                            {opt.label}
+                          </button>
+                        ))}
+                      </div>
+
+                      <div className="grid grid-cols-3 gap-2">
+                        <div>
+                          <label className="block text-[11px] font-bold text-slate-600 mb-1">
+                            مقدار الزيادة
+                          </label>
+                          <input
+                            type="number"
+                            step="0.05"
+                            min="0.05"
+                            max="10"
+                            value={weightStep}
+                            onChange={(e) => setWeightStep(e.target.value)}
+                            className="w-full px-2.5 py-1.5 bg-white border border-slate-200 rounded-xl text-xs font-bold tabular-nums focus:outline-none focus:border-[#A92224]"
+                          />
+                        </div>
+                        <div>
+                          <label className="block text-[11px] font-bold text-slate-600 mb-1">
+                            الوحدة
+                          </label>
+                          <select
+                            value={weightUnit}
+                            onChange={(e) => setWeightUnit(e.target.value)}
+                            className="w-full px-2.5 py-1.5 bg-white border border-slate-200 rounded-xl text-xs font-bold focus:outline-none focus:border-[#A92224]"
+                          >
+                            <option value="كجم">كجم</option>
+                            <option value="جم">جم</option>
+                            <option value="لتر">لتر</option>
+                            <option value="علبة">علبة</option>
+                          </select>
+                        </div>
+                        <div>
+                          <label className="block text-[11px] font-bold text-slate-600 mb-1">
+                            أقل كمية
+                          </label>
+                          <input
+                            type="number"
+                            step="0.05"
+                            min="0.05"
+                            max="100"
+                            value={minOrderQty}
+                            onChange={(e) => setMinOrderQty(e.target.value)}
+                            className="w-full px-2.5 py-1.5 bg-white border border-slate-200 rounded-xl text-xs font-bold tabular-nums focus:outline-none focus:border-[#A92224]"
+                          />
+                        </div>
+                      </div>
+                    </div>
+                  )}
                 </div>
               </div>
             </>

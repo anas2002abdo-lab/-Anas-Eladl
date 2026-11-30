@@ -68,6 +68,7 @@ import {
   type SwipeProductPreview,
 } from './storefront/OtlobhaProductDetailSheet.tsx';
 import { OtlobhaSmartAssistantModal } from './storefront/OtlobhaSmartAssistantModal.tsx';
+import { CustomerAdminMainCategoriesModal } from './storefront/CustomerAdminMainCategoriesModal.tsx';
 import { PublicStoreWebPage } from './PublicStoreWebPage.tsx';
 import { CustomerRidesView } from './rides/CustomerRidesView.tsx';
 import { OtlobhaRecipesView } from './storefront/OtlobhaRecipesView.tsx';
@@ -126,6 +127,8 @@ export const CustomerMobilePreview: React.FC<Props> = ({ lang, onNotify, onRefre
   });
   const [isGuest, setIsGuest] = useState<boolean>(false);
   const [canAdminEditProducts, setCanAdminEditProducts] = useState<boolean>(false);
+  const [adminMainCategoriesModalOpen, setAdminMainCategoriesModalOpen] = useState<boolean>(false);
+  const [mainCategoriesRefreshKey, setMainCategoriesRefreshKey] = useState<number>(0);
   const [showAuthScreen, setShowAuthScreen] = useState<boolean>(false);
   const [tab, setTab] = useState<BottomTab>('home');
   const [serviceView, setServiceView] = useState<ServiceSubView>('hub');
@@ -2971,6 +2974,10 @@ export const CustomerMobilePreview: React.FC<Props> = ({ lang, onNotify, onRefre
               onOpenService={handleOpenOtlobhaService}
               onAddProduct={handleAddStorefrontCard}
               onDecrementProduct={handleDecrementStorefrontProduct}
+              canAdminManageMainCategories={canAdminEditProducts}
+              onOpenManageMainCategories={() => {
+                if (canAdminEditProducts) setAdminMainCategoriesModalOpen(true);
+              }}
             />
           </div>
         )}
@@ -3001,6 +3008,11 @@ export const CustomerMobilePreview: React.FC<Props> = ({ lang, onNotify, onRefre
               else setStorefrontFilter('for_you');
               setTab('home');
             }}
+            canAdminManageMainCategories={canAdminEditProducts}
+            onOpenManageMainCategories={() => {
+              if (canAdminEditProducts) setAdminMainCategoriesModalOpen(true);
+            }}
+            refreshKey={mainCategoriesRefreshKey}
           />
         )}
 
@@ -5485,6 +5497,19 @@ export const CustomerMobilePreview: React.FC<Props> = ({ lang, onNotify, onRefre
         onAddProduct={handleAddStorefrontCard}
         onOpenService={handleOpenOtlobhaService}
       />
+
+      {canAdminEditProducts && (
+        <CustomerAdminMainCategoriesModal
+          open={adminMainCategoriesModalOpen}
+          onClose={() => setAdminMainCategoriesModalOpen(false)}
+          onNotify={onNotify}
+          onChanged={() => {
+            setMainCategoriesRefreshKey((k) => k + 1);
+            void loadStorefrontData({ page: 1, append: false });
+            void loadBootstrap(Boolean(customerSession)).catch(() => {});
+          }}
+        />
+      )}
 
       {/* FLOATING 89% WIDTH BOTTOM NAVIGATION DOCK: الرئيسية | الأقسام | [المساعد الذكي المركزي] | السلة | حسابي */}
       <div className="fixed bottom-3 inset-x-0 z-40 flex justify-center pointer-events-none px-2">

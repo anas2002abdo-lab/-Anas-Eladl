@@ -2086,7 +2086,158 @@ class OtlobhaCustomerApi {
     );
     return _decode(res, endpointHint: '/api/main-categories/$mainCategoryId/explore');
   }
+
+  // ==================== AUTHORIZED CUSTOMER-APP ADMIN: MAIN CATEGORIES & LINKS ====================
+
+  Future<Map<String, dynamic>> adminGetMainCategories() async {
+    final res = await _sendWithAuth(
+      (h) => http.get(
+        _apiUri('/api/admin/main-categories'),
+        headers: h,
+      ),
+    );
+    return _decode(res, endpointHint: '/api/admin/main-categories');
+  }
+
+  Future<Map<String, dynamic>> adminCreateMainCategory(Map<String, dynamic> payload) async {
+    final res = await _sendWithAuth(
+      (h) => http.post(
+        _apiUri('/api/admin/main-categories'),
+        headers: h,
+        body: jsonEncode(payload),
+      ),
+      json: true,
+    );
+    return _decode(res, endpointHint: '/api/admin/main-categories');
+  }
+
+  Future<Map<String, dynamic>> adminUpdateMainCategory(
+    String id,
+    Map<String, dynamic> payload,
+  ) async {
+    final enc = Uri.encodeComponent(id);
+    final res = await _sendWithAuth(
+      (h) => http.patch(
+        _apiUri('/api/admin/main-categories/$enc'),
+        headers: h,
+        body: jsonEncode(payload),
+      ),
+      json: true,
+    );
+    return _decode(res, endpointHint: '/api/admin/main-categories/$id');
+  }
+
+  Future<Map<String, dynamic>> adminReorderMainCategories(List<String> orderedIds) async {
+    final res = await _sendWithAuth(
+      (h) => http.post(
+        _apiUri('/api/admin/main-categories/reorder'),
+        headers: h,
+        body: jsonEncode({'ordered_ids': orderedIds}),
+      ),
+      json: true,
+    );
+    return _decode(res, endpointHint: '/api/admin/main-categories/reorder');
+  }
+
+  Future<Map<String, dynamic>> adminDeleteMainCategory(String id) async {
+    final enc = Uri.encodeComponent(id);
+    final res = await _sendWithAuth(
+      (h) => http.delete(
+        _apiUri('/api/admin/main-categories/$enc'),
+        headers: h,
+      ),
+    );
+    return _decode(res, endpointHint: '/api/admin/main-categories/$id');
+  }
+
+  Future<Map<String, dynamic>> adminGetMainCategoryLinks(String mainCategoryId) async {
+    final enc = Uri.encodeComponent(mainCategoryId);
+    final res = await _sendWithAuth(
+      (h) => http.get(
+        _apiUri('/api/admin/main-categories/$enc/links'),
+        headers: h,
+      ),
+    );
+    return _decode(res, endpointHint: '/api/admin/main-categories/$mainCategoryId/links');
+  }
+
+  Future<Map<String, dynamic>> adminGetMerchantInternalCategories(
+    String merchantId, {
+    String? mainCategoryId,
+  }) async {
+    final enc = Uri.encodeComponent(merchantId);
+    final qp = <String, String>{};
+    if (mainCategoryId != null && mainCategoryId.trim().isNotEmpty) {
+      qp['main_category_id'] = mainCategoryId.trim();
+    }
+    final res = await _sendWithAuth(
+      (h) => http.get(
+        _apiUri(
+          '/api/admin/main-categories/merchants/$enc/internal-categories',
+          queryParameters: qp.isEmpty ? null : qp,
+        ),
+        headers: h,
+      ),
+    );
+    return _decode(
+      res,
+      endpointHint: '/api/admin/main-categories/merchants/$merchantId/internal-categories',
+    );
+  }
+
+  Future<Map<String, dynamic>> adminLinkMerchantToMainCategory(
+    String mainCategoryId,
+    Map<String, dynamic> payload,
+  ) async {
+    final enc = Uri.encodeComponent(mainCategoryId);
+    final res = await _sendWithAuth(
+      (h) => http.post(
+        _apiUri('/api/admin/main-categories/$enc/merchant-links'),
+        headers: h,
+        body: jsonEncode(payload),
+      ),
+      json: true,
+    );
+    return _decode(res, endpointHint: '/api/admin/main-categories/$mainCategoryId/merchant-links');
+  }
+
+  Future<Map<String, dynamic>> adminUnlinkMerchantFromMainCategory(
+    String mainCategoryId,
+    String merchantId,
+  ) async {
+    final encMc = Uri.encodeComponent(mainCategoryId);
+    final encMer = Uri.encodeComponent(merchantId);
+    final res = await _sendWithAuth(
+      (h) => http.delete(
+        _apiUri('/api/admin/main-categories/$encMc/merchant-links/$encMer'),
+        headers: h,
+      ),
+    );
+    return _decode(
+      res,
+      endpointHint: '/api/admin/main-categories/$mainCategoryId/merchant-links/$merchantId',
+    );
+  }
+
+  Future<Map<String, dynamic>> adminUnlinkInternalCategoryFromMainCategory(
+    String mainCategoryId,
+    String linkId,
+  ) async {
+    final encMc = Uri.encodeComponent(mainCategoryId);
+    final encLink = Uri.encodeComponent(linkId);
+    final res = await _sendWithAuth(
+      (h) => http.delete(
+        _apiUri('/api/admin/main-categories/$encMc/category-links/$encLink'),
+        headers: h,
+      ),
+    );
+    return _decode(
+      res,
+      endpointHint: '/api/admin/main-categories/$mainCategoryId/category-links/$linkId',
+    );
+  }
 }
+
 
 
 

@@ -1,9 +1,9 @@
-import type { Express, Request, Response } from 'express';
+import type { Express, NextFunction, Request, Response } from 'express';
 import { db, uid, recordAuditLog } from './db.ts';
 import {
-  ALL_ADMIN_ROLES,
+  isAdminAuth,
+  isCustomerAppProductAdmin,
   requireAuth,
-  requireRole,
   type AuthContext,
 } from './auth.ts';
 import { computeCategoryHierarchyMap } from './categoryHierarchy.ts';
@@ -1367,14 +1367,37 @@ export function registerMainCategoriesRoutes(app: Express): void {
   });
 
   // =========================================================================
-  // ADMIN PANEL APIS (Protected by Admin Auth & Roles)
+  // ADMIN PANEL & AUTHORIZED CUSTOMER-APP ADMIN APIS
+  // Strictly allows Admin Panel roles OR the designated Customer App admin email
+  // (anas2002abdo@gmail.com, verified email + active admin record).
   // =========================================================================
 
-  // 1. Get all Platform Main Categories (including hidden) + counts + unassigned summary
+  const requireMainCategoriesAdmin = (req: Request, res: Response, next: NextFunction) => {
+    const auth = (req as Request & { auth?: AuthContext }).auth;
+    if (!auth) {
+      return res.status(401).json({ error: 'يرجى تسجيل الدخول أولاً' });
+    }
+    if (isAdminAuth(auth) || isCustomerAppProductAdmin(auth)) {
+      return next();
+    }
+    return res.status(403).json({ error: 'هذه الصلاحية متاحة لحساب الإدارة المعتمد فقط' });
+  };
+
+  const isSafeMainCategoryImageUrl = (raw: string): boolean => {
+    const val = raw.trim();
+    if (!val) return true;
+    if (val.length > 3_500_000) return false;
+    if (/^https?:\/\/[^\s<>"]+$/i.test(val)) return true;
+    if (/^\/(?!\/)[^\s<>"]+$/.test(val)) return true;
+    if (/^data:image\/(jpeg|jpg|png|webp|gif);base64,[A-Za-z0-9+/=\s]+$/i.test(val)) return true;
+    return false;
+  };
+
+  // 1. Get all Platform Main Categories (including hidden) + counts + unassigned summary + merchants list
   app.get(
     '/api/admin/main-categories',
     requireAuth,
-    requireRole(...ALL_ADMIN_ROLES),
+    requireMainCategoriesAdmin,
     (_req: Request, res: Response) => {
       try {
         const snap = buildResolutionSnapshot();
@@ -1391,8 +1414,21 @@ export function registerMainCategoriesRoutes(app: Express): void {
         const assignedProducts = membership.assignedProductIds.size;
         const unassignedProducts = Math.max(0, totalProducts - assignedProducts);
 
+        const merchantsList = [...snap.merchants]
+          .sort((a, b) =>
+            String(a.business_name_ar || '').localeCompare(String(b.business_name_ar || ''), 'ar')
+          )
+          .map((m) => ({
+            id: m.id,
+            business_name_ar: m.business_name_ar,
+            merchant_type: m.merchant_type || '',
+            image_url: m.image_url || '',
+            is_open_now: Boolean(m.is_open_now),
+          }));
+
         res.json({
           main_categories: items,
+          merchants: merchantsList,
           summary: {
             total_main_categories: items.length,
             active_main_categories: items.filter((i) => i.is_active).length,
@@ -1413,7 +1449,7 @@ export function registerMainCategoriesRoutes(app: Express): void {
   app.post(
     '/api/admin/main-categories',
     requireAuth,
-    requireRole(...ALL_ADMIN_ROLES),
+    requireMainCategoriesAdmin,
     (req: Request, res: Response) => {
       try {
         const auth = (req as Request & { auth?: AuthContext }).auth;
@@ -1425,6 +1461,9 @@ export function registerMainCategoriesRoutes(app: Express): void {
         const descriptionAr = String(req.body?.description_ar || '').trim();
         const iconKey = String(req.body?.icon_key || 'general').trim() || 'general';
         const imageUrl = String(req.body?.image_url || '').trim();
+        if (!isSafeMainCategoryImageUrl(imageUrl)) {
+          return res.status(400).json({ error: 'رابط أو صيغة صورة القسم الرئيسي غير صالحة' });
+        }
         const accentColor = String(req.body?.accent_color || '#A92224').trim() || '#A92224';
         const isActive = req.body?.is_active === false ? 0 : 1;
 
@@ -1490,7 +1529,7 @@ export function registerMainCategoriesRoutes(app: Express): void {
   app.post(
     '/api/admin/main-categories/reorder',
     requireAuth,
-    requireRole(...ALL_ADMIN_ROLES),
+    requireMainCategoriesAdmin,
     (req: Request, res: Response) => {
       try {
         const orderedIds = Array.isArray(req.body?.ordered_ids)
@@ -1520,7 +1559,7 @@ export function registerMainCategoriesRoutes(app: Express): void {
   app.patch(
     '/api/admin/main-categories/:id',
     requireAuth,
-    requireRole(...ALL_ADMIN_ROLES),
+    requireMainCategoriesAdmin,
     (req: Request, res: Response) => {
       try {
         const id = String(req.params.id || '').trim();
@@ -1547,6 +1586,9 @@ export function registerMainCategoriesRoutes(app: Express): void {
             : existing.icon_key;
         const imageUrl =
           req.body?.image_url !== undefined ? String(req.body.image_url).trim() : existing.image_url;
+        if (req.body?.image_url !== undefined && !isSafeMainCategoryImageUrl(imageUrl)) {
+          return res.status(400).json({ error: 'رابط أو صيغة صورة القسم الرئيسي غير صالحة' });
+        }
         const accentColor =
           req.body?.accent_color !== undefined
             ? String(req.body.accent_color).trim() || existing.accent_color
@@ -1591,7 +1633,7 @@ export function registerMainCategoriesRoutes(app: Express): void {
   app.delete(
     '/api/admin/main-categories/:id',
     requireAuth,
-    requireRole(...ALL_ADMIN_ROLES),
+    requireMainCategoriesAdmin,
     (req: Request, res: Response) => {
       try {
         const auth = (req as Request & { auth?: AuthContext }).auth;
@@ -1636,7 +1678,7 @@ export function registerMainCategoriesRoutes(app: Express): void {
   app.get(
     '/api/admin/main-categories/:id/links',
     requireAuth,
-    requireRole(...ALL_ADMIN_ROLES),
+    requireMainCategoriesAdmin,
     (req: Request, res: Response) => {
       try {
         const id = String(req.params.id || '').trim();
@@ -1716,7 +1758,7 @@ export function registerMainCategoriesRoutes(app: Express): void {
   app.get(
     '/api/admin/main-categories/merchants/:merchantId/internal-categories',
     requireAuth,
-    requireRole(...ALL_ADMIN_ROLES),
+    requireMainCategoriesAdmin,
     (req: Request, res: Response) => {
       try {
         const merchantId = String(req.params.merchantId || '').trim();
@@ -1929,7 +1971,7 @@ export function registerMainCategoriesRoutes(app: Express): void {
   app.post(
     '/api/admin/main-categories/:id/merchant-links',
     requireAuth,
-    requireRole(...ALL_ADMIN_ROLES),
+    requireMainCategoriesAdmin,
     (req: Request, res: Response) => {
       try {
         const mainCategoryId = String(req.params.id || '').trim();
@@ -2021,7 +2063,7 @@ export function registerMainCategoriesRoutes(app: Express): void {
   app.delete(
     '/api/admin/main-categories/:id/merchant-links/:merchantId',
     requireAuth,
-    requireRole(...ALL_ADMIN_ROLES),
+    requireMainCategoriesAdmin,
     (req: Request, res: Response) => {
       try {
         const mainCategoryId = String(req.params.id || '').trim();
@@ -2046,7 +2088,7 @@ export function registerMainCategoriesRoutes(app: Express): void {
   app.post(
     '/api/admin/main-categories/:id/category-links',
     requireAuth,
-    requireRole(...ALL_ADMIN_ROLES),
+    requireMainCategoriesAdmin,
     (req: Request, res: Response) => {
       try {
         const mainCategoryId = String(req.params.id || '').trim();
@@ -2106,7 +2148,7 @@ export function registerMainCategoriesRoutes(app: Express): void {
   app.delete(
     '/api/admin/main-categories/:id/category-links/:linkId',
     requireAuth,
-    requireRole(...ALL_ADMIN_ROLES),
+    requireMainCategoriesAdmin,
     (req: Request, res: Response) => {
       try {
         const mainCategoryId = String(req.params.id || '').trim();
@@ -2125,7 +2167,7 @@ export function registerMainCategoriesRoutes(app: Express): void {
   app.post(
     '/api/admin/main-categories/:id/product-links',
     requireAuth,
-    requireRole(...ALL_ADMIN_ROLES),
+    requireMainCategoriesAdmin,
     (req: Request, res: Response) => {
       try {
         const mainCategoryId = String(req.params.id || '').trim();
@@ -2176,7 +2218,7 @@ export function registerMainCategoriesRoutes(app: Express): void {
   app.get(
     '/api/admin/main-categories/catalog/products',
     requireAuth,
-    requireRole(...ALL_ADMIN_ROLES),
+    requireMainCategoriesAdmin,
     (req: Request, res: Response) => {
       try {
         const q = normalizeSearchText(String(req.query.q || ''));
@@ -2248,7 +2290,7 @@ export function registerMainCategoriesRoutes(app: Express): void {
   app.put(
     '/api/admin/products/:productId/main-categories',
     requireAuth,
-    requireRole(...ALL_ADMIN_ROLES),
+    requireMainCategoriesAdmin,
     (req: Request, res: Response) => {
       try {
         const productId = String(req.params.productId || '').trim();

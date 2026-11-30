@@ -1,4 +1,5 @@
 import 'dart:async';
+import 'dart:convert';
 import 'dart:io';
 import 'dart:math' as math;
 import 'dart:ui';
@@ -7,6 +8,7 @@ import '../core/api_client.dart';
 import '../widgets/storefront_product_card.dart';
 import '../widgets/animated_typewriter_placeholder.dart';
 import 'storefront_product_pager_sheet.dart';
+import 'admin_main_categories_sheet.dart';
 
 class HomeScreen extends StatefulWidget {
   final OtlobhaCustomerApi api;
@@ -1370,6 +1372,41 @@ class _HomeScreenState extends State<HomeScreen> with WidgetsBindingObserver {
     return fallback;
   }
 
+  Widget _buildMainCategoryThumb(String rawUrl, String iconKey, Color accent, bool active) {
+    final trimmed = rawUrl.trim();
+    Widget fallback() => Center(
+          child: Icon(
+            _mainCategoryIconForKey(iconKey),
+            size: 16,
+            color: active ? Colors.white : accent,
+          ),
+        );
+    if (trimmed.isEmpty) return fallback();
+    if (trimmed.startsWith('data:image/')) {
+      final idx = trimmed.indexOf(',');
+      if (idx > 0) {
+        try {
+          return Image.memory(
+            base64Decode(trimmed.substring(idx + 1)),
+            fit: BoxFit.cover,
+            errorBuilder: (_, __, ___) => fallback(),
+          );
+        } catch (_) {
+          return fallback();
+        }
+      }
+      return fallback();
+    }
+    final resolved = OtlobhaCustomerApi.resolveMediaUrl(trimmed);
+    if (resolved.isEmpty) return fallback();
+    return Image.network(
+      resolved,
+      fit: BoxFit.cover,
+      cacheWidth: 100,
+      errorBuilder: (_, __, ___) => fallback(),
+    );
+  }
+
   Widget _buildCategoriesStrip68() {
     final hasNoCat = widget.selectedMainCategoryId.isEmpty &&
         widget.selectedCategoryId.isEmpty &&
@@ -1399,6 +1436,45 @@ class _HomeScreenState extends State<HomeScreen> with WidgetsBindingObserver {
         physics: const BouncingScrollPhysics(),
         padding: const EdgeInsets.symmetric(horizontal: 16),
         children: [
+          if (widget.api.canAdminEditProducts)
+            Padding(
+              padding: const EdgeInsets.only(left: 8),
+              child: InkWell(
+                onTap: () async {
+                  final changed = await AdminMainCategoriesSheet.show(context, widget.api);
+                  if (changed && mounted) {
+                    _fetchStorefront(reset: true);
+                  }
+                },
+                borderRadius: BorderRadius.circular(15),
+                child: Container(
+                  height: 52,
+                  padding: const EdgeInsets.symmetric(horizontal: 10),
+                  decoration: BoxDecoration(
+                    color: const Color(0xFF0F172A),
+                    borderRadius: BorderRadius.circular(15),
+                    boxShadow: const [
+                      BoxShadow(color: Color(0x1F0F172A), blurRadius: 8, offset: Offset(0, 2)),
+                    ],
+                  ),
+                  child: const Row(
+                    mainAxisSize: MainAxisSize.min,
+                    children: [
+                      Icon(Icons.dashboard_customize_rounded, size: 16, color: Color(0xFFF5A623)),
+                      SizedBox(width: 6),
+                      Text(
+                        'إدارة الأقسام',
+                        style: TextStyle(
+                          fontSize: 11.5,
+                          fontWeight: FontWeight.w900,
+                          color: Colors.white,
+                        ),
+                      ),
+                    ],
+                  ),
+                ),
+              ),
+            ),
           // 1. Filters Card (compact 52px height — allows selecting Subcategories, Main Category, Store, Brand)
           Padding(
             padding: const EdgeInsets.only(left: 8),
@@ -1518,7 +1594,7 @@ class _HomeScreenState extends State<HomeScreen> with WidgetsBindingObserver {
           ...platformMainCats.map((cat) {
             final mainCatId = (cat['id'] ?? '').toString();
             final mainCatName = (cat['name_ar'] ?? '').toString().trim();
-            final mainCatImg = OtlobhaCustomerApi.resolveMediaUrl(cat['image_url']);
+            final mainCatRawImg = (cat['image_url'] ?? '').toString();
             final iconKey = (cat['icon_key'] ?? '').toString().trim();
             final accent = _parseMainCategoryAccent(cat['accent_color']?.toString());
             final active = widget.selectedMainCategoryId == mainCatId;
@@ -1562,26 +1638,7 @@ class _HomeScreenState extends State<HomeScreen> with WidgetsBindingObserver {
                           borderRadius: BorderRadius.circular(10),
                         ),
                         clipBehavior: Clip.antiAlias,
-                        child: mainCatImg.isNotEmpty
-                            ? Image.network(
-                                mainCatImg,
-                                fit: BoxFit.cover,
-                                cacheWidth: 100,
-                                errorBuilder: (_, __, ___) => Center(
-                                  child: Icon(
-                                    _mainCategoryIconForKey(iconKey),
-                                    size: 16,
-                                    color: active ? Colors.white : accent,
-                                  ),
-                                ),
-                              )
-                            : Center(
-                                child: Icon(
-                                  _mainCategoryIconForKey(iconKey),
-                                  size: 16,
-                                  color: active ? Colors.white : accent,
-                                ),
-                              ),
+                        child: _buildMainCategoryThumb(mainCatRawImg, iconKey, accent, active),
                       ),
                       const SizedBox(width: 7),
                       ConstrainedBox(

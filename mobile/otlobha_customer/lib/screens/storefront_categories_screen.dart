@@ -1,8 +1,10 @@
+import 'dart:convert';
 import 'dart:io';
 import 'package:flutter/material.dart';
 import '../core/api_client.dart';
 import '../widgets/storefront_product_card.dart';
 import 'storefront_product_pager_sheet.dart';
+import 'admin_main_categories_sheet.dart';
 
 class StorefrontCategoriesScreen extends StatefulWidget {
   final OtlobhaCustomerApi api;
@@ -687,6 +689,44 @@ class StorefrontCategoriesScreenState extends State<StorefrontCategoriesScreen> 
                           ),
                         ),
                         const SizedBox(width: 8),
+                        if (widget.api.canAdminEditProducts) ...[
+                          InkWell(
+                            onTap: () async {
+                              final changed = await AdminMainCategoriesSheet.show(context, widget.api);
+                              if (changed && mounted) {
+                                await _loadMainCategories();
+                                if (widget.onRefreshCategories != null) {
+                                  await widget.onRefreshCategories!();
+                                }
+                              }
+                            },
+                            borderRadius: BorderRadius.circular(12),
+                            child: Container(
+                              height: 38,
+                              padding: const EdgeInsets.symmetric(horizontal: 10),
+                              decoration: BoxDecoration(
+                                color: const Color(0xFFA92224),
+                                borderRadius: BorderRadius.circular(12),
+                              ),
+                              child: const Row(
+                                mainAxisSize: MainAxisSize.min,
+                                children: [
+                                  Icon(Icons.dashboard_customize_rounded, size: 16, color: Colors.white),
+                                  SizedBox(width: 4),
+                                  Text(
+                                    'إدارة',
+                                    style: TextStyle(
+                                      fontSize: 12,
+                                      fontWeight: FontWeight.w900,
+                                      color: Colors.white,
+                                    ),
+                                  ),
+                                ],
+                              ),
+                            ),
+                          ),
+                          const SizedBox(width: 6),
+                        ],
                         InkWell(
                           onTap: widget.onOpenSearch,
                           borderRadius: BorderRadius.circular(12),
@@ -867,7 +907,7 @@ class StorefrontCategoriesScreenState extends State<StorefrontCategoriesScreen> 
           final nameAr = (mc['name_ar'] ?? '').toString();
           final iconKey = (mc['icon_key'] ?? 'general').toString();
           final accent = _parseHexColor(mc['accent_color']?.toString());
-          final imgUrl = OtlobhaCustomerApi.resolveMediaUrl(mc['image_url']);
+          final rawImgUrl = (mc['image_url'] ?? '').toString().trim();
           final merchantsCount = (mc['merchants_count'] as num?)?.toInt() ?? 0;
           final productsCount = (mc['products_count'] as num?)?.toInt() ?? 0;
 
@@ -897,13 +937,7 @@ class StorefrontCategoriesScreenState extends State<StorefrontCategoriesScreen> 
                       flex: 6,
                       child: Container(
                         color: accent.withOpacity(0.10),
-                        child: imgUrl.isNotEmpty
-                            ? Image.network(
-                                imgUrl,
-                                fit: BoxFit.cover,
-                                errorBuilder: (_, __, ___) => _mainCatIconBox(iconKey, accent),
-                              )
-                            : _mainCatIconBox(iconKey, accent),
+                        child: _buildMainCatImage(rawImgUrl, iconKey, accent),
                       ),
                     ),
                     Expanded(
@@ -946,6 +980,32 @@ class StorefrontCategoriesScreenState extends State<StorefrontCategoriesScreen> 
           );
         },
       ),
+    );
+  }
+
+  Widget _buildMainCatImage(String rawUrl, String iconKey, Color accent) {
+    if (rawUrl.isEmpty) return _mainCatIconBox(iconKey, accent);
+    if (rawUrl.startsWith('data:image/')) {
+      final idx = rawUrl.indexOf(',');
+      if (idx > 0) {
+        try {
+          return Image.memory(
+            base64Decode(rawUrl.substring(idx + 1)),
+            fit: BoxFit.cover,
+            errorBuilder: (_, __, ___) => _mainCatIconBox(iconKey, accent),
+          );
+        } catch (_) {
+          return _mainCatIconBox(iconKey, accent);
+        }
+      }
+      return _mainCatIconBox(iconKey, accent);
+    }
+    final resolved = OtlobhaCustomerApi.resolveMediaUrl(rawUrl);
+    if (resolved.isEmpty) return _mainCatIconBox(iconKey, accent);
+    return Image.network(
+      resolved,
+      fit: BoxFit.cover,
+      errorBuilder: (_, __, ___) => _mainCatIconBox(iconKey, accent),
     );
   }
 
