@@ -843,6 +843,7 @@ class _CustomerShellState extends State<CustomerShell> with WidgetsBindingObserv
     if (deepLink == 'pharmacy' ||
         deepLink == 'stores' ||
         deepLink == 'rides' ||
+        deepLink == 'travel' ||
         deepLink == 'parcels' ||
         deepLink == 'cargo_move' ||
         deepLink == 'home_services' ||
@@ -2920,6 +2921,15 @@ class _CustomerShellState extends State<CustomerShell> with WidgetsBindingObserv
               onTap: () {
                 Navigator.pop(context);
                 _switchTab(2, serviceSubView: 'rides');
+              },
+            ),
+            ListTile(
+              dense: true,
+              leading: const Icon(Icons.commute_rounded, color: Color(0xFF4F46E5)),
+              title: const Text('حجز للسفر (بين المحافظات)', style: TextStyle(fontWeight: FontWeight.w600)),
+              onTap: () {
+                Navigator.pop(context);
+                _switchTab(2, serviceSubView: 'travel');
               },
             ),
             ListTile(

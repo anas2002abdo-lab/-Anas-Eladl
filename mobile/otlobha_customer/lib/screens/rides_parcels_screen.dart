@@ -9,6 +9,7 @@ import 'package:url_launcher/url_launcher.dart';
 import 'package:web_socket_channel/io.dart';
 import 'package:web_socket_channel/web_socket_channel.dart';
 import '../core/api_client.dart';
+import 'travel_booking_screen.dart';
 
 class RidesParcelsScreen extends StatefulWidget {
   final OtlobhaCustomerApi api;
@@ -39,6 +40,7 @@ class _RidesParcelsScreenState extends State<RidesParcelsScreen> {
   static const Color _darkRed = Color(0xFF86191B);
   static const Color _gold = Color(0xFFF5A623);
 
+  String _modeTab = 'instant'; // 'instant' | 'travel'
   String _tileUrl = 'https://tile.openstreetmap.org/{z}/{x}/{y}.png';
   String _attribution = '© OpenStreetMap contributors';
   bool _onlinePaymentEnabled = false;
@@ -768,24 +770,121 @@ class _RidesParcelsScreenState extends State<RidesParcelsScreen> {
           child: Row(
             mainAxisAlignment: MainAxisAlignment.spaceBetween,
             children: [
-              const Column(
-                crossAxisAlignment: CrossAxisAlignment.start,
-                children: [
-                  Text('مشاوير اطلبها', style: TextStyle(color: Colors.white, fontSize: 17, fontWeight: FontWeight.bold)),
-                  SizedBox(height: 2),
-                  Text('تسعير حقيقي بمسار الطريق + تتبع مباشر', style: TextStyle(color: Colors.white70, fontSize: 11.5)),
-                ],
+              Expanded(
+                child: Column(
+                  crossAxisAlignment: CrossAxisAlignment.start,
+                  children: [
+                    Text(
+                      _modeTab == 'travel' ? 'حجز للسفر بين المحافظات' : 'مشاوير اطلبها',
+                      style: const TextStyle(color: Colors.white, fontSize: 17, fontWeight: FontWeight.bold),
+                    ),
+                    const SizedBox(height: 2),
+                    Text(
+                      _modeTab == 'travel'
+                          ? 'رحلات سفر عامة وخاصة مع سائقين معتمدين'
+                          : 'تسعير حقيقي بمسار الطريق + تتبع مباشر',
+                      style: const TextStyle(color: Colors.white70, fontSize: 11.5),
+                    ),
+                  ],
+                ),
               ),
-              IconButton(
-                onPressed: _locatingGps ? null : () => _detectGps(),
-                icon: Icon(Icons.my_location, color: _locatingGps ? Colors.white38 : _gold),
-                tooltip: 'تحديد موقعي الحالي',
-              ),
+              if (_modeTab == 'instant')
+                IconButton(
+                  onPressed: _locatingGps ? null : () => _detectGps(),
+                  icon: Icon(Icons.my_location, color: _locatingGps ? Colors.white38 : _gold),
+                  tooltip: 'تحديد موقعي الحالي',
+                ),
             ],
           ),
         ),
         const SizedBox(height: 10),
 
+        // Mode switcher: Instant Ride vs Travel Booking
+        Container(
+          padding: const EdgeInsets.all(4),
+          decoration: BoxDecoration(
+            color: const Color(0xFFF1F5F9),
+            borderRadius: BorderRadius.circular(14),
+            border: Border.all(color: const Color(0xFFE2E8F0)),
+          ),
+          child: Row(
+            children: [
+              Expanded(
+                child: InkWell(
+                  borderRadius: BorderRadius.circular(10),
+                  onTap: () => setState(() => _modeTab = 'instant'),
+                  child: Container(
+                    padding: const EdgeInsets.symmetric(vertical: 10),
+                    decoration: BoxDecoration(
+                      color: _modeTab == 'instant' ? _primaryRed : Colors.transparent,
+                      borderRadius: BorderRadius.circular(10),
+                    ),
+                    child: Row(
+                      mainAxisAlignment: MainAxisAlignment.center,
+                      children: [
+                        Icon(
+                          Icons.directions_car_rounded,
+                          size: 16,
+                          color: _modeTab == 'instant' ? Colors.white : const Color(0xFF475569),
+                        ),
+                        const SizedBox(width: 6),
+                        Text(
+                          'مشوار فوري',
+                          style: TextStyle(
+                            fontSize: 13,
+                            fontWeight: FontWeight.bold,
+                            color: _modeTab == 'instant' ? Colors.white : const Color(0xFF475569),
+                          ),
+                        ),
+                      ],
+                    ),
+                  ),
+                ),
+              ),
+              Expanded(
+                child: InkWell(
+                  borderRadius: BorderRadius.circular(10),
+                  onTap: () => setState(() => _modeTab = 'travel'),
+                  child: Container(
+                    padding: const EdgeInsets.symmetric(vertical: 10),
+                    decoration: BoxDecoration(
+                      color: _modeTab == 'travel' ? const Color(0xFF4F46E5) : Colors.transparent,
+                      borderRadius: BorderRadius.circular(10),
+                    ),
+                    child: Row(
+                      mainAxisAlignment: MainAxisAlignment.center,
+                      children: [
+                        Icon(
+                          Icons.commute_rounded,
+                          size: 16,
+                          color: _modeTab == 'travel' ? Colors.white : const Color(0xFF475569),
+                        ),
+                        const SizedBox(width: 6),
+                        Text(
+                          'حجز للسفر',
+                          style: TextStyle(
+                            fontSize: 13,
+                            fontWeight: FontWeight.bold,
+                            color: _modeTab == 'travel' ? Colors.white : const Color(0xFF475569),
+                          ),
+                        ),
+                      ],
+                    ),
+                  ),
+                ),
+              ),
+            ],
+          ),
+        ),
+        const SizedBox(height: 12),
+
+        if (_modeTab == 'travel')
+          TravelBookingScreen(
+            api: widget.api,
+            onRefresh: widget.onRefresh,
+            embedded: true,
+          )
+        else ...[
         // Interactive OpenStreetMap
         ClipRRect(
           borderRadius: BorderRadius.circular(16),
@@ -915,6 +1014,7 @@ class _RidesParcelsScreenState extends State<RidesParcelsScreen> {
               ),
             ),
           ),
+        ],
         ],
       ],
     );

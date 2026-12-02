@@ -660,7 +660,12 @@ class _HomeScreenState extends State<HomeScreen> with WidgetsBindingObserver {
         widget.onOpenService(serviceKey);
         return;
       }
-      if (serviceKey == 'pharmacy' || serviceKey == 'market' || serviceKey == 'stores' || serviceKey == 'hub') {
+      if (serviceKey == 'pharmacy' ||
+          serviceKey == 'market' ||
+          serviceKey == 'stores' ||
+          serviceKey == 'hub' ||
+          serviceKey == 'travel' ||
+          serviceKey == 'home_services') {
         widget.onOpenService(serviceKey);
         return;
       }
@@ -1240,6 +1245,13 @@ class _HomeScreenState extends State<HomeScreen> with WidgetsBindingObserver {
         icon: Icons.directions_car_rounded,
         color: const Color(0xFFD97706),
         onTap: () => widget.onOpenService('rides'),
+      ),
+      (
+        label: 'حجز للسفر',
+        subtitle: 'سفر بين المحافظات',
+        icon: Icons.commute_rounded,
+        color: const Color(0xFF4F46E5),
+        onTap: () => widget.onOpenService('travel'),
       ),
       (
         label: 'اطلبها طرود',

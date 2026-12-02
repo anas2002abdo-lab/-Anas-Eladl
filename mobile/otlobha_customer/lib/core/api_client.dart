@@ -2382,6 +2382,74 @@ class OtlobhaCustomerApi {
       endpointHint: '/api/admin/main-categories/$mainCategoryId/category-links/$linkId',
     );
   }
+
+  // ===========================================================================
+  // Intercity Travel Bookings («حجز للسفر» - Private & Public)
+  // ===========================================================================
+
+  Future<List<Map<String, dynamic>>> getTravelTrips({
+    String travelType = 'public',
+    String? fromCity,
+    String? toCity,
+  }) async {
+    final query = <String, String>{};
+    final cleanType = travelType.trim().toLowerCase();
+    if (cleanType == 'private' || cleanType == 'public') {
+      query['travel_type'] = cleanType;
+    }
+    if (fromCity != null && fromCity.trim().isNotEmpty) {
+      query['from'] = fromCity.trim();
+    }
+    if (toCity != null && toCity.trim().isNotEmpty) {
+      query['to'] = toCity.trim();
+    }
+
+    final res = hasTokens
+        ? await _sendWithAuth(
+            (h) => http.get(_apiUri('/api/travel-trips', queryParameters: query), headers: h),
+          )
+        : await _execute(
+            () => http.get(
+              _apiUri('/api/travel-trips', queryParameters: query),
+              headers: _headers(includeAuth: false),
+            ),
+          );
+    final decoded = _decode(res, endpointHint: '/api/travel-trips');
+    final rawList = (decoded['travel_trips'] as List?) ?? [];
+    return rawList
+        .whereType<Map>()
+        .map((e) => Map<String, dynamic>.from(e))
+        .toList();
+  }
+
+  Future<Map<String, dynamic>> bookTravelTrip(
+    String tripId, {
+    int seatsBooked = 1,
+  }) async {
+    final encId = Uri.encodeComponent(tripId);
+    final res = await _sendWithAuth(
+      (h) => http.post(
+        _apiUri('/api/travel-trips/$encId/book'),
+        headers: h,
+        body: jsonEncode({'seats_booked': seatsBooked < 1 ? 1 : seatsBooked}),
+      ),
+      json: true,
+    );
+    return _decode(res, endpointHint: '/api/travel-trips/$tripId/book');
+  }
+
+  Future<List<Map<String, dynamic>>> getCustomerTravelBookings() async {
+    if (!hasTokens) return [];
+    final res = await _sendWithAuth(
+      (h) => http.get(_apiUri('/api/customer/travel-bookings'), headers: h),
+    );
+    final decoded = _decode(res, endpointHint: '/api/customer/travel-bookings');
+    final rawList = (decoded['bookings'] as List?) ?? [];
+    return rawList
+        .whereType<Map>()
+        .map((e) => Map<String, dynamic>.from(e))
+        .toList();
+  }
 }
 
 

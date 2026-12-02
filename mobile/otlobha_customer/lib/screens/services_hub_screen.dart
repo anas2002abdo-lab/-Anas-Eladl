@@ -6,6 +6,7 @@ import 'rides_parcels_screen.dart';
 import 'parcels_hub_screen.dart';
 import 'home_services_screen.dart';
 import 'market_wallet_screen.dart';
+import 'travel_booking_screen.dart';
 
 class ServicesHubScreen extends StatelessWidget {
   final OtlobhaCustomerApi api;
@@ -15,7 +16,7 @@ class ServicesHubScreen extends StatelessWidget {
   final void Function(Map<String, dynamic> product, int delta) onAddProduct;
   final VoidCallback onOpenCart;
   final Future<void> Function() onRefresh;
-  final String activeSubView; // 'hub' | 'stores' | 'pharmacy' | 'rides' | 'parcels' | 'cargo_move' | 'market'
+  final String activeSubView; // 'hub' | 'stores' | 'pharmacy' | 'rides' | 'travel' | 'parcels' | 'cargo_move' | 'market'
   final void Function(String subView) onSelectSubView;
   final VoidCallback onOpenFreeOrderCart;
   final String customerName;
@@ -86,6 +87,12 @@ class ServicesHubScreen extends StatelessWidget {
             selectedZoneId: selectedZoneId,
             onRefresh: onRefresh,
             onOpenTripChat: onOpenTripChat,
+          );
+          break;
+        case 'travel':
+          body = TravelBookingScreen(
+            api: api,
+            onRefresh: onRefresh,
           );
           break;
         case 'parcels':
@@ -168,6 +175,14 @@ class ServicesHubScreen extends StatelessWidget {
         'color': const Color(0xFFD97706),
       },
       {
+        'key': 'travel',
+        'sub': 'travel',
+        'title': 'حجز للسفر (عام وخاص)',
+        'desc': 'حجز مقاعد سفر بين المحافظات والمدن (رحلات عامة أو خاصة)',
+        'icon': Icons.commute_rounded,
+        'color': const Color(0xFF4F46E5),
+      },
+      {
         'key': 'market',
         'sub': 'market',
         'title': 'سوق اطلبها (بيع وشراء)',
@@ -192,7 +207,9 @@ class ServicesHubScreen extends StatelessWidget {
         const SizedBox(height: 10),
         ...cards.map((c) {
           final cfg = serviceMap[c['key']];
-          final enabled = c['key'] == 'rides' ? true : (cfg == null ? true : (cfg['is_enabled'] == true));
+          final enabled = (c['key'] == 'rides' || c['key'] == 'travel')
+              ? true
+              : (cfg == null ? true : (cfg['is_enabled'] == true));
           final color = c['color'] as Color;
           return Card(
             margin: const EdgeInsets.only(bottom: 10),

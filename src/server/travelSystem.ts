@@ -1,6 +1,6 @@
 import type { Request, Response, Express } from 'express';
 import { db, uid } from './db.ts';
-import { requireAuth, requireRole, isAdminAuth, ALL_ADMIN_ROLES } from './auth.ts';
+import { requireAuth, optionalAuth, requireRole, ALL_ADMIN_ROLES } from './auth.ts';
 
 export function initTravelSchema(): void {
   const capCols = db.prepare("PRAGMA table_info('captains')").all() as Array<{ name: string }>;
@@ -49,9 +49,10 @@ export function initTravelSchema(): void {
 export function registerTravelRoutes(app: Express): void {
   initTravelSchema();
 
-  // 1. List active travel trips (for customers, filtered by travel_type: 'private' or 'public')
-  app.get('/api/travel-trips', requireAuth, (req: Request, res: Response) => {
+  // 1. List active travel trips (for customers & guests, filtered by travel_type: 'private' or 'public')
+  app.get('/api/travel-trips', (req: Request, res: Response) => {
     try {
+      const auth = optionalAuth(req);
       const travelType = String(req.query.travel_type || 'public').trim().toLowerCase();
       const fromCity = String(req.query.from || '').trim();
       const toCity = String(req.query.to || '').trim();
@@ -86,21 +87,25 @@ export function registerTravelRoutes(app: Express): void {
 
       res.json({
         ok: true,
-        travel_trips: rows.map((r) => ({
-          ...r,
-          price: Number(r.price || 0),
-          available_seats: Number(r.available_seats || 0),
-          total_seats: Number(r.total_seats || 0),
-          captain: {
-            id: r.captain_id,
-            name: r.captain_name,
-            phone: r.captain_phone,
-            rating: Number(r.captain_rating || 5.0),
-            vehicle_type: r.vehicle_type,
-            plate_number: r.plate_number,
-            avatar_url: r.captain_avatar,
-          },
-        })),
+        travel_trips: rows.map((r) => {
+          const safePhone = auth ? r.captain_phone : null;
+          return {
+            ...r,
+            captain_phone: safePhone,
+            price: Number(r.price || 0),
+            available_seats: Number(r.available_seats || 0),
+            total_seats: Number(r.total_seats || 0),
+            captain: {
+              id: r.captain_id,
+              name: r.captain_name,
+              phone: safePhone,
+              rating: Number(r.captain_rating || 5.0),
+              vehicle_type: r.vehicle_type,
+              plate_number: r.plate_number,
+              avatar_url: r.captain_avatar,
+            },
+          };
+        }),
       });
     } catch (err) {
       res.status(500).json({ error: err instanceof Error ? err.message : 'تعذر جلب رحلات السفر' });
@@ -213,30 +218,42 @@ export function registerTravelRoutes(app: Express): void {
     try {
       const customerId = req.auth!.id;
       const tripId = req.params.id;
-      const seatsRequested = Math.max(1, Number(req.body?.seats_booked || 1));
+      const rawSeats = Number(req.body?.seats_booked ?? 1);
+      if (!Number.isInteger(rawSeats) || rawSeats < 1 || rawSeats > 20) {
+        return res.status(400).json({ error: 'عدد المقاعد المطلوبة غير صالح' });
+      }
+      const seatsRequested = rawSeats;
 
       const trip = db.prepare('SELECT * FROM travel_trips WHERE id = ? AND status = ?').get(tripId, 'active') as Record<string, any> | undefined;
       if (!trip) {
         return res.status(404).json({ error: 'رحلة السفر غير متاحة أو منتهية' });
       }
 
-      if (Number(trip.available_seats) < seatsRequested) {
-        return res.status(400).json({ error: 'عدد المقاعد المتاحة لا يكفي لحجزك' });
-      }
-
       const totalPrice = Number(trip.price) * seatsRequested;
       const bookingId = uid('tbk');
 
-      db.transaction(() => {
+      const booked = db.transaction(() => {
+        const deduct = db.prepare(`
+          UPDATE travel_trips
+          SET available_seats = available_seats - ?
+          WHERE id = ? AND status = 'active' AND available_seats >= ?
+        `).run(seatsRequested, tripId, seatsRequested);
+
+        if (deduct.changes === 0) {
+          return false;
+        }
+
         db.prepare(`
           INSERT INTO travel_bookings (id, travel_trip_id, customer_id, seats_booked, total_price, status)
           VALUES (?, ?, ?, ?, ?, 'confirmed')
         `).run(bookingId, tripId, customerId, seatsRequested, totalPrice);
 
-        db.prepare(`
-          UPDATE travel_trips SET available_seats = available_seats - ? WHERE id = ?
-        `).run(seatsRequested, tripId);
+        return true;
       })();
+
+      if (!booked) {
+        return res.status(409).json({ error: 'عدد المقاعد المتاحة لا يكفي لحجزك' });
+      }
 
       const booking = db.prepare('SELECT * FROM travel_bookings WHERE id = ?').get(bookingId);
       res.status(201).json({ ok: true, booking, message: 'تم تأكيد حجز رحلة السفر بنجاح' });
