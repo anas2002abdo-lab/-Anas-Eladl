@@ -117,9 +117,7 @@ class _HomeServicesScreenState extends State<HomeServicesScreen> with SingleTick
     final s = raw.trim();
     if (s.isEmpty) return '';
     if (s.startsWith('http://') || s.startsWith('https://')) return s;
-    final base = widget.api.baseUrl.endsWith('/')
-        ? widget.api.baseUrl.substring(0, widget.api.baseUrl.length - 1)
-        : widget.api.baseUrl;
+    final base = OtlobhaCustomerApi.normalizeBaseUrl(OtlobhaCustomerApi.baseUrl);
     return '$base${s.startsWith('/') ? s : '/$s'}';
   }
 
