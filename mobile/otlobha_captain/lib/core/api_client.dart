@@ -1121,5 +1121,65 @@ class OtlobhaCaptainApi {
     );
     return _decode(res, endpointHint: '/api/rides/captain/availability');
   }
+
+  // ==================== CAPTAIN INTERCITY TRAVEL ANNOUNCEMENTS ====================
+
+  Future<Map<String, dynamic>> getCaptainTravelTrips() async {
+    final res = await _sendWithAuth(
+      (h) => http.get(_apiUri('/api/captain/travel-trips'), headers: h),
+    );
+    return _decode(res, endpointHint: '/api/captain/travel-trips');
+  }
+
+  Future<Map<String, dynamic>> createCaptainTravelTrip({
+    required String travelType,
+    required String fromCity,
+    required String toCity,
+    required String pickupLocation,
+    required String departureTime,
+    required String departureAtIso,
+    required double price,
+    required int totalSeats,
+    String carModel = '',
+    String notes = '',
+  }) async {
+    final res = await _sendWithAuth(
+      (h) => http.post(
+        _apiUri('/api/captain/travel-trips'),
+        headers: h,
+        body: jsonEncode({
+          'travel_type': travelType,
+          'from_city': fromCity.trim(),
+          'to_city': toCity.trim(),
+          'pickup_location': pickupLocation.trim(),
+          'departure_time': departureTime.trim(),
+          'departure_at': departureAtIso,
+          'price': price,
+          'total_seats': totalSeats,
+          'car_model': carModel.trim(),
+          'notes': notes.trim(),
+        }),
+      ),
+      json: true,
+    );
+    return _decode(res, endpointHint: '/api/captain/travel-trips');
+  }
+
+  Future<Map<String, dynamic>> updateCaptainTravelTripStatus(
+    String tripId,
+    String status,
+  ) async {
+    final encId = Uri.encodeComponent(tripId);
+    final res = await _sendWithAuth(
+      (h) => http.patch(
+        _apiUri('/api/captain/travel-trips/$encId/status'),
+        headers: h,
+        body: jsonEncode({'status': status}),
+      ),
+      json: true,
+    );
+    return _decode(res, endpointHint: '/api/captain/travel-trips/$tripId/status');
+  }
 }
+
 

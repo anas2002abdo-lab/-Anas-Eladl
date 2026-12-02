@@ -41,6 +41,7 @@ import { TripChatPage } from './TripChatPage.tsx';
 import { GpsMapPicker } from './GpsMapPicker.tsx';
 import { CaptainPosSection } from './CaptainPosSection.tsx';
 import { CaptainRidesPanel } from './rides/CaptainRidesPanel.tsx';
+import { CaptainTravelPanel } from './rides/CaptainTravelPanel.tsx';
 import type {
   CaptainRecord,
   Language,
@@ -61,7 +62,7 @@ interface Props {
   onNotify: (msg: string) => void;
 }
 
-type CaptainTab = 'home' | 'orders' | 'pos' | 'settlement' | 'profile';
+type CaptainTab = 'home' | 'orders' | 'pos' | 'settlement' | 'profile' | 'travel';
 type OrderSubFilter = 'all_today' | 'open' | 'completed';
 
 const CAPTAIN_SESSION_KEY = 'otlobha_captain_session_id';
@@ -710,6 +711,10 @@ export const CaptainMobilePreview: React.FC<Props> = ({ lang, captains, orders, 
       ? todayDisplayedCompleted
       : [...openOrders, ...todayDisplayedCompleted];
 
+  const canPublishTravel = Boolean(
+    activeCaptain && (activeCaptain.can_publish_private_travel || activeCaptain.can_publish_public_travel)
+  );
+
   const bottomNavItems: Array<{
     id: CaptainTab;
     label: string;
@@ -721,6 +726,9 @@ export const CaptainMobilePreview: React.FC<Props> = ({ lang, captains, orders, 
     { id: 'pos', label: isAr ? 'الفواتير POS' : 'Receipts', icon: Receipt },
     { id: 'settlement', label: isAr ? 'التسوية' : 'Settlement', icon: Wallet },
     { id: 'profile', label: isAr ? 'الملف الشخصي' : 'Profile', icon: User },
+    ...(canPublishTravel
+      ? [{ id: 'travel' as CaptainTab, label: isAr ? 'السفر' : 'Travel', icon: Car }]
+      : []),
   ];
 
   const openPosWithOrder = (o: OrderRecord) => {
@@ -1508,6 +1516,7 @@ export const CaptainMobilePreview: React.FC<Props> = ({ lang, captains, orders, 
                 {tab === 'pos' && (isAr ? 'فواتير العملاء والطباعة بالبلوتوث' : 'Customer Invoices & Printer')}
                 {tab === 'settlement' && (isAr ? 'التسوية وحساب الكاش والأرباح' : 'Settlement & Earnings')}
                 {tab === 'profile' && (isAr ? 'الملف الشخصي والمركبة والمستندات' : 'Profile & KYC')}
+                {tab === 'travel' && (isAr ? 'نشر وإدارة إعلانات رحلات السفر' : 'Travel Announcements')}
               </h2>
             </div>
           </div>
@@ -1699,6 +1708,28 @@ export const CaptainMobilePreview: React.FC<Props> = ({ lang, captains, orders, 
         {/* TAB 1: HOME (الرئيسية — حالة العمل + الأوردرات المفتوحة + الطرود) */}
         {tab === 'home' && activeCaptain && (
           <div className="space-y-5">
+            {canPublishTravel && (
+              <button
+                type="button"
+                onClick={() => setTab('travel')}
+                className="w-full text-right bg-gradient-to-l from-indigo-700 to-indigo-900 hover:from-indigo-800 hover:to-indigo-950 text-white rounded-2xl p-4 shadow-sm flex items-center justify-between gap-3 transition"
+              >
+                <div className="flex items-center gap-3">
+                  <div className="w-11 h-11 rounded-xl bg-white/15 flex items-center justify-center shrink-0">
+                    <Car className="w-6 h-6 text-white" />
+                  </div>
+                  <div>
+                    <div className="text-sm font-bold">نشر إعلان رحلة سفر (خاص / عام)</div>
+                    <div className="text-xs text-indigo-100 mt-0.5">
+                      حدد خط السير ومكان التواجد وموعد الانطلاق وعدد الركاب والأجرة
+                    </div>
+                  </div>
+                </div>
+                <span className="px-3 py-1.5 rounded-xl bg-white text-indigo-900 text-xs font-bold shrink-0">
+                  فتح النشر
+                </span>
+              </button>
+            )}
             {/* Availability & Quick Today Strip */}
             <div className="grid grid-cols-1 lg:grid-cols-12 gap-4">
               <div className="lg:col-span-5 bg-white border border-slate-200 rounded-2xl p-5 space-y-3">
@@ -2267,14 +2298,18 @@ export const CaptainMobilePreview: React.FC<Props> = ({ lang, captains, orders, 
             {showRegister && renderRegistrationForm(() => setShowRegister(false))}
           </div>
         )}
+
+        {tab === 'travel' && activeCaptain && canPublishTravel && (
+          <CaptainTravelPanel captain={activeCaptain} notify={onNotify} />
+        )}
       </div>
 
-      {/* STICKY BOTTOM NAVIGATION BAR: الرئيسية | أوردرات اليوم | نقطة البيع POS | التسوية | الملف الشخصي */}
+      {/* STICKY BOTTOM NAVIGATION BAR */}
       <nav
         aria-label={isAr ? 'شريط التنقل السفلي لتطبيق الطيار' : 'Captain Bottom Navigation'}
         className="sticky bottom-0 z-30 bg-white/95 backdrop-blur border-t border-slate-200 rounded-t-2xl shadow-[0_-4px_20px_rgba(15,23,42,0.06)] px-2 sm:px-6 py-1.5"
       >
-        <div className="grid grid-cols-5 gap-1">
+        <div className={`grid gap-1 ${bottomNavItems.length === 6 ? 'grid-cols-6' : 'grid-cols-5'}`}>
           {bottomNavItems.map((item) => {
             const Icon = item.icon;
             const active = tab === item.id;

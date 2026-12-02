@@ -2243,7 +2243,10 @@ export const api = {
     travel_type: 'private' | 'public';
     from_city: string;
     to_city: string;
+    pickup_location: string;
     departure_time: string;
+    departure_at?: string;
+    duration_minutes?: number;
     price: number;
     total_seats: number;
     car_model?: string;
@@ -2254,8 +2257,15 @@ export const api = {
       body: JSON.stringify(body),
     }),
   getCaptainTravelTrips: () =>
-    request<{ ok: boolean; travel_trips: any[] }>('/api/captain/travel-trips', { cache: 'no-store' }),
-  updateCaptainTravelTripStatus: (id: string, status: 'active' | 'completed' | 'cancelled') =>
+    request<{
+      ok: boolean;
+      permissions?: {
+        can_publish_private_travel: boolean;
+        can_publish_public_travel: boolean;
+      };
+      travel_trips: any[];
+    }>('/api/captain/travel-trips', { cache: 'no-store' }),
+  updateCaptainTravelTripStatus: (id: string, status: 'active' | 'completed' | 'cancelled' | 'ended') =>
     request<any>(`/api/captain/travel-trips/${encodeURIComponent(id)}/status`, {
       method: 'PATCH',
       body: JSON.stringify({ status }),

@@ -1861,6 +1861,8 @@ function sanitizeCaptain(c: Record<string, unknown>, docs?: Array<Record<string,
     ...rest,
     total_penalties: Number(c.total_penalties ?? 0),
     is_eligible_for_rides: Boolean(c.is_eligible_for_rides),
+    can_publish_private_travel: Boolean(Number(c.can_publish_private_travel || 0)),
+    can_publish_public_travel: Boolean(Number(c.can_publish_public_travel || 0)),
     allowed_services: JSON.parse(String(c.allowed_services_json || '[]')),
     ...(docs ? { documents: docs } : {}),
   };

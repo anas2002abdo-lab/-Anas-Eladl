@@ -20,6 +20,7 @@ class CaptainHomeScreen extends StatefulWidget {
   final Future<void> Function() onRefresh;
   final void Function(String filter) onOpenOrdersTab;
   final VoidCallback onOpenSettlementTab;
+  final VoidCallback? onOpenTravelTab;
 
   const CaptainHomeScreen({
     super.key,
@@ -31,6 +32,7 @@ class CaptainHomeScreen extends StatefulWidget {
     required this.onRefresh,
     required this.onOpenOrdersTab,
     required this.onOpenSettlementTab,
+    this.onOpenTravelTab,
   });
 
   @override
@@ -541,6 +543,57 @@ class _CaptainHomeScreenState extends State<CaptainHomeScreen> {
           ),
         ),
         const SizedBox(height: 10),
+
+        // Intercity Travel Publishing Entry (Shown ONLY when admin enables travel publishing for this captain)
+        if ((cap['can_publish_private_travel'] == true ||
+                cap['can_publish_private_travel'] == 1 ||
+                cap['can_publish_public_travel'] == true ||
+                cap['can_publish_public_travel'] == 1) &&
+            widget.onOpenTravelTab != null) ...[
+          InkWell(
+            onTap: widget.onOpenTravelTab,
+            borderRadius: BorderRadius.circular(16),
+            child: Container(
+              padding: const EdgeInsets.all(14),
+              decoration: BoxDecoration(
+                gradient: const LinearGradient(colors: [Color(0xFF4F46E5), Color(0xFF312E81)]),
+                borderRadius: BorderRadius.circular(16),
+              ),
+              child: Row(
+                children: [
+                  Container(
+                    width: 44,
+                    height: 44,
+                    decoration: BoxDecoration(
+                      color: Colors.white.withOpacity(0.18),
+                      borderRadius: BorderRadius.circular(12),
+                    ),
+                    child: const Icon(Icons.commute_rounded, color: Colors.white, size: 26),
+                  ),
+                  const SizedBox(width: 12),
+                  const Expanded(
+                    child: Column(
+                      crossAxisAlignment: CrossAxisAlignment.start,
+                      children: [
+                        Text(
+                          'نشر إعلان رحلة سفر (خاص / عام)',
+                          style: TextStyle(color: Colors.white, fontWeight: FontWeight.bold, fontSize: 14),
+                        ),
+                        SizedBox(height: 2),
+                        Text(
+                          'انشر رحلة بمدة زمنية وحدد مكان التواجد والأجرة وعدد الركاب',
+                          style: TextStyle(color: Colors.white70, fontSize: 11.5),
+                        ),
+                      ],
+                    ),
+                  ),
+                  const Icon(Icons.chevron_left, color: Colors.white),
+                ],
+              ),
+            ),
+          ),
+          const SizedBox(height: 10),
+        ],
 
         // Incoming Timed Ride Offers (Auto-Dispatch)
         if (liveOffers.isNotEmpty) ...[

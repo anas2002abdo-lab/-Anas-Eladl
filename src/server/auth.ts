@@ -409,6 +409,8 @@ export function loadLiveActor(userId: string, userRole: string): LoadedActor | n
     const profile = {
       ...safeRow,
       is_eligible_for_rides: Boolean(row.is_eligible_for_rides),
+      can_publish_private_travel: Boolean(Number(row.can_publish_private_travel || 0)),
+      can_publish_public_travel: Boolean(Number(row.can_publish_public_travel || 0)),
       allowed_services: allowedServices,
       documents: docs,
       actorType: 'captain' as const,

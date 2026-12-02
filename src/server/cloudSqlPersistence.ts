@@ -113,6 +113,8 @@ const TABLE_REGISTRY_BY_NAME = new Map<string, TableRegistryEntry>(
 );
 const IDEMPOTENCY_TABLE_NAME = 'api_idempotency_keys';
 const IDEMPOTENCY_KEY_SEP = '\u001f';
+const TRAVEL_TRIPS_TABLE_NAME = 'travel_trips';
+const TRAVEL_BOOKINGS_TABLE_NAME = 'travel_bookings';
 
 let hydrated = false;
 let hydrationPromise: Promise<void> | null = null;
@@ -124,6 +126,7 @@ let lastSyncAt: string | null = null;
 let lastSyncError: string | null = null;
 let deltaTriggersReady = false;
 let pgIdempotencyTableReady = false;
+let pgTravelTablesReady = false;
 
 const sqliteColsCache = new Map<string, string[]>();
 
@@ -352,6 +355,37 @@ function ensureDeltaSyncTracking(sqliteDb: Database.Database): void {
     `);
   }
 
+  for (const extraTbl of [TRAVEL_TRIPS_TABLE_NAME, TRAVEL_BOOKINGS_TABLE_NAME]) {
+    const extraCols = getSqliteColumns(sqliteDb, extraTbl);
+    if (extraCols.includes('id')) {
+      sqliteDb.exec(`
+        CREATE TRIGGER IF NOT EXISTS "_trg_ds_i_${extraTbl}"
+        AFTER INSERT ON "${extraTbl}"
+        WHEN (SELECT paused FROM _otlobha_sync_ctrl WHERE id = 1) = 0
+        BEGIN
+          INSERT INTO _otlobha_dirty_sync(table_name, pk)
+          VALUES ('${extraTbl}', CAST(NEW."id" AS TEXT));
+        END;
+
+        CREATE TRIGGER IF NOT EXISTS "_trg_ds_u_${extraTbl}"
+        AFTER UPDATE ON "${extraTbl}"
+        WHEN (SELECT paused FROM _otlobha_sync_ctrl WHERE id = 1) = 0
+        BEGIN
+          INSERT INTO _otlobha_dirty_sync(table_name, pk)
+          VALUES ('${extraTbl}', CAST(NEW."id" AS TEXT));
+        END;
+
+        CREATE TRIGGER IF NOT EXISTS "_trg_ds_d_${extraTbl}"
+        AFTER DELETE ON "${extraTbl}"
+        WHEN (SELECT paused FROM _otlobha_sync_ctrl WHERE id = 1) = 0
+        BEGIN
+          INSERT INTO _otlobha_dirty_sync(table_name, pk)
+          VALUES ('${extraTbl}', CAST(OLD."id" AS TEXT));
+        END;
+      `);
+    }
+  }
+
   deltaTriggersReady = true;
 }
 
@@ -459,6 +493,175 @@ async function hydrateIdempotencyKeysFromPg(sqliteDb: Database.Database): Promis
     }
   } catch (err) {
     console.warn('[PostgreSQL] api_idempotency_keys hydration skipped:', err instanceof Error ? err.message : err);
+  }
+}
+
+async function ensurePgTravelTables(): Promise<boolean> {
+  if (pgTravelTablesReady) return true;
+  try {
+    await withPgRetry('ensurePgTravelTables', async () => {
+      await pgDb.execute(sql`
+        ALTER TABLE captains ADD COLUMN IF NOT EXISTS can_publish_private_travel INTEGER NOT NULL DEFAULT 0
+      `);
+      await pgDb.execute(sql`
+        ALTER TABLE captains ADD COLUMN IF NOT EXISTS can_publish_public_travel INTEGER NOT NULL DEFAULT 0
+      `);
+      await pgDb.execute(sql`
+        CREATE TABLE IF NOT EXISTS travel_trips (
+          id TEXT PRIMARY KEY,
+          captain_id TEXT NOT NULL,
+          travel_type TEXT NOT NULL,
+          from_city TEXT NOT NULL,
+          to_city TEXT NOT NULL,
+          pickup_location TEXT NOT NULL DEFAULT '',
+          departure_time TEXT NOT NULL,
+          departure_at TEXT,
+          price DOUBLE PRECISION NOT NULL,
+          available_seats INTEGER NOT NULL DEFAULT 4,
+          total_seats INTEGER NOT NULL DEFAULT 4,
+          car_model TEXT NOT NULL DEFAULT '',
+          notes TEXT NOT NULL DEFAULT '',
+          status TEXT NOT NULL DEFAULT 'active',
+          ended_reason TEXT NOT NULL DEFAULT '',
+          created_at TEXT NOT NULL
+        )
+      `);
+      await pgDb.execute(sql`
+        ALTER TABLE travel_trips ADD COLUMN IF NOT EXISTS pickup_location TEXT NOT NULL DEFAULT ''
+      `);
+      await pgDb.execute(sql`
+        ALTER TABLE travel_trips ADD COLUMN IF NOT EXISTS departure_at TEXT
+      `);
+      await pgDb.execute(sql`
+        ALTER TABLE travel_trips ADD COLUMN IF NOT EXISTS ended_reason TEXT NOT NULL DEFAULT ''
+      `);
+      await pgDb.execute(sql`
+        CREATE TABLE IF NOT EXISTS travel_bookings (
+          id TEXT PRIMARY KEY,
+          ticket_number TEXT NOT NULL DEFAULT '',
+          travel_trip_id TEXT NOT NULL,
+          customer_id TEXT NOT NULL,
+          customer_name TEXT NOT NULL DEFAULT '',
+          customer_phone TEXT NOT NULL DEFAULT '',
+          seats_booked INTEGER NOT NULL DEFAULT 1,
+          total_price DOUBLE PRECISION NOT NULL,
+          status TEXT NOT NULL DEFAULT 'confirmed',
+          created_at TEXT NOT NULL
+        )
+      `);
+      await pgDb.execute(sql`
+        ALTER TABLE travel_bookings ADD COLUMN IF NOT EXISTS ticket_number TEXT NOT NULL DEFAULT ''
+      `);
+      await pgDb.execute(sql`
+        ALTER TABLE travel_bookings ADD COLUMN IF NOT EXISTS customer_name TEXT NOT NULL DEFAULT ''
+      `);
+      await pgDb.execute(sql`
+        ALTER TABLE travel_bookings ADD COLUMN IF NOT EXISTS customer_phone TEXT NOT NULL DEFAULT ''
+      `);
+    });
+    pgTravelTablesReady = true;
+    return true;
+  } catch (err) {
+    console.warn('[PostgreSQL] Optional travel tables setup skipped:', err instanceof Error ? err.message : err);
+    return false;
+  }
+}
+
+async function hydrateTravelDataFromPg(sqliteDb: Database.Database): Promise<void> {
+  if (!pgTravelTablesReady) return;
+  try {
+    const [capPermRes, tripsRes, bookingsRes] = await withPgRetry('hydrateTravelData', () =>
+      Promise.all([
+        pgDb.execute(sql`SELECT id, can_publish_private_travel, can_publish_public_travel FROM captains`),
+        pgDb.execute(sql`SELECT * FROM travel_trips`),
+        pgDb.execute(sql`SELECT * FROM travel_bookings`),
+      ])
+    );
+
+    const capPerms = ((capPermRes as { rows?: Array<Record<string, unknown>> })?.rows || []) as Array<Record<string, unknown>>;
+    const tripRows = ((tripsRes as { rows?: Array<Record<string, unknown>> })?.rows || []) as Array<Record<string, unknown>>;
+    const bookingRows = ((bookingsRes as { rows?: Array<Record<string, unknown>> })?.rows || []) as Array<Record<string, unknown>>;
+
+    setDeltaSyncPaused(sqliteDb, true);
+    sqliteDb.pragma('foreign_keys = OFF');
+    try {
+      const tx = sqliteDb.transaction(() => {
+        const capCols = getSqliteColumns(sqliteDb, 'captains');
+        if (capCols.includes('can_publish_private_travel') && capCols.includes('can_publish_public_travel')) {
+          const updCap = sqliteDb.prepare(
+            'UPDATE captains SET can_publish_private_travel = ?, can_publish_public_travel = ? WHERE id = ?'
+          );
+          for (const c of capPerms) {
+            updCap.run(
+              Number(c.can_publish_private_travel ? 1 : 0),
+              Number(c.can_publish_public_travel ? 1 : 0),
+              String(c.id ?? '')
+            );
+          }
+        }
+
+        if (getSqliteColumns(sqliteDb, TRAVEL_TRIPS_TABLE_NAME).length > 0) {
+          sqliteDb.prepare(`DELETE FROM "${TRAVEL_TRIPS_TABLE_NAME}"`).run();
+          const insTrip = sqliteDb.prepare(`
+            INSERT OR REPLACE INTO travel_trips (
+              id, captain_id, travel_type, from_city, to_city, pickup_location,
+              departure_time, departure_at, price, available_seats, total_seats,
+              car_model, notes, status, ended_reason, created_at
+            ) VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?)
+          `);
+          for (const t of tripRows) {
+            insTrip.run(
+              String(t.id ?? ''),
+              String(t.captain_id ?? ''),
+              String(t.travel_type ?? 'public'),
+              String(t.from_city ?? ''),
+              String(t.to_city ?? ''),
+              String(t.pickup_location ?? ''),
+              String(t.departure_time ?? ''),
+              t.departure_at == null ? null : String(t.departure_at),
+              Number(t.price ?? 0),
+              Number(t.available_seats ?? 0),
+              Number(t.total_seats ?? 4),
+              String(t.car_model ?? ''),
+              String(t.notes ?? ''),
+              String(t.status ?? 'active'),
+              String(t.ended_reason ?? ''),
+              String(t.created_at ?? new Date().toISOString())
+            );
+          }
+        }
+
+        if (getSqliteColumns(sqliteDb, TRAVEL_BOOKINGS_TABLE_NAME).length > 0) {
+          sqliteDb.prepare(`DELETE FROM "${TRAVEL_BOOKINGS_TABLE_NAME}"`).run();
+          const insBk = sqliteDb.prepare(`
+            INSERT OR REPLACE INTO travel_bookings (
+              id, ticket_number, travel_trip_id, customer_id, customer_name, customer_phone,
+              seats_booked, total_price, status, created_at
+            ) VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?)
+          `);
+          for (const b of bookingRows) {
+            insBk.run(
+              String(b.id ?? ''),
+              String(b.ticket_number ?? ''),
+              String(b.travel_trip_id ?? ''),
+              String(b.customer_id ?? ''),
+              String(b.customer_name ?? ''),
+              String(b.customer_phone ?? ''),
+              Number(b.seats_booked ?? 1),
+              Number(b.total_price ?? 0),
+              String(b.status ?? 'confirmed'),
+              String(b.created_at ?? new Date().toISOString())
+            );
+          }
+        }
+      });
+      tx();
+    } finally {
+      sqliteDb.pragma('foreign_keys = ON');
+      setDeltaSyncPaused(sqliteDb, false);
+    }
+  } catch (err) {
+    console.warn('[PostgreSQL] Travel data hydration skipped:', err instanceof Error ? err.message : err);
   }
 }
 
@@ -605,6 +808,7 @@ async function reloadSqliteFromCloudSqlUnlocked(
   const pgData = await fetchAllPgTables();
   hydrateSqliteFromPgData(sqliteDb, pgData, rebuildFtsFn);
   await hydrateIdempotencyKeysFromPg(sqliteDb);
+  await hydrateTravelDataFromPg(sqliteDb);
   captureSnapshotFromSqlite(sqliteDb);
   localDataVersion = knownRemoteVersion !== undefined ? knownRemoteVersion : await fetchRemoteDataVersion();
   lastVersionCheckAt = Date.now();
@@ -834,7 +1038,9 @@ export async function ensureHydratedFromCloudSql(
         }
 
         await ensurePgIdempotencyTable();
+        await ensurePgTravelTables();
         await hydrateIdempotencyKeysFromPg(sqliteDb);
+        await hydrateTravelDataFromPg(sqliteDb);
         captureSnapshotFromSqlite(sqliteDb);
         hydrated = true;
         lastSyncError = null;
@@ -1035,7 +1241,63 @@ export async function syncChangesToCloudSql(
       }
     }
 
-    if (tableDeltas.length === 0 && idemUpserts.length === 0 && idemDeletes.length === 0) {
+    // Also compute dirty travel_trips, travel_bookings, and captain travel permission deltas
+    const travelTripUpserts: Array<Record<string, unknown>> = [];
+    const travelTripDeletes: string[] = [];
+    const travelBookingUpserts: Array<Record<string, unknown>> = [];
+    const travelBookingDeletes: string[] = [];
+    const captainTravelPermUpdates: Array<{ id: string; can_private: number; can_public: number }> = [];
+
+    if (pgTravelTablesReady) {
+      const dirtyCaptains = dirtyPksByTable.get('captains');
+      if (dirtyCaptains && dirtyCaptains.size > 0) {
+        const capCols = getSqliteColumns(sqliteDb, 'captains');
+        if (capCols.includes('can_publish_private_travel') && capCols.includes('can_publish_public_travel')) {
+          const lookupCapPerm = sqliteDb.prepare(
+            'SELECT id, can_publish_private_travel, can_publish_public_travel FROM captains WHERE id = ?'
+          );
+          for (const cid of dirtyCaptains) {
+            const row = lookupCapPerm.get(cid) as Record<string, unknown> | undefined;
+            if (row) {
+              captainTravelPermUpdates.push({
+                id: String(row.id),
+                can_private: Number(row.can_publish_private_travel ? 1 : 0),
+                can_public: Number(row.can_publish_public_travel ? 1 : 0),
+              });
+            }
+          }
+        }
+      }
+
+      const dirtyTrips = dirtyPksByTable.get(TRAVEL_TRIPS_TABLE_NAME);
+      if (dirtyTrips && dirtyTrips.size > 0) {
+        const lookupTrip = sqliteDb.prepare(`SELECT * FROM "${TRAVEL_TRIPS_TABLE_NAME}" WHERE id = ?`);
+        for (const tid of dirtyTrips) {
+          const row = lookupTrip.get(tid) as Record<string, unknown> | undefined;
+          if (row) travelTripUpserts.push(row);
+          else travelTripDeletes.push(tid);
+        }
+      }
+
+      const dirtyBookings = dirtyPksByTable.get(TRAVEL_BOOKINGS_TABLE_NAME);
+      if (dirtyBookings && dirtyBookings.size > 0) {
+        const lookupBk = sqliteDb.prepare(`SELECT * FROM "${TRAVEL_BOOKINGS_TABLE_NAME}" WHERE id = ?`);
+        for (const bid of dirtyBookings) {
+          const row = lookupBk.get(bid) as Record<string, unknown> | undefined;
+          if (row) travelBookingUpserts.push(row);
+          else travelBookingDeletes.push(bid);
+        }
+      }
+    }
+
+    const hasTravelDeltas =
+      travelTripUpserts.length > 0 ||
+      travelTripDeletes.length > 0 ||
+      travelBookingUpserts.length > 0 ||
+      travelBookingDeletes.length > 0 ||
+      captainTravelPermUpdates.length > 0;
+
+    if (tableDeltas.length === 0 && idemUpserts.length === 0 && idemDeletes.length === 0 && !hasTravelDeltas) {
       clearDirtySyncLog(sqliteDb, maxSeq);
       lastSyncedTotalChanges = getSqliteTotalChanges(sqliteDb);
       result = { tablesUpdated: 0, upserted: 0, deleted: 0 };
@@ -1103,6 +1365,78 @@ export async function syncChangesToCloudSql(
                   status_code = EXCLUDED.status_code,
                   response_json = EXCLUDED.response_json,
                   expires_at = EXCLUDED.expires_at
+              `);
+              totalUpserted += 1;
+            }
+          }
+
+          // 2c. Sync travel_trips, travel_bookings, and captain travel permission flags
+          if (pgTravelTablesReady && hasTravelDeltas) {
+            for (const bid of travelBookingDeletes) {
+              await tx.execute(sql`DELETE FROM travel_bookings WHERE id = ${bid}`);
+              totalDeleted += 1;
+            }
+            for (const tid of travelTripDeletes) {
+              await tx.execute(sql`DELETE FROM travel_trips WHERE id = ${tid}`);
+              totalDeleted += 1;
+            }
+            for (const cp of captainTravelPermUpdates) {
+              await tx.execute(sql`
+                UPDATE captains
+                SET can_publish_private_travel = ${cp.can_private},
+                    can_publish_public_travel = ${cp.can_public}
+                WHERE id = ${cp.id}
+              `);
+            }
+            for (const t of travelTripUpserts) {
+              await tx.execute(sql`
+                INSERT INTO travel_trips (
+                  id, captain_id, travel_type, from_city, to_city, pickup_location,
+                  departure_time, departure_at, price, available_seats, total_seats,
+                  car_model, notes, status, ended_reason, created_at
+                ) VALUES (
+                  ${String(t.id ?? '')}, ${String(t.captain_id ?? '')}, ${String(t.travel_type ?? 'public')},
+                  ${String(t.from_city ?? '')}, ${String(t.to_city ?? '')}, ${String(t.pickup_location ?? '')},
+                  ${String(t.departure_time ?? '')}, ${t.departure_at == null ? null : String(t.departure_at)},
+                  ${Number(t.price ?? 0)}, ${Number(t.available_seats ?? 0)}, ${Number(t.total_seats ?? 4)},
+                  ${String(t.car_model ?? '')}, ${String(t.notes ?? '')}, ${String(t.status ?? 'active')},
+                  ${String(t.ended_reason ?? '')}, ${String(t.created_at ?? new Date().toISOString())}
+                )
+                ON CONFLICT (id) DO UPDATE SET
+                  travel_type = EXCLUDED.travel_type,
+                  from_city = EXCLUDED.from_city,
+                  to_city = EXCLUDED.to_city,
+                  pickup_location = EXCLUDED.pickup_location,
+                  departure_time = EXCLUDED.departure_time,
+                  departure_at = EXCLUDED.departure_at,
+                  price = EXCLUDED.price,
+                  available_seats = EXCLUDED.available_seats,
+                  total_seats = EXCLUDED.total_seats,
+                  car_model = EXCLUDED.car_model,
+                  notes = EXCLUDED.notes,
+                  status = EXCLUDED.status,
+                  ended_reason = EXCLUDED.ended_reason
+              `);
+              totalUpserted += 1;
+            }
+            for (const b of travelBookingUpserts) {
+              await tx.execute(sql`
+                INSERT INTO travel_bookings (
+                  id, ticket_number, travel_trip_id, customer_id, customer_name, customer_phone,
+                  seats_booked, total_price, status, created_at
+                ) VALUES (
+                  ${String(b.id ?? '')}, ${String(b.ticket_number ?? '')}, ${String(b.travel_trip_id ?? '')},
+                  ${String(b.customer_id ?? '')}, ${String(b.customer_name ?? '')}, ${String(b.customer_phone ?? '')},
+                  ${Number(b.seats_booked ?? 1)}, ${Number(b.total_price ?? 0)}, ${String(b.status ?? 'confirmed')},
+                  ${String(b.created_at ?? new Date().toISOString())}
+                )
+                ON CONFLICT (id) DO UPDATE SET
+                  ticket_number = EXCLUDED.ticket_number,
+                  customer_name = EXCLUDED.customer_name,
+                  customer_phone = EXCLUDED.customer_phone,
+                  seats_booked = EXCLUDED.seats_booked,
+                  total_price = EXCLUDED.total_price,
+                  status = EXCLUDED.status
               `);
               totalUpserted += 1;
             }

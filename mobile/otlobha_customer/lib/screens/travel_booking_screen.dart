@@ -1,3 +1,4 @@
+import 'dart:async';
 import 'package:flutter/material.dart';
 import 'package:url_launcher/url_launcher.dart';
 import '../core/api_client.dart';
@@ -22,6 +23,7 @@ class _TravelBookingScreenState extends State<TravelBookingScreen> {
   static const Color _primaryRed = Color(0xFFA92224);
   static const Color _indigo = Color(0xFF4F46E5);
   static const Color _amber = Color(0xFFD97706);
+  static const int _maxSeatsPerBooking = 3;
 
   String _travelType = 'public'; // 'public' | 'private'
   String _viewMode = 'browse'; // 'browse' | 'my_bookings'
@@ -34,15 +36,21 @@ class _TravelBookingScreenState extends State<TravelBookingScreen> {
   bool _loadingTrips = true;
   bool _loadingBookings = false;
   String? _errorMsg;
+  DateTime _now = DateTime.now();
+  Timer? _tickTimer;
 
   @override
   void initState() {
     super.initState();
     _loadAll();
+    _tickTimer = Timer.periodic(const Duration(seconds: 1), (_) {
+      if (mounted) setState(() => _now = DateTime.now());
+    });
   }
 
   @override
   void dispose() {
+    _tickTimer?.cancel();
     _fromCtrl.dispose();
     _toCtrl.dispose();
     super.dispose();
@@ -110,6 +118,232 @@ class _TravelBookingScreenState extends State<TravelBookingScreen> {
     } catch (_) {}
   }
 
+  String _formatCountdown(String? iso) {
+    if (iso == null || iso.trim().isEmpty) return '';
+    final target = DateTime.tryParse(iso)?.toLocal();
+    if (target == null) return '';
+    final diff = target.difference(_now);
+    if (diff.isNegative || diff.inSeconds <= 0) return 'انتهى موعد الانطلاق';
+    final days = diff.inDays;
+    final hours = diff.inHours % 24;
+    final mins = diff.inMinutes % 60;
+    final secs = diff.inSeconds % 60;
+    if (days > 0) {
+      return 'ينطلق خلال $days يوم و $hours س و $mins د';
+    }
+    return 'ينطلق خلال ${hours.toString().padLeft(2, '0')}:${mins.toString().padLeft(2, '0')}:${secs.toString().padLeft(2, '0')}';
+  }
+
+  bool _isExpired(Map<String, dynamic> trip) {
+    final iso = trip['departure_at']?.toString();
+    if (iso == null || iso.trim().isEmpty) return false;
+    final target = DateTime.tryParse(iso)?.toLocal();
+    if (target == null) return false;
+    return !target.isAfter(_now);
+  }
+
+  Future<void> _showTicketDialog(Map<String, dynamic> ticket) async {
+    final isPrivate = ticket['travel_type']?.toString() == 'private';
+    final ticketNo = (ticket['ticket_number'] ?? '').toString().trim();
+    final customerName = (ticket['customer_name'] ?? 'عميل اطلبها').toString();
+    final customerPhone = (ticket['customer_phone'] ?? '').toString().trim();
+    final fromCity = (ticket['from_city'] ?? '').toString();
+    final toCity = (ticket['to_city'] ?? '').toString();
+    final pickupLocation = (ticket['pickup_location'] ?? fromCity).toString();
+    final departureTime = (ticket['departure_time'] ?? '').toString();
+    final seatsBooked = int.tryParse('${ticket['seats_booked'] ?? 1}') ?? 1;
+    final totalPrice = double.tryParse('${ticket['total_price'] ?? 0}') ?? 0;
+    final captainName = (ticket['captain_name'] ?? '').toString();
+    final captainPhone = (ticket['captain_phone'] ?? '').toString().trim();
+    final carModel = (ticket['car_model'] ?? ticket['vehicle_type'] ?? '').toString();
+    final plate = (ticket['plate_number'] ?? '').toString();
+
+    await showDialog<void>(
+      context: context,
+      builder: (ctx) => Directionality(
+        textDirection: TextDirection.rtl,
+        child: Dialog(
+          shape: RoundedRectangleBorder(borderRadius: BorderRadius.circular(24)),
+          insetPadding: const EdgeInsets.symmetric(horizontal: 18, vertical: 24),
+          child: SingleChildScrollView(
+            child: Column(
+              mainAxisSize: MainAxisSize.min,
+              crossAxisAlignment: CrossAxisAlignment.stretch,
+              children: [
+                // Ticket Top Header
+                Container(
+                  padding: const EdgeInsets.all(18),
+                  decoration: const BoxDecoration(
+                    gradient: LinearGradient(colors: [_indigo, Color(0xFF312E81)]),
+                    borderRadius: BorderRadius.vertical(top: Radius.circular(24)),
+                  ),
+                  child: Column(
+                    children: [
+                      Row(
+                        mainAxisAlignment: MainAxisAlignment.spaceBetween,
+                        children: [
+                          Container(
+                            padding: const EdgeInsets.symmetric(horizontal: 10, vertical: 4),
+                            decoration: BoxDecoration(
+                              color: Colors.white.withOpacity(0.18),
+                              borderRadius: BorderRadius.circular(20),
+                            ),
+                            child: Text(
+                              isPrivate ? 'تذكرة سفر خاصة' : 'تذكرة سفر عامة',
+                              style: const TextStyle(color: Colors.white, fontSize: 11.5, fontWeight: FontWeight.bold),
+                            ),
+                          ),
+                          Container(
+                            padding: const EdgeInsets.symmetric(horizontal: 10, vertical: 4),
+                            decoration: BoxDecoration(
+                              color: const Color(0xFF10B981),
+                              borderRadius: BorderRadius.circular(20),
+                            ),
+                            child: const Text(
+                              'حجز مؤكد ✓',
+                              style: TextStyle(color: Colors.white, fontSize: 11.5, fontWeight: FontWeight.bold),
+                            ),
+                          ),
+                        ],
+                      ),
+                      const SizedBox(height: 12),
+                      const Text(
+                        'تذكرة رحلة سفر — اطلبها',
+                        style: TextStyle(color: Colors.white70, fontSize: 12),
+                      ),
+                      const SizedBox(height: 4),
+                      Text(
+                        ticketNo.isNotEmpty ? ticketNo : 'OTL-TRV',
+                        style: const TextStyle(
+                          color: Colors.white,
+                          fontSize: 20,
+                          fontWeight: FontWeight.w900,
+                          letterSpacing: 1.2,
+                        ),
+                      ),
+                      const SizedBox(height: 10),
+                      Container(
+                        padding: const EdgeInsets.symmetric(horizontal: 14, vertical: 8),
+                        decoration: BoxDecoration(
+                          color: Colors.white.withOpacity(0.12),
+                          borderRadius: BorderRadius.circular(14),
+                        ),
+                        child: Text(
+                          '$fromCity  ←  $toCity',
+                          textAlign: TextAlign.center,
+                          style: const TextStyle(color: Colors.white, fontSize: 16, fontWeight: FontWeight.bold),
+                        ),
+                      ),
+                    ],
+                  ),
+                ),
+
+                Padding(
+                  padding: const EdgeInsets.all(18),
+                  child: Column(
+                    crossAxisAlignment: CrossAxisAlignment.stretch,
+                    children: [
+                      // Passenger Info Section
+                      const Text(
+                        'بيانات الراكب (الحاجز)',
+                        style: TextStyle(fontSize: 12.5, fontWeight: FontWeight.bold, color: _indigo),
+                      ),
+                      const SizedBox(height: 6),
+                      _ticketRow('الاسم', customerName),
+                      if (customerPhone.isNotEmpty) _ticketRow('رقم الهاتف', customerPhone),
+                      _ticketRow('عدد الأفراد المحجوزين', '$seatsBooked ${seatsBooked == 1 ? 'فرد' : 'أفراد'}'),
+                      _ticketRow('إجمالي الأجرة', '${totalPrice.toStringAsFixed(0)} ج.م', highlight: true),
+
+                      const Padding(
+                        padding: EdgeInsets.symmetric(vertical: 10),
+                        child: Divider(thickness: 1),
+                      ),
+
+                      // Trip Info Section
+                      const Text(
+                        'تفاصيل الرحلة المحجوزة',
+                        style: TextStyle(fontSize: 12.5, fontWeight: FontWeight.bold, color: _indigo),
+                      ),
+                      const SizedBox(height: 6),
+                      _ticketRow('نوع الرحلة', isPrivate ? 'رحلة خاصة' : 'رحلة عامة'),
+                      _ticketRow('مكان التواجد والتجمع', pickupLocation),
+                      _ticketRow('موعد الانطلاق', departureTime),
+
+                      const Padding(
+                        padding: EdgeInsets.symmetric(vertical: 10),
+                        child: Divider(thickness: 1),
+                      ),
+
+                      // Captain & Vehicle Info Section
+                      const Text(
+                        'بيانات السائق والمركبة',
+                        style: TextStyle(fontSize: 12.5, fontWeight: FontWeight.bold, color: _indigo),
+                      ),
+                      const SizedBox(height: 6),
+                      _ticketRow('اسم السائق', captainName.isNotEmpty ? captainName : 'سائق معتمد'),
+                      if (captainPhone.isNotEmpty) _ticketRow('هاتف السائق', captainPhone),
+                      if (carModel.isNotEmpty) _ticketRow('المركبة', carModel),
+                      if (plate.isNotEmpty) _ticketRow('رقم اللوحة', plate),
+
+                      const SizedBox(height: 16),
+                      if (captainPhone.isNotEmpty) ...[
+                        ElevatedButton.icon(
+                          onPressed: () => _callCaptain(captainPhone),
+                          style: ElevatedButton.styleFrom(
+                            backgroundColor: const Color(0xFF059669),
+                            foregroundColor: Colors.white,
+                            padding: const EdgeInsets.symmetric(vertical: 12),
+                            shape: RoundedRectangleBorder(borderRadius: BorderRadius.circular(12)),
+                          ),
+                          icon: const Icon(Icons.call, size: 18),
+                          label: Text('اتصال بالسائق ($captainPhone)', style: const TextStyle(fontWeight: FontWeight.bold)),
+                        ),
+                        const SizedBox(height: 8),
+                      ],
+                      OutlinedButton(
+                        onPressed: () => Navigator.pop(ctx),
+                        style: OutlinedButton.styleFrom(
+                          padding: const EdgeInsets.symmetric(vertical: 12),
+                          shape: RoundedRectangleBorder(borderRadius: BorderRadius.circular(12)),
+                        ),
+                        child: const Text('إغلاق التذكرة', style: TextStyle(fontWeight: FontWeight.bold)),
+                      ),
+                    ],
+                  ),
+                ),
+              ],
+            ),
+          ),
+        ),
+      ),
+    );
+  }
+
+  Widget _ticketRow(String label, String value, {bool highlight = false}) {
+    return Padding(
+      padding: const EdgeInsets.symmetric(vertical: 3),
+      child: Row(
+        crossAxisAlignment: CrossAxisAlignment.start,
+        mainAxisAlignment: MainAxisAlignment.spaceBetween,
+        children: [
+          Text('$label:', style: const TextStyle(fontSize: 12, color: Color(0xFF64748B))),
+          const SizedBox(width: 10),
+          Expanded(
+            child: Text(
+              value,
+              textAlign: TextAlign.left,
+              style: TextStyle(
+                fontSize: highlight ? 14 : 12.5,
+                fontWeight: highlight ? FontWeight.w900 : FontWeight.bold,
+                color: highlight ? _indigo : const Color(0xFF0F172A),
+              ),
+            ),
+          ),
+        ],
+      ),
+    );
+  }
+
   Future<void> _openBookingDialog(Map<String, dynamic> trip) async {
     if (!widget.api.hasTokens) {
       ScaffoldMessenger.of(context).showSnackBar(
@@ -122,22 +356,23 @@ class _TravelBookingScreenState extends State<TravelBookingScreen> {
     }
 
     final availableSeats = int.tryParse('${trip['available_seats'] ?? 0}') ?? 0;
-    if (availableSeats <= 0) {
+    if (availableSeats <= 0 || _isExpired(trip)) {
       ScaffoldMessenger.of(context).showSnackBar(
-        const SnackBar(content: Text('هذه الرحلة مكتملة الحجز حاليًا')),
+        const SnackBar(content: Text('هذه الرحلة لم تعد متاحة للحجز حاليًا')),
       );
       return;
     }
 
-    final maxSelectable = availableSeats > 6 ? 6 : availableSeats;
+    final maxSelectable = availableSeats > _maxSeatsPerBooking ? _maxSeatsPerBooking : availableSeats;
     int selectedSeats = 1;
     bool submitting = false;
     final unitPrice = double.tryParse('${trip['price'] ?? 0}') ?? 0;
+    final pickup = (trip['pickup_location'] ?? trip['from_city'] ?? '').toString();
     final captain = (trip['captain'] is Map)
         ? Map<String, dynamic>.from(trip['captain'] as Map)
         : <String, dynamic>{};
 
-    final confirmed = await showModalBottomSheet<bool>(
+    final createdTicket = await showModalBottomSheet<Map<String, dynamic>>(
       context: context,
       isScrollControlled: true,
       backgroundColor: Colors.white,
@@ -169,7 +404,7 @@ class _TravelBookingScreenState extends State<TravelBookingScreen> {
                       ),
                     ),
                     IconButton(
-                      onPressed: submitting ? null : () => Navigator.pop(ctx, false),
+                      onPressed: submitting ? null : () => Navigator.pop(ctx),
                       icon: const Icon(Icons.close),
                     ),
                   ],
@@ -191,7 +426,12 @@ class _TravelBookingScreenState extends State<TravelBookingScreen> {
                       ),
                       const SizedBox(height: 4),
                       Text(
-                        'موعد السفر: ${trip['departure_time'] ?? ''}',
+                        'مكان التواجد: $pickup',
+                        style: const TextStyle(fontSize: 12.5, fontWeight: FontWeight.w600, color: Color(0xFF334155)),
+                      ),
+                      const SizedBox(height: 2),
+                      Text(
+                        'موعد الانطلاق: ${trip['departure_time'] ?? ''}',
                         style: const TextStyle(fontSize: 12.5, color: Color(0xFF475569)),
                       ),
                       const SizedBox(height: 2),
@@ -203,7 +443,10 @@ class _TravelBookingScreenState extends State<TravelBookingScreen> {
                   ),
                 ),
                 const SizedBox(height: 14),
-                const Text('عدد المقاعد المطلوبة:', style: TextStyle(fontWeight: FontWeight.bold, fontSize: 13)),
+                const Text(
+                  'عدد الأفراد المطلوب حجزهم (بحد أقصى 3 أفراد):',
+                  style: TextStyle(fontWeight: FontWeight.bold, fontSize: 13),
+                ),
                 const SizedBox(height: 8),
                 Wrap(
                   spacing: 8,
@@ -212,7 +455,7 @@ class _TravelBookingScreenState extends State<TravelBookingScreen> {
                     final n = idx + 1;
                     final isSel = selectedSeats == n;
                     return ChoiceChip(
-                      label: Text('$n ${n == 1 ? 'مقعد' : 'مقاعد'}'),
+                      label: Text('$n ${n == 1 ? 'فرد' : 'أفراد'}'),
                       selected: isSel,
                       selectedColor: _indigo,
                       labelStyle: TextStyle(
@@ -239,7 +482,7 @@ class _TravelBookingScreenState extends State<TravelBookingScreen> {
                   children: [
                     Expanded(
                       child: OutlinedButton(
-                        onPressed: submitting ? null : () => Navigator.pop(ctx, false),
+                        onPressed: submitting ? null : () => Navigator.pop(ctx),
                         style: OutlinedButton.styleFrom(
                           padding: const EdgeInsets.symmetric(vertical: 13),
                           shape: RoundedRectangleBorder(borderRadius: BorderRadius.circular(12)),
@@ -256,11 +499,15 @@ class _TravelBookingScreenState extends State<TravelBookingScreen> {
                             : () async {
                                 setSheetState(() => submitting = true);
                                 try {
-                                  await widget.api.bookTravelTrip(
+                                  final res = await widget.api.bookTravelTrip(
                                     trip['id'].toString(),
                                     seatsBooked: selectedSeats,
                                   );
-                                  if (ctx.mounted) Navigator.pop(ctx, true);
+                                  final rawTicket = res['ticket'] ?? res['booking'];
+                                  final ticketMap = rawTicket is Map
+                                      ? Map<String, dynamic>.from(rawTicket)
+                                      : <String, dynamic>{};
+                                  if (ctx.mounted) Navigator.pop(ctx, ticketMap);
                                 } catch (e) {
                                   setSheetState(() => submitting = false);
                                   if (mounted) {
@@ -285,9 +532,9 @@ class _TravelBookingScreenState extends State<TravelBookingScreen> {
                                 height: 16,
                                 child: CircularProgressIndicator(strokeWidth: 2, color: Colors.white),
                               )
-                            : const Icon(Icons.check_circle_outline, size: 18),
+                            : const Icon(Icons.confirmation_number_outlined, size: 18),
                         label: Text(
-                          submitting ? 'جاري التأكيد...' : 'تأكيد حجز المقعد',
+                          submitting ? 'جاري إصدار التذكرة...' : 'تأكيد وإصدار التذكرة',
                           style: const TextStyle(fontWeight: FontWeight.bold),
                         ),
                       ),
@@ -301,18 +548,12 @@ class _TravelBookingScreenState extends State<TravelBookingScreen> {
       ),
     );
 
-    if (confirmed == true && mounted) {
-      ScaffoldMessenger.of(context).showSnackBar(
-        const SnackBar(
-          content: Text('تم تأكيد حجز رحلة السفر بنجاح ✓'),
-          backgroundColor: Color(0xFF059669),
-        ),
-      );
+    if (createdTicket != null && mounted) {
       await _loadAll();
       await widget.onRefresh?.call();
-      if (mounted) {
-        setState(() => _viewMode = 'my_bookings');
-      }
+      if (!mounted) return;
+      setState(() => _viewMode = 'my_bookings');
+      await _showTicketDialog(createdTicket);
     }
   }
 
@@ -378,6 +619,10 @@ class _TravelBookingScreenState extends State<TravelBookingScreen> {
     final availSeats = int.tryParse('${trip['available_seats'] ?? 0}') ?? 0;
     final totalSeats = int.tryParse('${trip['total_seats'] ?? 4}') ?? 4;
     final price = double.tryParse('${trip['price'] ?? 0}') ?? 0;
+    final pickup = (trip['pickup_location'] ?? trip['from_city'] ?? '').toString();
+    final countdown = _formatCountdown(trip['departure_at']?.toString());
+    final expired = _isExpired(trip);
+    final canBook = availSeats > 0 && !expired;
     final captain = (trip['captain'] is Map)
         ? Map<String, dynamic>.from(trip['captain'] as Map)
         : <String, dynamic>{};
@@ -427,8 +672,8 @@ class _TravelBookingScreenState extends State<TravelBookingScreen> {
                   ],
                 ),
                 Text(
-                  '${price.toStringAsFixed(0)} ج.م',
-                  style: const TextStyle(fontSize: 16, fontWeight: FontWeight.w900, color: _indigo),
+                  '${price.toStringAsFixed(0)} ج.م / فرد',
+                  style: const TextStyle(fontSize: 15, fontWeight: FontWeight.w900, color: _indigo),
                 ),
               ],
             ),
@@ -440,7 +685,7 @@ class _TravelBookingScreenState extends State<TravelBookingScreen> {
                 Expanded(
                   child: Text(
                     '${trip['from_city'] ?? ''}  ←  ${trip['to_city'] ?? ''}',
-                    style: const TextStyle(fontSize: 14.5, fontWeight: FontWeight.bold, color: Color(0xFF0F172A)),
+                    style: const TextStyle(fontSize: 15, fontWeight: FontWeight.bold, color: Color(0xFF0F172A)),
                   ),
                 ),
               ],
@@ -448,17 +693,56 @@ class _TravelBookingScreenState extends State<TravelBookingScreen> {
             const SizedBox(height: 6),
             Row(
               children: [
+                const Icon(Icons.location_on_outlined, size: 16, color: _indigo),
+                const SizedBox(width: 6),
+                Expanded(
+                  child: Text(
+                    'مكان التواجد: $pickup',
+                    style: const TextStyle(fontSize: 12.5, fontWeight: FontWeight.w600, color: Color(0xFF1E293B)),
+                  ),
+                ),
+              ],
+            ),
+            const SizedBox(height: 5),
+            Row(
+              children: [
                 const Icon(Icons.schedule_rounded, size: 16, color: Color(0xFF64748B)),
                 const SizedBox(width: 6),
                 Expanded(
                   child: Text(
-                    'موعد السفر: ${trip['departure_time'] ?? ''}',
+                    'موعد الانطلاق: ${trip['departure_time'] ?? ''}',
                     style: const TextStyle(fontSize: 12.5, color: Color(0xFF475569)),
                   ),
                 ),
               ],
             ),
-            const SizedBox(height: 6),
+            if (countdown.isNotEmpty) ...[
+              const SizedBox(height: 6),
+              Container(
+                padding: const EdgeInsets.symmetric(horizontal: 10, vertical: 4),
+                decoration: BoxDecoration(
+                  color: expired ? const Color(0xFFFEF2F2) : const Color(0xFFFFFBEB),
+                  borderRadius: BorderRadius.circular(8),
+                  border: Border.all(color: expired ? const Color(0xFFFECACA) : const Color(0xFFFDE68A)),
+                ),
+                child: Row(
+                  mainAxisSize: MainAxisSize.min,
+                  children: [
+                    Icon(Icons.timer_outlined, size: 14, color: expired ? _primaryRed : _amber),
+                    const SizedBox(width: 5),
+                    Text(
+                      countdown,
+                      style: TextStyle(
+                        fontSize: 11.5,
+                        fontWeight: FontWeight.bold,
+                        color: expired ? _primaryRed : const Color(0xFF92400E),
+                      ),
+                    ),
+                  ],
+                ),
+              ),
+            ],
+            const SizedBox(height: 8),
             Row(
               mainAxisAlignment: MainAxisAlignment.spaceBetween,
               children: [
@@ -467,7 +751,7 @@ class _TravelBookingScreenState extends State<TravelBookingScreen> {
                     const Icon(Icons.event_seat_rounded, size: 16, color: _indigo),
                     const SizedBox(width: 6),
                     Text(
-                      'المقاعد المتاحة: $availSeats من $totalSeats',
+                      'متاح $availSeats من $totalSeats فرد (حد أقصى 3)',
                       style: const TextStyle(fontSize: 12, fontWeight: FontWeight.w600, color: Color(0xFF334155)),
                     ),
                   ],
@@ -475,15 +759,15 @@ class _TravelBookingScreenState extends State<TravelBookingScreen> {
                 Container(
                   padding: const EdgeInsets.symmetric(horizontal: 8, vertical: 2),
                   decoration: BoxDecoration(
-                    color: availSeats > 0 ? const Color(0xFFECFDF5) : const Color(0xFFFEF2F2),
+                    color: canBook ? const Color(0xFFECFDF5) : const Color(0xFFFEF2F2),
                     borderRadius: BorderRadius.circular(8),
                   ),
                   child: Text(
-                    availSeats > 0 ? 'مفعّل وجاهز' : 'مكتمل',
+                    canBook ? 'متاح للحجز' : (expired ? 'منتهي' : 'مكتمل'),
                     style: TextStyle(
                       fontSize: 11,
                       fontWeight: FontWeight.bold,
-                      color: availSeats > 0 ? const Color(0xFF047857) : _primaryRed,
+                      color: canBook ? const Color(0xFF047857) : _primaryRed,
                     ),
                   ),
                 ),
@@ -533,7 +817,7 @@ class _TravelBookingScreenState extends State<TravelBookingScreen> {
                   ),
                 ),
                 ElevatedButton(
-                  onPressed: availSeats > 0 ? () => _openBookingDialog(trip) : null,
+                  onPressed: canBook ? () => _openBookingDialog(trip) : null,
                   style: ElevatedButton.styleFrom(
                     backgroundColor: _indigo,
                     foregroundColor: Colors.white,
@@ -542,7 +826,7 @@ class _TravelBookingScreenState extends State<TravelBookingScreen> {
                     shape: RoundedRectangleBorder(borderRadius: BorderRadius.circular(10)),
                   ),
                   child: Text(
-                    availSeats > 0 ? 'حجز مقعد' : 'مكتمل الحجز',
+                    canBook ? 'احجز الآن' : (expired ? 'انتهى' : 'مكتمل'),
                     style: const TextStyle(fontSize: 12, fontWeight: FontWeight.bold),
                   ),
                 ),
@@ -558,6 +842,9 @@ class _TravelBookingScreenState extends State<TravelBookingScreen> {
     final isPrivate = b['travel_type']?.toString() == 'private';
     final captainPhone = (b['captain_phone'] ?? '').toString().trim();
     final totalPrice = double.tryParse('${b['total_price'] ?? 0}') ?? 0;
+    final ticketNo = (b['ticket_number'] ?? '').toString();
+    final pickup = (b['pickup_location'] ?? b['from_city'] ?? '').toString();
+
     return Card(
       margin: const EdgeInsets.only(bottom: 10),
       shape: RoundedRectangleBorder(
@@ -572,20 +859,37 @@ class _TravelBookingScreenState extends State<TravelBookingScreen> {
             Row(
               mainAxisAlignment: MainAxisAlignment.spaceBetween,
               children: [
-                Container(
-                  padding: const EdgeInsets.symmetric(horizontal: 8, vertical: 3),
-                  decoration: BoxDecoration(
-                    color: isPrivate ? const Color(0xFFFEF3C7) : const Color(0xFFE0E7FF),
-                    borderRadius: BorderRadius.circular(8),
-                  ),
-                  child: Text(
-                    isPrivate ? 'رحلة خاصة' : 'رحلة عامة',
-                    style: TextStyle(
-                      fontSize: 11,
-                      fontWeight: FontWeight.bold,
-                      color: isPrivate ? const Color(0xFF92400E) : const Color(0xFF3730A3),
+                Wrap(
+                  spacing: 6,
+                  children: [
+                    Container(
+                      padding: const EdgeInsets.symmetric(horizontal: 8, vertical: 3),
+                      decoration: BoxDecoration(
+                        color: isPrivate ? const Color(0xFFFEF3C7) : const Color(0xFFE0E7FF),
+                        borderRadius: BorderRadius.circular(8),
+                      ),
+                      child: Text(
+                        isPrivate ? 'رحلة خاصة' : 'رحلة عامة',
+                        style: TextStyle(
+                          fontSize: 11,
+                          fontWeight: FontWeight.bold,
+                          color: isPrivate ? const Color(0xFF92400E) : const Color(0xFF3730A3),
+                        ),
+                      ),
                     ),
-                  ),
+                    if (ticketNo.isNotEmpty)
+                      Container(
+                        padding: const EdgeInsets.symmetric(horizontal: 8, vertical: 3),
+                        decoration: BoxDecoration(
+                          color: const Color(0xFFF1F5F9),
+                          borderRadius: BorderRadius.circular(8),
+                        ),
+                        child: Text(
+                          ticketNo,
+                          style: const TextStyle(fontSize: 11, fontWeight: FontWeight.bold, color: Color(0xFF334155)),
+                        ),
+                      ),
+                  ],
                 ),
                 Container(
                   padding: const EdgeInsets.symmetric(horizontal: 10, vertical: 3),
@@ -607,10 +911,15 @@ class _TravelBookingScreenState extends State<TravelBookingScreen> {
             ),
             const SizedBox(height: 4),
             Text(
-              'موعد السفر: ${b['departure_time'] ?? ''} • المقاعد: ${b['seats_booked'] ?? 1}',
+              'مكان التواجد: $pickup',
+              style: const TextStyle(fontSize: 12, fontWeight: FontWeight.w600, color: Color(0xFF334155)),
+            ),
+            const SizedBox(height: 3),
+            Text(
+              'موعد الانطلاق: ${b['departure_time'] ?? ''} • الأفراد: ${b['seats_booked'] ?? 1}',
               style: const TextStyle(fontSize: 12, color: Color(0xFF475569)),
             ),
-            const SizedBox(height: 4),
+            const SizedBox(height: 6),
             Row(
               mainAxisAlignment: MainAxisAlignment.spaceBetween,
               children: [
@@ -626,17 +935,38 @@ class _TravelBookingScreenState extends State<TravelBookingScreen> {
                 ),
               ],
             ),
-            if (captainPhone.isNotEmpty) ...[
-              const SizedBox(height: 8),
-              Align(
-                alignment: Alignment.centerLeft,
-                child: TextButton.icon(
-                  onPressed: () => _callCaptain(captainPhone),
-                  icon: const Icon(Icons.call, size: 16, color: Color(0xFF059669)),
-                  label: Text('اتصال بالسائق ($captainPhone)', style: const TextStyle(fontSize: 12)),
+            const SizedBox(height: 10),
+            Row(
+              children: [
+                Expanded(
+                  child: ElevatedButton.icon(
+                    onPressed: () => _showTicketDialog(b),
+                    style: ElevatedButton.styleFrom(
+                      backgroundColor: _indigo,
+                      foregroundColor: Colors.white,
+                      padding: const EdgeInsets.symmetric(vertical: 10),
+                      shape: RoundedRectangleBorder(borderRadius: BorderRadius.circular(10)),
+                    ),
+                    icon: const Icon(Icons.confirmation_number_outlined, size: 16),
+                    label: const Text('عرض التذكرة', style: TextStyle(fontSize: 12, fontWeight: FontWeight.bold)),
+                  ),
                 ),
-              ),
-            ],
+                if (captainPhone.isNotEmpty) ...[
+                  const SizedBox(width: 8),
+                  OutlinedButton.icon(
+                    onPressed: () => _callCaptain(captainPhone),
+                    style: OutlinedButton.styleFrom(
+                      foregroundColor: const Color(0xFF059669),
+                      side: const BorderSide(color: Color(0xFF059669)),
+                      padding: const EdgeInsets.symmetric(horizontal: 12, vertical: 10),
+                      shape: RoundedRectangleBorder(borderRadius: BorderRadius.circular(10)),
+                    ),
+                    icon: const Icon(Icons.call, size: 16),
+                    label: const Text('اتصال', style: TextStyle(fontSize: 12, fontWeight: FontWeight.bold)),
+                  ),
+                ],
+              ],
+            ),
           ],
         ),
       ),
@@ -671,7 +1001,7 @@ class _TravelBookingScreenState extends State<TravelBookingScreen> {
                       ),
                       SizedBox(height: 3),
                       Text(
-                        'اختر رحلات سفر عامة أو خاصة مع سائقين معتمدين',
+                        'احجز حتى 3 أفراد واحصل على تذكرتك الرسمية فورًا',
                         style: TextStyle(color: Colors.white70, fontSize: 11.5),
                       ),
                     ],
@@ -741,7 +1071,7 @@ class _TravelBookingScreenState extends State<TravelBookingScreen> {
                     ),
                     child: Center(
                       child: Text(
-                        'حجوزاتي المسجلة (${_bookings.length})',
+                        'تذاكري وحجوزاتي (${_bookings.length})',
                         style: TextStyle(
                           fontSize: 12.5,
                           fontWeight: FontWeight.bold,
@@ -758,7 +1088,6 @@ class _TravelBookingScreenState extends State<TravelBookingScreen> {
         const SizedBox(height: 12),
 
         if (_viewMode == 'browse') ...[
-          // Public vs Private selector
           Row(
             children: [
               _buildTypeCard(
@@ -780,7 +1109,6 @@ class _TravelBookingScreenState extends State<TravelBookingScreen> {
           ),
           const SizedBox(height: 12),
 
-          // Search filters
           Container(
             padding: const EdgeInsets.all(12),
             decoration: BoxDecoration(
@@ -900,7 +1228,7 @@ class _TravelBookingScreenState extends State<TravelBookingScreen> {
                   Icon(Icons.lock_outline, size: 40, color: Color(0xFF94A3B8)),
                   SizedBox(height: 8),
                   Text(
-                    'سجّل الدخول لعرض حجوزات السفر الخاصة بك',
+                    'سجّل الدخول لعرض تذاكر وحجوزات السفر الخاصة بك',
                     style: TextStyle(fontWeight: FontWeight.bold, fontSize: 13.5),
                   ),
                 ],
@@ -921,10 +1249,10 @@ class _TravelBookingScreenState extends State<TravelBookingScreen> {
               ),
               child: const Column(
                 children: [
-                  Icon(Icons.calendar_today_outlined, size: 42, color: Color(0xFFCBD5E1)),
+                  Icon(Icons.confirmation_number_outlined, size: 42, color: Color(0xFFCBD5E1)),
                   SizedBox(height: 10),
                   Text(
-                    'ليس لديك أي حجوزات سفر مسجلة حاليًا',
+                    'ليس لديك أي تذاكر سفر مسجلة حاليًا',
                     style: TextStyle(fontSize: 14, fontWeight: FontWeight.bold, color: Color(0xFF1E293B)),
                   ),
                 ],

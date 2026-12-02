@@ -19,6 +19,7 @@ import 'screens/captain_order_chat_screen.dart';
 import 'screens/captain_pos_screen.dart';
 import 'screens/captain_settlement_screen.dart';
 import 'screens/captain_profile_screen.dart';
+import 'screens/captain_travel_screen.dart';
 import 'screens/captain_trip_chat_screen.dart';
 import 'screens/register_kyc_screen.dart';
 
@@ -95,8 +96,15 @@ class _CaptainShellState extends State<CaptainShell> with WidgetsBindingObserver
   final GlobalKey<ScaffoldState> _scaffoldKey = GlobalKey<ScaffoldState>();
   final List<int> _tabHistory = <int>[];
   DateTime? _lastBackPressAt;
-  int _index = 0; // 0: الرئيسية | 1: أوردرات اليوم | 2: نقطة البيع POS | 3: التسوية | 4: الملف الشخصي
+  int _index = 0; // 0: الرئيسية | 1: أوردرات اليوم | 2: الفواتير | 3: التسوية | 4: الملف الشخصي | (5: إعلانات السفر عند التفعيل)
   String _ordersInitialFilter = 'all';
+
+  bool _isTruthyFlag(dynamic v) => v == true || v == 1 || v == '1' || v == 'true';
+
+  bool _canPublishTravel(Map<String, dynamic>? cap) {
+    if (cap == null) return false;
+    return _isTruthyFlag(cap['can_publish_private_travel']) || _isTruthyFlag(cap['can_publish_public_travel']);
+  }
   String? _activeCaptainId;
   Map<String, dynamic>? _activeCaptain;
   bool _loading = true;
@@ -1056,6 +1064,15 @@ class _CaptainShellState extends State<CaptainShell> with WidgetsBindingObserver
                       _loadAll();
                     },
                   ),
+                  if (_canPublishTravel(_activeCaptain))
+                    ListTile(
+                      leading: const Icon(Icons.commute_rounded, color: Color(0xFF4F46E5)),
+                      title: const Text('نشر وإدارة إعلانات السفر', style: TextStyle(fontWeight: FontWeight.bold)),
+                      onTap: () {
+                        Navigator.pop(ctx);
+                        _switchTab(5);
+                      },
+                    ),
                   ListTile(
                     leading: const Icon(Icons.person_outline, color: Color(0xFF475569)),
                     title: const Text('الملف الشخصي والمركبة والمستندات'),
@@ -1105,6 +1122,9 @@ class _CaptainShellState extends State<CaptainShell> with WidgetsBindingObserver
     }
 
     final Map<String, dynamic>? cap = _activeCaptain;
+    final bool canPublishTravel = _canPublishTravel(cap);
+    final int maxTabIndex = canPublishTravel ? 5 : 4;
+    final int safeIndex = _index.clamp(0, maxTabIndex);
     final unread = _notifications.where((n) => n['is_read'] != true).length;
 
     final openCount = cap == null
@@ -1228,7 +1248,7 @@ class _CaptainShellState extends State<CaptainShell> with WidgetsBindingObserver
                     ),
                   )
                 : IndexedStack(
-                    index: _index,
+                    index: safeIndex,
                     children: [
                       CaptainHomeScreen(
                         api: api,
@@ -1239,6 +1259,7 @@ class _CaptainShellState extends State<CaptainShell> with WidgetsBindingObserver
                         onRefresh: _loadAll,
                         onOpenOrdersTab: (filter) => _switchTab(1, ordersFilter: filter),
                         onOpenSettlementTab: () => _switchTab(3),
+                        onOpenTravelTab: canPublishTravel ? () => _switchTab(5) : null,
                       ),
                       CaptainOrdersScreen(
                         api: api,
@@ -1272,10 +1293,16 @@ class _CaptainShellState extends State<CaptainShell> with WidgetsBindingObserver
                         onLogout: _logout,
                         onDeleteAccount: _showDeleteAccountSheet,
                       ),
+                      if (canPublishTravel)
+                        CaptainTravelScreen(
+                          api: api,
+                          captain: cap,
+                          onRefresh: _loadAll,
+                        ),
                     ],
                   ),
         bottomNavigationBar: NavigationBar(
-          selectedIndex: _index,
+          selectedIndex: safeIndex,
           onDestinationSelected: (i) => _switchTab(i),
           destinations: [
             NavigationDestination(
@@ -1294,7 +1321,7 @@ class _CaptainShellState extends State<CaptainShell> with WidgetsBindingObserver
             const NavigationDestination(
               icon: Icon(Icons.list_alt_outlined),
               selectedIcon: Icon(Icons.list_alt),
-              label: 'أوردرات اليوم',
+              label: 'الأوردرات',
             ),
             const NavigationDestination(
               icon: Icon(Icons.receipt_long_outlined),
@@ -1309,8 +1336,14 @@ class _CaptainShellState extends State<CaptainShell> with WidgetsBindingObserver
             const NavigationDestination(
               icon: Icon(Icons.person_outline),
               selectedIcon: Icon(Icons.person),
-              label: 'الملف الشخصي',
+              label: 'حسابي',
             ),
+            if (canPublishTravel)
+              const NavigationDestination(
+                icon: Icon(Icons.commute_outlined),
+                selectedIcon: Icon(Icons.commute_rounded),
+                label: 'السفر',
+              ),
           ],
         ),
       ),
