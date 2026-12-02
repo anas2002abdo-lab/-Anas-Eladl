@@ -87,6 +87,7 @@ DEPLOY_ARGS=(
   --allow-unauthenticated
   --execution-environment gen2
   --port 8080
+  --concurrency "${CONCURRENCY:-500}"
   --max-instances 1
   --session-affinity
   --timeout 3600

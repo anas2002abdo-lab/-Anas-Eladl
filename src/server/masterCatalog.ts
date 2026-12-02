@@ -29,6 +29,28 @@ import {
 } from './mainCategoriesSystem.ts';
 
 // ============================================================================
+// 0. Bounded Storefront Read Cache (TTL + Explicit Mutation Invalidation)
+// ============================================================================
+
+const STOREFRONT_BASE_TTL_MS = 15_000;
+const STOREFRONT_SEARCH_TTL_MS = 10_000;
+const STOREFRONT_SEARCH_MAX_ENTRIES = 250;
+
+let storefrontCacheVersion = 0;
+let cachedHomeBase: { version: number; expiresAt: number; data: Record<string, any> } | null = null;
+let cachedHomePool: { version: number; expiresAt: number; total: number; items: Array<Record<string, any>> } | null = null;
+let cachedSearchMeta: { version: number; expiresAt: number; data: Record<string, any> } | null = null;
+const cachedSearchResponses = new Map<string, { version: number; expiresAt: number; payload: Record<string, any> }>();
+
+export function invalidateStorefrontReadCache(): void {
+  storefrontCacheVersion++;
+  cachedHomeBase = null;
+  cachedHomePool = null;
+  cachedSearchMeta = null;
+  cachedSearchResponses.clear();
+}
+
+// ============================================================================
 // 1. Text, Brand & Size Normalization Engine (Arabic + English + Units)
 // ============================================================================
 
@@ -2811,6 +2833,138 @@ export function registerMasterCatalogRoutes(app: Express): void {
     return h >>> 0;
   }
 
+  const getStorefrontBaseData = () => {
+    const now = Date.now();
+    if (cachedHomeBase && cachedHomeBase.version === storefrontCacheVersion && cachedHomeBase.expiresAt > now) {
+      return cachedHomeBase.data as {
+        banners: Array<Record<string, any>>;
+        rolledCategories: Array<Record<string, any>>;
+        brands: string[];
+        mainCategories: unknown;
+      };
+    }
+
+    const banners = (db
+      .prepare('SELECT * FROM storefront_banners WHERE is_active = 1 ORDER BY sort_order ASC, created_at DESC')
+      .all() as Array<Record<string, any>>).map((b) => {
+      const tf = String(b.target_filter || '');
+      const targetService = tf.startsWith('service:') ? tf.slice('service:'.length).trim() : null;
+      return {
+        ...b,
+        target_service: targetService || null,
+      };
+    });
+
+    // Single GROUP BY pass replaces 2 correlated subqueries per category
+    const catAggRows = db
+      .prepare(`
+        SELECT
+          p.category_id,
+          COUNT(*) AS products_count,
+          MAX(CASE WHEN TRIM(COALESCE(p.image_url, '')) != '' THEN p.image_url ELSE NULL END) AS sample_image_url
+        FROM products p
+        WHERE p.is_available = 1
+        GROUP BY p.category_id
+      `)
+      .all() as Array<{ category_id: string; products_count: number; sample_image_url: string | null }>;
+    const catAggMap = new Map(catAggRows.map((r) => [String(r.category_id), r]));
+
+    const rawCategories = (db
+      .prepare(`
+        SELECT
+          c.id, c.scope, c.parent_id, c.level, c.full_path_ar, c.name_ar, c.name_en, c.image_url, c.sort_order,
+          c.group_key, c.group_name_ar
+        FROM categories c
+        WHERE c.is_active = 1
+          AND c.scope IN ('merchant', 'pharmacy')
+          AND (c.merchant_id IS NULL OR EXISTS (SELECT 1 FROM merchants m WHERE m.id = c.merchant_id))
+        ORDER BY c.level ASC, c.sort_order ASC, c.name_ar ASC
+      `)
+      .all() as Array<Record<string, any>>).map((c): Record<string, any> => {
+      const agg = catAggMap.get(String(c.id));
+      return {
+        ...c,
+        products_count: agg ? Number(agg.products_count || 0) : 0,
+        sample_image_url: agg?.sample_image_url || '',
+      };
+    });
+
+    const enrichedCategories = enrichAndOrderCategories(rawCategories);
+    const directCountById = new Map<string, number>();
+    for (const c of enrichedCategories) directCountById.set(String(c.id), Number(c.products_count || 0));
+    const rolledCategories = enrichedCategories.map((c) => {
+      const descendants = getCategoryAndDescendantIds(String(c.id));
+      let totalCnt = 0;
+      for (const did of descendants) totalCnt += directCountById.get(did) || 0;
+      return {
+        ...c,
+        products_count: totalCnt,
+        image_url: c.image_url || c.sample_image_url || '',
+      };
+    });
+
+    const brands = (db
+      .prepare(`
+        SELECT DISTINCT COALESCE(NULLIF(TRIM(mp.brand), ''), NULLIF(TRIM(p.brand), '')) AS brand_name
+        FROM products p
+        LEFT JOIN master_products mp ON mp.id = p.master_product_id
+        WHERE p.is_available = 1
+          AND COALESCE(NULLIF(TRIM(mp.brand), ''), NULLIF(TRIM(p.brand), '')) IS NOT NULL
+        LIMIT 24
+      `)
+      .all() as Array<{ brand_name: string }>).map((b) => b.brand_name);
+
+    const mainCategories = getActiveMainCategoriesForStorefront();
+    const data = { banners, rolledCategories, brands, mainCategories };
+    cachedHomeBase = { version: storefrontCacheVersion, expiresAt: now + STOREFRONT_BASE_TTL_MS, data };
+    return data;
+  };
+
+  const getStorefrontAllHomePool = () => {
+    const now = Date.now();
+    if (cachedHomePool && cachedHomePool.version === storefrontCacheVersion && cachedHomePool.expiresAt > now) {
+      return cachedHomePool;
+    }
+
+    const allDeduped = db
+      .prepare(`
+        SELECT * FROM (
+          SELECT
+            p.*,
+            m.business_name_ar AS merchant_name,
+            m.merchant_type,
+            c.name_ar AS category_name,
+            c.group_key AS category_group_key,
+            mp.canonical_name_ar AS master_name_ar,
+            mp.canonical_name_en AS master_name_en,
+            mp.brand AS master_brand,
+            mp.size_label AS master_size_label,
+            mp.image_url AS master_image_url,
+            mp.description AS master_description,
+            ROW_NUMBER() OVER (
+              PARTITION BY COALESCE(p.master_product_id, p.id)
+              ORDER BY p.is_offer DESC, COALESCE(p.sale_price, p.base_price) ASC
+            ) AS rn
+          FROM products p
+          JOIN merchants m ON m.id = p.merchant_id
+          LEFT JOIN categories c ON c.id = p.category_id
+          LEFT JOIN master_products mp ON mp.id = p.master_product_id
+          WHERE p.is_available = 1 AND m.verification_status IN ('approved', 'pending')
+        ) sub
+        WHERE sub.rn = 1
+      `)
+      .all() as Array<Record<string, any>>;
+
+    const enrichedPool = enrichStorefrontProducts(allDeduped);
+    cachedHomePool = {
+      version: storefrontCacheVersion,
+      expiresAt: now + STOREFRONT_BASE_TTL_MS,
+      total: enrichedPool.length,
+      items: enrichedPool,
+    };
+    return cachedHomePool;
+  };
+
   app.get('/api/storefront/home', (req: Request, res: Response) => {
     const filter = String(req.query.filter || 'for_you').trim(); // for_you | fresh | groceries | offers | free_delivery
     const mainCategoryId = String(req.query.main_category_id || '').trim();
@@ -2832,46 +2986,36 @@ export function registerMasterCatalogRoutes(app: Express): void {
       res.setHeader('Cache-Control', 'no-store, no-cache, must-revalidate');
     }
 
-    const banners = (db
-      .prepare('SELECT * FROM storefront_banners WHERE is_active = 1 ORDER BY sort_order ASC, created_at DESC')
-      .all() as Array<Record<string, any>>).map((b) => {
-      const tf = String(b.target_filter || '');
-      const targetService = tf.startsWith('service:') ? tf.slice('service:'.length).trim() : null;
-      return {
-        ...b,
-        target_service: targetService || null,
-      };
-    });
+    const { banners, rolledCategories, brands, mainCategories } = getStorefrontBaseData();
 
-    const rawCategories = db
-      .prepare(`
-        SELECT
-          c.id, c.scope, c.parent_id, c.level, c.full_path_ar, c.name_ar, c.name_en, c.image_url, c.sort_order,
-          c.group_key, c.group_name_ar,
-          (SELECT COUNT(*) FROM products p WHERE p.category_id = c.id AND p.is_available = 1) AS products_count,
-          (SELECT p.image_url FROM products p WHERE p.category_id = c.id AND p.is_available = 1 AND TRIM(COALESCE(p.image_url, '')) != '' LIMIT 1) AS sample_image_url
-        FROM categories c
-        WHERE c.is_active = 1
-          AND c.scope IN ('merchant', 'pharmacy')
-          AND (c.merchant_id IS NULL OR EXISTS (SELECT 1 FROM merchants m WHERE m.id = c.merchant_id))
-        ORDER BY c.level ASC, c.sort_order ASC, c.name_ar ASC
-      `)
-      .all() as Array<Record<string, any>>;
+    if (isAllHomeFeed) {
+      const effectiveSeed = requestedSeed || `${Date.now()}-${Math.floor(Math.random() * 1_000_000_000)}`;
+      const pool = getStorefrontAllHomePool();
+      const scored = pool.items.map((item) => ({
+        item,
+        score: seededProductScore(String(item.id || ''), effectiveSeed),
+      }));
+      scored.sort((a, b) => {
+        if (a.score !== b.score) return a.score - b.score;
+        return String(a.item.id || '').localeCompare(String(b.item.id || ''));
+      });
+      const pageProducts = scored.slice(offset, offset + limit).map((x) => x.item);
 
-    const enrichedCategories = enrichAndOrderCategories(rawCategories);
-    // Roll up products_count so parent categories show total products across all subcategories
-    const directCountById = new Map<string, number>();
-    for (const c of enrichedCategories) directCountById.set(String(c.id), Number(c.products_count || 0));
-    const rolledCategories = enrichedCategories.map((c) => {
-      const descendants = getCategoryAndDescendantIds(String(c.id));
-      let totalCnt = 0;
-      for (const did of descendants) totalCnt += directCountById.get(did) || 0;
-      return {
-        ...c,
-        products_count: totalCnt,
-        image_url: c.image_url || c.sample_image_url || '',
-      };
-    });
+      return res.json({
+        banners,
+        main_categories: mainCategories,
+        categories: rolledCategories,
+        products: pageProducts,
+        brands,
+        shuffle_seed: effectiveSeed,
+        pagination: {
+          page,
+          limit,
+          total: pool.total,
+          has_more: offset + pageProducts.length < pool.total,
+        },
+      });
+    }
 
     const where: string[] = [
       'p.is_available = 1',
@@ -2920,7 +3064,6 @@ export function registerMasterCatalogRoutes(app: Express): void {
 
     const whereSql = `WHERE ${where.join(' AND ')}`;
 
-    // Deduplicate same master_product_id in home feed by preferring cheapest store listing
     const totalRow = merchantId
       ? (db
           .prepare(`
@@ -2943,49 +3086,8 @@ export function registerMasterCatalogRoutes(app: Express): void {
           `)
           .get(...params) as { c: number });
 
-    const effectiveSeed = isAllHomeFeed
-      ? requestedSeed || `${Date.now()}-${Math.floor(Math.random() * 1_000_000_000)}`
-      : '';
-
     let rawProducts: Array<Record<string, any>>;
-    if (isAllHomeFeed) {
-      const allDeduped = db
-        .prepare(`
-          SELECT * FROM (
-            SELECT
-              p.*,
-              m.business_name_ar AS merchant_name,
-              m.merchant_type,
-              c.name_ar AS category_name,
-              c.group_key AS category_group_key,
-              mp.canonical_name_ar AS master_name_ar,
-              mp.canonical_name_en AS master_name_en,
-              mp.brand AS master_brand,
-              mp.size_label AS master_size_label,
-              mp.image_url AS master_image_url,
-              mp.description AS master_description,
-              ROW_NUMBER() OVER (
-                PARTITION BY COALESCE(p.master_product_id, p.id)
-                ORDER BY p.is_offer DESC, COALESCE(p.sale_price, p.base_price) ASC
-              ) AS rn
-            FROM products p
-            JOIN merchants m ON m.id = p.merchant_id
-            LEFT JOIN categories c ON c.id = p.category_id
-            LEFT JOIN master_products mp ON mp.id = p.master_product_id
-            ${whereSql}
-          ) sub
-          WHERE sub.rn = 1
-        `)
-        .all(...params) as Array<Record<string, any>>;
-
-      allDeduped.sort((a, b) => {
-        const sa = seededProductScore(String(a.id || ''), effectiveSeed);
-        const sb = seededProductScore(String(b.id || ''), effectiveSeed);
-        if (sa !== sb) return sa - sb;
-        return String(a.id || '').localeCompare(String(b.id || ''));
-      });
-      rawProducts = allDeduped.slice(offset, offset + limit);
-    } else if (merchantId) {
+    if (merchantId) {
       rawProducts = db
         .prepare(`
           SELECT
@@ -3042,28 +3144,12 @@ export function registerMasterCatalogRoutes(app: Express): void {
         .all(...params, limit, offset) as Array<Record<string, any>>;
     }
 
-    const dedupedRows = rawProducts;
-
-    const brands = db
-      .prepare(`
-        SELECT DISTINCT COALESCE(NULLIF(TRIM(mp.brand), ''), NULLIF(TRIM(p.brand), '')) AS brand_name
-        FROM products p
-        LEFT JOIN master_products mp ON mp.id = p.master_product_id
-        WHERE p.is_available = 1
-          AND COALESCE(NULLIF(TRIM(mp.brand), ''), NULLIF(TRIM(p.brand), '')) IS NOT NULL
-        LIMIT 24
-      `)
-      .all() as Array<{ brand_name: string }>;
-
-    const mainCategories = getActiveMainCategoriesForStorefront();
-
     res.json({
       banners,
       main_categories: mainCategories,
       categories: rolledCategories,
-      products: enrichStorefrontProducts(dedupedRows),
-      brands: brands.map((b) => b.brand_name),
-      ...(effectiveSeed ? { shuffle_seed: effectiveSeed } : {}),
+      products: enrichStorefrontProducts(rawProducts),
+      brands,
       pagination: {
         page,
         limit,
@@ -3072,6 +3158,163 @@ export function registerMasterCatalogRoutes(app: Express): void {
       },
     });
   });
+
+  const getSearchSharedMeta = () => {
+    const now = Date.now();
+    if (cachedSearchMeta && cachedSearchMeta.version === storefrontCacheVersion && cachedSearchMeta.expiresAt > now) {
+      return cachedSearchMeta.data as {
+        topOffersEnriched: Array<Record<string, any>>;
+        trendingQueries: string[];
+        availableBrands: string[];
+        allActiveStores: Array<Record<string, any>>;
+        availableStores: Array<Record<string, any>>;
+      };
+    }
+
+    const topOffers = db
+      .prepare(`
+        SELECT
+          p.*,
+          m.business_name_ar AS merchant_name,
+          m.merchant_type,
+          c.name_ar AS category_name,
+          c.group_key AS category_group_key,
+          mp.canonical_name_ar AS master_name_ar,
+          mp.brand AS master_brand,
+          mp.size_label AS master_size_label,
+          mp.image_url AS master_image_url
+        FROM products p
+        JOIN merchants m ON m.id = p.merchant_id
+        LEFT JOIN categories c ON c.id = p.category_id
+        LEFT JOIN master_products mp ON mp.id = p.master_product_id
+        WHERE p.is_available = 1 AND (p.is_offer = 1 OR (p.sale_price IS NOT NULL AND p.sale_price < p.base_price))
+        ORDER BY (p.base_price - COALESCE(p.sale_price, p.base_price)) DESC, p.updated_at DESC
+        LIMIT 8
+      `)
+      .all() as Array<Record<string, any>>;
+
+    const realTrending = db
+      .prepare(`
+        SELECT DISTINCT name_ar AS label FROM (
+          SELECT name_ar FROM products WHERE is_available = 1 ORDER BY purchase_count DESC, is_offer DESC LIMIT 6
+        )
+      `)
+      .all() as Array<{ label: string }>;
+
+    const trendingQueries = Array.from(
+      new Set([
+        ...realTrending.map((t) => t.label),
+        'حليب',
+        'نسكافيه',
+        'أرز',
+        'زيت',
+        'دجاج',
+        'منظفات',
+        'عصائر',
+        'جبنة',
+      ])
+    ).slice(0, 10);
+
+    const availableBrands = (db
+      .prepare(`
+        SELECT DISTINCT COALESCE(NULLIF(TRIM(mp.brand), ''), NULLIF(TRIM(p.brand), '')) AS b
+        FROM products p
+        LEFT JOIN master_products mp ON mp.id = p.master_product_id
+        WHERE p.is_available = 1 AND COALESCE(NULLIF(TRIM(mp.brand), ''), NULLIF(TRIM(p.brand), '')) IS NOT NULL
+        LIMIT 20
+      `)
+      .all() as Array<{ b: string }>).map((x) => x.b);
+
+    // Aggregate reviews, follows, products & offers in single GROUP BY passes instead of 5 correlated subqueries per merchant
+    const revMap = new Map(
+      (db
+        .prepare("SELECT merchant_id, ROUND(AVG(rating), 1) AS rating_avg, COUNT(*) AS rating_count FROM store_reviews WHERE status = 'visible' GROUP BY merchant_id")
+        .all() as Array<{ merchant_id: string; rating_avg: number; rating_count: number }>
+      ).map((r) => [String(r.merchant_id), r])
+    );
+    const folMap = new Map(
+      (db
+        .prepare('SELECT merchant_id, COUNT(*) AS followers_count FROM store_follows GROUP BY merchant_id')
+        .all() as Array<{ merchant_id: string; followers_count: number }>
+      ).map((r) => [String(r.merchant_id), Number(r.followers_count || 0)])
+    );
+    const prodAggMap = new Map(
+      (db
+        .prepare(`
+          SELECT
+            merchant_id,
+            COUNT(*) AS products_count,
+            SUM(CASE WHEN is_offer = 1 OR (sale_price IS NOT NULL AND sale_price < base_price) THEN 1 ELSE 0 END) AS offers_count
+          FROM products
+          WHERE is_available = 1
+          GROUP BY merchant_id
+        `)
+        .all() as Array<{ merchant_id: string; products_count: number; offers_count: number }>
+      ).map((r) => [String(r.merchant_id), r])
+    );
+
+    const allActiveStores = (db
+      .prepare(`
+        SELECT
+          m.id,
+          m.business_name_ar,
+          COALESCE(m.business_name_en, '') AS business_name_en,
+          COALESCE(m.branch_name, '') AS branch_name,
+          COALESCE(m.description_ar, '') AS description_ar,
+          COALESCE(m.image_url, '') AS image_url,
+          COALESCE(m.cover_image_url, '') AS cover_image_url,
+          COALESCE(m.merchant_type, 'supermarket') AS merchant_type,
+          COALESCE(m.is_open_now, 1) AS is_open,
+          COALESCE(m.working_hours, '') AS working_hours,
+          COALESCE(m.address_detail, '') AS address_detail,
+          COALESCE(m.zone_name, '') AS zone_name
+        FROM merchants m
+        WHERE COALESCE(m.verification_status, 'approved') IN ('approved', 'pending')
+      `)
+      .all() as Array<Record<string, any>>)
+      .map((m): Record<string, any> => {
+        const rev = revMap.get(String(m.id));
+        const pAgg = prodAggMap.get(String(m.id));
+        return {
+          ...m,
+          rating_avg: rev ? Number(rev.rating_avg || 0) : 0,
+          rating_count: rev ? Number(rev.rating_count || 0) : 0,
+          followers_count: folMap.get(String(m.id)) || 0,
+          products_count: pAgg ? Number(pAgg.products_count || 0) : 0,
+          offers_count: pAgg ? Number(pAgg.offers_count || 0) : 0,
+        };
+      })
+      .sort(
+        (a, b) =>
+          Number(b.is_open || 0) - Number(a.is_open || 0) ||
+          Number(b.rating_avg || 0) - Number(a.rating_avg || 0) ||
+          Number(b.products_count || 0) - Number(a.products_count || 0)
+      );
+
+    const availableStores = allActiveStores
+      .filter((m) => Number(m.products_count || 0) > 0)
+      .slice(0, 20)
+      .map((m) => ({
+        id: String(m.id),
+        business_name_ar: String(m.business_name_ar || ''),
+        products_count: Number(m.products_count || 0),
+        image_url: String(m.image_url || ''),
+        is_open: Boolean(m.is_open),
+        is_open_now: Boolean(m.is_open),
+        rating_avg: Number(m.rating_avg || 0),
+        rating_count: Number(m.rating_count || 0),
+      }));
+
+    const data = {
+      topOffersEnriched: enrichStorefrontProducts(topOffers),
+      trendingQueries,
+      availableBrands,
+      allActiveStores,
+      availableStores,
+    };
+    cachedSearchMeta = { version: storefrontCacheVersion, expiresAt: now + STOREFRONT_BASE_TTL_MS, data };
+    return data;
+  };
 
   app.get('/api/storefront/search', (req: Request, res: Response) => {
     const q = String(req.query.q || '').trim();
@@ -3082,6 +3325,13 @@ export function registerMasterCatalogRoutes(app: Express): void {
     const maxPrice = req.query.max_price !== undefined && req.query.max_price !== '' ? Number(req.query.max_price) : null;
     const sortBy = String(req.query.sort || 'relevance'); // relevance | price_asc | price_desc | discount
     const limit = Math.min(48, Math.max(10, parseInt(String(req.query.limit || '24'), 10) || 24));
+
+    const cacheKey = `${q}|${merchantId}|${categoryId}|${brand}|${minPrice ?? ''}|${maxPrice ?? ''}|${sortBy}|${limit}`;
+    const now = Date.now();
+    const cachedRes = cachedSearchResponses.get(cacheKey);
+    if (cachedRes && cachedRes.version === storefrontCacheVersion && cachedRes.expiresAt > now) {
+      return res.json(cachedRes.payload);
+    }
 
     const where: string[] = ['p.is_available = 1', "m.verification_status IN ('approved', 'pending')"];
     const params: unknown[] = [];
@@ -3162,86 +3412,7 @@ export function registerMasterCatalogRoutes(app: Express): void {
       `)
       .all(...params, limit) as Array<Record<string, any>>;
 
-    const topOffers = db
-      .prepare(`
-        SELECT
-          p.*,
-          m.business_name_ar AS merchant_name,
-          m.merchant_type,
-          c.name_ar AS category_name,
-          c.group_key AS category_group_key,
-          mp.canonical_name_ar AS master_name_ar,
-          mp.brand AS master_brand,
-          mp.size_label AS master_size_label,
-          mp.image_url AS master_image_url
-        FROM products p
-        JOIN merchants m ON m.id = p.merchant_id
-        LEFT JOIN categories c ON c.id = p.category_id
-        LEFT JOIN master_products mp ON mp.id = p.master_product_id
-        WHERE p.is_available = 1 AND (p.is_offer = 1 OR (p.sale_price IS NOT NULL AND p.sale_price < p.base_price))
-        ORDER BY (p.base_price - COALESCE(p.sale_price, p.base_price)) DESC, p.updated_at DESC
-        LIMIT 8
-      `)
-      .all() as Array<Record<string, any>>;
-
-    // Trending searches derived from real top categories/brands/products + grocery defaults
-    const realTrending = db
-      .prepare(`
-        SELECT DISTINCT name_ar AS label FROM (
-          SELECT name_ar FROM products WHERE is_available = 1 ORDER BY purchase_count DESC, is_offer DESC LIMIT 6
-        )
-      `)
-      .all() as Array<{ label: string }>;
-
-    const trendingQueries = Array.from(
-      new Set([
-        ...realTrending.map((t) => t.label),
-        'حليب',
-        'نسكافيه',
-        'أرز',
-        'زيت',
-        'دجاج',
-        'منظفات',
-        'عصائر',
-        'جبنة',
-      ])
-    ).slice(0, 10);
-
-    const availableBrands = db
-      .prepare(`
-        SELECT DISTINCT COALESCE(NULLIF(TRIM(mp.brand), ''), NULLIF(TRIM(p.brand), '')) AS b
-        FROM products p
-        LEFT JOIN master_products mp ON mp.id = p.master_product_id
-        WHERE p.is_available = 1 AND COALESCE(NULLIF(TRIM(mp.brand), ''), NULLIF(TRIM(p.brand), '')) IS NOT NULL
-        LIMIT 20
-      `)
-      .all() as Array<{ b: string }>;
-
-    const allActiveStores = db
-      .prepare(`
-        SELECT
-          m.id,
-          m.business_name_ar,
-          COALESCE(m.business_name_en, '') AS business_name_en,
-          COALESCE(m.branch_name, '') AS branch_name,
-          COALESCE(m.description_ar, '') AS description_ar,
-          COALESCE(m.image_url, '') AS image_url,
-          COALESCE(m.cover_image_url, '') AS cover_image_url,
-          COALESCE(m.merchant_type, 'supermarket') AS merchant_type,
-          COALESCE(m.is_open_now, 1) AS is_open,
-          COALESCE((SELECT ROUND(AVG(sr.rating), 1) FROM store_reviews sr WHERE sr.merchant_id = m.id AND sr.status = 'visible'), 0) AS rating_avg,
-          COALESCE((SELECT COUNT(*) FROM store_reviews sr WHERE sr.merchant_id = m.id AND sr.status = 'visible'), 0) AS rating_count,
-          COALESCE((SELECT COUNT(*) FROM store_follows sf WHERE sf.merchant_id = m.id), 0) AS followers_count,
-          COALESCE(m.working_hours, '') AS working_hours,
-          COALESCE(m.address_detail, '') AS address_detail,
-          COALESCE(m.zone_name, '') AS zone_name,
-          (SELECT COUNT(*) FROM products p WHERE p.merchant_id = m.id AND p.is_available = 1) AS products_count,
-          (SELECT COUNT(*) FROM products p WHERE p.merchant_id = m.id AND p.is_available = 1 AND (p.is_offer = 1 OR (p.sale_price IS NOT NULL AND p.sale_price < p.base_price))) AS offers_count
-        FROM merchants m
-        WHERE COALESCE(m.verification_status, 'approved') IN ('approved', 'pending')
-        ORDER BY COALESCE(m.is_open_now, 1) DESC, rating_avg DESC, products_count DESC
-      `)
-      .all() as Array<Record<string, any>>;
+    const { topOffersEnriched, trendingQueries, availableBrands, allActiveStores, availableStores } = getSearchSharedMeta();
 
     const storeTypeArabic = (t: string): string => {
       switch ((t || '').toLowerCase()) {
@@ -3319,20 +3490,6 @@ export function registerMasterCatalogRoutes(app: Express): void {
           .map((entry) => formatStoreCard(entry.m))
       : allActiveStores.slice(0, 16).map(formatStoreCard);
 
-    const availableStores = allActiveStores
-      .filter((m) => Number(m.products_count || 0) > 0)
-      .slice(0, 20)
-      .map((m) => ({
-        id: String(m.id),
-        business_name_ar: String(m.business_name_ar || ''),
-        products_count: Number(m.products_count || 0),
-        image_url: String(m.image_url || ''),
-        is_open: Boolean(m.is_open),
-        is_open_now: Boolean(m.is_open),
-        rating_avg: Number(m.rating_avg || 0),
-        rating_count: Number(m.rating_count || 0),
-      }));
-
     const dedupedSearchItems = merchantId
       ? rawItems
       : (() => {
@@ -3365,17 +3522,29 @@ export function registerMasterCatalogRoutes(app: Express): void {
           return list;
         })();
 
-    res.json({
+    const payload = {
       query: q,
       stores: matchedStores,
       items: enrichStorefrontProducts(dedupedSearchItems),
-      top_offers: enrichStorefrontProducts(topOffers),
+      top_offers: topOffersEnriched,
       trending_queries: trendingQueries,
       facets: {
-        brands: availableBrands.map((x) => x.b),
+        brands: availableBrands,
         stores: availableStores,
       },
+    };
+
+    if (cachedSearchResponses.size >= STOREFRONT_SEARCH_MAX_ENTRIES) {
+      const oldestKey = cachedSearchResponses.keys().next().value;
+      if (oldestKey !== undefined) cachedSearchResponses.delete(oldestKey);
+    }
+    cachedSearchResponses.set(cacheKey, {
+      version: storefrontCacheVersion,
+      expiresAt: now + STOREFRONT_SEARCH_TTL_MS,
+      payload,
     });
+
+    res.json(payload);
   });
 
   app.get(

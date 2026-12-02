@@ -140,14 +140,29 @@ export function runSmartDispatch(params: {
   required_vehicle?: string;
   pickup_lat: number;
   pickup_lng: number;
+  prefer_nearest?: boolean;
 }) {
-  const config = db.prepare('SELECT * FROM dispatch_config WHERE id = ?').get('default') as DispatchConfig;
+  const config = db.prepare('SELECT * FROM dispatch_config WHERE id = ?').get('default') as DispatchConfig & {
+    priority_mode?: string;
+  };
   const rows = db.prepare('SELECT * FROM captains').all() as Array<
     Omit<CaptainRecord, 'allowed_services' | 'documents' | 'is_eligible_for_rides'> & {
       allowed_services_json: string;
       is_eligible_for_rides: number;
     }
   >;
+
+  const busyRideCaptainIds = new Set<string>(
+    (
+      db
+        .prepare(
+          `SELECT DISTINCT captain_id FROM trips
+           WHERE captain_id IS NOT NULL
+             AND status IN ('accepted', 'captain_accepted', 'arrived', 'captain_arrived', 'in_progress')`
+        )
+        .all() as Array<{ captain_id: string }>
+    ).map((r) => String(r.captain_id))
+  );
 
   const excluded: Array<{ captain_name: string; reason: string }> = [];
   const candidates: Array<{
@@ -171,6 +186,10 @@ export function runSmartDispatch(params: {
     }
     if (c.availability_status !== 'available') {
       excluded.push({ captain_name: c.full_name, reason: `الحالة ليست متاح (${c.availability_status})` });
+      continue;
+    }
+    if (busyRideCaptainIds.has(String(c.id))) {
+      excluded.push({ captain_name: c.full_name, reason: 'مشغول حاليًا في مشوار نشط' });
       continue;
     }
     const compat = isCaptainCompatibleWithService(c, params.service_type);
@@ -222,7 +241,14 @@ export function runSmartDispatch(params: {
     });
   }
 
-  candidates.sort((a, b) => b.score - a.score);
+  const prioritizeNearest = Boolean(params.prefer_nearest) || String(config.priority_mode || '') === 'nearest';
+  candidates.sort((a, b) => {
+    if (prioritizeNearest && a.distance_km !== b.distance_km) {
+      return a.distance_km - b.distance_km;
+    }
+    if (b.score !== a.score) return b.score - a.score;
+    return a.distance_km - b.distance_km;
+  });
   return {
     config,
     winner: candidates[0] ?? null,

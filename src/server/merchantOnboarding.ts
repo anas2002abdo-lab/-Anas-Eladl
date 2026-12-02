@@ -16,6 +16,7 @@ function attachOptionalAuth(req: Request, _res: Response, next: NextFunction): v
   next();
 }
 import { db, hashPassword, recordAuditLog, uid } from './db.ts';
+import { isObjectStoragePublicUrl } from './objectStorage.ts';
 import { linkMerchantOffersToMainCategory } from './mainCategoriesSystem.ts';
 import {
   MERCHANT_ACTIVITY_REGISTRY,
@@ -61,7 +62,7 @@ const MAX_DOC_DATA_URL_BYTES = 5 * 1024 * 1024; // 5 MB
 function normalizeAndPersistBrandingImage(raw: unknown): string {
   const val = String(raw || '').trim();
   if (!val) return '';
-  if (/^\/api\/public\/merchant-media\/[a-zA-Z0-9_-]{4,80}$/.test(val)) {
+  if (/^\/api\/public\/merchant-media\/[a-zA-Z0-9_-]{4,80}$/.test(val) || isObjectStoragePublicUrl(val)) {
     return val;
   }
   const match = val.match(/^data:(image\/(?:jpeg|jpg|png|webp));base64,([A-Za-z0-9+/=\s]+)$/i);

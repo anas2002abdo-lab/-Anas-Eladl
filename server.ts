@@ -40,8 +40,14 @@ import {
   ensureMasterProductForListing,
   getStorefrontProductDetailsData,
   reconcileAllExistingProductsToMasterCatalog,
+  invalidateStorefrontReadCache,
 } from './src/server/masterCatalog.ts';
 import { registerRidesRoutes } from './src/server/ridesSystem.ts';
+import {
+  isObjectStorageConfigured,
+  offloadBodyDataUrlsToObjectStorage,
+  uploadDataUrlToObjectStorage,
+} from './src/server/objectStorage.ts';
 import {
   getVehicleTypeCompatibility,
   isCaptainCompatibleWithService,
@@ -150,17 +156,44 @@ const READ_ONLY_POST_PATHS = new Set([
   '/pricing/simulate',
 ]);
 
+const HIGH_FREQ_GPS_PATH_RE = /^\/(?:mobile\/captain\/[^/]+\/location|rides\/[^/]+\/location)$/;
+const CATALOG_CACHE_MUTATION_RE = /^\/(?:products|categories|merchants|banners|storefront|main-categories|master-catalog|merchant\/|stores)/i;
+const PUBLIC_CACHEABLE_GET_RE = /^\/(?:storefront\/(?:home|search|main-categories|banners|products|merchants)|public\/(?:merchant-media|service-media)\/)/i;
+
+let gpsCloudSyncTimer: ReturnType<typeof setTimeout> | null = null;
+function scheduleDebouncedGpsCloudSync(): void {
+  if (!isCloudSqlConfigured() || gpsCloudSyncTimer) return;
+  gpsCloudSyncTimer = setTimeout(() => {
+    gpsCloudSyncTimer = null;
+    void syncIfSqliteMutated(db, 'gps:debounced_flush', rebuildProductsFtsIndex);
+  }, 15_000);
+  gpsCloudSyncTimer.unref?.();
+}
+
 app.use('/api', async (req, res, next) => {
   const isMutating =
     (req.method === 'POST' && !READ_ONLY_POST_PATHS.has(req.path)) ||
     req.method === 'PUT' ||
     req.method === 'PATCH' ||
     req.method === 'DELETE';
+  const isHighFreqGpsPing = isMutating && HIGH_FREQ_GPS_PATH_RE.test(req.path);
+
+  // Add CDN-friendly Cache-Control headers on public read-only catalog/media GET routes
+  if (req.method === 'GET' && PUBLIC_CACHEABLE_GET_RE.test(req.path)) {
+    if (req.path.startsWith('/public/')) {
+      res.setHeader('Cache-Control', 'public, max-age=86400, stale-while-revalidate=604800');
+    } else if (!req.headers.authorization) {
+      res.setHeader('Cache-Control', 'public, max-age=15, s-maxage=30, stale-while-revalidate=60');
+    }
+  }
 
   // 1. Cloud SQL hydration & cross-instance freshness gate (fail-safe 503 if unreachable)
+  // High-frequency GPS pings skip forceCheck to avoid full-DB sync stalls every 3 seconds.
   if (req.path !== '/health' && isCloudSqlConfigured()) {
     try {
-      await ensureFreshFromCloudSql(db, rebuildProductsFtsIndex, { forceCheck: isMutating });
+      await ensureFreshFromCloudSql(db, rebuildProductsFtsIndex, {
+        forceCheck: isMutating && !isHighFreqGpsPing,
+      });
       if (!postHydrationReconciled) {
         postHydrationReconciled = true;
         try {
@@ -185,16 +218,21 @@ app.use('/api', async (req, res, next) => {
   let cloudSqlFlushStarted = false;
 
   res.on('finish', () => {
-    if (isMutating && res.statusCode < 400 && !isCloudSqlConfigured()) {
-      sqlitePersistRef?.scheduleFlush(`api:${req.method}`, 1200);
-    }
-    // Zero-cost safety net: catches any SQLite write that happened outside res.json/res.send (e.g. GET links or 204)
-    if (isCloudSqlConfigured() && !cloudSqlFlushStarted) {
-      void syncIfSqliteMutated(db, `finish:${req.method}:${req.path}`, rebuildProductsFtsIndex);
+    if (isMutating && res.statusCode < 400) {
+      if (CATALOG_CACHE_MUTATION_RE.test(req.path)) {
+        invalidateStorefrontReadCache();
+      }
+      if (!isCloudSqlConfigured()) {
+        sqlitePersistRef?.scheduleFlush(`api:${req.method}`, isHighFreqGpsPing ? 10000 : 1200);
+      } else if (isHighFreqGpsPing) {
+        scheduleDebouncedGpsCloudSync();
+      } else if (!cloudSqlFlushStarted) {
+        void syncIfSqliteMutated(db, `finish:${req.method}:${req.path}`, rebuildProductsFtsIndex);
+      }
     }
   });
 
-  // 2. Awaited Cloud SQL write-through + optional async Gzip compression for /api JSON payloads >= 1 KB
+  // 2. Awaited Cloud SQL write-through (non-blocking push dispatch) + optional async Gzip for JSON >= 1 KB
   const acceptEnc = String(req.headers['accept-encoding'] || '').toLowerCase();
   const wantsGzip = acceptEnc.includes('gzip');
   const origJson = res.json.bind(res);
@@ -233,13 +271,9 @@ app.use('/api', async (req, res, next) => {
 
   res.json = ((body: unknown) => {
     if (res.headersSent) return res;
-    if (isMutating && res.statusCode < 400 && !cloudSqlFlushStarted) {
+    if (isMutating && !isHighFreqGpsPing && res.statusCode < 400 && !cloudSqlFlushStarted && isCloudSqlConfigured()) {
       cloudSqlFlushStarted = true;
-      const persistTask = isCloudSqlConfigured()
-        ? syncChangesToCloudSql(db, `api:${req.method}:${req.path}`, rebuildProductsFtsIndex)
-        : Promise.resolve();
-      persistTask
-        .then(() => awaitPendingPushNotifications(3500).catch(() => {}))
+      syncChangesToCloudSql(db, `api:${req.method}:${req.path}`, rebuildProductsFtsIndex)
         .then(() => {
           sendJsonPayload(body);
         })
@@ -258,17 +292,13 @@ app.use('/api', async (req, res, next) => {
     return res;
   }) as typeof res.json;
 
-  if (isMutating) {
+  if (isMutating && !isHighFreqGpsPing && isCloudSqlConfigured()) {
     res.send = ((body?: unknown) => {
       if (res.headersSent || cloudSqlFlushStarted || res.statusCode >= 400) {
         return origSend(body);
       }
       cloudSqlFlushStarted = true;
-      const persistTask = isCloudSqlConfigured()
-        ? syncChangesToCloudSql(db, `api:${req.method}:${req.path}`, rebuildProductsFtsIndex)
-        : Promise.resolve();
-      persistTask
-        .then(() => awaitPendingPushNotifications(3500).catch(() => {}))
+      syncChangesToCloudSql(db, `api:${req.method}:${req.path}`, rebuildProductsFtsIndex)
         .then(() => {
           if (!res.headersSent) origSend(body);
         })
@@ -426,6 +456,170 @@ app.use((req, _res, next) => {
   }
   next();
 });
+// Transparently offload inline base64 images to Cloudflare R2 / S3 when configured
+app.use('/api', async (req, _res, next) => {
+  if (
+    isObjectStorageConfigured() &&
+    (req.method === 'POST' || req.method === 'PUT' || req.method === 'PATCH') &&
+    req.body &&
+    typeof req.body === 'object'
+  ) {
+    try {
+      await offloadBodyDataUrlsToObjectStorage(req.body, `/api${req.path}`);
+    } catch (err) {
+      console.warn('[ObjectStorage] Middleware offload warning:', err instanceof Error ? err.message : err);
+    }
+  }
+  next();
+});
+
+app.post('/api/media/upload', requireAuth, async (req, res) => {
+  const body = (req.body || {}) as Record<string, unknown>;
+  const rawImage = String(body.image_data_url ?? body.image_base64 ?? body.image ?? '').trim();
+  const folder = typeof body.folder === 'string' ? body.folder : 'uploads';
+  if (!rawImage) {
+    return res.status(400).json({ error: 'يرجى إرسال الصورة المطلوبة' });
+  }
+  if (!/^data:image\/(jpeg|jpg|png|webp|gif);base64,[A-Za-z0-9+/=\s]+$/i.test(rawImage)) {
+    return res.status(400).json({ error: 'صيغة الصورة غير مدعومة (JPG / PNG / WEBP / GIF فقط)' });
+  }
+  if (rawImage.length > 14_000_000) {
+    return res.status(413).json({ error: 'حجم الصورة يتجاوز الحد الأقصى المسموح (10 ميجابايت)' });
+  }
+  if (!isObjectStorageConfigured()) {
+    return res.status(200).json({ ok: true, url: rawImage, storage: 'inline' });
+  }
+  try {
+    const uploadedUrl = await uploadDataUrlToObjectStorage(rawImage, folder);
+    if (!uploadedUrl) {
+      return res.status(400).json({ error: 'تعذر قراءة بيانات الصورة' });
+    }
+    return res.status(201).json({ ok: true, url: uploadedUrl, storage: 'r2' });
+  } catch (err) {
+    console.error('[POST /api/media/upload] error:', err);
+    return res.status(502).json({ error: 'تعذر رفع الصورة إلى وحدة التخزين السحابية، يرجى المحاولة لاحقًا' });
+  }
+});
+
+class InsufficientStockError extends Error {
+  readonly productName: string;
+  readonly available: number;
+  constructor(productName: string, available: number) {
+    super(
+      available <= 0
+        ? `نفد مخزون المنتج "${productName}" حاليًا`
+        : `الكمية المطلوبة من "${productName}" غير متوفرة بالمخزون (المتاح: ${available})`
+    );
+    this.name = 'InsufficientStockError';
+    this.productName = productName;
+    this.available = available;
+  }
+}
+
+/**
+ * Atomically deducts `products.stock_quantity` inside an active SQLite transaction
+ * for tracked-stock items (`stock_quantity > 0`). Legacy made-to-order restaurant items
+ * with `stock_quantity = 0` and `is_available = 1` remain unaffected so existing menus keep working.
+ */
+function deductInventoryForOrderItems(
+  items: Array<{ product_id?: string | null; name_ar?: string; quantity?: number; stock_deducted?: number }>
+): void {
+  if (!Array.isArray(items) || items.length === 0) return;
+
+  const lookupStmt = db.prepare('SELECT id, name_ar, stock_quantity, is_available FROM products WHERE id = ?');
+  const deductStmt = db.prepare(`
+    UPDATE products
+    SET stock_quantity = stock_quantity - ?,
+        is_available = CASE WHEN stock_quantity - ? <= 0 THEN 0 ELSE is_available END
+    WHERE id = ? AND is_available = 1 AND stock_quantity >= ?
+  `);
+
+  for (const item of items) {
+    const pid = item.product_id ? String(item.product_id).trim() : '';
+    if (!pid) continue;
+    const needed = Math.max(1, Math.ceil(Number(item.quantity || 1)));
+    const prod = lookupStmt.get(pid) as
+      | { id: string; name_ar: string; stock_quantity: number; is_available: number }
+      | undefined;
+    if (!prod) continue;
+    if (!prod.is_available) {
+      throw new InsufficientStockError(String(prod.name_ar || item.name_ar || 'المنتج'), 0);
+    }
+    const currentStock = Number(prod.stock_quantity ?? 0);
+    // Untracked / made-to-order item (stock_quantity === 0 while available === 1)
+    if (currentStock <= 0) {
+      continue;
+    }
+    const res = deductStmt.run(needed, needed, pid, needed);
+    if (res.changes === 0) {
+      const latest = lookupStmt.get(pid) as { stock_quantity?: number; name_ar?: string } | undefined;
+      throw new InsufficientStockError(
+        String(latest?.name_ar || prod.name_ar || item.name_ar || 'المنتج'),
+        Math.max(0, Number(latest?.stock_quantity ?? 0))
+      );
+    }
+    item.stock_deducted = needed;
+  }
+}
+
+/**
+ * Restores previously deducted stock when an order or store section is cancelled before pickup/delivery.
+ * Clears `stock_deducted` to 0 so repeated cancellation calls can never double-restore inventory.
+ */
+function restoreInventoryForOrderItems(
+  items: Array<Record<string, unknown>>
+): boolean {
+  if (!Array.isArray(items) || items.length === 0) return false;
+  const restoreStmt = db.prepare(`
+    UPDATE products
+    SET stock_quantity = stock_quantity + ?,
+        is_available = CASE WHEN stock_quantity = 0 THEN 1 ELSE is_available END
+    WHERE id = ?
+  `);
+  let restoredAny = false;
+  for (const item of items) {
+    const pid = item.product_id ? String(item.product_id).trim() : '';
+    const deducted = Math.floor(Number(item.stock_deducted || 0));
+    if (!pid || deducted <= 0) continue;
+    restoreStmt.run(deducted, pid);
+    item.stock_deducted = 0;
+    restoredAny = true;
+  }
+  return restoredAny;
+}
+
+function runRetentionCleanup(): { deletedTotal: number } {
+  const gpsDays = Math.max(1, Math.min(90, Math.floor(Number(process.env.RETENTION_GPS_LOGS_DAYS || 7)) || 7));
+  const notifDays = Math.max(7, Math.min(365, Math.floor(Number(process.env.RETENTION_READ_NOTIFICATIONS_DAYS || 30)) || 30));
+  let deletedTotal = 0;
+
+  const safeDelete = (sqlText: string, ...params: unknown[]) => {
+    try {
+      const res = db.prepare(sqlText).run(...params);
+      deletedTotal += Number(res.changes || 0);
+    } catch {
+      // ignore if optional table not initialized yet
+    }
+  };
+
+  safeDelete(`DELETE FROM ride_location_logs WHERE created_at < datetime('now', '-' || ? || ' days')`, gpsDays);
+  safeDelete(`DELETE FROM api_idempotency_keys WHERE expires_at <= datetime('now')`);
+  safeDelete(`DELETE FROM email_otp_codes WHERE expires_at <= datetime('now', '-1 day')`);
+  safeDelete(`DELETE FROM email_action_tokens WHERE expires_at <= datetime('now', '-1 day')`);
+  safeDelete(
+    `DELETE FROM notifications WHERE is_read = 1 AND created_at < datetime('now', '-' || ? || ' days')`,
+    notifDays
+  );
+  safeDelete(
+    `DELETE FROM user_sessions WHERE (revoked_at IS NOT NULL AND revoked_at < datetime('now', '-14 days')) OR expires_at < datetime('now', '-14 days')`
+  );
+
+  if (deletedTotal > 0) {
+    console.log(`[Retention] Cleaned ${deletedTotal} expired/temporary records to protect DB storage`);
+  }
+  return { deletedTotal };
+}
+
 registerCloudSyncRoutes(app);
 registerMasterCatalogRoutes(app);
 
@@ -885,13 +1079,117 @@ function reconcileAndDispatchSingleOrder(orderId: string): {
 
   const anchor = getAnchorStoreSection(activeSections);
   const ordNum = String(order.order_number);
+  const merchantName = anchor?.merchant_name || String(order.merchant_name || 'المتجر');
+
+  const dispatchCfgRow = db
+    .prepare("SELECT auto_dispatch_enabled FROM dispatch_config WHERE id = 'default'")
+    .get() as { auto_dispatch_enabled?: number } | undefined;
+  const autoDispatchEnabled = dispatchCfgRow ? Number(dispatchCfgRow.auto_dispatch_enabled ?? 1) === 1 : true;
+
+  if (autoDispatchEnabled) {
+    let pickupLat = Number(anchor?.merchant_lat || 0);
+    let pickupLng = Number(anchor?.merchant_lng || 0);
+    if (!Number.isFinite(pickupLat) || !Number.isFinite(pickupLng) || (pickupLat === 0 && pickupLng === 0)) {
+      const mRow = db
+        .prepare('SELECT lat, lng FROM merchants WHERE id = ?')
+        .get(anchor?.merchant_id || order.merchant_id) as { lat?: number | null; lng?: number | null } | undefined;
+      pickupLat = Number(mRow?.lat || order.customer_lat || 31.1583);
+      pickupLng = Number(mRow?.lng || order.customer_lng || 31.9369);
+    }
+
+    const serviceType: 'pharmacy' | 'stores' =
+      (anchor?.merchant_type || order.merchant_type) === 'pharmacy' ? 'pharmacy' : 'stores';
+    const dispatch = runSmartDispatch({
+      service_type: serviceType,
+      pickup_lat: pickupLat,
+      pickup_lng: pickupLng,
+      prefer_nearest: true,
+    });
+
+    if (dispatch.winner) {
+      const winner = dispatch.winner;
+      const upd = db
+        .prepare('UPDATE orders SET captain_id = ?, captain_name = ? WHERE id = ? AND captain_id IS NULL')
+        .run(winner.captain_id, winner.full_name, orderId);
+
+      if (upd.changes > 0) {
+        ensureOrderChatStarter(orderId, winner.full_name);
+        broadcastOrderChat(orderId, {
+          type: 'order:status',
+          order_id: orderId,
+          status: 'ready_for_pickup',
+          captain_id: winner.captain_id,
+          captain_name: winner.full_name,
+        });
+        broadcastToRooms(['admins', 'admin:all', `captain:${winner.captain_id}`], {
+          type: 'ORDER_AUTO_DISPATCHED',
+          order_id: orderId,
+          order_number: ordNum,
+          merchant_name: merchantName,
+          captain_id: winner.captain_id,
+          captain_name: winner.full_name,
+          distance_km: winner.distance_km,
+        });
+
+        enqueueSystemPushNotification({
+          targetApp: 'captain',
+          targetZone: String(order.zone_name || 'all'),
+          recipientId: winner.captain_id,
+          category: 'operational',
+          titleAr: `طلب جديد مسند إليك #${ordNum}`,
+          bodyAr: `الطلب #${ordNum} جاهز في ${merchantName} وتم إسناده إليك تلقائيًا (${winner.distance_km} كم) — يرجى التوجه للاستلام.`,
+          deepLink: 'order',
+          orderId,
+          status: 'ready_for_pickup',
+          channelId: 'otlobha_dispatch_channel',
+          sentBy: 'النظام',
+        });
+
+        if (order.customer_id) {
+          enqueueSystemPushNotification({
+            targetApp: 'customer',
+            targetZone: String(order.zone_name || 'all'),
+            recipientId: String(order.customer_id),
+            category: 'operational',
+            titleAr: `تم تجهيز طلبك #${ordNum} وتعيين الطيار`,
+            bodyAr:
+              activeSections.length > 1
+                ? `كل المتاجر (${activeSections.length}) جهّزت طلبك وتم إسناده تلقائيًا للطيار ${winner.full_name} للاستلام.`
+                : `تم تجهيز طلبك وإسناده تلقائيًا للطيار ${winner.full_name} للاستلام.`,
+            deepLink: 'order',
+            orderId,
+            status: 'ready_for_pickup',
+            channelId: 'otlobha_orders_channel',
+            sentBy: 'النظام',
+          });
+        }
+
+        recordAuditLog({
+          actor_name: 'نظام الإسناد الذكي',
+          actor_role: 'system',
+          action: 'ORDER_AUTO_DISPATCHED',
+          entity_type: 'orders',
+          entity_id: orderId,
+          details: `إسناد تلقائي للطلب #${ordNum} إلى أقرب طيار متاح: ${winner.full_name} (${winner.distance_km} كم)`,
+        });
+
+        return {
+          dispatched: true,
+          noCaptain: false,
+          captain_id: winner.captain_id,
+          captain_name: winner.full_name,
+          anchor_merchant_name: merchantName,
+        };
+      }
+    }
+  }
 
   broadcastOrderChat(orderId, { type: 'order:status', order_id: orderId, status: 'ready_for_pickup' });
-  broadcastToRooms(['admins'], {
+  broadcastToRooms(['admins', 'admin:all'], {
     type: 'ORDER_READY_FOR_DISPATCH',
     order_id: orderId,
     order_number: ordNum,
-    merchant_name: anchor?.merchant_name || String(order.merchant_name || ''),
+    merchant_name: merchantName,
   });
 
   if (order.customer_id) {
@@ -915,10 +1213,10 @@ function reconcileAndDispatchSingleOrder(orderId: string): {
 
   return {
     dispatched: false,
-    noCaptain: false,
+    noCaptain: autoDispatchEnabled,
     captain_id: null,
     captain_name: null,
-    anchor_merchant_name: anchor?.merchant_name || String(order.merchant_name || ''),
+    anchor_merchant_name: merchantName,
   };
 }
 
@@ -2825,10 +3123,66 @@ function allowAnyUserOrGuest(req: any, res: any, next: any) {
   next();
 }
 
+let orderNumCounter = 0;
+function generateUniqueOrderNumber(): string {
+  for (let attempt = 0; attempt < 8; attempt++) {
+    orderNumCounter = (orderNumCounter + 1) % 1000;
+    const tsPart = Date.now().toString(36).slice(-4).toUpperCase();
+    const randPart = crypto.randomInt(1000, 9999);
+    const seqPart = String(orderNumCounter).padStart(3, '0');
+    const candidate = `OTL-${tsPart}${randPart}${seqPart}`;
+    const exists = db.prepare('SELECT 1 FROM orders WHERE order_number = ? LIMIT 1').get(candidate);
+    if (!exists) return candidate;
+  }
+  return `OTL-${crypto.randomBytes(5).toString('hex').toUpperCase()}`;
+}
+
+function extractIdempotencyKey(req: express.Request): string | null {
+  const raw =
+    req.headers['idempotency-key'] ??
+    req.headers['x-idempotency-key'] ??
+    (req.body && typeof req.body === 'object' ? (req.body as Record<string, unknown>).idempotency_key : undefined);
+  const str = Array.isArray(raw) ? String(raw[0] || '') : String(raw || '');
+  const clean = str.trim();
+  if (!clean || clean.length > 128) return null;
+  return clean;
+}
+
+function readIdempotentReplay(
+  idempotencyKey: string,
+  scope: string,
+  actorId: string
+): { statusCode: number; body: Record<string, unknown> } | null {
+  const row = db
+    .prepare(
+      "SELECT actor_id, status_code, response_json FROM api_idempotency_keys WHERE idempotency_key = ? AND scope = ? AND expires_at > datetime('now') LIMIT 1"
+    )
+    .get(idempotencyKey, scope) as { actor_id: string; status_code: number; response_json: string } | undefined;
+  if (!row) return null;
+  if (row.actor_id && actorId && row.actor_id !== actorId) return null;
+  try {
+    const parsed = JSON.parse(row.response_json) as Record<string, unknown>;
+    return { statusCode: Number(row.status_code || 201), body: parsed };
+  } catch {
+    return null;
+  }
+}
+
 app.post('/api/orders', allowAnyUserOrGuest, (req, res) => {
   // If multi-store payload is provided, process as a unified bundle order
   if (Array.isArray(req.body?.stores) && req.body.stores.length > 0) {
     return handleBundleOrder(req, res);
+  }
+
+  const idempotencyKey = extractIdempotencyKey(req);
+  const idempotencyScope = 'POST:/api/orders';
+  const idempotencyActor = req.auth?.id || '';
+  if (idempotencyKey) {
+    const replay = readIdempotentReplay(idempotencyKey, idempotencyScope, idempotencyActor);
+    if (replay) {
+      res.setHeader('X-Idempotency-Replayed', 'true');
+      return res.status(replay.statusCode).json(replay.body);
+    }
   }
 
   // Auto-detect multi-store items if merchant_id is not specified
@@ -3023,7 +3377,7 @@ app.post('/api/orders', allowAnyUserOrGuest, (req, res) => {
 
   const finalTotal = Math.max(0, Number((rawTotal - discountAmt).toFixed(2)));
   const id = uid('ord');
-  const orderNum = `OTL-${Math.floor(1004 + Math.random() * 8900)}`;
+  const orderNum = generateUniqueOrderNumber();
   const initialStatus = resolvedChannel === 'free_text' || resolvedChannel === 'prescription' ? 'awaiting_quote' : 'pending_merchant';
 
   const customerLat = req.body.customer_lat !== undefined ? Number(req.body.customer_lat) : 31.1583;
@@ -3079,7 +3433,25 @@ app.post('/api/orders', allowAnyUserOrGuest, (req, res) => {
     });
   }
 
+  const responsePayload = { id, order_number: orderNum };
+  let idempotentReplayHit: { statusCode: number; body: Record<string, unknown> } | null = null;
+
   const insertOrderTx = db.transaction(() => {
+    if (idempotencyKey) {
+      const existing = readIdempotentReplay(idempotencyKey, idempotencyScope, idempotencyActor);
+      if (existing) {
+        idempotentReplayHit = existing;
+        return;
+      }
+      db.prepare(
+        "DELETE FROM api_idempotency_keys WHERE idempotency_key = ? AND scope = ? AND expires_at <= datetime('now')"
+      ).run(idempotencyKey, idempotencyScope);
+      db.prepare(`
+        INSERT INTO api_idempotency_keys (idempotency_key, scope, actor_id, status_code, response_json, expires_at)
+        VALUES (?, ?, ?, 201, ?, datetime('now', '+24 hours'))
+      `).run(idempotencyKey, idempotencyScope, idempotencyActor, JSON.stringify(responsePayload));
+    }
+
     if (validatedCouponId) {
       const couponRes = db
         .prepare('UPDATE coupons SET used_count = used_count + 1 WHERE id = ? AND is_active = 1 AND used_count < usage_limit_total')
@@ -3087,6 +3459,10 @@ app.post('/api/orders', allowAnyUserOrGuest, (req, res) => {
       if (couponRes.changes === 0) {
         throw new Error('COUPON_EXHAUSTED');
       }
+    }
+
+    if (resolvedChannel === 'catalog' && sanitizedItems.length > 0) {
+      deductInventoryForOrderItems(sanitizedItems);
     }
 
     db.prepare(`
@@ -3166,10 +3542,19 @@ app.post('/api/orders', allowAnyUserOrGuest, (req, res) => {
   try {
     insertOrderTx();
   } catch (err) {
+    if (err instanceof InsufficientStockError) {
+      return res.status(409).json({ error: err.message, code: 'INSUFFICIENT_STOCK' });
+    }
     if (err instanceof Error && err.message === 'COUPON_EXHAUSTED') {
       return res.status(409).json({ error: 'تم استنفاد الحد الأقصى لاستخدام كود الخصم' });
     }
     throw err;
+  }
+
+  if (idempotentReplayHit) {
+    const replay = idempotentReplayHit as { statusCode: number; body: Record<string, unknown> };
+    res.setHeader('X-Idempotency-Replayed', 'true');
+    return res.status(replay.statusCode).json(replay.body);
   }
 
   broadcastOrderChat(id, {
@@ -3242,6 +3627,17 @@ app.post('/api/orders', allowAnyUserOrGuest, (req, res) => {
 });
 
 function handleBundleOrder(req: express.Request, res: express.Response) {
+  const bundleIdemKey = extractIdempotencyKey(req);
+  const bundleIdemScope = 'POST:/api/orders/bundle';
+  const bundleIdemActor = req.auth?.id || '';
+  if (bundleIdemKey) {
+    const replay = readIdempotentReplay(bundleIdemKey, bundleIdemScope, bundleIdemActor);
+    if (replay) {
+      res.setHeader('X-Idempotency-Replayed', 'true');
+      return res.status(replay.statusCode).json(replay.body);
+    }
+  }
+
   const {
     customer_name,
     customer_phone,
@@ -3497,7 +3893,7 @@ function handleBundleOrder(req: express.Request, res: express.Response) {
   }
 
   const orderId = uid('ord');
-  const orderNum = `OTL-${Math.floor(1004 + Math.random() * 8900)}`;
+  const orderNum = generateUniqueOrderNumber();
   const unifiedItems = preparedStores.flatMap((p) =>
     p.sanitizedItems.map((it) => ({
       ...it,
@@ -3548,13 +3944,40 @@ function handleBundleOrder(req: express.Request, res: express.Response) {
     });
   }
 
+  let bundleIdemReplayHit: { statusCode: number; body: Record<string, unknown> } | null = null;
   const bundleTx = db.transaction(() => {
+    if (bundleIdemKey) {
+      const existing = readIdempotentReplay(bundleIdemKey, bundleIdemScope, bundleIdemActor);
+      if (existing) {
+        bundleIdemReplayHit = existing;
+        return;
+      }
+      db.prepare(
+        "DELETE FROM api_idempotency_keys WHERE idempotency_key = ? AND scope = ? AND expires_at <= datetime('now')"
+      ).run(bundleIdemKey, bundleIdemScope);
+    }
+
     if (validatedCouponId) {
       const couponRes = db
         .prepare('UPDATE coupons SET used_count = used_count + 1 WHERE id = ? AND is_active = 1 AND used_count < usage_limit_total')
         .run(validatedCouponId);
       if (couponRes.changes === 0) {
         throw new Error('COUPON_EXHAUSTED');
+      }
+    }
+
+    for (const p of preparedStores) {
+      if (p.channel === 'catalog' && p.sanitizedItems.length > 0) {
+        deductInventoryForOrderItems(p.sanitizedItems);
+      }
+    }
+    for (const uItem of unifiedItems) {
+      const matchStore = preparedStores.find((p) => String(p.merchant.id) === uItem.merchant_id);
+      const matchItem = matchStore?.sanitizedItems.find((si) => si.id === uItem.id) as
+        | { stock_deducted?: number }
+        | undefined;
+      if (matchItem?.stock_deducted) {
+        (uItem as Record<string, unknown>).stock_deducted = matchItem.stock_deducted;
       }
     }
 
@@ -3636,15 +4059,45 @@ function handleBundleOrder(req: express.Request, res: express.Response) {
         ? `إنشاء طلب واحد مقسم #${orderNum} عبر ${preparedStores.length} متاجر (${preparedStores.map((c) => String(c.merchant.business_name_ar)).join(' + ')})`
         : `إنشاء طلب جديد ${orderNum} لدى ${String(anchorStore.merchant.business_name_ar)}`,
     });
+
+    if (bundleIdemKey) {
+      const createdRowInTx = db.prepare('SELECT * FROM orders WHERE id = ?').get(orderId) as Record<string, unknown>;
+      const mappedInTx = mapOrderRowWithSections(createdRowInTx, getOrderStoreSections(orderId), auth);
+      db.prepare(`
+        INSERT INTO api_idempotency_keys (idempotency_key, scope, actor_id, status_code, response_json, expires_at)
+        VALUES (?, ?, ?, 201, ?, datetime('now', '+24 hours'))
+      `).run(
+        bundleIdemKey,
+        bundleIdemScope,
+        bundleIdemActor,
+        JSON.stringify({
+          ok: true,
+          id: orderId,
+          order_number: orderNum,
+          store_count: preparedStores.length,
+          order: mappedInTx,
+          orders: [mappedInTx],
+        })
+      );
+    }
   });
 
   try {
     bundleTx();
   } catch (err) {
+    if (err instanceof InsufficientStockError) {
+      return res.status(409).json({ error: err.message, code: 'INSUFFICIENT_STOCK' });
+    }
     if (err instanceof Error && err.message === 'COUPON_EXHAUSTED') {
       return res.status(409).json({ error: 'تم استنفاد الحد الأقصى لاستخدام كود الخصم' });
     }
     throw err;
+  }
+
+  if (bundleIdemReplayHit) {
+    const replay = bundleIdemReplayHit as { statusCode: number; body: Record<string, unknown> };
+    res.setHeader('X-Idempotency-Replayed', 'true');
+    return res.status(replay.statusCode).json(replay.body);
   }
 
   const createdRow = db.prepare('SELECT * FROM orders WHERE id = ?').get(orderId) as Record<string, unknown>;
@@ -3804,14 +4257,28 @@ app.patch(
     const nextCaptainId = order.captain_id ? String(order.captain_id) : null;
     const nextCaptainName = order.captain_name ? String(order.captain_name) : null;
     const orderTotal = Number(order.total_amount || 0);
+    let transitionedToDelivered = false;
     db.transaction(() => {
-      db.prepare("UPDATE orders SET status = 'delivered' WHERE id = ?").run(id);
-      if (sections.length > 0) {
-        db.prepare(
-          "UPDATE order_stores SET prep_status = 'delivered', captain_picked_up_at = COALESCE(captain_picked_up_at, datetime('now')) WHERE order_id = ? AND prep_status != 'cancelled'"
-        ).run(id);
+      const upd = db.prepare("UPDATE orders SET status = 'delivered' WHERE id = ? AND status != 'delivered'").run(id);
+      if (upd.changes > 0) {
+        transitionedToDelivered = true;
+        if (sections.length > 0) {
+          db.prepare(
+            "UPDATE order_stores SET prep_status = 'delivered', captain_picked_up_at = COALESCE(captain_picked_up_at, datetime('now')) WHERE order_id = ? AND prep_status != 'cancelled'"
+          ).run(id);
+        }
       }
     })();
+
+    if (!transitionedToDelivered) {
+      const alreadyDelivered = db.prepare('SELECT * FROM orders WHERE id = ?').get(id) as Record<string, unknown>;
+      return res.json({
+        ok: true,
+        already_delivered: true,
+        assigned_captain: nextCaptainName,
+        order: mapOrderRowWithSections(alreadyDelivered, getOrderStoreSections(id), auth),
+      });
+    }
 
     if (nextCaptainId && nextCaptainName) {
       createPendingCaptainRating({
@@ -4024,6 +4491,9 @@ app.patch(
     }
 
     db.transaction(() => {
+      if (nextSecStatus === 'cancelled' && targetSec.prep_status !== 'cancelled' && targetSec.prep_status !== 'delivered') {
+        restoreInventoryForOrderItems(secItems as Array<Record<string, unknown>>);
+      }
       db.prepare(`
         UPDATE order_stores SET
           prep_status = ?, subtotal = ?, pharmacist_notes = ?, substitution_note = ?,
@@ -4250,41 +4720,75 @@ app.patch(
       captainId = String(cap.id);
       captainName = String(cap.full_name);
     }
-  } else if (assign_best_captain && canAssignCaptain && nextStatus !== 'cancelled' && !captainId) {
-    const merchantRow = db
-      .prepare('SELECT lat, lng FROM merchants WHERE id = ?')
-      .get(order.merchant_id) as { lat?: number | null; lng?: number | null } | undefined;
-    const dispatch = runSmartDispatch({
-      service_type: order.merchant_type === 'pharmacy' ? 'pharmacy' : 'stores',
-      pickup_lat: Number(merchantRow?.lat || 31.1583),
-      pickup_lng: Number(merchantRow?.lng || 31.9369),
-    });
-    if (dispatch.winner) {
-      captainId = dispatch.winner.captain_id;
-      captainName = dispatch.winner.full_name;
+  } else if (nextStatus !== 'cancelled' && !captainId) {
+    const dispatchCfgRow = db
+      .prepare("SELECT auto_dispatch_enabled FROM dispatch_config WHERE id = 'default'")
+      .get() as { auto_dispatch_enabled?: number } | undefined;
+    const autoDispatchEnabled = dispatchCfgRow ? Number(dispatchCfgRow.auto_dispatch_enabled ?? 1) === 1 : true;
+    const shouldAutoDispatch =
+      (assign_best_captain && canAssignCaptain) || (nextStatus === 'ready_for_pickup' && autoDispatchEnabled);
+
+    if (shouldAutoDispatch) {
+      const merchantRow = db
+        .prepare('SELECT lat, lng FROM merchants WHERE id = ?')
+        .get(order.merchant_id) as { lat?: number | null; lng?: number | null } | undefined;
+      const dispatch = runSmartDispatch({
+        service_type: order.merchant_type === 'pharmacy' ? 'pharmacy' : 'stores',
+        pickup_lat: Number(merchantRow?.lat || order.customer_lat || 31.1583),
+        pickup_lng: Number(merchantRow?.lng || order.customer_lng || 31.9369),
+        prefer_nearest: true,
+      });
+      if (dispatch.winner) {
+        captainId = dispatch.winner.captain_id;
+        captainName = dispatch.winner.full_name;
+        if (action === 'ready') {
+          notifyBody = `أعلن متجر ${String(order.merchant_name)} أن الطلب جاهز وتم إسناده تلقائيًا للطيار ${captainName} للاستلام.`;
+        }
+        broadcastToRooms(['admins', 'admin:all', `captain:${captainId}`], {
+          type: 'ORDER_AUTO_DISPATCHED',
+          order_id: id,
+          order_number: String(order.order_number),
+          merchant_name: String(order.merchant_name || ''),
+          captain_id: captainId,
+          captain_name: captainName,
+          distance_km: dispatch.winner.distance_km,
+        });
+      } else if (nextStatus === 'ready_for_pickup') {
+        broadcastToRooms(['admins', 'admin:all'], {
+          type: 'ORDER_READY_FOR_DISPATCH',
+          order_id: id,
+          order_number: String(order.order_number),
+          merchant_name: String(order.merchant_name || ''),
+        });
+      }
     }
   }
 
-  db.prepare(`
-    UPDATE orders SET
-      status = ?, subtotal = ?, total_amount = ?, pharmacist_notes = ?,
-      substitution_note = ?, prescription_status = ?, captain_id = ?, captain_name = ?,
-      items_json = ?, rejection_reason = ?, ready_at = ?
-    WHERE id = ?
-  `).run(
-    nextStatus,
-    nextSubtotal,
-    nextTotal,
-    pharmacist_notes !== undefined ? pharmacist_notes : order.pharmacist_notes,
-    nextSubNote,
-    prescription_status !== undefined ? prescription_status : order.prescription_status,
-    captainId,
-    captainName,
-    JSON.stringify(items),
-    nextRejectReason,
-    nextReadyAt,
-    id
-  );
+  db.transaction(() => {
+    if (nextStatus === 'cancelled' && String(order.status) !== 'cancelled' && String(order.status) !== 'delivered') {
+      restoreInventoryForOrderItems(items as Array<Record<string, unknown>>);
+    }
+    db.prepare(`
+      UPDATE orders SET
+        status = ?, subtotal = ?, total_amount = ?, pharmacist_notes = ?,
+        substitution_note = ?, prescription_status = ?, captain_id = ?, captain_name = ?,
+        items_json = ?, rejection_reason = ?, ready_at = ?
+      WHERE id = ?
+    `).run(
+      nextStatus,
+      nextSubtotal,
+      nextTotal,
+      pharmacist_notes !== undefined ? pharmacist_notes : order.pharmacist_notes,
+      nextSubNote,
+      prescription_status !== undefined ? prescription_status : order.prescription_status,
+      captainId,
+      captainName,
+      JSON.stringify(items),
+      nextRejectReason,
+      nextReadyAt,
+      id
+    );
+  })();
 
   if (notifyTitle && notifyBody) {
     enqueueSystemPushNotification({
@@ -4419,6 +4923,31 @@ app.patch('/api/admin/orders/:id', requireAuth, requireRole(...ALL_ADMIN_ROLES),
 
   const nowIso = new Date().toISOString();
   db.transaction(() => {
+    if (nextStatus === 'cancelled' && String(order.status) !== 'cancelled' && String(order.status) !== 'delivered') {
+      if (sections.length > 0) {
+        for (const sec of sections) {
+          if (sec.prep_status === 'cancelled' || sec.prep_status === 'delivered') continue;
+          const secItemsCopy = (sec.items || []).map((it) => ({ ...(it as Record<string, unknown>) }));
+          if (restoreInventoryForOrderItems(secItemsCopy)) {
+            db.prepare("UPDATE order_stores SET prep_status = 'cancelled', items_json = ? WHERE id = ?").run(
+              JSON.stringify(secItemsCopy),
+              sec.id
+            );
+          } else {
+            db.prepare("UPDATE order_stores SET prep_status = 'cancelled' WHERE id = ?").run(sec.id);
+          }
+        }
+      } else {
+        try {
+          const parsedItems = JSON.parse(String(order.items_json || '[]'));
+          if (Array.isArray(parsedItems) && restoreInventoryForOrderItems(parsedItems as Array<Record<string, unknown>>)) {
+            db.prepare('UPDATE orders SET items_json = ? WHERE id = ?').run(JSON.stringify(parsedItems), id);
+          }
+        } catch {
+          // ignore malformed items_json
+        }
+      }
+    }
     if (mark_all_ready && sections.length > 0) {
       db.prepare(
         "UPDATE order_stores SET prep_status = 'ready_for_pickup', ready_at = COALESCE(ready_at, ?) WHERE order_id = ? AND prep_status IN ('pending_merchant', 'awaiting_quote', 'preparing')"
@@ -14247,7 +14776,16 @@ async function startServer() {
   });
 
   const rejectWsUpgrade = (socket: import('stream').Duplex, status: number, message: string) => {
-    const reason = status === 400 ? 'Bad Request' : status === 401 ? 'Unauthorized' : status === 404 ? 'Not Found' : 'Forbidden';
+    const reason =
+      status === 400
+        ? 'Bad Request'
+        : status === 401
+        ? 'Unauthorized'
+        : status === 404
+        ? 'Not Found'
+        : status === 503
+        ? 'Service Unavailable'
+        : 'Forbidden';
     try {
       socket.write(
         `HTTP/1.1 ${status} ${reason}\r\nContent-Type: application/json; charset=utf-8\r\nConnection: close\r\n\r\n${JSON.stringify({ error: message })}`
@@ -14262,10 +14800,40 @@ async function startServer() {
     }
   };
 
+  const WS_MAX_CONNECTIONS = Math.max(500, Number(process.env.WS_MAX_CONNECTIONS || 10000) || 10000);
+  const wsAliveMap = new WeakMap<WebSocket, boolean>();
+  const wsHeartbeatTimer = setInterval(() => {
+    for (const client of wss.clients) {
+      if (wsAliveMap.get(client) === false) {
+        try {
+          client.terminate();
+        } catch {
+          // ignore
+        }
+        continue;
+      }
+      wsAliveMap.set(client, false);
+      try {
+        client.ping();
+      } catch {
+        try {
+          client.terminate();
+        } catch {
+          // ignore
+        }
+      }
+    }
+  }, 30_000);
+  wsHeartbeatTimer.unref?.();
+
   httpServer.on('upgrade', async (req, socket, head) => {
     const urlObj = new URL(req.url || '/', `http://${req.headers.host || `localhost:${PORT}`}`);
     if (urlObj.pathname !== '/ws/order-chat') {
       return;
+    }
+
+    if (wss.clients.size >= WS_MAX_CONNECTIONS) {
+      return rejectWsUpgrade(socket, 503, 'تم بلوغ الحد الأقصى للاتصالات المباشرة حاليًا، يرجى إعادة المحاولة بعد لحظات');
     }
 
     if (isCloudSqlConfigured()) {
@@ -14337,8 +14905,17 @@ async function startServer() {
     }
 
     wss.handleUpgrade(req, socket, head, (ws) => {
-      if (!chatRooms.has(roomKey)) chatRooms.set(roomKey, new Set());
-      chatRooms.get(roomKey)!.add(ws);
+      wsAliveMap.set(ws, true);
+      ws.on('pong', () => {
+        wsAliveMap.set(ws, true);
+      });
+
+      let room = chatRooms.get(roomKey);
+      if (!room) {
+        room = new Set();
+        chatRooms.set(roomKey, room);
+      }
+      room.add(ws);
       registerSessionWebSocket(auth.sessionId, authRes.exp, ws);
 
       ws.on('message', () => {
@@ -14346,7 +14923,13 @@ async function startServer() {
       });
 
       ws.on('close', () => {
-        chatRooms.get(roomKey)?.delete(ws);
+        const set = chatRooms.get(roomKey);
+        if (set) {
+          set.delete(ws);
+          if (set.size === 0) {
+            chatRooms.delete(roomKey);
+          }
+        }
       });
     });
   });
@@ -14597,12 +15180,40 @@ export class ErrorOverlay extends HTMLElement {}
     }
   });
 
+  const RETENTION_INTERVAL_MS = 6 * 60 * 60 * 1000;
+  const runScheduledRetention = () => {
+    try {
+      const { deletedTotal } = runRetentionCleanup();
+      if (deletedTotal > 0 && isCloudSqlConfigured()) {
+        void syncIfSqliteMutated(db, 'retention:scheduled_cleanup', rebuildProductsFtsIndex);
+      }
+    } catch (err) {
+      console.warn('[Retention] Cleanup warning:', err instanceof Error ? err.message : err);
+    }
+  };
+  const retentionWarmupTimer = setTimeout(runScheduledRetention, 5 * 60 * 1000);
+  retentionWarmupTimer.unref?.();
+  const retentionIntervalTimer = setInterval(runScheduledRetention, RETENTION_INTERVAL_MS);
+  retentionIntervalTimer.unref?.();
+
   let shuttingDown = false;
   const gracefulShutdown = async (signal: string) => {
     if (shuttingDown) return;
     shuttingDown = true;
     console.log(`[Shutdown] Received ${signal}; draining HTTP server and flushing persistent state...`);
+    clearInterval(wsHeartbeatTimer);
+    clearTimeout(retentionWarmupTimer);
+    clearInterval(retentionIntervalTimer);
+    if (gpsCloudSyncTimer) {
+      clearTimeout(gpsCloudSyncTimer);
+      gpsCloudSyncTimer = null;
+    }
     sqlitePersist?.stop();
+    try {
+      await awaitPendingPushNotifications(2500);
+    } catch {
+      // ignore push drain errors during shutdown
+    }
     try {
       await new Promise<void>((resolve) => {
         httpServer.close(() => resolve());

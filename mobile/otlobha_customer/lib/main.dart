@@ -386,7 +386,7 @@ class _CustomerShellState extends State<CustomerShell> with WidgetsBindingObserv
           api.reloadTokensFromStorage().then((_) {
             if (!mounted || !_isAuthenticated || _isGuest) return;
             if (!_needsProfileCompletion) {
-              _connectRidesWs();
+              _syncRidesWsConnection();
               if (_loading || _bootstrap.isEmpty) {
                 _loadData();
               } else {
@@ -634,7 +634,6 @@ class _CustomerShellState extends State<CustomerShell> with WidgetsBindingObserv
           if (needsProfile) _loading = false;
         });
         if (!needsProfile) {
-          _connectRidesWs();
           _loadData();
           CustomerPushNotificationService.instance.registerForAuthenticatedUser(api);
           _maybeTriggerEmailVerificationNotification();
@@ -862,48 +861,104 @@ class _CustomerShellState extends State<CustomerShell> with WidgetsBindingObserv
     super.dispose();
   }
 
+  bool _hasActiveLiveOperations() {
+    const closedStatuses = {
+      'delivered',
+      'completed',
+      'cancelled',
+      'canceled',
+      'rejected',
+      'refunded',
+    };
+    bool listHasActive(dynamic rawList) {
+      if (rawList is! List) return false;
+      for (final item in rawList) {
+        if (item is Map) {
+          final status = (item['status'] ?? '').toString().trim().toLowerCase();
+          if (status.isNotEmpty && !closedStatuses.contains(status)) {
+            return true;
+          }
+        }
+      }
+      return false;
+    }
+
+    return listHasActive(_bootstrap['orders']) ||
+        listHasActive(_bootstrap['trips']) ||
+        listHasActive(_bootstrap['parcels']) ||
+        listHasActive(_bootstrap['deliveries']);
+  }
+
+  /// Opens the customer WebSocket ONLY when the customer has an active order,
+  /// ride, or parcel; closes it automatically once all operations finish.
+  /// Idle browsing users receive alerts via FCM push notifications instead.
+  void _syncRidesWsConnection({bool forceConnect = false}) {
+    if (!api.hasTokens || _isGuest || _needsProfileCompletion) {
+      _closeRidesWs();
+      return;
+    }
+    final shouldBeOpen = forceConnect || _hasActiveLiveOperations();
+    if (shouldBeOpen) {
+      if (_ridesWs == null) {
+        _connectRidesWs();
+      }
+    } else if (_ridesWs != null) {
+      _closeRidesWs();
+    }
+  }
+
   void _connectRidesWs() {
     _closeRidesWs();
     if (!api.hasTokens) return;
     try {
       _ridesWs = IOWebSocketChannel.connect(api.customerChannelWsUri(), headers: api.wsHeaders);
-      _ridesSub = _ridesWs!.stream.listen((raw) {
-        try {
-          final payload = jsonDecode(raw.toString()) as Map<String, dynamic>;
-          final type = payload['type']?.toString();
-          if (type == 'notification:new') {
-            final notif = payload['notification'];
-            if (notif is Map) {
-              CustomerPushNotificationService.instance.showSystemNotificationFromRecord(
-                Map<String, dynamic>.from(notif),
-                fallbackEmail: _customerEmail,
-              );
+      _ridesSub = _ridesWs!.stream.listen(
+        (raw) {
+          try {
+            final payload = jsonDecode(raw.toString()) as Map<String, dynamic>;
+            final type = payload['type']?.toString();
+            if (type == 'notification:new') {
+              final notif = payload['notification'];
+              if (notif is Map) {
+                CustomerPushNotificationService.instance.showSystemNotificationFromRecord(
+                  Map<String, dynamic>.from(notif),
+                  fallbackEmail: _customerEmail,
+                );
+              }
+              _silentSync();
+              return;
             }
-            _silentSync();
-            return;
-          }
-          if (type == 'merchant:status_changed') {
-            final merId = (payload['merchant_id'] ?? '').toString();
-            final rawOpen = payload.containsKey('is_open_now') ? payload['is_open_now'] : payload['is_open'];
-            final isOpen = rawOpen == true || rawOpen == 1 || rawOpen == '1' || rawOpen == 'true';
-            if (merId.isNotEmpty) {
-              _applyMerchantOpenStates([
-                {'id': merId, 'is_open_now': isOpen, 'is_open': isOpen}
-              ]);
+            if (type == 'merchant:status_changed') {
+              final merId = (payload['merchant_id'] ?? '').toString();
+              final rawOpen = payload.containsKey('is_open_now') ? payload['is_open_now'] : payload['is_open'];
+              final isOpen = rawOpen == true || rawOpen == 1 || rawOpen == '1' || rawOpen == 'true';
+              if (merId.isNotEmpty) {
+                _applyMerchantOpenStates([
+                  {'id': merId, 'is_open_now': isOpen, 'is_open': isOpen}
+                ]);
+              }
+              return;
             }
-            return;
-          }
-          if (type == 'trip:accepted' ||
-              type == 'trip:completed' ||
-              type == 'trip:cancelled' ||
-              type == 'trip:fare_updated' ||
-              type == 'trip:status' ||
-              type == 'rating:submitted') {
-            _silentSync();
-          }
-        } catch (_) {}
-      });
-    } catch (_) {}
+            if (type == 'trip:accepted' ||
+                type == 'trip:completed' ||
+                type == 'trip:cancelled' ||
+                type == 'trip:fare_updated' ||
+                type == 'trip:status' ||
+                type == 'rating:submitted') {
+              _silentSync();
+            }
+          } catch (_) {}
+        },
+        onDone: () {
+          _ridesWs = null;
+        },
+        onError: (_) {
+          _ridesWs = null;
+        },
+      );
+    } catch (_) {
+      _ridesWs = null;
+    }
   }
 
   void _applyMerchantOpenStates(List<dynamic> openStates) {
@@ -1141,6 +1196,7 @@ class _CustomerShellState extends State<CustomerShell> with WidgetsBindingObserv
           _applyCustomerFromBootstrap(data);
           if (_loading) _loading = false;
         });
+        _syncRidesWsConnection();
       }
     } catch (_) {}
   }
@@ -1167,6 +1223,9 @@ class _CustomerShellState extends State<CustomerShell> with WidgetsBindingObserv
         }
         _loading = false;
       });
+      if (!_isGuest) {
+        _syncRidesWsConnection();
+      }
       _refreshStorefrontCategories();
     } catch (e) {
       if (!mounted || seq != _loadSeq) return;
@@ -2282,7 +2341,6 @@ class _CustomerShellState extends State<CustomerShell> with WidgetsBindingObserv
               api.persistUserSnapshot(user);
               _persistNavState(guest: false, tabIndex: _index);
               if (!needsProfile) {
-                _connectRidesWs();
                 _loadData();
                 CustomerPushNotificationService.instance.registerForAuthenticatedUser(api);
                 _maybeTriggerEmailVerificationNotification();
@@ -2320,7 +2378,6 @@ class _CustomerShellState extends State<CustomerShell> with WidgetsBindingObserv
             if (zoneId.isNotEmpty) _selectedZoneId = zoneId;
           });
           api.persistUserSnapshot(updatedUser);
-          _connectRidesWs();
           _loadData();
           CustomerPushNotificationService.instance.registerForAuthenticatedUser(api);
           _maybeTriggerEmailVerificationNotification();

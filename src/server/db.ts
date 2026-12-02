@@ -1464,6 +1464,27 @@ export function initDatabase(): void {
     CREATE INDEX IF NOT EXISTS idx_product_deals_merchant ON product_deals(merchant_id, is_active);
     CREATE INDEX IF NOT EXISTS idx_catalog_merge_audit_created ON catalog_merge_audit(created_at DESC);
     CREATE INDEX IF NOT EXISTS idx_storefront_banners_active ON storefront_banners(is_active, sort_order);
+
+    CREATE TABLE IF NOT EXISTS api_idempotency_keys (
+      idempotency_key TEXT NOT NULL,
+      scope TEXT NOT NULL,
+      actor_id TEXT NOT NULL DEFAULT '',
+      status_code INTEGER NOT NULL DEFAULT 201,
+      response_json TEXT NOT NULL,
+      created_at TEXT NOT NULL DEFAULT (datetime('now')),
+      expires_at TEXT NOT NULL,
+      PRIMARY KEY (idempotency_key, scope)
+    );
+    CREATE INDEX IF NOT EXISTS idx_api_idempotency_expires ON api_idempotency_keys(expires_at);
+
+    CREATE INDEX IF NOT EXISTS idx_orders_status_captain ON orders(status, captain_id);
+    CREATE INDEX IF NOT EXISTS idx_orders_customer_created ON orders(customer_id, created_at DESC);
+    CREATE INDEX IF NOT EXISTS idx_orders_merchant_created ON orders(merchant_id, created_at DESC);
+    CREATE INDEX IF NOT EXISTS idx_order_stores_order_prep ON order_stores(order_id, prep_status);
+    CREATE INDEX IF NOT EXISTS idx_order_stores_merchant_prep ON order_stores(merchant_id, prep_status);
+    CREATE INDEX IF NOT EXISTS idx_captains_dispatch ON captains(verification_status, availability_status, vehicle_type);
+    CREATE INDEX IF NOT EXISTS idx_order_chat_order ON order_chat_messages(order_id);
+    CREATE INDEX IF NOT EXISTS idx_products_offer_popular ON products(is_available, is_offer DESC, purchase_count DESC);
   `);
 
   // Storefront categories are managed exclusively by Admin / Master Catalog — never auto-seeded on startup.

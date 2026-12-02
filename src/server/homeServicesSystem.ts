@@ -2,6 +2,7 @@ import crypto from 'crypto';
 import type { Express, Request, Response } from 'express';
 import { db, hashPassword, uid } from './db.ts';
 import { ALL_ADMIN_ROLES, isAdminAuth, requireAuth, requireRole } from './auth.ts';
+import { isObjectStoragePublicUrl } from './objectStorage.ts';
 
 const ALLOWED_IMAGE_MIME_RE = /^data:(image\/(?:jpeg|jpg|png|webp));base64,([A-Za-z0-9+/=\s]+)$/i;
 const MAX_PHOTO_BYTES = 5 * 1024 * 1024; // 5MB
@@ -237,7 +238,7 @@ function safeJsonArray<T = string>(raw: unknown): T[] {
 function persistSingleServiceImage(rawVal: unknown, fieldLabel: string): string {
   const val = String(rawVal || '').trim();
   if (!val) return '';
-  if (/^\/api\/public\/service-media\/sp_[a-f0-9]{16,32}$/i.test(val)) {
+  if (/^\/api\/public\/service-media\/sp_[a-f0-9]{16,32}$/i.test(val) || isObjectStoragePublicUrl(val)) {
     return val;
   }
   const match = val.match(ALLOWED_IMAGE_MIME_RE);

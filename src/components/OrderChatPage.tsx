@@ -122,6 +122,8 @@ export const OrderChatPage: React.FC<Props> = ({
     loadChat();
 
     let closedByUser = false;
+    let wsOpen = false;
+    let lastFallbackPollAt = Date.now();
     let ws: WebSocket | null = null;
     let reconnectTimer: ReturnType<typeof setTimeout> | null = null;
 
@@ -133,6 +135,7 @@ export const OrderChatPage: React.FC<Props> = ({
       ws = new WebSocket(wsUrl, token ? [`bearer.${token}`] : undefined);
 
       ws.onopen = () => {
+        wsOpen = true;
         if (!closedByUser) setWsConnected(true);
       };
 
@@ -164,6 +167,7 @@ export const OrderChatPage: React.FC<Props> = ({
       };
 
       ws.onclose = () => {
+        wsOpen = false;
         setWsConnected(false);
         if (!closedByUser) {
           reconnectTimer = setTimeout(connectWs, 2500);
@@ -171,6 +175,7 @@ export const OrderChatPage: React.FC<Props> = ({
       };
 
       ws.onerror = () => {
+        wsOpen = false;
         setWsConnected(false);
       };
     };
@@ -178,6 +183,10 @@ export const OrderChatPage: React.FC<Props> = ({
     connectWs();
 
     const pollTimer = setInterval(() => {
+      const now = Date.now();
+      const minIntervalMs = wsOpen ? 25000 : 4000;
+      if (now - lastFallbackPollAt < minIntervalMs) return;
+      lastFallbackPollAt = now;
       loadChat().catch(() => {});
     }, 4000);
 

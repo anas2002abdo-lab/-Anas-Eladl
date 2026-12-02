@@ -16,6 +16,7 @@ SERVICE_NAME="${SERVICE_NAME:-otlobha}"
 GCS_BUCKET="${GCS_BUCKET:-${GCP_PROJECT_ID}-otlobha-data}"
 RUNTIME_SA_NAME="${RUNTIME_SA_NAME:-otlobha-backend-runner}"
 MIN_INSTANCES="${MIN_INSTANCES:-0}"
+CONCURRENCY="${CONCURRENCY:-500}"
 REQUIRE_EXISTING_DB="${REQUIRE_EXISTING_DB:-1}"
 
 if [ -z "$GCP_PROJECT_ID" ] || [ "$GCP_PROJECT_ID" = "(unset)" ]; then
@@ -88,6 +89,24 @@ if gcloud secrets describe "otlobha-firebase-sa-json" >/dev/null 2>&1; then
     --role="roles/secretmanager.secretAccessor" >/dev/null 2>&1 || true
   SECRET_BINDINGS="${SECRET_BINDINGS},FIREBASE_SERVICE_ACCOUNT_JSON=otlobha-firebase-sa-json:latest"
 fi
+if gcloud secrets describe "otlobha-database-url" >/dev/null 2>&1; then
+  gcloud secrets add-iam-policy-binding "otlobha-database-url" \
+    --member="serviceAccount:${RUNTIME_SA_EMAIL}" \
+    --role="roles/secretmanager.secretAccessor" >/dev/null 2>&1 || true
+  SECRET_BINDINGS="${SECRET_BINDINGS},DATABASE_URL=otlobha-database-url:latest"
+fi
+if gcloud secrets describe "otlobha-r2-access-key-id" >/dev/null 2>&1; then
+  gcloud secrets add-iam-policy-binding "otlobha-r2-access-key-id" \
+    --member="serviceAccount:${RUNTIME_SA_EMAIL}" \
+    --role="roles/secretmanager.secretAccessor" >/dev/null 2>&1 || true
+  SECRET_BINDINGS="${SECRET_BINDINGS},R2_ACCESS_KEY_ID=otlobha-r2-access-key-id:latest"
+fi
+if gcloud secrets describe "otlobha-r2-secret-access-key" >/dev/null 2>&1; then
+  gcloud secrets add-iam-policy-binding "otlobha-r2-secret-access-key" \
+    --member="serviceAccount:${RUNTIME_SA_EMAIL}" \
+    --role="roles/secretmanager.secretAccessor" >/dev/null 2>&1 || true
+  SECRET_BINDINGS="${SECRET_BINDINGS},R2_SECRET_ACCESS_KEY=otlobha-r2-secret-access-key:latest"
+fi
 
 # Non-sensitive runtime configuration ONLY (uses --update-env-vars so existing vars are preserved)
 ENV_VARS="NODE_ENV=production,DISABLE_VITE=1,OTLOBHA_DB_PATH=/tmp/otlobha-local/otlobha.db,OTLOBHA_GCS_PERSIST_DIR=/mnt/gcs-data,OTLOBHA_SQLITE_JOURNAL_MODE=WAL,OTLOBHA_SQLITE_SYNC_INTERVAL_MS=15000,OTLOBHA_REQUIRE_EXISTING_PERSISTED_DB=${REQUIRE_EXISTING_DB}"
@@ -112,6 +131,11 @@ append_non_secret_env "SMTP_FROM"
 append_non_secret_env "SUPER_ADMIN_EMAIL"
 append_non_secret_env "SUPER_ADMIN_NAME"
 append_non_secret_env "OSRM_BASE_URL"
+append_non_secret_env "SQL_SSL"
+append_non_secret_env "R2_ENDPOINT"
+append_non_secret_env "R2_BUCKET"
+append_non_secret_env "R2_PUBLIC_URL"
+append_non_secret_env "R2_REGION"
 
 echo "==> Step 2: Deploying $SERVICE_NAME to Cloud Run ($REGION) with Secret Manager bindings..."
 echo "    (Production DB gs://${GCS_BUCKET}/otlobha.db is NOT modified or overwritten by this deploy.)"
@@ -126,6 +150,7 @@ gcloud run deploy "$SERVICE_NAME" \
   --port 8080 \
   --memory 1Gi \
   --cpu 1 \
+  --concurrency "$CONCURRENCY" \
   --min-instances "$MIN_INSTANCES" \
   --max-instances 1 \
   --session-affinity \

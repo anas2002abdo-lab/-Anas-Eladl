@@ -303,6 +303,8 @@ export function ensureRidesSchema(): void {
       expires_at TEXT NOT NULL,
       responded_at TEXT
     );
+    CREATE INDEX IF NOT EXISTS idx_ride_offers_captain_status ON ride_offers(captain_id, status, expires_at);
+    CREATE INDEX IF NOT EXISTS idx_ride_offers_trip_captain ON ride_offers(trip_id, captain_id);
 
     CREATE TABLE IF NOT EXISTS ride_status_history (
       id TEXT PRIMARY KEY,

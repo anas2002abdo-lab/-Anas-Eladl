@@ -395,7 +395,9 @@ export function loadLiveActor(userId: string, userRole: string): LoadedActor | n
     const row = db.prepare('SELECT * FROM captains WHERE id = ?').get(userId) as Record<string, unknown> | undefined;
     if (!row) return null;
     if (row.verification_status === 'suspended' || row.verification_status === 'rejected') return null;
-    const docs = db.prepare('SELECT * FROM captain_documents WHERE captain_id = ?').all(userId);
+    const docs = db
+      .prepare('SELECT id, captain_id, doc_type, label_ar, review_status, expires_at, review_note FROM captain_documents WHERE captain_id = ?')
+      .all(userId);
     const { password_hash: _pw, ...safeRow } = row;
     let allowedServices: string[] = [];
     try {

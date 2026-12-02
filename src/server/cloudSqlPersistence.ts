@@ -108,6 +108,12 @@ const UPSERT_CHUNK_SIZE = 150;
 const DELETE_CHUNK_SIZE = 400;
 const READ_FRESHNESS_INTERVAL_MS = 4000;
 
+const TABLE_REGISTRY_BY_NAME = new Map<string, TableRegistryEntry>(
+  SYNCED_TABLES.map((entry) => [entry.name, entry])
+);
+const IDEMPOTENCY_TABLE_NAME = 'api_idempotency_keys';
+const IDEMPOTENCY_KEY_SEP = '\u001f';
+
 let hydrated = false;
 let hydrationPromise: Promise<void> | null = null;
 let syncQueue: Promise<void> = Promise.resolve();
@@ -116,9 +122,9 @@ let lastVersionCheckAt = 0;
 let lastSyncedTotalChanges = -1;
 let lastSyncAt: string | null = null;
 let lastSyncError: string | null = null;
+let deltaTriggersReady = false;
+let pgIdempotencyTableReady = false;
 
-// In-memory snapshot of last committed state per table: tableName -> (pk -> canonical JSON signature)
-const lastSyncedState = new Map<string, Map<string, string>>();
 const sqliteColsCache = new Map<string, string[]>();
 
 const TRANSIENT_PG_CODES = new Set([
@@ -255,12 +261,6 @@ function normalizeRowForPg(entry: TableRegistryEntry, rawRow: Record<string, unk
   return normalized;
 }
 
-function rowSignature(entry: TableRegistryEntry, normalizedPgRow: Record<string, unknown>): string {
-  const pgCols = Object.keys(getTableColumns(entry.table));
-  const orderedValues = pgCols.map((k) => normalizedPgRow[k] ?? null);
-  return JSON.stringify(orderedValues);
-}
-
 function buildConflictUpdateSet(entry: TableRegistryEntry): Record<string, ReturnType<typeof sql.raw>> {
   const pgCols = getTableColumns(entry.table);
   const updateSet: Record<string, ReturnType<typeof sql.raw>> = {};
@@ -272,20 +272,199 @@ function buildConflictUpdateSet(entry: TableRegistryEntry): Record<string, Retur
   return updateSet;
 }
 
-function captureSnapshotFromSqlite(sqliteDb: Database.Database): void {
-  lastSyncedState.clear();
+function ensureDeltaSyncTracking(sqliteDb: Database.Database): void {
+  sqliteDb.exec(`
+    CREATE TABLE IF NOT EXISTS _otlobha_sync_ctrl (
+      id INTEGER PRIMARY KEY CHECK (id = 1),
+      paused INTEGER NOT NULL DEFAULT 0
+    );
+    INSERT OR IGNORE INTO _otlobha_sync_ctrl (id, paused) VALUES (1, 0);
+
+    CREATE TABLE IF NOT EXISTS _otlobha_dirty_sync (
+      seq INTEGER PRIMARY KEY AUTOINCREMENT,
+      table_name TEXT NOT NULL,
+      pk TEXT NOT NULL
+    );
+    CREATE INDEX IF NOT EXISTS idx_otlobha_dirty_sync_seq ON _otlobha_dirty_sync(seq);
+  `);
+
   for (const entry of SYNCED_TABLES) {
-    const map = new Map<string, string>();
-    const rows = sqliteDb.prepare(`SELECT * FROM "${entry.name}"`).all() as Array<Record<string, unknown>>;
-    for (const row of rows) {
-      const pkRaw = row[entry.pkName];
-      if (pkRaw === null || pkRaw === undefined) continue;
-      const pk = String(pkRaw);
-      const pgRow = normalizeRowForPg(entry, row);
-      map.set(pk, rowSignature(entry, pgRow));
-    }
-    lastSyncedState.set(entry.name, map);
+    const cols = getSqliteColumns(sqliteDb, entry.name);
+    if (cols.length === 0 || !cols.includes(entry.pkName)) continue;
+    const tbl = entry.name;
+    const pk = entry.pkName;
+    sqliteDb.exec(`
+      CREATE TRIGGER IF NOT EXISTS "_trg_ds_i_${tbl}"
+      AFTER INSERT ON "${tbl}"
+      WHEN (SELECT paused FROM _otlobha_sync_ctrl WHERE id = 1) = 0
+      BEGIN
+        INSERT INTO _otlobha_dirty_sync(table_name, pk)
+        VALUES ('${tbl}', CAST(NEW."${pk}" AS TEXT));
+      END;
+
+      CREATE TRIGGER IF NOT EXISTS "_trg_ds_u_${tbl}"
+      AFTER UPDATE ON "${tbl}"
+      WHEN (SELECT paused FROM _otlobha_sync_ctrl WHERE id = 1) = 0
+      BEGIN
+        INSERT INTO _otlobha_dirty_sync(table_name, pk)
+        VALUES ('${tbl}', CAST(NEW."${pk}" AS TEXT));
+        INSERT INTO _otlobha_dirty_sync(table_name, pk)
+        SELECT '${tbl}', CAST(OLD."${pk}" AS TEXT)
+        WHERE CAST(OLD."${pk}" AS TEXT) != CAST(NEW."${pk}" AS TEXT);
+      END;
+
+      CREATE TRIGGER IF NOT EXISTS "_trg_ds_d_${tbl}"
+      AFTER DELETE ON "${tbl}"
+      WHEN (SELECT paused FROM _otlobha_sync_ctrl WHERE id = 1) = 0
+      BEGIN
+        INSERT INTO _otlobha_dirty_sync(table_name, pk)
+        VALUES ('${tbl}', CAST(OLD."${pk}" AS TEXT));
+      END;
+    `);
   }
+
+  const idemCols = getSqliteColumns(sqliteDb, IDEMPOTENCY_TABLE_NAME);
+  if (idemCols.includes('idempotency_key') && idemCols.includes('scope')) {
+    sqliteDb.exec(`
+      CREATE TRIGGER IF NOT EXISTS "_trg_ds_i_${IDEMPOTENCY_TABLE_NAME}"
+      AFTER INSERT ON "${IDEMPOTENCY_TABLE_NAME}"
+      WHEN (SELECT paused FROM _otlobha_sync_ctrl WHERE id = 1) = 0
+      BEGIN
+        INSERT INTO _otlobha_dirty_sync(table_name, pk)
+        VALUES ('${IDEMPOTENCY_TABLE_NAME}', NEW."idempotency_key" || char(31) || NEW."scope");
+      END;
+
+      CREATE TRIGGER IF NOT EXISTS "_trg_ds_u_${IDEMPOTENCY_TABLE_NAME}"
+      AFTER UPDATE ON "${IDEMPOTENCY_TABLE_NAME}"
+      WHEN (SELECT paused FROM _otlobha_sync_ctrl WHERE id = 1) = 0
+      BEGIN
+        INSERT INTO _otlobha_dirty_sync(table_name, pk)
+        VALUES ('${IDEMPOTENCY_TABLE_NAME}', NEW."idempotency_key" || char(31) || NEW."scope");
+      END;
+
+      CREATE TRIGGER IF NOT EXISTS "_trg_ds_d_${IDEMPOTENCY_TABLE_NAME}"
+      AFTER DELETE ON "${IDEMPOTENCY_TABLE_NAME}"
+      WHEN (SELECT paused FROM _otlobha_sync_ctrl WHERE id = 1) = 0
+      BEGIN
+        INSERT INTO _otlobha_dirty_sync(table_name, pk)
+        VALUES ('${IDEMPOTENCY_TABLE_NAME}', OLD."idempotency_key" || char(31) || OLD."scope");
+      END;
+    `);
+  }
+
+  deltaTriggersReady = true;
+}
+
+function setDeltaSyncPaused(sqliteDb: Database.Database, paused: boolean): void {
+  if (!deltaTriggersReady) return;
+  try {
+    sqliteDb.prepare('UPDATE _otlobha_sync_ctrl SET paused = ? WHERE id = 1').run(paused ? 1 : 0);
+  } catch {
+    // ignore if control table not initialized yet
+  }
+}
+
+function clearDirtySyncLog(sqliteDb: Database.Database, upToSeq?: number): void {
+  if (!deltaTriggersReady) return;
+  try {
+    if (typeof upToSeq === 'number' && Number.isFinite(upToSeq)) {
+      sqliteDb.prepare('DELETE FROM _otlobha_dirty_sync WHERE seq <= ?').run(upToSeq);
+    } else {
+      sqliteDb.prepare('DELETE FROM _otlobha_dirty_sync').run();
+    }
+  } catch {
+    // ignore if dirty log table not initialized yet
+  }
+}
+
+function hasPendingDirtySync(sqliteDb: Database.Database): boolean {
+  if (!deltaTriggersReady) return false;
+  try {
+    const row = sqliteDb.prepare('SELECT 1 AS ok FROM _otlobha_dirty_sync LIMIT 1').get() as { ok?: number } | undefined;
+    return Boolean(row?.ok);
+  } catch {
+    return false;
+  }
+}
+
+async function ensurePgIdempotencyTable(): Promise<boolean> {
+  if (pgIdempotencyTableReady) return true;
+  try {
+    await withPgRetry('ensurePgIdempotencyTable', async () => {
+      await pgDb.execute(sql`
+        CREATE TABLE IF NOT EXISTS api_idempotency_keys (
+          idempotency_key TEXT NOT NULL,
+          scope TEXT NOT NULL,
+          actor_id TEXT,
+          status_code INTEGER NOT NULL DEFAULT 201,
+          response_json TEXT NOT NULL,
+          created_at TEXT NOT NULL,
+          expires_at TEXT NOT NULL,
+          PRIMARY KEY (idempotency_key, scope)
+        )
+      `);
+      await pgDb.execute(sql`
+        CREATE INDEX IF NOT EXISTS idx_pg_api_idempotency_expires ON api_idempotency_keys(expires_at)
+      `);
+    });
+    pgIdempotencyTableReady = true;
+    return true;
+  } catch (err) {
+    console.warn(
+      '[PostgreSQL] Optional api_idempotency_keys table setup skipped:',
+      err instanceof Error ? err.message : err
+    );
+    return false;
+  }
+}
+
+async function hydrateIdempotencyKeysFromPg(sqliteDb: Database.Database): Promise<void> {
+  if (!pgIdempotencyTableReady) return;
+  const cols = getSqliteColumns(sqliteDb, IDEMPOTENCY_TABLE_NAME);
+  if (cols.length === 0) return;
+  try {
+    const nowIso = new Date().toISOString();
+    const res = await withPgRetry('hydrateIdempotencyKeys', () =>
+      pgDb.execute(sql`
+        SELECT idempotency_key, scope, actor_id, status_code, response_json, created_at, expires_at
+        FROM api_idempotency_keys
+        WHERE expires_at > ${nowIso}
+      `)
+    );
+    const rows = ((res as { rows?: Array<Record<string, unknown>> })?.rows || []) as Array<Record<string, unknown>>;
+    setDeltaSyncPaused(sqliteDb, true);
+    try {
+      const tx = sqliteDb.transaction(() => {
+        sqliteDb.prepare(`DELETE FROM "${IDEMPOTENCY_TABLE_NAME}"`).run();
+        const stmt = sqliteDb.prepare(
+          `INSERT OR REPLACE INTO "${IDEMPOTENCY_TABLE_NAME}"
+           (idempotency_key, scope, actor_id, status_code, response_json, created_at, expires_at)
+           VALUES (?, ?, ?, ?, ?, ?, ?)`
+        );
+        for (const r of rows) {
+          stmt.run(
+            String(r.idempotency_key ?? ''),
+            String(r.scope ?? ''),
+            r.actor_id == null ? null : String(r.actor_id),
+            Number(r.status_code ?? 201),
+            String(r.response_json ?? '{}'),
+            String(r.created_at ?? nowIso),
+            String(r.expires_at ?? nowIso)
+          );
+        }
+      });
+      tx();
+    } finally {
+      setDeltaSyncPaused(sqliteDb, false);
+    }
+  } catch (err) {
+    console.warn('[PostgreSQL] api_idempotency_keys hydration skipped:', err instanceof Error ? err.message : err);
+  }
+}
+
+function captureSnapshotFromSqlite(sqliteDb: Database.Database): void {
+  ensureDeltaSyncTracking(sqliteDb);
+  clearDirtySyncLog(sqliteDb);
   lastSyncedTotalChanges = getSqliteTotalChanges(sqliteDb);
 }
 
@@ -314,6 +493,7 @@ function hydrateSqliteFromPgData(
   pgData: Map<string, Array<Record<string, unknown>>>,
   rebuildFtsFn?: () => void
 ): void {
+  setDeltaSyncPaused(sqliteDb, true);
   sqliteDb.pragma('foreign_keys = OFF');
   try {
     const tx = sqliteDb.transaction(() => {
@@ -345,8 +525,10 @@ function hydrateSqliteFromPgData(
       }
     });
     tx();
+    clearDirtySyncLog(sqliteDb);
   } finally {
     sqliteDb.pragma('foreign_keys = ON');
+    setDeltaSyncPaused(sqliteDb, false);
   }
 
   if (rebuildFtsFn) {
@@ -422,6 +604,7 @@ async function reloadSqliteFromCloudSqlUnlocked(
 ): Promise<void> {
   const pgData = await fetchAllPgTables();
   hydrateSqliteFromPgData(sqliteDb, pgData, rebuildFtsFn);
+  await hydrateIdempotencyKeysFromPg(sqliteDb);
   captureSnapshotFromSqlite(sqliteDb);
   localDataVersion = knownRemoteVersion !== undefined ? knownRemoteVersion : await fetchRemoteDataVersion();
   lastVersionCheckAt = Date.now();
@@ -650,6 +833,8 @@ export async function ensureHydratedFromCloudSql(
           );
         }
 
+        await ensurePgIdempotencyTable();
+        await hydrateIdempotencyKeysFromPg(sqliteDb);
         captureSnapshotFromSqlite(sqliteDb);
         hydrated = true;
         lastSyncError = null;
@@ -739,44 +924,119 @@ export async function syncChangesToCloudSql(
   let result = { tablesUpdated: 0, upserted: 0, deleted: 0 };
 
   const task = syncQueue.then(async () => {
+    if (!deltaTriggersReady) {
+      ensureDeltaSyncTracking(sqliteDb);
+    }
+
+    const maxSeqRow = sqliteDb
+      .prepare('SELECT MAX(seq) AS max_seq FROM _otlobha_dirty_sync')
+      .get() as { max_seq?: number | null } | undefined;
+    const maxSeq = Number(maxSeqRow?.max_seq ?? 0);
+    if (!maxSeq) {
+      lastSyncedTotalChanges = getSqliteTotalChanges(sqliteDb);
+      result = { tablesUpdated: 0, upserted: 0, deleted: 0 };
+      return;
+    }
+
+    const dirtyRows = sqliteDb
+      .prepare('SELECT DISTINCT table_name, pk FROM _otlobha_dirty_sync WHERE seq <= ?')
+      .all(maxSeq) as Array<{ table_name: string; pk: string }>;
+
+    const dirtyPksByTable = new Map<string, Set<string>>();
+    for (const d of dirtyRows) {
+      if (!d.table_name || d.pk === null || d.pk === undefined) continue;
+      let set = dirtyPksByTable.get(d.table_name);
+      if (!set) {
+        set = new Set<string>();
+        dirtyPksByTable.set(d.table_name, set);
+      }
+      set.add(String(d.pk));
+    }
+
     const tableDeltas: Array<{
       entry: TableRegistryEntry;
       upserts: Array<Record<string, unknown>>;
       deletes: string[];
-      nextSnapshot: Map<string, string>;
     }> = [];
 
+    const SQLITE_IN_CHUNK = 400;
     for (const entry of SYNCED_TABLES) {
-      const prevMap = lastSyncedState.get(entry.name) ?? new Map<string, string>();
-      const nextMap = new Map<string, string>();
-      const upserts: Array<Record<string, unknown>> = [];
-      const deletes: string[] = [];
+      const pkSet = dirtyPksByTable.get(entry.name);
+      if (!pkSet || pkSet.size === 0) continue;
 
-      const rows = sqliteDb.prepare(`SELECT * FROM "${entry.name}"`).all() as Array<Record<string, unknown>>;
-      for (const row of rows) {
-        const pkRaw = row[entry.pkName];
-        if (pkRaw === null || pkRaw === undefined) continue;
-        const pk = String(pkRaw);
-        const pgRow = normalizeRowForPg(entry, row);
-        const sig = rowSignature(entry, pgRow);
-        nextMap.set(pk, sig);
-        if (prevMap.get(pk) !== sig) {
-          upserts.push(pgRow);
+      const pkList = Array.from(pkSet);
+      const foundPks = new Set<string>();
+      const upserts: Array<Record<string, unknown>> = [];
+
+      for (let i = 0; i < pkList.length; i += SQLITE_IN_CHUNK) {
+        const chunk = pkList.slice(i, i + SQLITE_IN_CHUNK);
+        const placeholders = chunk.map(() => '?').join(', ');
+        const rows = sqliteDb
+          .prepare(`SELECT * FROM "${entry.name}" WHERE "${entry.pkName}" IN (${placeholders})`)
+          .all(...chunk) as Array<Record<string, unknown>>;
+        for (const row of rows) {
+          const pkRaw = row[entry.pkName];
+          if (pkRaw === null || pkRaw === undefined) continue;
+          const pkStr = String(pkRaw);
+          foundPks.add(pkStr);
+          upserts.push(normalizeRowForPg(entry, row));
         }
       }
 
-      for (const prevPk of prevMap.keys()) {
-        if (!nextMap.has(prevPk)) {
-          deletes.push(prevPk);
+      const deletes: string[] = [];
+      for (const pk of pkList) {
+        if (!foundPks.has(pk)) {
+          deletes.push(pk);
         }
       }
 
       if (upserts.length > 0 || deletes.length > 0) {
-        tableDeltas.push({ entry, upserts, deletes, nextSnapshot: nextMap });
+        tableDeltas.push({ entry, upserts, deletes });
       }
     }
 
-    if (tableDeltas.length === 0) {
+    // Also compute dirty api_idempotency_keys delta (composite PK: idempotency_key + scope)
+    const dirtyIdemPks = dirtyPksByTable.get(IDEMPOTENCY_TABLE_NAME);
+    const idemUpserts: Array<{
+      idempotency_key: string;
+      scope: string;
+      actor_id: string | null;
+      status_code: number;
+      response_json: string;
+      created_at: string;
+      expires_at: string;
+    }> = [];
+    const idemDeletes: Array<{ idempotency_key: string; scope: string }> = [];
+
+    if (pgIdempotencyTableReady && dirtyIdemPks && dirtyIdemPks.size > 0) {
+      const lookupIdem = sqliteDb.prepare(
+        `SELECT idempotency_key, scope, actor_id, status_code, response_json, created_at, expires_at
+         FROM "${IDEMPOTENCY_TABLE_NAME}" WHERE idempotency_key = ? AND scope = ?`
+      );
+      for (const composite of dirtyIdemPks) {
+        const sepIdx = composite.indexOf(IDEMPOTENCY_KEY_SEP);
+        if (sepIdx < 0) continue;
+        const key = composite.slice(0, sepIdx);
+        const scope = composite.slice(sepIdx + 1);
+        const row = lookupIdem.get(key, scope) as Record<string, unknown> | undefined;
+        if (row) {
+          idemUpserts.push({
+            idempotency_key: String(row.idempotency_key ?? key),
+            scope: String(row.scope ?? scope),
+            actor_id: row.actor_id == null ? null : String(row.actor_id),
+            status_code: Number(row.status_code ?? 201),
+            response_json: String(row.response_json ?? '{}'),
+            created_at: String(row.created_at ?? new Date().toISOString()),
+            expires_at: String(row.expires_at ?? new Date().toISOString()),
+          });
+        } else {
+          idemDeletes.push({ idempotency_key: key, scope });
+        }
+      }
+    }
+
+    if (tableDeltas.length === 0 && idemUpserts.length === 0 && idemDeletes.length === 0) {
+      clearDirtySyncLog(sqliteDb, maxSeq);
       lastSyncedTotalChanges = getSqliteTotalChanges(sqliteDb);
       result = { tablesUpdated: 0, upserted: 0, deleted: 0 };
       return;
@@ -821,6 +1081,33 @@ export async function syncChangesToCloudSql(
             }
           }
 
+          // 2b. Sync api_idempotency_keys deltas
+          if (pgIdempotencyTableReady) {
+            for (const del of idemDeletes) {
+              await tx.execute(sql`
+                DELETE FROM api_idempotency_keys
+                WHERE idempotency_key = ${del.idempotency_key} AND scope = ${del.scope}
+              `);
+              totalDeleted += 1;
+            }
+            for (const up of idemUpserts) {
+              await tx.execute(sql`
+                INSERT INTO api_idempotency_keys (
+                  idempotency_key, scope, actor_id, status_code, response_json, created_at, expires_at
+                ) VALUES (
+                  ${up.idempotency_key}, ${up.scope}, ${up.actor_id}, ${up.status_code},
+                  ${up.response_json}, ${up.created_at}, ${up.expires_at}
+                )
+                ON CONFLICT (idempotency_key, scope) DO UPDATE SET
+                  actor_id = EXCLUDED.actor_id,
+                  status_code = EXCLUDED.status_code,
+                  response_json = EXCLUDED.response_json,
+                  expires_at = EXCLUDED.expires_at
+              `);
+              totalUpserted += 1;
+            }
+          }
+
           // 3. Advance cross-instance revision marker atomically inside the same PG transaction
           await tx
             .insert(schema.cloudSqlMeta)
@@ -839,10 +1126,8 @@ export async function syncChangesToCloudSql(
         });
       });
 
-      // Commit local snapshot only after PostgreSQL transaction succeeds
-      for (const delta of tableDeltas) {
-        lastSyncedState.set(delta.entry.name, delta.nextSnapshot);
-      }
+      // Clear only the dirty log entries up to maxSeq so concurrent writes during PG commit are never lost
+      clearDirtySyncLog(sqliteDb, maxSeq);
       localDataVersion = nextVersion;
       lastVersionCheckAt = Date.now();
       lastSyncedTotalChanges = getSqliteTotalChanges(sqliteDb);
@@ -850,7 +1135,7 @@ export async function syncChangesToCloudSql(
       lastSyncError = null;
 
       result = {
-        tablesUpdated: tableDeltas.length,
+        tablesUpdated: tableDeltas.length + (idemUpserts.length > 0 || idemDeletes.length > 0 ? 1 : 0),
         upserted: totalUpserted,
         deleted: totalDeleted,
       };
@@ -881,8 +1166,8 @@ export async function syncChangesToCloudSql(
 
 /**
  * Zero-cost safety net for routes that mutate SQLite outside `res.json`/`res.send` (e.g., GET verify links,
- * 204 responses, or background tasks). Reads SQLite `total_changes()` in-memory (~0.01ms) and only talks
- * to Cloud SQL when an unsynced SQLite write actually occurred.
+ * 204 responses, or background tasks). Checks `_otlobha_dirty_sync` in-memory (~0.01ms) and only talks
+ * to PostgreSQL when an unsynced SQLite write actually occurred.
  */
 export async function syncIfSqliteMutated(
   sqliteDb: Database.Database,
@@ -890,8 +1175,12 @@ export async function syncIfSqliteMutated(
   rebuildFtsFn?: () => void
 ): Promise<void> {
   if (!isCloudSqlConfigured() || !hydrated) return;
-  const currentChanges = getSqliteTotalChanges(sqliteDb);
-  if (currentChanges < 0 || currentChanges === lastSyncedTotalChanges) return;
+  if (deltaTriggersReady) {
+    if (!hasPendingDirtySync(sqliteDb)) return;
+  } else {
+    const currentChanges = getSqliteTotalChanges(sqliteDb);
+    if (currentChanges < 0 || currentChanges === lastSyncedTotalChanges) return;
+  }
   try {
     await syncChangesToCloudSql(sqliteDb, reason, rebuildFtsFn);
   } catch (err) {

@@ -126,6 +126,10 @@ jobs:
           SMTP_FROM: ${{ vars.SMTP_FROM }}
           SUPER_ADMIN_EMAIL: ${{ vars.SUPER_ADMIN_EMAIL }}
           SUPER_ADMIN_NAME: ${{ vars.SUPER_ADMIN_NAME }}
+          R2_ENDPOINT: ${{ vars.R2_ENDPOINT }}
+          R2_BUCKET: ${{ vars.R2_BUCKET }}
+          R2_PUBLIC_URL: ${{ vars.R2_PUBLIC_URL }}
+          R2_REGION: ${{ vars.R2_REGION || 'auto' }}
           FIREBASE_PROJECT_ID_OVERRIDE: ${{ github.event.inputs.firebase_project_id || vars.OTLOBHA_FIREBASE_PROJECT_ID || '' }}
           FIREBASE_SA_JSON_B64: ${{ secrets.FIREBASE_SERVICE_ACCOUNT_JSON_B64 }}
         run: |
@@ -162,6 +166,24 @@ jobs:
               --role="roles/secretmanager.secretAccessor" >/dev/null 2>&1 || true
             SECRET_BINDINGS="${SECRET_BINDINGS},FIREBASE_SERVICE_ACCOUNT_JSON=otlobha-firebase-sa-json:latest"
           fi
+          if gcloud secrets describe "otlobha-database-url" >/dev/null 2>&1; then
+            gcloud secrets add-iam-policy-binding "otlobha-database-url" \
+              --member="serviceAccount:${RUNTIME_SA_EMAIL}" \
+              --role="roles/secretmanager.secretAccessor" >/dev/null 2>&1 || true
+            SECRET_BINDINGS="${SECRET_BINDINGS},DATABASE_URL=otlobha-database-url:latest"
+          fi
+          if gcloud secrets describe "otlobha-r2-access-key-id" >/dev/null 2>&1; then
+            gcloud secrets add-iam-policy-binding "otlobha-r2-access-key-id" \
+              --member="serviceAccount:${RUNTIME_SA_EMAIL}" \
+              --role="roles/secretmanager.secretAccessor" >/dev/null 2>&1 || true
+            SECRET_BINDINGS="${SECRET_BINDINGS},R2_ACCESS_KEY_ID=otlobha-r2-access-key-id:latest"
+          fi
+          if gcloud secrets describe "otlobha-r2-secret-access-key" >/dev/null 2>&1; then
+            gcloud secrets add-iam-policy-binding "otlobha-r2-secret-access-key" \
+              --member="serviceAccount:${RUNTIME_SA_EMAIL}" \
+              --role="roles/secretmanager.secretAccessor" >/dev/null 2>&1 || true
+            SECRET_BINDINGS="${SECRET_BINDINGS},R2_SECRET_ACCESS_KEY=otlobha-r2-secret-access-key:latest"
+          fi
 
           # Best-effort: grant keyless FCM Admin role to runtime service account on target Firebase project
           gcloud projects add-iam-policy-binding "$TARGET_FIREBASE_PROJECT_ID" \
@@ -174,7 +196,7 @@ jobs:
           fi
 
           ENV_VARS="NODE_ENV=production,DISABLE_VITE=1,FIREBASE_PROJECT_ID=${TARGET_FIREBASE_PROJECT_ID},OTLOBHA_DB_PATH=/tmp/otlobha-local/otlobha.db,OTLOBHA_GCS_PERSIST_DIR=/mnt/gcs-data,OTLOBHA_SQLITE_JOURNAL_MODE=WAL,OTLOBHA_SQLITE_SYNC_INTERVAL_MS=15000,OTLOBHA_REQUIRE_EXISTING_PERSISTED_DB=${REQ_FLAG}"
-          for key in SMTP_HOST SMTP_PORT SMTP_SECURE SMTP_USER SMTP_FROM SUPER_ADMIN_EMAIL SUPER_ADMIN_NAME; do
+          for key in SMTP_HOST SMTP_PORT SMTP_SECURE SMTP_USER SMTP_FROM SUPER_ADMIN_EMAIL SUPER_ADMIN_NAME R2_ENDPOINT R2_BUCKET R2_PUBLIC_URL R2_REGION; do
             val="${!key:-}"
             if [ -n "$val" ]; then
               ENV_VARS="${ENV_VARS},${key}=${val}"
@@ -193,6 +215,7 @@ jobs:
             --port 8080 \
             --memory 1Gi \
             --cpu 1 \
+            --concurrency 500 \
             --min-instances "$MIN_INSTANCES" \
             --max-instances 1 \
             --session-affinity \
