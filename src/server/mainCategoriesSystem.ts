@@ -577,7 +577,6 @@ function buildResolutionSnapshot(): ResolutionSnapshot {
        LEFT JOIN categories c ON c.id = p.category_id
        WHERE m.verification_status = 'approved'
          AND p.is_available = 1
-         AND (p.stock_quantity IS NULL OR p.stock_quantity > 0)
        ORDER BY COALESCE(m.is_open_now, 0) DESC, p.is_offer DESC, COALESCE(p.purchase_count, 0) DESC, p.name_ar ASC`
     )
     .all() as RawProductRow[];

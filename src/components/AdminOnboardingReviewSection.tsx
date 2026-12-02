@@ -432,6 +432,35 @@ export const AdminOnboardingReviewSection: React.FC<Props> = ({
                 </div>
               )}
 
+              {/* Store Logo & Cover Preview */}
+              {(selected.logo_image_url || selected.cover_image_url) && (
+                <div className="space-y-2">
+                  <p className="text-xs font-extrabold text-slate-900">صورة / شعار المتجر وخلفية الصفحة</p>
+                  <div className="relative h-28 rounded-xl overflow-hidden border border-slate-200 bg-gradient-to-br from-[#A92224] to-[#7F1D1D]">
+                    {selected.cover_image_url && (
+                      <img
+                        src={selected.cover_image_url}
+                        alt="خلفية المتجر"
+                        className="w-full h-full object-cover"
+                      />
+                    )}
+                    <div className="absolute inset-0 bg-gradient-to-t from-slate-950/75 via-transparent to-black/15" />
+                    <div className="absolute bottom-2.5 right-3 left-3 flex items-end gap-2.5">
+                      <div className="w-12 h-12 rounded-xl bg-white border-2 border-white shadow overflow-hidden flex items-center justify-center shrink-0">
+                        {selected.logo_image_url ? (
+                          <img src={selected.logo_image_url} alt="شعار المتجر" className="w-full h-full object-cover" />
+                        ) : (
+                          <Building2 className="w-5 h-5 text-[#A92224]" />
+                        )}
+                      </div>
+                      <div className="text-white text-xs font-extrabold truncate">
+                        {selected.business_name_ar}
+                      </div>
+                    </div>
+                  </div>
+                </div>
+              )}
+
               {/* Protected Documents */}
               <div className="space-y-2">
                 <p className="text-xs font-extrabold text-slate-900 flex items-center gap-1.5">

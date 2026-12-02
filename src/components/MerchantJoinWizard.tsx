@@ -11,6 +11,7 @@ import {
   Copy,
   FileCheck2,
   FileText,
+  Image as ImageIcon,
   KeyRound,
   MapPin,
   Navigation,
@@ -24,6 +25,7 @@ import {
   Trash2,
   Upload,
   UtensilsCrossed,
+  X,
 } from 'lucide-react';
 import { api } from '../lib/api.ts';
 import { GpsMapPicker } from './GpsMapPicker.tsx';
@@ -143,6 +145,9 @@ export const MerchantJoinWizard: React.FC<Props> = ({
   const [payoutAccount, setPayoutAccount] = useState<string>('');
   const [supportsFreeOrder, setSupportsFreeOrder] = useState<boolean>(true);
   const [termsAccepted, setTermsAccepted] = useState<boolean>(false);
+  const [logoImageUrl, setLogoImageUrl] = useState<string>('');
+  const [coverImageUrl, setCoverImageUrl] = useState<string>('');
+  const [showTermsModal, setShowTermsModal] = useState<boolean>(false);
 
   // Activity-specific details
   const [cuisineType, setCuisineType] = useState<string>('');
@@ -213,6 +218,8 @@ export const MerchantJoinWizard: React.FC<Props> = ({
     setPayoutAccount(String(app.payout_account || ''));
     setSupportsFreeOrder(app.supports_free_order !== false);
     setTermsAccepted(Boolean(app.terms_accepted));
+    setLogoImageUrl(String(app.logo_image_url || ''));
+    setCoverImageUrl(String(app.cover_image_url || ''));
     setAdminReviewNote(String(app.review_note || ''));
     setRequestedChanges(Array.isArray(app.requested_changes) ? app.requested_changes : []);
 
@@ -275,8 +282,38 @@ export const MerchantJoinWizard: React.FC<Props> = ({
       supports_free_order: supportsFreeOrder,
       activity_details: activityDetails,
       terms_accepted: termsAccepted,
+      logo_image_url: logoImageUrl.trim(),
+      cover_image_url: coverImageUrl.trim(),
     };
   };
+
+  const handlePickBrandImage =
+    (kind: 'logo' | 'cover') => (e: React.ChangeEvent<HTMLInputElement>) => {
+      const file = e.target.files?.[0];
+      e.target.value = '';
+      if (!file) return;
+      if (!['image/jpeg', 'image/png', 'image/webp'].includes(file.type)) {
+        onNotify('يرجى اختيار صورة بصيغة JPG أو PNG أو WEBP فقط');
+        return;
+      }
+      if (file.size > 5 * 1024 * 1024) {
+        onNotify('الحد الأقصى لحجم الصورة 5 ميجابايت');
+        return;
+      }
+      const reader = new FileReader();
+      reader.onload = () => {
+        const result = typeof reader.result === 'string' ? reader.result : '';
+        if (!result) return;
+        if (kind === 'logo') {
+          setLogoImageUrl(result);
+          onNotify('تم اختيار صورة / شعار المتجر ✓');
+        } else {
+          setCoverImageUrl(result);
+          onNotify('تم اختيار خلفية المتجر ✓');
+        }
+      };
+      reader.readAsDataURL(file);
+    };
 
   const ensureDraftExists = async (): Promise<{ number: string; secret: string }> => {
     if (appNumber && appSecret) {
@@ -1451,17 +1488,172 @@ export const MerchantJoinWizard: React.FC<Props> = ({
                 </div>
               </div>
 
-              <label className="flex items-start gap-2.5 p-4 rounded-2xl border border-slate-200 bg-white text-xs text-slate-800 cursor-pointer">
-                <input
-                  type="checkbox"
-                  checked={termsAccepted}
-                  onChange={(e) => setTermsAccepted(e.target.checked)}
-                  className="w-4 h-4 mt-0.5 accent-[#A92224]"
-                />
-                <span>
-                  أقر بصحة جميع البيانات والمستندات المقدمة، وأوافق على شروط واتفاقية الانضمام لمنصة «اطلبها»، وأتفهم أن الحساب لن يُفعّل إلا بعد المراجعة والاعتماد الرسمي من الإدارة.
-                </span>
-              </label>
+              {/* Store Logo & Cover Images */}
+              <div className="rounded-2xl border border-slate-200 bg-white p-4 space-y-3">
+                <div>
+                  <h4 className="text-sm font-extrabold text-slate-900 flex items-center gap-2">
+                    <ImageIcon className="w-4 h-4 text-[#A92224]" />
+                    <span>صورة / شعار المتجر وخلفية الصفحة (تظهر للعملاء)</span>
+                  </h4>
+                  <p className="text-xs text-slate-500 mt-0.5">
+                    أضف صورة أو شعار المتجر وخلفية المتجر ليظهرا كالصورة الشخصية والخلفية لصفحة متجرك في تطبيق العميل.
+                  </p>
+                </div>
+
+                {/* Live Store Header Preview */}
+                <div className="relative h-32 rounded-2xl overflow-hidden border border-slate-200 bg-gradient-to-br from-[#A92224] to-[#7F1D1D]">
+                  {coverImageUrl && (
+                    <img
+                      src={coverImageUrl}
+                      alt="خلفية المتجر"
+                      className="w-full h-full object-cover"
+                    />
+                  )}
+                  <div className="absolute inset-0 bg-gradient-to-t from-slate-950/75 via-transparent to-black/20" />
+                  <div className="absolute bottom-3 right-3 left-3 flex items-end gap-3">
+                    <div className="w-14 h-14 rounded-2xl bg-white border-2 border-white shadow overflow-hidden flex items-center justify-center shrink-0">
+                      {logoImageUrl ? (
+                        <img src={logoImageUrl} alt="شعار المتجر" className="w-full h-full object-cover" />
+                      ) : (
+                        <Store className="w-6 h-6 text-[#A92224]" />
+                      )}
+                    </div>
+                    <div className="text-white min-w-0">
+                      <p className="text-sm font-extrabold truncate">{businessNameAr || 'اسم متجرك'}</p>
+                      <p className="text-[11px] text-white/85 truncate">{branchName || zoneName}</p>
+                    </div>
+                  </div>
+                </div>
+
+                <div className="grid grid-cols-1 sm:grid-cols-2 gap-3">
+                  <div className="flex items-center justify-between gap-2 p-2.5 rounded-xl bg-slate-50 border border-slate-200">
+                    <label className="flex-1 inline-flex items-center justify-center gap-1.5 px-3 py-2 rounded-xl bg-[#A92224] hover:bg-[#8E1B1D] text-white text-xs font-bold cursor-pointer">
+                      <Upload className="w-3.5 h-3.5" />
+                      <span>{logoImageUrl ? 'تغيير صورة / شعار المتجر' : 'إضافة صورة / شعار المتجر'}</span>
+                      <input
+                        type="file"
+                        accept="image/jpeg,image/png,image/webp"
+                        className="hidden"
+                        onChange={handlePickBrandImage('logo')}
+                      />
+                    </label>
+                    {logoImageUrl && (
+                      <button
+                        type="button"
+                        onClick={() => setLogoImageUrl('')}
+                        title="إزالة الشعار"
+                        className="p-2 rounded-lg text-rose-600 hover:bg-rose-50 cursor-pointer"
+                      >
+                        <Trash2 className="w-4 h-4" />
+                      </button>
+                    )}
+                  </div>
+
+                  <div className="flex items-center justify-between gap-2 p-2.5 rounded-xl bg-slate-50 border border-slate-200">
+                    <label className="flex-1 inline-flex items-center justify-center gap-1.5 px-3 py-2 rounded-xl bg-slate-900 hover:bg-slate-800 text-white text-xs font-bold cursor-pointer">
+                      <Upload className="w-3.5 h-3.5" />
+                      <span>{coverImageUrl ? 'تغيير خلفية المتجر' : 'إضافة خلفية المتجر'}</span>
+                      <input
+                        type="file"
+                        accept="image/jpeg,image/png,image/webp"
+                        className="hidden"
+                        onChange={handlePickBrandImage('cover')}
+                      />
+                    </label>
+                    {coverImageUrl && (
+                      <button
+                        type="button"
+                        onClick={() => setCoverImageUrl('')}
+                        title="إزالة الخلفية"
+                        className="p-2 rounded-lg text-rose-600 hover:bg-rose-50 cursor-pointer"
+                      >
+                        <Trash2 className="w-4 h-4" />
+                      </button>
+                    )}
+                  </div>
+                </div>
+              </div>
+
+              {/* Rules & Laws Agreement Card */}
+              <div className="rounded-2xl border border-amber-200 bg-amber-50/70 p-4 space-y-3">
+                <div className="flex flex-wrap items-center justify-between gap-2">
+                  <div className="flex items-center gap-2 text-xs font-extrabold text-amber-950">
+                    <FileText className="w-4 h-4 text-[#A92224]" />
+                    <span>قواعد وقوانين الانضمام لمنصة «اطلبها» (اتفاقية التاجر - 10 مواد)</span>
+                  </div>
+                  <button
+                    type="button"
+                    onClick={() => setShowTermsModal(true)}
+                    className="inline-flex items-center gap-1.5 px-3 py-1.5 rounded-xl bg-[#A92224] hover:bg-[#8E1B1D] text-white text-xs font-bold cursor-pointer"
+                  >
+                    <FileText className="w-3.5 h-3.5" />
+                    <span>قراءة القواعد والقوانين</span>
+                  </button>
+                </div>
+
+                <label className="flex items-start gap-2.5 p-3 rounded-xl border border-amber-200/80 bg-white text-xs text-slate-800 cursor-pointer">
+                  <input
+                    type="checkbox"
+                    checked={termsAccepted}
+                    onChange={(e) => setTermsAccepted(e.target.checked)}
+                    className="w-4 h-4 mt-0.5 accent-[#A92224]"
+                  />
+                  <span>
+                    قرأت القواعد والقوانين (اتفاقية انضمام التاجر) وأقر بصحة جميع البيانات والمستندات المقدمة، وأتفهم أن الحساب لن يُفعّل إلا بعد المراجعة والاعتماد الرسمي من الإدارة.
+                  </span>
+                </label>
+              </div>
+            </div>
+          )}
+
+          {showTermsModal && (
+            <div className="fixed inset-0 z-50 bg-slate-950/70 flex items-center justify-center p-4">
+              <div className="bg-white rounded-2xl max-w-2xl w-full max-h-[86vh] flex flex-col overflow-hidden shadow-xl">
+                <div className="px-5 py-3.5 bg-[#A92224] text-white flex items-center justify-between">
+                  <div className="flex items-center gap-2">
+                    <FileText className="w-4 h-4" />
+                    <h4 className="text-sm font-extrabold">القواعد والقوانين — اتفاقية انضمام التاجر لمنصة اطلبها</h4>
+                  </div>
+                  <button
+                    type="button"
+                    onClick={() => setShowTermsModal(false)}
+                    className="p-1.5 rounded-lg hover:bg-white/15 cursor-pointer"
+                  >
+                    <X className="w-4 h-4" />
+                  </button>
+                </div>
+                <div className="p-5 overflow-y-auto space-y-2.5 text-xs text-slate-700 leading-relaxed">
+                  <p><strong>المادة (1) — الصفة القانونية والتراخيص:</strong> يقر التاجر بأهليته القانونية وبأن نشاطه التجاري قائم ومرخص رسميًا ويمتلك الحق القانوني في بيع المنتجات أو تقديم الخدمات المعروضة.</p>
+                  <p><strong>المادة (2) — التوثيق والاعتماد:</strong> لا يُفعّل المتجر ولا يظهر للعملاء إلا بعد مراجعة البيانات والمستندات واعتمادها رسميًا من إدارة «اطلبها».</p>
+                  <p><strong>المادة (3) — الالتزام بالأسعار والشفافية:</strong> يلتزم التاجر بعرض أسعار حقيقية ومطابقة للواقع داخل المتجر دون مبالغة أو تضليل للعميل.</p>
+                  <p><strong>المادة (4) — جودة المنتجات وسلامتها:</strong> يتحمل التاجر المسؤولية الكاملة عن جودة وصلاحية وسلامة ومطابقة المنتجات للمواصفات القياسية والقانونية.</p>
+                  <p><strong>المادة (5) — تجهيز الطلبات في الوقت المحدد:</strong> يلتزم التاجر بتجهيز الطلبات وتغليفها بشكل آمن وتسليمها للطيار المعيّن من الإدارة دون تأخير غير مبرر.</p>
+                  <p><strong>المادة (6) — سياسة الصيدليات والوصفات الطبية:</strong> تلتزم الصيدليات بالضوابط الصيدلانية الرسمية وعدم صرف أدوية محظورة أو مقيدة إلا وفق القانون والروشتة المعتمدة.</p>
+                  <p><strong>المادة (7) — العمولة والتسويات المالية:</strong> يوافق التاجر على نسبة العمولة المتفق عليها مع إدارة المنصة والالتزام بدورات التسوية المالية المحددة عبر الوسيلة المسجلة.</p>
+                  <p><strong>المادة (8) — خصوصية بيانات العملاء:</strong> يُحظر استخدام بيانات العملاء (الهاتف أو العنوان) خارج نطاق تنفيذ الطلب أو التواصل غير المصرح به.</p>
+                  <p><strong>المادة (9) — الإيقاف والمخالفات:</strong> يحق لإدارة «اطلبها» تعليق أو إنهاء حساب المتجر في حال تكرار المخالفات أو تقديم بيانات غير صحيحة أو الإضرار بسمعة المنصة.</p>
+                  <p><strong>المادة (10) — التحديثات القانونية:</strong> تسري هذه القواعد والقوانين فور الموافقة عليها ويُعد الاستمرار في استخدام التطبيق موافقة على أي تحديثات تنظيمية مستقبلية.</p>
+                </div>
+                <div className="px-5 py-3 border-t border-slate-200 bg-slate-50 flex items-center justify-end gap-2">
+                  <button
+                    type="button"
+                    onClick={() => setShowTermsModal(false)}
+                    className="px-4 py-2 rounded-xl border border-slate-200 text-xs font-bold text-slate-700 hover:bg-white cursor-pointer"
+                  >
+                    إغلاق
+                  </button>
+                  <button
+                    type="button"
+                    onClick={() => {
+                      setTermsAccepted(true);
+                      setShowTermsModal(false);
+                    }}
+                    className="px-4 py-2 rounded-xl bg-[#A92224] hover:bg-[#8E1B1D] text-white text-xs font-extrabold cursor-pointer"
+                  >
+                    قرأت القواعد وأوافق عليها ✓
+                  </button>
+                </div>
+              </div>
             </div>
           )}
 

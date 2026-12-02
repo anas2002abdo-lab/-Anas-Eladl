@@ -1,6 +1,6 @@
 import React, { useEffect, useRef, useState } from 'react';
 import * as XLSX from 'xlsx';
-import { Download, FileSpreadsheet, Upload, CheckCircle2, AlertCircle, ImagePlus, Trash2, Camera, Store, Tag, Percent, X, FolderTree, Plus, CornerDownLeft } from 'lucide-react';
+import { Download, FileSpreadsheet, Upload, CheckCircle2, AlertCircle, ImagePlus, Trash2, Camera, Store, Tag, Percent, X, FolderTree, Plus, CornerDownLeft, Sparkles, Loader2 } from 'lucide-react';
 import { api } from '../lib/api.ts';
 import type { CategoryRecord, Language, MerchantRecord, ProductRecord } from '../shared/types.ts';
 import { MerchantMasterLinkPanel } from './MerchantMasterLinkPanel.tsx';
@@ -90,6 +90,7 @@ export const CatalogSection: React.FC<Props> = ({
   const [storePhotoDirty, setStorePhotoDirty] = useState<boolean>(false);
   const lastPhotoMerchantIdRef = useRef<string>('');
   const [savingStorePhoto, setSavingStorePhoto] = useState<boolean>(false);
+  const [processingProductImage, setProcessingProductImage] = useState<boolean>(false);
 
   const [importMerchantId, setImportMerchantId] = useState<string>(
     lockedMerchantId || merchants[0]?.id || ''
@@ -299,17 +300,40 @@ export const CatalogSection: React.FC<Props> = ({
     }
   };
 
+  const handleProcessProductImageFile = async (file: File) => {
+    setProcessingProductImage(true);
+    try {
+      const rawDataUrl = await compressProductImage(file);
+      const res = await api.removeProductBackground(rawDataUrl);
+      setProductForm((prev) => ({ ...prev, image_url: res.image_url }));
+      onNotify(
+        isAr
+          ? 'تمت إزالة خلفية صورة المنتج بالذكاء الاصطناعي وتجهيزها بخلفية بيضاء نقية ✓'
+          : 'Product background removed and placed on pure white canvas ✓'
+      );
+    } catch (err) {
+      onNotify((err as Error).message || (isAr ? 'تعذر معالجة صورة المنتج' : 'Failed to process product image'));
+    } finally {
+      setProcessingProductImage(false);
+    }
+  };
+
   const handleSaveProduct = async (e: React.FormEvent) => {
     e.preventDefault();
     if (!productForm.name_ar.trim()) return;
+    if (processingProductImage) {
+      onNotify(isAr ? 'يرجى الانتظار حتى انتهاء إزالة خلفية الصورة...' : 'Please wait for background removal...');
+      return;
+    }
     try {
+      const { stock_quantity: _ignoredStock, low_stock_threshold: _ignoredThreshold, ...cleanForm } = productForm;
       const payload = {
-        ...productForm,
+        ...cleanForm,
         merchant_id: lockedMerchantId || productForm.merchant_id,
       };
       if (editingId) {
         await api.updateProduct(editingId, payload);
-        onNotify(isAr ? 'تم تعديل المنتج وتحديث المخزون' : 'Product updated');
+        onNotify(isAr ? 'تم تعديل المنتج بنجاح' : 'Product updated');
       } else {
         await api.createProduct(payload);
         onNotify(
@@ -859,12 +883,6 @@ export const CatalogSection: React.FC<Props> = ({
     }
   };
 
-  const handleAdjustStock = async (p: ProductRecord, delta: number) => {
-    const nextQty = Math.max(0, p.stock_quantity + delta);
-    await api.updateProduct(p.id, { stock_quantity: nextQty, is_available: nextQty > 0 });
-    await loadCatalog();
-  };
-
   const handleToggleProductAvail = async (p: ProductRecord) => {
     await api.updateProduct(p.id, { is_available: !p.is_available });
     await loadCatalog();
@@ -1125,8 +1143,8 @@ export const CatalogSection: React.FC<Props> = ({
             }`}
           >
             {isAr
-              ? `المنتجات والأسعار والمخزون (${productsTotal.toLocaleString('en-US')})`
-              : `Products & Inventory (${productsTotal.toLocaleString('en-US')})`}
+              ? `المنتجات والأسعار (${productsTotal.toLocaleString('en-US')})`
+              : `Products & Prices (${productsTotal.toLocaleString('en-US')})`}
           </button>
           <button
             onClick={() => setSubTab('categories')}
@@ -1288,15 +1306,6 @@ export const CatalogSection: React.FC<Props> = ({
                 />
               </div>
               <div>
-                <label className="block text-xs font-medium text-slate-600 mb-1">{isAr ? 'الكمية بالمخزون' : 'Stock Quantity'}</label>
-                <input
-                  type="number"
-                  value={productForm.stock_quantity}
-                  onChange={(e) => setProductForm({ ...productForm, stock_quantity: Number(e.target.value) })}
-                  className="w-full px-3 py-2 border border-slate-200 rounded-lg text-sm tabular-nums"
-                />
-              </div>
-              <div>
                 <label className="block text-xs font-medium text-slate-600 mb-1">{isAr ? 'الإضافات / الأحجام' : 'Addons / Sizes'}</label>
                 <input
                   type="text"
@@ -1316,58 +1325,94 @@ export const CatalogSection: React.FC<Props> = ({
                   className="w-full px-3 py-2 border border-slate-200 rounded-lg text-sm"
                 />
               </div>
-              <div className="sm:col-span-2">
+              <div className="sm:col-span-3">
                 <label className="block text-xs font-medium text-slate-600 mb-1">
-                  {isAr ? 'صورة المنتج (رابط URL أو رفع صورة من الجهاز)' : 'Product Image (URL or Upload)'}
+                  {isAr ? 'صورة المنتج (تفريغ الخلفية بالذكاء الاصطناعي تلقائيًا لخلفية بيضاء)' : 'Product Image (AI White Background)'}
                 </label>
-                <div className="flex items-center gap-2">
+                <div className="flex flex-wrap items-center gap-2.5 p-2.5 rounded-xl border border-slate-200 bg-slate-50/70">
                   {productForm.image_url ? (
                     <div className="relative shrink-0">
                       <img
                         src={productForm.image_url}
                         alt={productForm.name_ar || 'Product'}
                         referrerPolicy="no-referrer"
-                        className="w-10 h-10 rounded-lg object-cover border border-slate-200 bg-slate-50"
+                        className="w-14 h-14 rounded-xl object-contain border border-slate-200 bg-white p-0.5"
                       />
                       <button
                         type="button"
                         onClick={() => setProductForm({ ...productForm, image_url: '' })}
                         title={isAr ? 'إزالة الصورة' : 'Remove image'}
-                        className="absolute -top-1.5 -end-1.5 w-4 h-4 rounded-full bg-rose-600 text-white flex items-center justify-center shadow"
+                        className="absolute -top-1.5 -end-1.5 w-5 h-5 rounded-full bg-rose-600 text-white flex items-center justify-center shadow"
                       >
-                        <Trash2 className="w-2.5 h-2.5" />
+                        <Trash2 className="w-3 h-3" />
                       </button>
                     </div>
-                  ) : null}
-                  <input
-                    type="text"
-                    dir="ltr"
-                    placeholder="https://... أو ارفع صورة بالزر المجاور"
-                    value={productForm.image_url}
-                    onChange={(e) => setProductForm({ ...productForm, image_url: e.target.value })}
-                    className="flex-1 min-w-0 px-3 py-2 border border-slate-200 rounded-lg text-xs font-mono-num"
-                  />
-                  <label className="inline-flex items-center gap-1 px-3 py-2 bg-slate-100 hover:bg-slate-200 border border-slate-200 text-slate-800 rounded-lg text-xs font-semibold cursor-pointer shrink-0">
-                    <ImagePlus className="w-4 h-4 text-orange-600" />
-                    <span>{isAr ? 'رفع صورة' : 'Upload'}</span>
-                    <input
-                      type="file"
-                      accept="image/*"
-                      className="hidden"
-                      onChange={async (e) => {
-                        const file = e.target.files?.[0];
-                        if (!file) return;
-                        try {
-                          const dataUrl = await compressProductImage(file);
-                          setProductForm((prev) => ({ ...prev, image_url: dataUrl }));
-                        } catch (err) {
-                          onNotify((err as Error).message);
-                        } finally {
+                  ) : (
+                    <div className="w-14 h-14 rounded-xl border border-dashed border-slate-300 bg-white flex items-center justify-center shrink-0 text-slate-400">
+                      <ImagePlus className="w-5 h-5" />
+                    </div>
+                  )}
+                  <div className="flex flex-wrap items-center gap-2 flex-1 min-w-0">
+                    <label
+                      className={`inline-flex items-center gap-1.5 px-3 py-2 bg-[#A92224] hover:bg-[#86191B] text-white rounded-lg text-xs font-bold cursor-pointer shrink-0 ${
+                        processingProductImage ? 'opacity-60 pointer-events-none' : ''
+                      }`}
+                    >
+                      {processingProductImage ? (
+                        <Loader2 className="w-4 h-4 animate-spin" />
+                      ) : (
+                        <ImagePlus className="w-4 h-4" />
+                      )}
+                      <span>
+                        {processingProductImage
+                          ? isAr
+                            ? 'جاري إزالة الخلفية...'
+                            : 'Removing BG...'
+                          : isAr
+                          ? 'إضافة صورة'
+                          : 'Add Image'}
+                      </span>
+                      <input
+                        type="file"
+                        accept="image/*"
+                        disabled={processingProductImage}
+                        className="hidden"
+                        onChange={async (e) => {
+                          const file = e.target.files?.[0];
                           e.target.value = '';
-                        }
-                      }}
-                    />
-                  </label>
+                          if (!file) return;
+                          await handleProcessProductImageFile(file);
+                        }}
+                      />
+                    </label>
+                    <label
+                      className={`inline-flex items-center gap-1.5 px-3 py-2 bg-white hover:bg-slate-100 border border-slate-300 text-slate-800 rounded-lg text-xs font-bold cursor-pointer shrink-0 ${
+                        processingProductImage ? 'opacity-60 pointer-events-none' : ''
+                      }`}
+                    >
+                      <Camera className="w-4 h-4 text-[#A92224]" />
+                      <span>{isAr ? 'التقاط بالكاميرا' : 'Camera'}</span>
+                      <input
+                        type="file"
+                        accept="image/*"
+                        capture="environment"
+                        disabled={processingProductImage}
+                        className="hidden"
+                        onChange={async (e) => {
+                          const file = e.target.files?.[0];
+                          e.target.value = '';
+                          if (!file) return;
+                          await handleProcessProductImageFile(file);
+                        }}
+                      />
+                    </label>
+                    <span className="inline-flex items-center gap-1 text-[11px] text-slate-500">
+                      <Sparkles className="w-3.5 h-3.5 text-amber-500 shrink-0" />
+                      <span>
+                        {isAr ? 'يتم حذف الخلفية تلقائيًا لتظهر بيضاء نقية' : 'Auto white background via AI'}
+                      </span>
+                    </span>
+                  </div>
                 </div>
               </div>
               <div className="flex flex-wrap items-center gap-4 pt-2 sm:col-span-2">
@@ -1509,7 +1554,7 @@ export const CatalogSection: React.FC<Props> = ({
 
           <div className="bg-white border border-slate-200 rounded-lg p-5 space-y-4">
             <div className="flex flex-wrap items-center justify-between gap-3">
-              <h3 className="text-base font-bold text-slate-900">{isAr ? 'كتالوج المنتجات والمخزون' : 'Products & Stock Table'}</h3>
+              <h3 className="text-base font-bold text-slate-900">{isAr ? 'كتالوج المنتجات والأسعار' : 'Products & Prices Table'}</h3>
               <div className="flex flex-wrap items-center gap-2">
                 <input
                   type="text"
@@ -1546,14 +1591,12 @@ export const CatalogSection: React.FC<Props> = ({
                     <th className="py-2 text-start">{isAr ? 'المنتج' : 'Product'}</th>
                     <th className="py-2 text-start">{isAr ? 'المتجر والقسم' : 'Store & Category'}</th>
                     <th className="py-2 text-start">{isAr ? 'السعر' : 'Price'}</th>
-                    <th className="py-2 text-start">{isAr ? 'المخزون' : 'Stock'}</th>
                     <th className="py-2 text-start">{isAr ? 'التوافر' : 'Status'}</th>
                     <th className="py-2 text-end">{isAr ? 'تحكم' : 'Actions'}</th>
                   </tr>
                 </thead>
                 <tbody className="divide-y divide-slate-100">
                   {filteredProducts.map((p) => {
-                    const isLowStock = p.stock_quantity <= p.low_stock_threshold;
                     return (
                       <tr key={p.id} className="hover:bg-slate-50">
                         <td className="py-3 text-xs">
@@ -1615,26 +1658,6 @@ export const CatalogSection: React.FC<Props> = ({
                           ) : (
                             <span className="font-bold text-slate-900">{p.base_price} ج.م</span>
                           )}
-                        </td>
-                        <td className="py-3">
-                          <div className="flex items-center gap-1.5 tabular-nums text-xs">
-                            <button
-                              onClick={() => handleAdjustStock(p, -1)}
-                              className="w-6 h-6 border border-slate-200 rounded hover:bg-slate-100"
-                            >
-                              -
-                            </button>
-                            <span className={`px-1.5 font-semibold ${isLowStock ? 'text-red-600' : 'text-slate-900'}`}>
-                              {p.stock_quantity}
-                            </span>
-                            <button
-                              onClick={() => handleAdjustStock(p, 1)}
-                              className="w-6 h-6 border border-slate-200 rounded hover:bg-slate-100"
-                            >
-                              +
-                            </button>
-                            {isLowStock && <span className="text-[11px] text-red-600">{isAr ? 'مخزون منخفض' : 'Low'}</span>}
-                          </div>
                         </td>
                         <td className="py-3 text-xs">
                           <button
@@ -2169,16 +2192,7 @@ export const CatalogSection: React.FC<Props> = ({
                     className="w-full px-3 py-2 border border-slate-200 rounded-xl text-sm tabular-nums"
                   />
                 </div>
-                <div>
-                  <label className="block text-xs font-medium text-slate-600 mb-1">{isAr ? 'الكمية بالمخزون' : 'Stock'}</label>
-                  <input
-                    type="number"
-                    value={productForm.stock_quantity}
-                    onChange={(e) => setProductForm({ ...productForm, stock_quantity: Number(e.target.value) })}
-                    className="w-full px-3 py-2 border border-slate-200 rounded-xl text-sm tabular-nums"
-                  />
-                </div>
-                <div>
+                <div className="sm:col-span-2">
                   <label className="block text-xs font-medium text-slate-600 mb-1">{isAr ? 'الإضافات / الأحجام' : 'Addons'}</label>
                   <input
                     type="text"
@@ -2197,36 +2211,87 @@ export const CatalogSection: React.FC<Props> = ({
                   />
                 </div>
                 <div className="sm:col-span-2">
-                  <label className="block text-xs font-medium text-slate-600 mb-1">{isAr ? 'صورة المنتج' : 'Image URL'}</label>
-                  <div className="flex items-center gap-2">
-                    <input
-                      type="text"
-                      dir="ltr"
-                      value={productForm.image_url}
-                      onChange={(e) => setProductForm({ ...productForm, image_url: e.target.value })}
-                      className="flex-1 px-3 py-2 border border-slate-200 rounded-xl text-xs font-mono-num"
-                    />
-                    <label className="inline-flex items-center gap-1 px-3 py-2 bg-slate-100 hover:bg-slate-200 border border-slate-200 rounded-xl text-xs font-semibold cursor-pointer shrink-0">
-                      <ImagePlus className="w-4 h-4 text-orange-600" />
-                      <span>{isAr ? 'رفع' : 'Upload'}</span>
-                      <input
-                        type="file"
-                        accept="image/*"
-                        className="hidden"
-                        onChange={async (e) => {
-                          const file = e.target.files?.[0];
-                          if (!file) return;
-                          try {
-                            const dataUrl = await compressProductImage(file);
-                            setProductForm((prev) => ({ ...prev, image_url: dataUrl }));
-                          } catch (err) {
-                            onNotify((err as Error).message);
-                          } finally {
+                  <label className="block text-xs font-medium text-slate-600 mb-1">
+                    {isAr ? 'صورة المنتج (تفريغ الخلفية بالذكاء الاصطناعي لخلفية بيضاء)' : 'Product Image (AI White Background)'}
+                  </label>
+                  <div className="flex flex-wrap items-center gap-2.5 p-2.5 rounded-xl border border-slate-200 bg-slate-50/70">
+                    {productForm.image_url ? (
+                      <div className="relative shrink-0">
+                        <img
+                          src={productForm.image_url}
+                          alt={productForm.name_ar || 'Product'}
+                          referrerPolicy="no-referrer"
+                          className="w-16 h-16 rounded-xl object-contain border border-slate-200 bg-white p-0.5"
+                        />
+                        <button
+                          type="button"
+                          onClick={() => setProductForm({ ...productForm, image_url: '' })}
+                          title={isAr ? 'إزالة الصورة' : 'Remove image'}
+                          className="absolute -top-1.5 -end-1.5 w-5 h-5 rounded-full bg-rose-600 text-white flex items-center justify-center shadow"
+                        >
+                          <Trash2 className="w-3 h-3" />
+                        </button>
+                      </div>
+                    ) : (
+                      <div className="w-16 h-16 rounded-xl border border-dashed border-slate-300 bg-white flex items-center justify-center shrink-0 text-slate-400">
+                        <ImagePlus className="w-5 h-5" />
+                      </div>
+                    )}
+                    <div className="flex flex-wrap items-center gap-2 flex-1 min-w-0">
+                      <label
+                        className={`inline-flex items-center gap-1.5 px-3 py-2 bg-[#A92224] hover:bg-[#86191B] text-white rounded-xl text-xs font-bold cursor-pointer shrink-0 ${
+                          processingProductImage ? 'opacity-60 pointer-events-none' : ''
+                        }`}
+                      >
+                        {processingProductImage ? (
+                          <Loader2 className="w-4 h-4 animate-spin" />
+                        ) : (
+                          <ImagePlus className="w-4 h-4" />
+                        )}
+                        <span>
+                          {processingProductImage
+                            ? isAr
+                              ? 'جاري إزالة الخلفية...'
+                              : 'Removing BG...'
+                            : isAr
+                            ? 'إضافة صورة'
+                            : 'Add Image'}
+                        </span>
+                        <input
+                          type="file"
+                          accept="image/*"
+                          disabled={processingProductImage}
+                          className="hidden"
+                          onChange={async (e) => {
+                            const file = e.target.files?.[0];
                             e.target.value = '';
-                          }
-                        }}
-                      />
-                    </label>
+                            if (!file) return;
+                            await handleProcessProductImageFile(file);
+                          }}
+                        />
+                      </label>
+                      <label
+                        className={`inline-flex items-center gap-1.5 px-3 py-2 bg-white hover:bg-slate-100 border border-slate-300 text-slate-800 rounded-xl text-xs font-bold cursor-pointer shrink-0 ${
+                          processingProductImage ? 'opacity-60 pointer-events-none' : ''
+                        }`}
+                      >
+                        <Camera className="w-4 h-4 text-[#A92224]" />
+                        <span>{isAr ? 'التقاط بالكاميرا' : 'Camera'}</span>
+                        <input
+                          type="file"
+                          accept="image/*"
+                          capture="environment"
+                          disabled={processingProductImage}
+                          className="hidden"
+                          onChange={async (e) => {
+                            const file = e.target.files?.[0];
+                            e.target.value = '';
+                            if (!file) return;
+                            await handleProcessProductImageFile(file);
+                          }}
+                        />
+                      </label>
+                    </div>
                   </div>
                 </div>
               </div>

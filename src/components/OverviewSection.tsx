@@ -42,6 +42,7 @@ interface Props {
   captains?: CaptainRecord[];
   orders?: OrderRecord[];
   onNavigate: (tab: string) => void;
+  adminEmail?: string;
   onToggleService: (key: string, nextEnabled: boolean) => Promise<void>;
   onRefresh?: () => Promise<void>;
   onNotify?: (msg: string) => void;
@@ -104,6 +105,7 @@ function compressQrImageFile(file: File): Promise<string> {
 
 export const OverviewSection: React.FC<Props> = ({
   lang,
+  adminEmail = '',
   overview,
   services,
   captains = [],
@@ -114,6 +116,7 @@ export const OverviewSection: React.FC<Props> = ({
   onNotify,
 }) => {
   const isAr = lang === 'ar';
+  const canControlCaptainDispatch = adminEmail.trim().toLowerCase() === 'anas2002abdo@gmail.com';
   const [supportTickets, setSupportTickets] = useState<SupportTicketRecord[]>([]);
   const [selectedTicketId, setSelectedTicketId] = useState<string | null>(null);
   const [supportMessages, setSupportMessages] = useState<SupportMessageRecord[]>([]);
@@ -708,68 +711,74 @@ export const OverviewSection: React.FC<Props> = ({
                     </p>
                   </div>
 
-                  <div className="flex flex-wrap sm:flex-nowrap items-center gap-2 shrink-0">
-                    <select
-                      aria-label={isAr ? `اختيار طيار للطلب ${o.order_number}` : `Select captain for ${o.order_number}`}
-                      value={currentSelection}
-                      onChange={(e) => setCaptainDraftMap((prev) => ({ ...prev, [o.id]: e.target.value }))}
-                      disabled={isSaving}
-                      className="min-w-[230px] max-w-full sm:max-w-[300px] px-2.5 py-2 bg-white border border-slate-300 rounded-lg text-xs font-semibold text-slate-800 focus:outline-none focus:border-orange-500"
-                    >
-                      {!o.captain_id && (
-                        <option value="">{isAr ? '— اختر طيارًا من القائمة —' : '— Choose a captain —'}</option>
-                      )}
-                      <option value="__auto__">
-                        {isAr ? '⚡ إسناد تلقائي لأقرب طيار متاح' : '⚡ Auto-assign nearest available'}
-                      </option>
-                      {sortedApprovedCaptains.map((cap) => {
-                        const availText =
-                          cap.availability_status === 'available'
-                            ? isAr
-                              ? 'متاح'
-                              : 'Available'
-                            : cap.availability_status === 'busy'
-                            ? isAr
-                              ? 'مشغول'
-                              : 'Busy'
-                            : isAr
-                            ? 'غير متصل'
-                            : 'Offline';
-                        const vehicleText = VEHICLE_LABELS_AR[cap.vehicle_type] || cap.vehicle_type;
-                        return (
-                          <option key={cap.id} value={cap.id}>
-                            {cap.full_name} · {vehicleText} · ({availText}) · ★{Number(cap.rating_avg || 5).toFixed(1)}
-                          </option>
-                        );
-                      })}
-                      {o.captain_id && (
-                        <option value="__none__">{isAr ? '✕ إلغاء إسناد الطيار' : '✕ Unassign captain'}</option>
-                      )}
-                    </select>
+                  {canControlCaptainDispatch ? (
+                    <div className="flex flex-wrap sm:flex-nowrap items-center gap-2 shrink-0">
+                      <select
+                        aria-label={isAr ? `اختيار طيار للطلب ${o.order_number}` : `Select captain for ${o.order_number}`}
+                        value={currentSelection}
+                        onChange={(e) => setCaptainDraftMap((prev) => ({ ...prev, [o.id]: e.target.value }))}
+                        disabled={isSaving}
+                        className="min-w-[230px] max-w-full sm:max-w-[300px] px-2.5 py-2 bg-white border border-slate-300 rounded-lg text-xs font-semibold text-slate-800 focus:outline-none focus:border-orange-500"
+                      >
+                        {!o.captain_id && (
+                          <option value="">{isAr ? '— اختر طيارًا من القائمة —' : '— Choose a captain —'}</option>
+                        )}
+                        <option value="__auto__">
+                          {isAr ? '⚡ اختيار أقرب طيار متاح' : '⚡ Pick nearest available'}
+                        </option>
+                        {sortedApprovedCaptains.map((cap) => {
+                          const availText =
+                            cap.availability_status === 'available'
+                              ? isAr
+                                ? 'متاح'
+                                : 'Available'
+                              : cap.availability_status === 'busy'
+                              ? isAr
+                                ? 'مشغول'
+                                : 'Busy'
+                              : isAr
+                              ? 'غير متصل'
+                              : 'Offline';
+                          const vehicleText = VEHICLE_LABELS_AR[cap.vehicle_type] || cap.vehicle_type;
+                          return (
+                            <option key={cap.id} value={cap.id}>
+                              {cap.full_name} · {vehicleText} · ({availText}) · ★{Number(cap.rating_avg || 5).toFixed(1)}
+                            </option>
+                          );
+                        })}
+                        {o.captain_id && (
+                          <option value="__none__">{isAr ? '✕ إلغاء إسناد الطيار' : '✕ Unassign captain'}</option>
+                        )}
+                      </select>
 
-                    <button
-                      type="button"
-                      disabled={isSaving || !currentSelection || isUnchanged}
-                      onClick={() => handleAssignCaptainFromOverview(o)}
-                      className="px-3.5 py-2 bg-orange-600 hover:bg-orange-700 disabled:bg-slate-200 disabled:text-slate-500 text-white rounded-lg text-xs font-bold whitespace-nowrap transition-colors"
-                    >
-                      {isSaving
-                        ? isAr
-                          ? 'جاري التنفيذ...'
-                          : 'Saving...'
-                        : currentSelection === '__none__'
-                        ? isAr
-                          ? 'إلغاء الإسناد'
-                          : 'Unassign'
-                        : o.captain_id
-                        ? isAr
-                          ? 'تغيير الطيار'
-                          : 'Reassign'
-                        : isAr
-                        ? 'إسناد الطلب'
-                        : 'Assign'}
-                    </button>
-                  </div>
+                      <button
+                        type="button"
+                        disabled={isSaving || !currentSelection || isUnchanged}
+                        onClick={() => handleAssignCaptainFromOverview(o)}
+                        className="px-3.5 py-2 bg-orange-600 hover:bg-orange-700 disabled:bg-slate-200 disabled:text-slate-500 text-white rounded-lg text-xs font-bold whitespace-nowrap transition-colors"
+                      >
+                        {isSaving
+                          ? isAr
+                            ? 'جاري التنفيذ...'
+                            : 'Saving...'
+                          : currentSelection === '__none__'
+                          ? isAr
+                            ? 'إلغاء الإسناد'
+                            : 'Unassign'
+                          : o.captain_id
+                          ? isAr
+                            ? 'تغيير الطيار'
+                            : 'Reassign'
+                          : isAr
+                          ? 'إسناد الطلب'
+                          : 'Assign'}
+                      </button>
+                    </div>
+                  ) : (
+                    <span className="text-[11px] font-semibold text-slate-500 shrink-0">
+                      {isAr ? 'تعيين الطيار مقتصر على الإدارة العليا' : 'Primary admin dispatch only'}
+                    </span>
+                  )}
                 </div>
               );
             })}

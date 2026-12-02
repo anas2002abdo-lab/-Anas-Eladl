@@ -47,10 +47,42 @@ const ALLOWED_DOC_MIMES = new Set([
   'image/png',
   'image/webp',
   'application/pdf',
-  'text/plain',
+]);
+
+const ALLOWED_BRANDING_MIMES = new Set([
+  'image/jpeg',
+  'image/jpg',
+  'image/png',
+  'image/webp',
 ]);
 
 const MAX_DOC_DATA_URL_BYTES = 5 * 1024 * 1024; // 5 MB
+
+function normalizeAndPersistBrandingImage(raw: unknown): string {
+  const val = String(raw || '').trim();
+  if (!val) return '';
+  if (/^\/api\/public\/merchant-media\/[a-zA-Z0-9_-]{4,80}$/.test(val)) {
+    return val;
+  }
+  const match = val.match(/^data:(image\/(?:jpeg|jpg|png|webp));base64,([A-Za-z0-9+/=\s]+)$/i);
+  if (!match) {
+    throw new Error('صيغة صورة المتجر غير مدعومة — يُسمح فقط بصور JPG أو PNG أو WEBP');
+  }
+  const mimeType = match[1].toLowerCase() === 'image/jpg' ? 'image/jpeg' : match[1].toLowerCase();
+  if (!ALLOWED_BRANDING_MIMES.has(mimeType)) {
+    throw new Error('نوع صورة المتجر غير مسموح به');
+  }
+  const b64Clean = match[2].replace(/\s+/g, '');
+  const approxBytes = Math.ceil((b64Clean.length * 3) / 4);
+  if (approxBytes > MAX_DOC_DATA_URL_BYTES) {
+    throw new Error('حجم صورة المتجر يتجاوز الحد الأقصى المسموح (5 ميجابايت)');
+  }
+  const mediaId = uid('mm');
+  db.prepare(
+    'INSERT INTO merchant_branding_media (id, mime_type, data_url) VALUES (?, ?, ?)'
+  ).run(mediaId, mimeType, `data:${mimeType};base64,${b64Clean}`);
+  return `/api/public/merchant-media/${mediaId}`;
+}
 
 function sha256Hex(raw: string): string {
   return crypto.createHash('sha256').update(raw).digest('hex');
@@ -208,15 +240,25 @@ export function initMerchantOnboardingSchema(): void {
 
     CREATE INDEX IF NOT EXISTS idx_mer_staff_merchant
       ON merchant_staff_members(merchant_id, is_active);
+
+    CREATE TABLE IF NOT EXISTS merchant_branding_media (
+      id TEXT PRIMARY KEY,
+      mime_type TEXT NOT NULL DEFAULT 'image/jpeg',
+      data_url TEXT NOT NULL,
+      created_at TEXT NOT NULL DEFAULT (datetime('now'))
+    );
   `);
 
-  // Safe additive columns on merchants & products (never altering categories!)
+  // Safe additive columns on onboarding applications, merchants & products (never altering categories!)
+  safeAddColumn('merchant_onboarding_applications', "logo_image_url TEXT DEFAULT ''");
+  safeAddColumn('merchant_onboarding_applications', "cover_image_url TEXT DEFAULT ''");
   safeAddColumn('merchants', "activity_category TEXT DEFAULT ''");
   safeAddColumn('merchants', "onboarding_application_id TEXT DEFAULT ''");
   safeAddColumn('merchants', 'avg_prep_minutes INTEGER DEFAULT 15');
   safeAddColumn('merchants', "cuisine_type TEXT DEFAULT ''");
   safeAddColumn('merchants', "tax_card_no TEXT DEFAULT ''");
   safeAddColumn('merchants', "health_cert_no TEXT DEFAULT ''");
+  safeAddColumn('merchants', "cover_image_url TEXT DEFAULT ''");
 
   safeAddColumn('products', 'prep_time_minutes INTEGER DEFAULT 15');
   safeAddColumn('products', "variants_json TEXT DEFAULT '[]'");
@@ -289,6 +331,8 @@ function serializeApplication(row: Record<string, unknown>, includeSensitive: bo
     zone_name: String(row.zone_name || ''),
     working_hours: String(row.working_hours || ''),
     description_ar: String(row.description_ar || ''),
+    logo_image_url: String(row.logo_image_url || ''),
+    cover_image_url: String(row.cover_image_url || ''),
     review_note: String(row.review_note || ''),
     requested_changes: safeJsonParse<string[]>(row.requested_changes_json, []),
     rejection_reason: String(row.rejection_reason || ''),
@@ -470,6 +514,30 @@ export function registerMerchantOnboardingRoutes(app: Express, deps: MerchantOnb
     });
   });
 
+  // Public read-only serving for store logo & cover images persisted in SQLite
+  app.get('/api/public/merchant-media/:mediaId', (req: Request, res: Response) => {
+    const mediaId = String(req.params.mediaId || '').trim();
+    if (!/^[a-zA-Z0-9_-]{4,80}$/.test(mediaId)) {
+      return res.status(400).end();
+    }
+    const row = db
+      .prepare('SELECT mime_type, data_url FROM merchant_branding_media WHERE id = ?')
+      .get(mediaId) as { mime_type?: string; data_url?: string } | undefined;
+    if (!row || !row.data_url) {
+      return res.status(404).end();
+    }
+    const match = String(row.data_url).match(/^data:(image\/(?:jpeg|jpg|png|webp));base64,([A-Za-z0-9+/=\s]+)$/i);
+    if (!match) {
+      return res.status(404).end();
+    }
+    const mimeType = match[1].toLowerCase() === 'image/jpg' ? 'image/jpeg' : match[1].toLowerCase();
+    const buf = Buffer.from(match[2], 'base64');
+    res.setHeader('Content-Type', mimeType);
+    res.setHeader('X-Content-Type-Options', 'nosniff');
+    res.setHeader('Cache-Control', 'public, max-age=86400');
+    res.send(buf);
+  });
+
   app.post('/api/merchant-onboarding/drafts', (req: Request, res: Response) => {
     if (!checkLimit(req, res, 'mer_onb_draft_create', 25, 10 * 60 * 1000)) return;
     const body = (req.body || {}) as Record<string, unknown>;
@@ -479,6 +547,15 @@ export function registerMerchantOnboardingRoutes(app: Express, deps: MerchantOnb
     );
     const defaultType = MERCHANT_ACTIVITY_REGISTRY[activityCategory].default_merchant_type;
     const merchantType = String(body.merchant_type || defaultType).trim() || defaultType;
+
+    let logoImageUrl = '';
+    let coverImageUrl = '';
+    try {
+      logoImageUrl = normalizeAndPersistBrandingImage(body.logo_image_url ?? body.image_url);
+      coverImageUrl = normalizeAndPersistBrandingImage(body.cover_image_url);
+    } catch (imgErr) {
+      return res.status(400).json({ error: (imgErr as Error).message });
+    }
 
     const appId = uid('mapp');
     let appNumber = generateApplicationNumber();
@@ -504,7 +581,7 @@ export function registerMerchantOnboardingRoutes(app: Express, deps: MerchantOnb
         lat, lng, working_hours, description_ar,
         owner_name, owner_national_id, phone, whatsapp_phone, email, password_hash,
         commercial_reg_no, tax_card_no, payout_method, payout_account, supports_free_order,
-        activity_details_json, terms_accepted
+        activity_details_json, terms_accepted, logo_image_url, cover_image_url
       ) VALUES (
         ?, ?, ?, 'draft',
         ?, ?, ?,
@@ -512,7 +589,7 @@ export function registerMerchantOnboardingRoutes(app: Express, deps: MerchantOnb
         ?, ?, ?, ?,
         ?, ?, ?, ?, ?, ?,
         ?, ?, ?, ?, ?,
-        ?, ?
+        ?, ?, ?, ?
       )`
     ).run(
       appId,
@@ -548,7 +625,9 @@ export function registerMerchantOnboardingRoutes(app: Express, deps: MerchantOnb
           ? body.activity_payload
           : {}
       ),
-      body.terms_accepted === true ? 1 : 0
+      body.terms_accepted === true ? 1 : 0,
+      logoImageUrl,
+      coverImageUrl
     );
 
     recordHistory({
@@ -644,6 +723,19 @@ export function registerMerchantOnboardingRoutes(app: Express, deps: MerchantOnb
           : null
         : existing.lng ?? null;
 
+    let nextLogoImageUrl = String(existing.logo_image_url || '');
+    let nextCoverImageUrl = String(existing.cover_image_url || '');
+    try {
+      if (body.logo_image_url !== undefined || body.image_url !== undefined) {
+        nextLogoImageUrl = normalizeAndPersistBrandingImage(body.logo_image_url ?? body.image_url);
+      }
+      if (body.cover_image_url !== undefined) {
+        nextCoverImageUrl = normalizeAndPersistBrandingImage(body.cover_image_url);
+      }
+    } catch (imgErr) {
+      return res.status(400).json({ error: (imgErr as Error).message });
+    }
+
     db.prepare(
       `UPDATE merchant_onboarding_applications SET
         activity_category = ?,
@@ -671,6 +763,8 @@ export function registerMerchantOnboardingRoutes(app: Express, deps: MerchantOnb
         supports_free_order = ?,
         activity_details_json = ?,
         terms_accepted = ?,
+        logo_image_url = ?,
+        cover_image_url = ?,
         updated_at = datetime('now')
       WHERE id = ?`
     ).run(
@@ -731,6 +825,8 @@ export function registerMerchantOnboardingRoutes(app: Express, deps: MerchantOnb
       body.supports_free_order !== undefined ? (body.supports_free_order ? 1 : 0) : existing.supports_free_order,
       JSON.stringify(mergedDetails),
       body.terms_accepted !== undefined ? (body.terms_accepted ? 1 : 0) : existing.terms_accepted,
+      nextLogoImageUrl,
+      nextCoverImageUrl,
       String(existing.id)
     );
 
@@ -1222,6 +1318,9 @@ export function registerMerchantOnboardingRoutes(app: Express, deps: MerchantOnb
       let actionMode: 'linked_existing' | 'created_new' = 'created_new';
 
       const tx = db.transaction(() => {
+        const appLogoUrl = String(existing.logo_image_url || '').trim();
+        const appCoverUrl = String(existing.cover_image_url || '').trim();
+
         if (targetMerchant) {
           actionMode = 'linked_existing';
           finalMerchantId = String(targetMerchant.id);
@@ -1237,7 +1336,9 @@ export function registerMerchantOnboardingRoutes(app: Express, deps: MerchantOnb
               health_cert_no = COALESCE(NULLIF(health_cert_no, ''), ?),
               pharmacy_license_no = COALESCE(NULLIF(pharmacy_license_no, ''), ?),
               pharmacist_name = COALESCE(NULLIF(pharmacist_name, ''), ?),
-              syndicate_no = COALESCE(NULLIF(syndicate_no, ''), ?)
+              syndicate_no = COALESCE(NULLIF(syndicate_no, ''), ?),
+              image_url = COALESCE(NULLIF(?, ''), image_url),
+              cover_image_url = COALESCE(NULLIF(?, ''), cover_image_url)
             WHERE id = ?`
           ).run(
             activityCategory,
@@ -1249,6 +1350,8 @@ export function registerMerchantOnboardingRoutes(app: Express, deps: MerchantOnb
             details.pharmacy_license_no ? String(details.pharmacy_license_no) : null,
             details.pharmacist_name ? String(details.pharmacist_name) : null,
             details.syndicate_no ? String(details.syndicate_no) : null,
+            appLogoUrl,
+            appCoverUrl,
             finalMerchantId
           );
 
@@ -1280,7 +1383,7 @@ export function registerMerchantOnboardingRoutes(app: Express, deps: MerchantOnb
               id, email, is_email_verified, password_hash, business_name_ar, business_name_en, merchant_type,
               branch_name, zone_name, phone, whatsapp_phone, owner_name, owner_national_id,
               address_detail, lat, lng, commercial_reg_no, license_doc_url, payout_method, payout_account,
-              working_hours, terms_accepted, terms_accepted_at, image_url, description_ar, commission_rate,
+              working_hours, terms_accepted, terms_accepted_at, image_url, cover_image_url, description_ar, commission_rate,
               verification_status, supports_free_order, is_open_now,
               pharmacy_license_no, pharmacist_name, syndicate_no, orders_count,
               activity_category, onboarding_application_id, avg_prep_minutes, cuisine_type, tax_card_no, health_cert_no
@@ -1288,7 +1391,7 @@ export function registerMerchantOnboardingRoutes(app: Express, deps: MerchantOnb
               ?, ?, 1, ?, ?, ?, ?,
               ?, ?, ?, ?, ?, ?,
               ?, ?, ?, ?, ?, ?, ?,
-              ?, 1, datetime('now'), '', ?, ?,
+              ?, 1, datetime('now'), ?, ?, ?, ?,
               'approved', ?, 1,
               ?, ?, ?, 0,
               ?, ?, ?, ?, ?, ?
@@ -1314,6 +1417,8 @@ export function registerMerchantOnboardingRoutes(app: Express, deps: MerchantOnb
             String(existing.payout_method || 'vodafone_cash').trim(),
             String(existing.payout_account || phone).trim(),
             String(existing.working_hours || '09:00 ص - 12:00 م').trim(),
+            appLogoUrl,
+            appCoverUrl,
             String(existing.description_ar || '').trim(),
             commRate,
             existing.supports_free_order === 0 ? 0 : 1,

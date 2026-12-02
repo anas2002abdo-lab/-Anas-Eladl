@@ -1,12 +1,349 @@
 import 'dart:async';
 import 'dart:convert';
+import 'dart:typed_data';
 import 'package:flutter/material.dart';
+import 'package:image_picker/image_picker.dart';
 import 'package:shared_preferences/shared_preferences.dart';
 import '../core/api_client.dart';
 
 const Color _kBrandPrimary = Color(0xFF9F1D20);
 const Color _kBrandDark = Color(0xFF1E293B);
 const Color _kBrandGreen = Color(0xFF059669);
+
+Uint8List? _decodeDataImageBytes(String raw) {
+  final trimmed = raw.trim();
+  if (!trimmed.startsWith('data:image/')) return null;
+  final comma = trimmed.indexOf(',');
+  if (comma < 0) return null;
+  try {
+    return base64Decode(trimmed.substring(comma + 1).replaceAll(RegExp(r'\s+'), ''));
+  } catch (_) {
+    return null;
+  }
+}
+
+/// Renders either a `data:image/...;base64,...` URI (AI white-background output)
+/// or a standard network image URL cleanly on a white canvas.
+Widget buildMerchantProductImage(
+  String imageUrl, {
+  double? width,
+  double? height,
+  BoxFit fit = BoxFit.contain,
+  Widget? fallback,
+}) {
+  final errWidget = fallback ??
+      Container(
+        width: width,
+        height: height,
+        color: const Color(0xFFF1F5F9),
+        alignment: Alignment.center,
+        child: const Icon(Icons.image_not_supported_outlined, color: Color(0xFF94A3B8)),
+      );
+  final trimmed = imageUrl.trim();
+  if (trimmed.isEmpty) return errWidget;
+
+  final bytes = _decodeDataImageBytes(trimmed);
+  if (bytes != null) {
+    return Image.memory(
+      bytes,
+      width: width,
+      height: height,
+      fit: fit,
+      errorBuilder: (_, __, ___) => errWidget,
+    );
+  }
+  return Image.network(
+    trimmed,
+    width: width,
+    height: height,
+    fit: fit,
+    errorBuilder: (_, __, ___) => errWidget,
+  );
+}
+
+/// Reusable Merchant Product Image Picker (Gallery or Camera ONLY — no URL field).
+/// Automatically removes the photo background via AI to produce a pure white studio background.
+class MerchantProductImageAiPicker extends StatefulWidget {
+  final MerchantApiClient api;
+  final String imageUrl;
+  final ValueChanged<String> onImageChanged;
+  final ValueChanged<bool>? onProcessingChanged;
+  final ValueChanged<String?>? onError;
+
+  const MerchantProductImageAiPicker({
+    super.key,
+    required this.api,
+    required this.imageUrl,
+    required this.onImageChanged,
+    this.onProcessingChanged,
+    this.onError,
+  });
+
+  @override
+  State<MerchantProductImageAiPicker> createState() => _MerchantProductImageAiPickerState();
+}
+
+class _MerchantProductImageAiPickerState extends State<MerchantProductImageAiPicker> {
+  final ImagePicker _picker = ImagePicker();
+  bool _processing = false;
+  String? _statusText;
+
+  Future<void> _pickAndProcess(ImageSource source) async {
+    if (_processing) return;
+    try {
+      final XFile? picked = await _picker.pickImage(
+        source: source,
+        maxWidth: 1024,
+        maxHeight: 1024,
+        imageQuality: 88,
+      );
+      if (picked == null) return;
+
+      setState(() {
+        _processing = true;
+        _statusText = 'جاري إزالة الخلفية بالذكاء الاصطناعي لجعلها بيضاء نقية...';
+      });
+      widget.onProcessingChanged?.call(true);
+      widget.onError?.call(null);
+
+      final bytes = await picked.readAsBytes();
+      if (bytes.isEmpty) {
+        throw Exception('تعذر قراءة بيانات الصورة المختارة.');
+      }
+      final ext = picked.name.toLowerCase();
+      final mime = ext.endsWith('.png')
+          ? 'image/png'
+          : ext.endsWith('.webp')
+              ? 'image/webp'
+              : 'image/jpeg';
+      final rawDataUrl = 'data:$mime;base64,${base64Encode(bytes)}';
+      final cleanedWhiteBgUrl = await widget.api.removeProductBackground(rawDataUrl);
+
+      if (!mounted) return;
+      widget.onImageChanged(cleanedWhiteBgUrl);
+      setState(() {
+        _processing = false;
+        _statusText = 'تم تفريغ الخلفية بالذكاء الاصطناعي بخلفية بيضاء نقية ✓';
+      });
+      widget.onProcessingChanged?.call(false);
+    } catch (e) {
+      if (!mounted) return;
+      setState(() {
+        _processing = false;
+        _statusText = null;
+      });
+      widget.onProcessingChanged?.call(false);
+      widget.onError?.call(e.toString().replaceFirst('Exception: ', ''));
+    }
+  }
+
+  Future<void> _showSourceChooser() async {
+    if (_processing) return;
+    final source = await showModalBottomSheet<ImageSource>(
+      context: context,
+      backgroundColor: Colors.white,
+      shape: const RoundedRectangleBorder(
+        borderRadius: BorderRadius.vertical(top: Radius.circular(20)),
+      ),
+      builder: (ctx) => Directionality(
+        textDirection: TextDirection.rtl,
+        child: SafeArea(
+          child: Padding(
+            padding: const EdgeInsets.fromLTRB(16, 14, 16, 16),
+            child: Column(
+              mainAxisSize: MainAxisSize.min,
+              crossAxisAlignment: CrossAxisAlignment.start,
+              children: [
+                const Text(
+                  'إضافة صورة المنتج (خلفية بيضاء تلقائيًا بالذكاء الاصطناعي)',
+                  style: TextStyle(fontSize: 14, fontWeight: FontWeight.w900, color: _kBrandDark),
+                ),
+                const SizedBox(height: 12),
+                ListTile(
+                  shape: RoundedRectangleBorder(borderRadius: BorderRadius.circular(14)),
+                  tileColor: const Color(0xFFFFF1F2),
+                  leading: const Icon(Icons.camera_alt_rounded, color: _kBrandPrimary),
+                  title: const Text('التقاط صورة بالكاميرا', style: TextStyle(fontWeight: FontWeight.w800)),
+                  subtitle: const Text('صوّر المنتج وسيتم تفريغ الخلفية إلى أبيض نقي تلقائيًا', style: TextStyle(fontSize: 11.5)),
+                  onTap: () => Navigator.pop(ctx, ImageSource.camera),
+                ),
+                const SizedBox(height: 8),
+                ListTile(
+                  shape: RoundedRectangleBorder(borderRadius: BorderRadius.circular(14)),
+                  tileColor: const Color(0xFFF8FAFC),
+                  leading: const Icon(Icons.photo_library_rounded, color: _kBrandPrimary),
+                  title: const Text('اختيار صورة من المعرض', style: TextStyle(fontWeight: FontWeight.w800)),
+                  subtitle: const Text('اختر صورة من هاتفك وسيتم حذف خلفيتها بالذكاء الاصطناعي', style: TextStyle(fontSize: 11.5)),
+                  onTap: () => Navigator.pop(ctx, ImageSource.gallery),
+                ),
+              ],
+            ),
+          ),
+        ),
+      ),
+    );
+    if (source != null) {
+      await _pickAndProcess(source);
+    }
+  }
+
+  @override
+  Widget build(BuildContext context) {
+    final hasImage = widget.imageUrl.trim().isNotEmpty;
+    return Container(
+      width: double.infinity,
+      padding: const EdgeInsets.all(12),
+      decoration: BoxDecoration(
+        color: const Color(0xFFF8FAFC),
+        borderRadius: BorderRadius.circular(14),
+        border: Border.all(color: const Color(0xFFE2E8F0)),
+      ),
+      child: Column(
+        crossAxisAlignment: CrossAxisAlignment.start,
+        children: [
+          Row(
+            children: [
+              // Preview box (pure white canvas)
+              Stack(
+                clipBehavior: Clip.none,
+                children: [
+                  Container(
+                    width: 68,
+                    height: 68,
+                    decoration: BoxDecoration(
+                      color: Colors.white,
+                      borderRadius: BorderRadius.circular(12),
+                      border: Border.all(color: const Color(0xFFCBD5E1)),
+                    ),
+                    child: ClipRRect(
+                      borderRadius: BorderRadius.circular(11),
+                      child: _processing
+                          ? const Center(
+                              child: SizedBox(
+                                width: 24,
+                                height: 24,
+                                child: CircularProgressIndicator(strokeWidth: 2.5, color: _kBrandPrimary),
+                              ),
+                            )
+                          : hasImage
+                              ? buildMerchantProductImage(
+                                  widget.imageUrl,
+                                  width: 68,
+                                  height: 68,
+                                  fit: BoxFit.contain,
+                                )
+                              : const Icon(Icons.add_a_photo_outlined, color: Color(0xFF94A3B8), size: 28),
+                    ),
+                  ),
+                  if (hasImage && !_processing)
+                    Positioned(
+                      top: -6,
+                      left: -6,
+                      child: InkWell(
+                        onTap: () {
+                          setState(() => _statusText = null);
+                          widget.onImageChanged('');
+                        },
+                        child: Container(
+                          width: 22,
+                          height: 22,
+                          decoration: const BoxDecoration(
+                            color: Color(0xFFDC2626),
+                            shape: BoxShape.circle,
+                          ),
+                          child: const Icon(Icons.close_rounded, color: Colors.white, size: 14),
+                        ),
+                      ),
+                    ),
+                ],
+              ),
+              const SizedBox(width: 12),
+              Expanded(
+                child: Column(
+                  crossAxisAlignment: CrossAxisAlignment.start,
+                  children: [
+                    const Text(
+                      'صورة المنتج (خلفية بيضاء بالذكاء الاصطناعي)',
+                      style: TextStyle(fontSize: 12.5, fontWeight: FontWeight.w800, color: _kBrandDark),
+                    ),
+                    const SizedBox(height: 6),
+                    Wrap(
+                      spacing: 8,
+                      runSpacing: 6,
+                      children: [
+                        FilledButton.icon(
+                          onPressed: _processing ? null : () => _pickAndProcess(ImageSource.gallery),
+                          style: FilledButton.styleFrom(
+                            backgroundColor: _kBrandPrimary,
+                            padding: const EdgeInsets.symmetric(horizontal: 12, vertical: 8),
+                            shape: RoundedRectangleBorder(borderRadius: BorderRadius.circular(10)),
+                            visualDensity: VisualDensity.compact,
+                          ),
+                          icon: _processing
+                              ? const SizedBox(
+                                  width: 14,
+                                  height: 14,
+                                  child: CircularProgressIndicator(strokeWidth: 2, color: Colors.white),
+                                )
+                              : const Icon(Icons.photo_library_rounded, size: 16),
+                          label: Text(
+                            _processing ? 'جاري المعالجة...' : 'صورة من الهاتف',
+                            style: const TextStyle(fontSize: 12, fontWeight: FontWeight.w800),
+                          ),
+                        ),
+                        OutlinedButton.icon(
+                          onPressed: _processing ? null : () => _pickAndProcess(ImageSource.camera),
+                          style: OutlinedButton.styleFrom(
+                            foregroundColor: _kBrandDark,
+                            side: const BorderSide(color: Color(0xFFCBD5E1)),
+                            padding: const EdgeInsets.symmetric(horizontal: 11, vertical: 8),
+                            shape: RoundedRectangleBorder(borderRadius: BorderRadius.circular(10)),
+                            visualDensity: VisualDensity.compact,
+                          ),
+                          icon: const Icon(Icons.camera_alt_rounded, size: 16, color: _kBrandPrimary),
+                          label: const Text('التقاط صورة', style: TextStyle(fontSize: 12, fontWeight: FontWeight.w800)),
+                        ),
+                      ],
+                    ),
+                  ],
+                ),
+              ),
+            ],
+          ),
+          if (_statusText != null) ...[
+            const SizedBox(height: 8),
+            Row(
+              children: [
+                Icon(
+                  _processing ? Icons.auto_awesome_rounded : Icons.check_circle_rounded,
+                  size: 15,
+                  color: _processing ? const Color(0xFFD97706) : _kBrandGreen,
+                ),
+                const SizedBox(width: 6),
+                Expanded(
+                  child: Text(
+                    _statusText!,
+                    style: TextStyle(
+                      fontSize: 11,
+                      fontWeight: FontWeight.w700,
+                      color: _processing ? const Color(0xFF92400E) : _kBrandGreen,
+                    ),
+                  ),
+                ),
+              ],
+            ),
+          ] else ...[
+            const SizedBox(height: 6),
+            const Text(
+              'عند اختيار أو تصوير المنتج يقوم الذكاء الاصطناعي تلقائيًا بحذف الخلفية ليظهر بخلفية بيضاء نقية.',
+              style: TextStyle(fontSize: 10.5, color: Color(0xFF64748B)),
+            ),
+          ],
+        ],
+      ),
+    );
+  }
+}
 
 double _toDouble(dynamic v, [double fallback = 0]) {
   if (v is num) return v.toDouble();
@@ -212,12 +549,12 @@ class _MerchantEditProductSheetState extends State<_MerchantEditProductSheet> {
   late final TextEditingController _nameCtrl;
   late final TextEditingController _priceCtrl;
   late final TextEditingController _salePriceCtrl;
-  late final TextEditingController _stockCtrl;
-  late final TextEditingController _imageCtrl;
   late final TextEditingController _weightStepCtrl;
 
   late List<Map<String, dynamic>> _categories;
   String? _selectedCategoryId;
+  String _imageUrl = '';
+  bool _processingImage = false;
   bool _isAvailable = true;
   bool _isOffer = false;
   bool _isWeighted = false;
@@ -237,8 +574,7 @@ class _MerchantEditProductSheetState extends State<_MerchantEditProductSheet> {
     _salePriceCtrl = TextEditingController(
       text: rawSale != null && '$rawSale'.trim().isNotEmpty ? '${_toDouble(rawSale)}' : '',
     );
-    _stockCtrl = TextEditingController(text: '${_toInt(p['stock_quantity'], 10)}');
-    _imageCtrl = TextEditingController(text: (p['image_url'] ?? '').toString());
+    _imageUrl = (p['image_url'] ?? '').toString().trim();
     _isAvailable = _toBool(p['is_available'], true);
     _isOffer = _toBool(p['is_offer'], false);
     _isWeighted = _toBool(p['is_weighted'], false);
@@ -260,18 +596,19 @@ class _MerchantEditProductSheetState extends State<_MerchantEditProductSheet> {
     _nameCtrl.dispose();
     _priceCtrl.dispose();
     _salePriceCtrl.dispose();
-    _stockCtrl.dispose();
-    _imageCtrl.dispose();
     _weightStepCtrl.dispose();
     super.dispose();
   }
 
   Future<void> _save() async {
+    if (_processingImage) {
+      setState(() => _error = 'يرجى الانتظار حتى انتهاء إزالة خلفية الصورة...');
+      return;
+    }
     final name = _nameCtrl.text.trim();
     final basePrice = double.tryParse(_priceCtrl.text.trim());
     final saleText = _salePriceCtrl.text.trim();
     final salePrice = saleText.isEmpty ? null : double.tryParse(saleText);
-    final stock = int.tryParse(_stockCtrl.text.trim()) ?? 10;
 
     if (name.isEmpty) {
       setState(() => _error = 'يرجى إدخال اسم المنتج');
@@ -307,9 +644,8 @@ class _MerchantEditProductSheetState extends State<_MerchantEditProductSheet> {
         salePrice: salePrice,
         clearSalePrice: saleText.isEmpty,
         isOffer: effectiveOffer,
-        stockQuantity: stock < 0 ? 0 : stock,
         isAvailable: _isAvailable,
-        imageUrl: _imageCtrl.text.trim(),
+        imageUrl: _imageUrl.trim(),
         isWeighted: _isWeighted,
         weightStep: parsedStep,
         weightUnit: _weightUnit,
@@ -443,31 +779,13 @@ class _MerchantEditProductSheetState extends State<_MerchantEditProductSheet> {
                 ],
               ),
               const SizedBox(height: 10),
-              Row(
-                children: [
-                  Expanded(
-                    child: TextField(
-                      controller: _stockCtrl,
-                      keyboardType: TextInputType.number,
-                      decoration: const InputDecoration(
-                        labelText: 'المخزون المتاح',
-                        border: OutlineInputBorder(),
-                        isDense: true,
-                      ),
-                    ),
-                  ),
-                  const SizedBox(width: 10),
-                  Expanded(
-                    child: SwitchListTile(
-                      contentPadding: EdgeInsets.zero,
-                      dense: true,
-                      title: const Text('ظاهر للعملاء', style: TextStyle(fontSize: 12.5, fontWeight: FontWeight.w700)),
-                      value: _isAvailable,
-                      activeColor: _kBrandGreen,
-                      onChanged: (v) => setState(() => _isAvailable = v),
-                    ),
-                  ),
-                ],
+              SwitchListTile(
+                contentPadding: EdgeInsets.zero,
+                dense: true,
+                title: const Text('ظاهر ومتاح للعملاء', style: TextStyle(fontSize: 12.5, fontWeight: FontWeight.w700)),
+                value: _isAvailable,
+                activeColor: _kBrandGreen,
+                onChanged: (v) => setState(() => _isAvailable = v),
               ),
               const SizedBox(height: 6),
               Container(
@@ -494,14 +812,12 @@ class _MerchantEditProductSheetState extends State<_MerchantEditProductSheet> {
                 ),
               ),
               const SizedBox(height: 10),
-              TextField(
-                controller: _imageCtrl,
-                decoration: const InputDecoration(
-                  labelText: 'رابط صورة المنتج (اختياري)',
-                  hintText: 'https://...',
-                  border: OutlineInputBorder(),
-                  isDense: true,
-                ),
+              MerchantProductImageAiPicker(
+                api: widget.api,
+                imageUrl: _imageUrl,
+                onImageChanged: (url) => setState(() => _imageUrl = url),
+                onProcessingChanged: (busy) => setState(() => _processingImage = busy),
+                onError: (err) => setState(() => _error = err),
               ),
               const SizedBox(height: 10),
               _WeightedSettingsCard(
@@ -584,14 +900,14 @@ class _MerchantAddProductSheetState extends State<_MerchantAddProductSheet> {
   final _nameCtrl = TextEditingController();
   final _priceCtrl = TextEditingController();
   final _salePriceCtrl = TextEditingController();
-  final _stockCtrl = TextEditingController(text: '25');
   final _brandCtrl = TextEditingController();
   final _sizeCtrl = TextEditingController();
-  final _imageCtrl = TextEditingController();
   final _weightStepCtrl = TextEditingController(text: '0.25');
 
   late List<Map<String, dynamic>> _categories;
   String? _selectedCategoryId;
+  String _imageUrl = '';
+  bool _processingImage = false;
   bool _isWeighted = false;
   double _weightStep = 0.25;
   String _weightUnit = 'كجم';
@@ -612,20 +928,21 @@ class _MerchantAddProductSheetState extends State<_MerchantAddProductSheet> {
     _nameCtrl.dispose();
     _priceCtrl.dispose();
     _salePriceCtrl.dispose();
-    _stockCtrl.dispose();
     _brandCtrl.dispose();
     _sizeCtrl.dispose();
-    _imageCtrl.dispose();
     _weightStepCtrl.dispose();
     super.dispose();
   }
 
   Future<void> _submit() async {
+    if (_processingImage) {
+      setState(() => _error = 'يرجى الانتظار حتى انتهاء إزالة خلفية الصورة...');
+      return;
+    }
     final name = _nameCtrl.text.trim();
     final price = double.tryParse(_priceCtrl.text.trim());
     final saleText = _salePriceCtrl.text.trim();
     final sale = saleText.isEmpty ? null : double.tryParse(saleText);
-    final stock = int.tryParse(_stockCtrl.text.trim()) ?? 20;
 
     if (name.isEmpty) {
       setState(() => _error = 'يرجى كتابة اسم المنتج');
@@ -667,10 +984,9 @@ class _MerchantAddProductSheetState extends State<_MerchantAddProductSheet> {
         categoryPath: catPath,
         proposedPrice: price,
         proposedSalePrice: sale,
-        proposedStock: stock < 0 ? 0 : stock,
         brand: _brandCtrl.text.trim(),
         sizeLabel: _sizeCtrl.text.trim(),
-        imageUrl: _imageCtrl.text.trim(),
+        imageUrl: _imageUrl.trim(),
         isWeighted: _isWeighted,
         weightStep: parsedStep,
         weightUnit: _weightUnit,
@@ -801,18 +1117,6 @@ class _MerchantAddProductSheetState extends State<_MerchantAddProductSheet> {
                 children: [
                   Expanded(
                     child: TextField(
-                      controller: _stockCtrl,
-                      keyboardType: TextInputType.number,
-                      decoration: const InputDecoration(
-                        labelText: 'الكمية بالمخزون',
-                        border: OutlineInputBorder(),
-                        isDense: true,
-                      ),
-                    ),
-                  ),
-                  const SizedBox(width: 10),
-                  Expanded(
-                    child: TextField(
                       controller: _sizeCtrl,
                       decoration: const InputDecoration(
                         labelText: 'الحجم / الوزن (اختياري)',
@@ -822,11 +1126,7 @@ class _MerchantAddProductSheetState extends State<_MerchantAddProductSheet> {
                       ),
                     ),
                   ),
-                ],
-              ),
-              const SizedBox(height: 10),
-              Row(
-                children: [
+                  const SizedBox(width: 10),
                   Expanded(
                     child: TextField(
                       controller: _brandCtrl,
@@ -837,19 +1137,15 @@ class _MerchantAddProductSheetState extends State<_MerchantAddProductSheet> {
                       ),
                     ),
                   ),
-                  const SizedBox(width: 10),
-                  Expanded(
-                    child: TextField(
-                      controller: _imageCtrl,
-                      decoration: const InputDecoration(
-                        labelText: 'رابط الصورة (اختياري)',
-                        hintText: 'https://...',
-                        border: OutlineInputBorder(),
-                        isDense: true,
-                      ),
-                    ),
-                  ),
                 ],
+              ),
+              const SizedBox(height: 10),
+              MerchantProductImageAiPicker(
+                api: widget.api,
+                imageUrl: _imageUrl,
+                onImageChanged: (url) => setState(() => _imageUrl = url),
+                onProcessingChanged: (busy) => setState(() => _processingImage = busy),
+                onError: (err) => setState(() => _error = err),
               ),
               const SizedBox(height: 10),
               _WeightedSettingsCard(
@@ -2119,12 +2415,14 @@ class _MerchantProductsSwipeDeckState extends State<_MerchantProductsSwipeDeck> 
                                             child: Container(
                                               width: 108,
                                               height: 108,
-                                              color: const Color(0xFFF8FAFC),
+                                              color: Colors.white,
                                               child: currentImgUrl.isNotEmpty
-                                                  ? Image.network(
+                                                  ? buildMerchantProductImage(
                                                       currentImgUrl,
-                                                      fit: BoxFit.cover,
-                                                      errorBuilder: (_, __, ___) => const Center(
+                                                      width: 108,
+                                                      height: 108,
+                                                      fit: BoxFit.contain,
+                                                      fallback: const Center(
                                                         child: Icon(
                                                           Icons.broken_image_outlined,
                                                           size: 42,
@@ -2197,63 +2495,6 @@ class _MerchantProductsSwipeDeckState extends State<_MerchantProductsSwipeDeck> 
                                           ),
                                         ),
                                         const SizedBox(height: 10),
-                                        // Product Image URL (رابط الصورة — tappable to edit)
-                                        InkWell(
-                                          onTap: _busyAction ? null : _editCurrentCardDetails,
-                                          borderRadius: BorderRadius.circular(12),
-                                          child: Container(
-                                            width: double.infinity,
-                                            padding: const EdgeInsets.symmetric(horizontal: 12, vertical: 9),
-                                            decoration: BoxDecoration(
-                                              color: const Color(0xFFF8FAFC),
-                                              borderRadius: BorderRadius.circular(12),
-                                              border: Border.all(color: const Color(0xFFE2E8F0)),
-                                            ),
-                                            child: Column(
-                                              crossAxisAlignment: CrossAxisAlignment.start,
-                                              children: [
-                                                const Row(
-                                                  children: [
-                                                    Icon(Icons.link_rounded, size: 15, color: Color(0xFF475569)),
-                                                    SizedBox(width: 5),
-                                                    Text(
-                                                      'رابط الصورة:',
-                                                      style: TextStyle(
-                                                        fontSize: 11.5,
-                                                        fontWeight: FontWeight.w800,
-                                                        color: Color(0xFF475569),
-                                                      ),
-                                                    ),
-                                                    Spacer(),
-                                                    Text(
-                                                      'اضغط للتعديل',
-                                                      style: TextStyle(
-                                                        fontSize: 11,
-                                                        fontWeight: FontWeight.w800,
-                                                        color: _kBrandPrimary,
-                                                      ),
-                                                    ),
-                                                  ],
-                                                ),
-                                                const SizedBox(height: 4),
-                                                Text(
-                                                  currentImgUrl.isNotEmpty ? currentImgUrl : 'لا يوجد رابط صورة (اضغط للإضافة)',
-                                                  textDirection: currentImgUrl.isNotEmpty ? TextDirection.ltr : TextDirection.rtl,
-                                                  maxLines: 2,
-                                                  overflow: TextOverflow.ellipsis,
-                                                  style: TextStyle(
-                                                    fontSize: 11.5,
-                                                    fontWeight: FontWeight.w600,
-                                                    color: currentImgUrl.isNotEmpty
-                                                        ? const Color(0xFF0F172A)
-                                                        : const Color(0xFF94A3B8),
-                                                  ),
-                                                ),
-                                              ],
-                                            ),
-                                          ),
-                                        ),
-                                        const SizedBox(height: 10),
                                         InkWell(
                                           onTap: _busyAction ? null : _editCurrentCardDetails,
                                           borderRadius: BorderRadius.circular(12),
@@ -2264,7 +2505,7 @@ class _MerchantProductsSwipeDeckState extends State<_MerchantProductsSwipeDeck> 
                                               borderRadius: BorderRadius.circular(12),
                                             ),
                                             child: Text(
-                                              'السعر: ${_toDouble(current['base_price'] ?? current['price']).toStringAsFixed(2)} ج.م  •  المخزون: ${_toInt(current['stock_quantity'])}',
+                                              'السعر: ${_toDouble(current['base_price'] ?? current['price']).toStringAsFixed(2)} ج.م',
                                               style: const TextStyle(
                                                 fontWeight: FontWeight.w800,
                                                 fontSize: 12.5,
@@ -2371,11 +2612,11 @@ class _SwipeCardEditSheet extends StatefulWidget {
 
 class _SwipeCardEditSheetState extends State<_SwipeCardEditSheet> {
   late final TextEditingController _nameCtrl;
-  late final TextEditingController _imageCtrl;
   late final TextEditingController _priceCtrl;
-  late final TextEditingController _stockCtrl;
   late List<Map<String, dynamic>> _categories;
   String? _selectedCategoryId;
+  String _imageUrl = '';
+  bool _processingImage = false;
   bool _saving = false;
   String? _error;
 
@@ -2385,9 +2626,8 @@ class _SwipeCardEditSheetState extends State<_SwipeCardEditSheet> {
     final p = widget.product;
     _categories = List<Map<String, dynamic>>.from(widget.categories);
     _nameCtrl = TextEditingController(text: (p['name_ar'] ?? '').toString());
-    _imageCtrl = TextEditingController(text: (p['image_url'] ?? '').toString());
+    _imageUrl = (p['image_url'] ?? '').toString().trim();
     _priceCtrl = TextEditingController(text: _toDouble(p['base_price'] ?? p['price']).toString());
-    _stockCtrl = TextEditingController(text: _toInt(p['stock_quantity']).toString());
 
     final catId = (p['category_id'] ?? '').toString();
     if (catId.isNotEmpty && _categories.any((c) => '${c['id']}' == catId)) {
@@ -2400,13 +2640,15 @@ class _SwipeCardEditSheetState extends State<_SwipeCardEditSheet> {
   @override
   void dispose() {
     _nameCtrl.dispose();
-    _imageCtrl.dispose();
     _priceCtrl.dispose();
-    _stockCtrl.dispose();
     super.dispose();
   }
 
   Future<void> _save() async {
+    if (_processingImage) {
+      setState(() => _error = 'يرجى الانتظار حتى انتهاء إزالة خلفية الصورة...');
+      return;
+    }
     final name = _nameCtrl.text.trim();
     if (name.isEmpty) {
       setState(() => _error = 'يرجى كتابة اسم المنتج');
@@ -2417,8 +2659,7 @@ class _SwipeCardEditSheetState extends State<_SwipeCardEditSheet> {
       setState(() => _error = 'يرجى إدخال سعر صحيح');
       return;
     }
-    final stock = int.tryParse(_stockCtrl.text.trim()) ?? _toInt(widget.product['stock_quantity']);
-    final imageUrl = _imageCtrl.text.trim();
+    final imageUrl = _imageUrl.trim();
 
     setState(() {
       _saving = true;
@@ -2432,7 +2673,6 @@ class _SwipeCardEditSheetState extends State<_SwipeCardEditSheet> {
         categoryId: _selectedCategoryId,
         imageUrl: imageUrl,
         basePrice: price,
-        stockQuantity: stock < 0 ? 0 : stock,
       );
 
       String nextCategoryName = _extractLeafCategoryName(
@@ -2455,7 +2695,6 @@ class _SwipeCardEditSheetState extends State<_SwipeCardEditSheet> {
         'image_url': imageUrl,
         'base_price': price,
         'price': price,
-        'stock_quantity': stock < 0 ? 0 : stock,
       });
     } catch (e) {
       if (mounted) {
@@ -2549,48 +2788,22 @@ class _SwipeCardEditSheetState extends State<_SwipeCardEditSheet> {
                 ),
               ),
               const SizedBox(height: 10),
-              TextField(
-                controller: _imageCtrl,
-                textDirection: TextDirection.ltr,
-                decoration: InputDecoration(
-                  labelText: 'رابط الصورة (URL)',
-                  hintText: 'https://...',
-                  border: const OutlineInputBorder(),
-                  isDense: true,
-                  suffixIcon: IconButton(
-                    tooltip: 'مسح الرابط',
-                    icon: const Icon(Icons.clear_rounded, size: 18),
-                    onPressed: () => _imageCtrl.clear(),
-                  ),
-                ),
+              MerchantProductImageAiPicker(
+                api: widget.api,
+                imageUrl: _imageUrl,
+                onImageChanged: (url) => setState(() => _imageUrl = url),
+                onProcessingChanged: (busy) => setState(() => _processingImage = busy),
+                onError: (err) => setState(() => _error = err),
               ),
               const SizedBox(height: 10),
-              Row(
-                children: [
-                  Expanded(
-                    child: TextField(
-                      controller: _priceCtrl,
-                      keyboardType: const TextInputType.numberWithOptions(decimal: true),
-                      decoration: const InputDecoration(
-                        labelText: 'السعر (ج.م)',
-                        border: OutlineInputBorder(),
-                        isDense: true,
-                      ),
-                    ),
-                  ),
-                  const SizedBox(width: 10),
-                  Expanded(
-                    child: TextField(
-                      controller: _stockCtrl,
-                      keyboardType: TextInputType.number,
-                      decoration: const InputDecoration(
-                        labelText: 'المخزون',
-                        border: OutlineInputBorder(),
-                        isDense: true,
-                      ),
-                    ),
-                  ),
-                ],
+              TextField(
+                controller: _priceCtrl,
+                keyboardType: const TextInputType.numberWithOptions(decimal: true),
+                decoration: const InputDecoration(
+                  labelText: 'السعر (ج.م)',
+                  border: OutlineInputBorder(),
+                  isDense: true,
+                ),
               ),
               const SizedBox(height: 16),
               SizedBox(

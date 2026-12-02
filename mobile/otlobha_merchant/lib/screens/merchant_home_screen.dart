@@ -7,6 +7,7 @@ import 'package:web_socket_channel/web_socket_channel.dart';
 import '../core/api_client.dart';
 import '../core/config.dart';
 import '../core/push_notification_service.dart';
+import '../widgets/merchant_terms_dialog.dart';
 import 'merchant_product_tools.dart';
 
 class MerchantHomeScreen extends StatefulWidget {
@@ -92,7 +93,7 @@ class _MerchantHomeScreenState extends State<MerchantHomeScreen> with WidgetsBin
     if (_isRestaurantOrCafe) return 'بوابة المطعم والكافيه · قائمة الطعام والطلبات';
     if (_isPharmacy) return 'بوابة الصيدلية المعتمدة · الروشتات والتراخيص';
     if (_activityCategory == 'other') return 'بوابة النشاط التجاري · اطلبها للتجار';
-    return 'بوابة المتجر والسوبر ماركت · المنتجات والمخزون';
+    return 'بوابة المتجر والسوبر ماركت · المنتجات والأسعار';
   }
   int get _unreadCount => _notifications.where((n) => n['is_read'] != true && n['is_read'] != 1).length;
 
@@ -1513,6 +1514,39 @@ class _MerchantHomeScreenState extends State<MerchantHomeScreen> with WidgetsBin
             ),
           ),
           Padding(
+            padding: const EdgeInsets.fromLTRB(12, 4, 12, 4),
+            child: SizedBox(
+              width: double.infinity,
+              child: FilledButton.icon(
+                style: FilledButton.styleFrom(
+                  backgroundColor: MerchantAppConfig.brandRed,
+                  padding: const EdgeInsets.symmetric(vertical: 11, horizontal: 14),
+                  shape: RoundedRectangleBorder(borderRadius: BorderRadius.circular(14)),
+                ),
+                onPressed: () async {
+                  if (_categories.isEmpty) {
+                    await _loadCategories();
+                  }
+                  if (!mounted) return;
+                  final added = await showMerchantAddProductSheet(
+                    context: context,
+                    api: widget.api,
+                    merchantId: _merchantId,
+                    categories: _categories,
+                  );
+                  if (added) {
+                    await _refreshProducts(page: 1);
+                  }
+                },
+                icon: const Icon(Icons.add_a_photo_rounded, size: 18),
+                label: const Text(
+                  'إضافة منتج جديد (مع صورة من الهاتف أو الكاميرا)',
+                  style: TextStyle(fontSize: 12.5, fontWeight: FontWeight.w800),
+                ),
+              ),
+            ),
+          ),
+          Padding(
             padding: const EdgeInsets.fromLTRB(12, 4, 12, 6),
             child: Row(
               children: [
@@ -1621,25 +1655,24 @@ class _MerchantHomeScreenState extends State<MerchantHomeScreen> with WidgetsBin
                                 children: [
                                   ClipRRect(
                                     borderRadius: BorderRadius.circular(10),
-                                    child: imgUrl.isNotEmpty
-                                        ? Image.network(
-                                            imgUrl,
-                                            width: 56,
-                                            height: 56,
-                                            fit: BoxFit.cover,
-                                            errorBuilder: (_, __, ___) => Container(
+                                    child: Container(
+                                      width: 56,
+                                      height: 56,
+                                      color: Colors.white,
+                                      child: imgUrl.isNotEmpty
+                                          ? buildMerchantProductImage(
+                                              imgUrl,
                                               width: 56,
                                               height: 56,
-                                              color: const Color(0xFFF1F5F9),
-                                              child: const Icon(Icons.image_not_supported_outlined, color: Color(0xFF94A3B8)),
+                                              fit: BoxFit.contain,
+                                            )
+                                          : Container(
+                                              width: 56,
+                                              height: 56,
+                                              color: const Color(0xFFFEF3C7),
+                                              child: const Icon(Icons.hide_image_outlined, color: Color(0xFFD97706)),
                                             ),
-                                          )
-                                        : Container(
-                                            width: 56,
-                                            height: 56,
-                                            color: const Color(0xFFFEF3C7),
-                                            child: const Icon(Icons.hide_image_outlined, color: Color(0xFFD97706)),
-                                          ),
+                                    ),
                                   ),
                                   const SizedBox(width: 10),
                                   Expanded(
@@ -2101,6 +2134,37 @@ class _MerchantHomeScreenState extends State<MerchantHomeScreen> with WidgetsBin
         ),
         const SizedBox(height: 12),
         _buildStaffRolesCard(),
+        const SizedBox(height: 12),
+        Card(
+          elevation: 0,
+          color: Colors.white,
+          shape: RoundedRectangleBorder(
+            borderRadius: BorderRadius.circular(16),
+            side: const BorderSide(color: Color(0xFFE2E8F0)),
+          ),
+          child: ListTile(
+            contentPadding: const EdgeInsets.symmetric(horizontal: 14, vertical: 6),
+            leading: Container(
+              width: 40,
+              height: 40,
+              decoration: BoxDecoration(
+                color: const Color(0xFFFFF1F2),
+                borderRadius: BorderRadius.circular(12),
+              ),
+              child: const Icon(Icons.gavel_rounded, color: MerchantAppConfig.brandRed, size: 20),
+            ),
+            title: const Text(
+              'قواعد وقوانين المنصة (اتفاقية التاجر)',
+              style: TextStyle(fontWeight: FontWeight.w800, fontSize: 13.5),
+            ),
+            subtitle: const Text(
+              'استعراض مواد الاتفاقية العشر والتزامات التاجر والمنصة',
+              style: TextStyle(fontSize: 11, color: Color(0xFF64748B)),
+            ),
+            trailing: const Icon(Icons.arrow_back_ios_new_rounded, size: 15, color: Color(0xFF94A3B8)),
+            onTap: () => showMerchantTermsDialog(context, showAcceptAction: false),
+          ),
+        ),
         const SizedBox(height: 16),
         OutlinedButton.icon(
           style: OutlinedButton.styleFrom(
@@ -2663,58 +2727,75 @@ class _MerchantHomeScreenState extends State<MerchantHomeScreen> with WidgetsBin
     final prepCtrl = TextEditingController(text: '20');
     final sizesCtrl = TextEditingController(text: 'وسط:0, كبير:25');
     final addonsCtrl = TextEditingController(text: 'جبنة إضافية:15, صوص خاص:10');
+    String imageUrl = '';
+    bool processingImage = false;
+    String? imageError;
 
     final ok = await showDialog<bool>(
       context: context,
-      builder: (ctx) => AlertDialog(
-        title: const Text('إضافة وجبة / مشروب للمنيو', style: TextStyle(fontSize: 15, fontWeight: FontWeight.w800)),
-        content: SingleChildScrollView(
-          child: Column(
-            mainAxisSize: MainAxisSize.min,
-            children: [
-              TextField(
-                controller: nameCtrl,
-                decoration: const InputDecoration(labelText: 'اسم الوجبة / المشروب *', border: OutlineInputBorder()),
-              ),
-              const SizedBox(height: 10),
-              TextField(
-                controller: priceCtrl,
-                keyboardType: const TextInputType.numberWithOptions(decimal: true),
-                decoration: const InputDecoration(labelText: 'السعر الأساسي (ج.م) *', border: OutlineInputBorder()),
-              ),
-              const SizedBox(height: 10),
-              TextField(
-                controller: prepCtrl,
-                keyboardType: TextInputType.number,
-                decoration: const InputDecoration(labelText: 'وقت التحضير (دقيقة)', border: OutlineInputBorder()),
-              ),
-              const SizedBox(height: 10),
-              TextField(
-                controller: sizesCtrl,
-                decoration: const InputDecoration(
-                  labelText: 'الأحجام (الاسم:فارق السعر، مفصولة بفاصلة)',
-                  border: OutlineInputBorder(),
+      builder: (ctx) => StatefulBuilder(
+        builder: (ctx, setDialogState) => AlertDialog(
+          title: const Text('إضافة وجبة / مشروب للمنيو', style: TextStyle(fontSize: 15, fontWeight: FontWeight.w800)),
+          content: SingleChildScrollView(
+            child: Column(
+              mainAxisSize: MainAxisSize.min,
+              children: [
+                MerchantProductImageAiPicker(
+                  api: widget.api,
+                  imageUrl: imageUrl,
+                  onImageChanged: (url) => setDialogState(() => imageUrl = url),
+                  onProcessingChanged: (busy) => setDialogState(() => processingImage = busy),
+                  onError: (err) => setDialogState(() => imageError = err),
                 ),
-              ),
-              const SizedBox(height: 10),
-              TextField(
-                controller: addonsCtrl,
-                decoration: const InputDecoration(
-                  labelText: 'الإضافات (الاسم:السعر، مفصولة بفاصلة)',
-                  border: OutlineInputBorder(),
+                if (imageError != null && imageError!.trim().isNotEmpty) ...[
+                  const SizedBox(height: 6),
+                  Text(imageError!, style: const TextStyle(fontSize: 11.5, color: Color(0xFFDC2626), fontWeight: FontWeight.w700)),
+                ],
+                const SizedBox(height: 10),
+                TextField(
+                  controller: nameCtrl,
+                  decoration: const InputDecoration(labelText: 'اسم الوجبة / المشروب *', border: OutlineInputBorder()),
                 ),
-              ),
-            ],
+                const SizedBox(height: 10),
+                TextField(
+                  controller: priceCtrl,
+                  keyboardType: const TextInputType.numberWithOptions(decimal: true),
+                  decoration: const InputDecoration(labelText: 'السعر الأساسي (ج.م) *', border: OutlineInputBorder()),
+                ),
+                const SizedBox(height: 10),
+                TextField(
+                  controller: prepCtrl,
+                  keyboardType: TextInputType.number,
+                  decoration: const InputDecoration(labelText: 'وقت التحضير (دقيقة)', border: OutlineInputBorder()),
+                ),
+                const SizedBox(height: 10),
+                TextField(
+                  controller: sizesCtrl,
+                  decoration: const InputDecoration(
+                    labelText: 'الأحجام (الاسم:فارق السعر، مفصولة بفاصلة)',
+                    border: OutlineInputBorder(),
+                  ),
+                ),
+                const SizedBox(height: 10),
+                TextField(
+                  controller: addonsCtrl,
+                  decoration: const InputDecoration(
+                    labelText: 'الإضافات (الاسم:السعر، مفصولة بفاصلة)',
+                    border: OutlineInputBorder(),
+                  ),
+                ),
+              ],
+            ),
           ),
+          actions: [
+            TextButton(onPressed: processingImage ? null : () => Navigator.pop(ctx, false), child: const Text('إلغاء')),
+            FilledButton(
+              style: FilledButton.styleFrom(backgroundColor: MerchantAppConfig.brandRed),
+              onPressed: processingImage ? null : () => Navigator.pop(ctx, true),
+              child: const Text('حفظ في المنيو'),
+            ),
+          ],
         ),
-        actions: [
-          TextButton(onPressed: () => Navigator.pop(ctx, false), child: const Text('إلغاء')),
-          FilledButton(
-            style: FilledButton.styleFrom(backgroundColor: MerchantAppConfig.brandRed),
-            onPressed: () => Navigator.pop(ctx, true),
-            child: const Text('حفظ في المنيو'),
-          ),
-        ],
       ),
     );
 
@@ -2738,6 +2819,7 @@ class _MerchantHomeScreenState extends State<MerchantHomeScreen> with WidgetsBin
       try {
         await widget.api.createMenuItem(
           nameAr: nameCtrl.text.trim(),
+          imageUrl: imageUrl.trim().isNotEmpty ? imageUrl.trim() : null,
           basePrice: price,
           prepTimeMinutes: prep,
           sizes: parsePairs(sizesCtrl.text, 'price_delta'),

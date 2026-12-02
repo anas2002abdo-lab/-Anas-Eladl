@@ -6,6 +6,10 @@
 	<string>اطلبها للتجار</string>
 	<key>CFBundleName</key>
 	<string>otlobha_merchant</string>
+	<key>NSCameraUsageDescription</key>
+	<string>يحتاج تطبيق اطلبها للتجار إلى استخدام الكاميرا لتصوير المنتجات ومستندات التوثيق وصور المتجر.</string>
+	<key>NSPhotoLibraryUsageDescription</key>
+	<string>يحتاج تطبيق اطلبها للتجار إلى الوصول لمعرض الصور لاختيار صور المنتجات ومستندات التوثيق وشعار وخلفية المتجر.</string>
 	<key>UIBackgroundModes</key>
 	<array>
 		<string>remote-notification</string>

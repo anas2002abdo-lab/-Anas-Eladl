@@ -619,8 +619,8 @@ export const ProductDetailCardContent: React.FC<Props> = memo(
                               <div className="text-[11px] text-slate-500 flex items-center gap-2 mt-0.5">
                                 <span>{st.size_label || details.product.size_label || 'نفس العبوة'}</span>
                                 <span aria-hidden="true">·</span>
-                                <span className="text-emerald-700 font-bold tabular-nums">
-                                  متوفر ({st.stock_quantity})
+                                <span className="text-emerald-700 font-bold">
+                                  متوفر
                                 </span>
                               </div>
                             </div>

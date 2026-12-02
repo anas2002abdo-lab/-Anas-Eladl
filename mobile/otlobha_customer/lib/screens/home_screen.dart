@@ -652,8 +652,12 @@ class _HomeScreenState extends State<HomeScreen> with WidgetsBindingObserver {
         widget.onOpenFreeOrderCart();
         return;
       }
-      if (serviceKey == 'rides' || serviceKey == 'parcels' || serviceKey == 'rides_parcels') {
-        widget.onOpenService('rides_parcels');
+      if (serviceKey == 'rides' || serviceKey == 'rides_parcels') {
+        widget.onOpenService('rides');
+        return;
+      }
+      if (serviceKey == 'parcels' || serviceKey == 'cargo_move') {
+        widget.onOpenService(serviceKey);
         return;
       }
       if (serviceKey == 'pharmacy' || serviceKey == 'market' || serviceKey == 'stores' || serviceKey == 'hub') {
@@ -1235,14 +1239,21 @@ class _HomeScreenState extends State<HomeScreen> with WidgetsBindingObserver {
         subtitle: 'توصيل فوري',
         icon: Icons.directions_car_rounded,
         color: const Color(0xFFD97706),
-        onTap: () => widget.onOpenService('rides_parcels'),
+        onTap: () => widget.onOpenService('rides'),
       ),
       (
-        label: 'طرود أي حاجة',
-        subtitle: 'استلام وتسليم',
+        label: 'اطلبها طرود',
+        subtitle: 'طرود وانقل أشيائك',
         icon: Icons.inventory_2_rounded,
         color: const Color(0xFFEA580C),
-        onTap: () => widget.onOpenService('rides_parcels'),
+        onTap: () => widget.onOpenService('parcels'),
+      ),
+      (
+        label: 'اطلبها خدمات',
+        subtitle: 'سباكة وكهرباء وصيانة',
+        icon: Icons.handyman_rounded,
+        color: const Color(0xFF0F766E),
+        onTap: () => widget.onOpenService('home_services'),
       ),
       (
         label: 'سوق اطلبها',

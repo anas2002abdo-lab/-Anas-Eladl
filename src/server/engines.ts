@@ -1,5 +1,6 @@
 import { db } from './db.ts';
 import type { CaptainRecord, DispatchConfig, FinancialModelInput, PricingRule, ServiceZone } from '../shared/types.ts';
+import { isCaptainCompatibleWithService } from './vehicleCompatibility.ts';
 
 function toRad(deg: number): number {
   return (deg * Math.PI) / 180;
@@ -135,8 +136,8 @@ export function calculateServicePrice(input: PriceSimulationInput) {
 }
 
 export function runSmartDispatch(params: {
-  service_type: 'stores' | 'pharmacy' | 'parcels' | 'rides';
-  required_vehicle?: 'moto' | 'tuktuk' | 'car';
+  service_type: 'stores' | 'pharmacy' | 'parcels' | 'rides' | 'cargo';
+  required_vehicle?: string;
   pickup_lat: number;
   pickup_lng: number;
 }) {
@@ -164,7 +165,6 @@ export function runSmartDispatch(params: {
   }> = [];
 
   for (const c of rows) {
-    const allowed: string[] = JSON.parse(c.allowed_services_json || '[]');
     if (c.verification_status !== 'approved') {
       excluded.push({ captain_name: c.full_name, reason: `الحساب غير معتمد (${c.verification_status})` });
       continue;
@@ -173,15 +173,15 @@ export function runSmartDispatch(params: {
       excluded.push({ captain_name: c.full_name, reason: `الحالة ليست متاح (${c.availability_status})` });
       continue;
     }
-    if (!allowed.includes(params.service_type)) {
-      excluded.push({ captain_name: c.full_name, reason: `غير مؤهل لخدمة ${params.service_type}` });
+    const compat = isCaptainCompatibleWithService(c, params.service_type);
+    if (!compat.compatible) {
+      excluded.push({
+        captain_name: c.full_name,
+        reason: compat.reason || `المركبة أو الحساب غير متوافق مع خدمة ${params.service_type}`,
+      });
       continue;
     }
-    if (params.service_type === 'rides' && c.is_eligible_for_rides !== 1) {
-      excluded.push({ captain_name: c.full_name, reason: 'المركبة غير مصرح لها بنقل الركاب' });
-      continue;
-    }
-    if (params.required_vehicle && c.vehicle_type !== params.required_vehicle) {
+    if (params.required_vehicle && String(c.vehicle_type) !== String(params.required_vehicle)) {
       excluded.push({ captain_name: c.full_name, reason: `نوع المركبة (${c.vehicle_type}) لا يطابق المطلوب` });
       continue;
     }

@@ -44,6 +44,12 @@ import {
 } from './src/server/masterCatalog.ts';
 import { registerRidesRoutes } from './src/server/ridesSystem.ts';
 import {
+  getVehicleTypeCompatibility,
+  isCaptainCompatibleWithService,
+  isVehicleCompatibleWithService,
+  normalizeAllowedServices,
+} from './src/server/vehicleCompatibility.ts';
+import {
   registerStoresReviewsRoutes,
   notifyStoreFollowers,
 } from './src/server/storesReviewsSystem.ts';
@@ -60,6 +66,16 @@ import {
   startAccountDeletionMaintenance,
 } from './src/server/accountDeletionSystem.ts';
 import {
+  processProductImageWhiteBackground,
+  ProductImageAiError,
+} from './src/server/productImageAi.ts';
+import { registerCargoMovingRoutes } from './src/server/cargoMoving.ts';
+import {
+  registerHomeServicesRoutes,
+  serializeServiceProviderRow,
+} from './src/server/homeServicesSystem.ts';
+import { registerTravelRoutes } from './src/server/travelSystem.ts';
+import {
   createCategoryPathResolver,
   enrichAndOrderCategories,
   getCategoryAndDescendantIds,
@@ -75,6 +91,7 @@ import {
   hasAuthPermission,
   isAdminAuth,
   isCustomerAppProductAdmin,
+  isOrderDispatchAdmin,
   issueSessionForUser,
   optionalAuth,
   registerSessionWebSocket,
@@ -812,50 +829,14 @@ function reconcileAndDispatchSingleOrder(orderId: string): {
   }
 
   const anchor = getAnchorStoreSection(activeSections);
-  const anchorLat = Number(anchor?.merchant_lat || 31.1583);
-  const anchorLng = Number(anchor?.merchant_lng || 31.9369);
-  const dispatch = runSmartDispatch({
-    service_type: anchor?.merchant_type === 'pharmacy' ? 'pharmacy' : 'stores',
-    pickup_lat: anchorLat,
-    pickup_lng: anchorLng,
-  });
-
-  if (!dispatch.winner) {
-    broadcastOrderChat(orderId, { type: 'order:status', order_id: orderId, status: 'ready_for_pickup' });
-    return {
-      dispatched: false,
-      noCaptain: true,
-      anchor_merchant_name: anchor?.merchant_name || String(order.merchant_name || ''),
-    };
-  }
-
-  const winnerId = dispatch.winner.captain_id;
-  const winnerName = dispatch.winner.full_name;
-  db.prepare('UPDATE orders SET captain_id = ?, captain_name = ? WHERE id = ? AND captain_id IS NULL').run(
-    winnerId,
-    winnerName,
-    orderId
-  );
-
-  ensureOrderChatStarter(orderId, winnerName);
-  broadcastOrderChat(orderId, { type: 'order:status', order_id: orderId, status: 'ready_for_pickup' });
-
   const ordNum = String(order.order_number);
-  enqueueSystemPushNotification({
-    targetApp: 'captain',
-    targetZone: String(order.zone_name || 'all'),
-    recipientId: winnerId,
-    category: 'operational',
-    titleAr: `طلب جاهز للاستلام #${ordNum}`,
-    bodyAr:
-      activeSections.length > 1
-        ? `تم إسناد طلب مقسم (${activeSections.length} متاجر) إليك — المتجر الأكثر طلبًا: ${anchor?.merchant_name || ''}`
-        : `تم إسناد الطلب #${ordNum} إليك من ${anchor?.merchant_name || String(order.merchant_name)}`,
-    deepLink: 'order',
-    orderId,
-    status: 'ready_for_pickup',
-    channelId: 'otlobha_dispatch_channel',
-    sentBy: 'النظام',
+
+  broadcastOrderChat(orderId, { type: 'order:status', order_id: orderId, status: 'ready_for_pickup' });
+  broadcastToRooms(['admins'], {
+    type: 'ORDER_READY_FOR_DISPATCH',
+    order_id: orderId,
+    order_number: ordNum,
+    merchant_name: anchor?.merchant_name || String(order.merchant_name || ''),
   });
 
   if (order.customer_id) {
@@ -867,8 +848,8 @@ function reconcileAndDispatchSingleOrder(orderId: string): {
       titleAr: `تم تجهيز طلبك #${ordNum}`,
       bodyAr:
         activeSections.length > 1
-          ? `كل المتاجر (${activeSections.length}) جهّزت طلبك وتم تسليم الطلب للطيار ${winnerName} للاستلام.`
-          : `تم تجهيز طلبك وإسناده للطيار ${winnerName}.`,
+          ? `كل المتاجر (${activeSections.length}) جهّزت طلبك وجارٍ تعيين الطيار من الإدارة للاستلام.`
+          : `تم تجهيز طلبك وجارٍ تعيين الطيار من الإدارة للاستلام.`,
       deepLink: 'order',
       orderId,
       status: 'ready_for_pickup',
@@ -877,19 +858,11 @@ function reconcileAndDispatchSingleOrder(orderId: string): {
     });
   }
 
-  recordAuditLog({
-    actor_name: 'النظام (Smart Dispatch)',
-    actor_role: 'system',
-    action: 'ORDER_AUTO_DISPATCHED',
-    entity_type: 'orders',
-    entity_id: orderId,
-    details: `إسناد تلقائي للطلب #${ordNum} (${activeSections.length} متاجر) لأقرب طيار (${winnerName}) من ${anchor?.merchant_name || String(order.merchant_name)}`,
-  });
-
   return {
-    dispatched: true,
-    captain_id: winnerId,
-    captain_name: winnerName,
+    dispatched: false,
+    noCaptain: false,
+    captain_id: null,
+    captain_name: null,
     anchor_merchant_name: anchor?.merchant_name || String(order.merchant_name || ''),
   };
 }
@@ -2493,6 +2466,10 @@ app.get('/api/orders', allowAnyUserOrGuest, (req, res) => {
     clauses.push('o.customer_id = ?');
     params.push(auth.id);
   }
+  if (auth.role === 'captain') {
+    clauses.push('o.captain_id = ?');
+    params.push(auth.id);
+  }
   if (effectiveMerchantId) {
     clauses.push('(o.merchant_id = ? OR EXISTS (SELECT 1 FROM order_stores os WHERE os.order_id = o.id AND os.merchant_id = ?))');
     params.push(effectiveMerchantId, effectiveMerchantId);
@@ -3962,21 +3939,33 @@ app.patch(
       }
     }
 
+    const canAssignCaptain = isOrderDispatchAdmin(auth);
     let captainId = order.captain_id ? String(order.captain_id) : null;
     let captainName = order.captain_name ? String(order.captain_name) : null;
-    if (isAdminActor && (captain_id === null || captain_id === '')) {
-      captainId = null;
-      captainName = null;
-    } else if (isAdminActor && typeof captain_id === 'string' && captain_id.trim()) {
-      const cap = db
-        .prepare('SELECT id, full_name, verification_status FROM captains WHERE id = ?')
-        .get(captain_id.trim()) as { id: string; full_name: string; verification_status?: string } | undefined;
-      if (!cap) return res.status(404).json({ error: 'الطيار المختار غير موجود' });
-      if (cap.verification_status !== 'approved') {
-        return res.status(400).json({ error: 'لا يمكن إسناد الطلب لطيار غير معتمد' });
+    if (captain_id !== undefined) {
+      if (!canAssignCaptain) {
+        return res.status(403).json({
+          error: 'التحكم في تعيين أو تغيير طيار التوصيل متاح حصريًا لحساب الإدارة الرئيسي (anas2002abdo@gmail.com)',
+        });
       }
-      captainId = cap.id;
-      captainName = cap.full_name;
+      if (captain_id === null || captain_id === '') {
+        captainId = null;
+        captainName = null;
+      } else if (typeof captain_id === 'string' && captain_id.trim()) {
+        const cap = db
+          .prepare('SELECT id, full_name, verification_status, vehicle_type, allowed_services_json, is_eligible_for_rides FROM captains WHERE id = ?')
+          .get(captain_id.trim()) as Record<string, any> | undefined;
+        if (!cap) return res.status(404).json({ error: 'الطيار المختار غير موجود' });
+        if (cap.verification_status !== 'approved') {
+          return res.status(400).json({ error: 'لا يمكن إسناد الطلب لطيار غير معتمد' });
+        }
+        const storeCompat = isCaptainCompatibleWithService(cap, 'stores');
+        if (!storeCompat.compatible) {
+          return res.status(400).json({ error: storeCompat.reason || 'مركبة الطيار أو حسابه غير متوافق مع توصيل المنتجات' });
+        }
+        captainId = String(cap.id);
+        captainName = String(cap.full_name);
+      }
     }
 
     db.transaction(() => {
@@ -4178,38 +4167,46 @@ app.patch(
     notifyBody = `أعلن متجر ${String(order.merchant_name)} أن الطلب جاهز الآن للاستلام والتوصيل.`;
   }
 
+  const canAssignCaptain = isOrderDispatchAdmin(auth);
   let captainId = order.captain_id as string | null;
   let captainName = order.captain_name as string | null;
 
-  if (isAdminActor && (captain_id === null || captain_id === '')) {
-    captainId = null;
-    captainName = null;
-  } else if (isAdminActor && typeof captain_id === 'string' && captain_id.trim()) {
-    const cap = db
-      .prepare('SELECT id, full_name, verification_status FROM captains WHERE id = ?')
-      .get(captain_id.trim()) as { id: string; full_name: string; verification_status?: string } | undefined;
-    if (!cap) return res.status(404).json({ error: 'الطيار المختار غير موجود' });
-    if (cap.verification_status !== 'approved') {
-      return res.status(400).json({ error: 'لا يمكن إسناد الطلب لطيار غير معتمد' });
-    }
-    captainId = cap.id;
-    captainName = cap.full_name;
-  } else {
-    const shouldDispatch =
-      nextStatus !== 'cancelled' && (assign_best_captain || action === 'ready') && !captainId;
-    if (shouldDispatch) {
-      const merchantRow = db
-        .prepare('SELECT lat, lng FROM merchants WHERE id = ?')
-        .get(order.merchant_id) as { lat?: number | null; lng?: number | null } | undefined;
-      const dispatch = runSmartDispatch({
-        service_type: order.merchant_type === 'pharmacy' ? 'pharmacy' : 'stores',
-        pickup_lat: Number(merchantRow?.lat || 31.1583),
-        pickup_lng: Number(merchantRow?.lng || 31.9369),
+  if (captain_id !== undefined) {
+    if (!canAssignCaptain) {
+      return res.status(403).json({
+        error: 'التحكم في تعيين أو تغيير طيار التوصيل متاح حصريًا لحساب الإدارة الرئيسي (anas2002abdo@gmail.com)',
       });
-      if (dispatch.winner) {
-        captainId = dispatch.winner.captain_id;
-        captainName = dispatch.winner.full_name;
+    }
+    if (captain_id === null || captain_id === '') {
+      captainId = null;
+      captainName = null;
+    } else if (typeof captain_id === 'string' && captain_id.trim()) {
+      const cap = db
+        .prepare('SELECT id, full_name, verification_status, vehicle_type, allowed_services_json, is_eligible_for_rides FROM captains WHERE id = ?')
+        .get(captain_id.trim()) as Record<string, any> | undefined;
+      if (!cap) return res.status(404).json({ error: 'الطيار المختار غير موجود' });
+      if (cap.verification_status !== 'approved') {
+        return res.status(400).json({ error: 'لا يمكن إسناد الطلب لطيار غير معتمد' });
       }
+      const storeCompat = isCaptainCompatibleWithService(cap, 'stores');
+      if (!storeCompat.compatible) {
+        return res.status(400).json({ error: storeCompat.reason || 'مركبة الطيار أو حسابه غير متوافق مع توصيل المنتجات' });
+      }
+      captainId = String(cap.id);
+      captainName = String(cap.full_name);
+    }
+  } else if (assign_best_captain && canAssignCaptain && nextStatus !== 'cancelled' && !captainId) {
+    const merchantRow = db
+      .prepare('SELECT lat, lng FROM merchants WHERE id = ?')
+      .get(order.merchant_id) as { lat?: number | null; lng?: number | null } | undefined;
+    const dispatch = runSmartDispatch({
+      service_type: order.merchant_type === 'pharmacy' ? 'pharmacy' : 'stores',
+      pickup_lat: Number(merchantRow?.lat || 31.1583),
+      pickup_lng: Number(merchantRow?.lng || 31.9369),
+    });
+    if (dispatch.winner) {
+      captainId = dispatch.winner.captain_id;
+      captainName = dispatch.winner.full_name;
     }
   }
 
@@ -4325,6 +4322,13 @@ app.patch('/api/admin/orders/:id', requireAuth, requireRole(...ALL_ADMIN_ROLES),
   const nextTotal = Math.max(0, Number((nextSubtotal + deliveryFee - discount).toFixed(2)));
   const nextAddress = address_landmark !== undefined ? String(address_landmark) : String(order.address_landmark || '');
 
+  const requestedCaptainChange = captain_id !== undefined || Boolean(assign_best_captain);
+  if (requestedCaptainChange && !isOrderDispatchAdmin(req.auth)) {
+    return res.status(403).json({
+      error: 'التحكم في تعيين أو تغيير طيار التوصيل متاح حصريًا لحساب الإدارة الرئيسي (anas2002abdo@gmail.com)',
+    });
+  }
+
   let nextCaptainId: string | null = order.captain_id ? String(order.captain_id) : null;
   let nextCaptainName: string | null = order.captain_name ? String(order.captain_name) : null;
 
@@ -4333,14 +4337,18 @@ app.patch('/api/admin/orders/:id', requireAuth, requireRole(...ALL_ADMIN_ROLES),
     nextCaptainName = null;
   } else if (typeof captain_id === 'string' && captain_id.trim()) {
     const cap = db
-      .prepare('SELECT id, full_name, verification_status FROM captains WHERE id = ?')
-      .get(captain_id.trim()) as { id: string; full_name: string; verification_status?: string } | undefined;
+      .prepare('SELECT id, full_name, verification_status, vehicle_type, allowed_services_json, is_eligible_for_rides FROM captains WHERE id = ?')
+      .get(captain_id.trim()) as Record<string, any> | undefined;
     if (!cap) return res.status(404).json({ error: 'الطيار المختار غير موجود' });
     if (cap.verification_status !== 'approved') {
       return res.status(400).json({ error: 'لا يمكن إسناد الطلب لطيار غير معتمد (يجب اعتماد حسابه أولاً)' });
     }
-    nextCaptainId = cap.id;
-    nextCaptainName = cap.full_name;
+    const storeCompat = isCaptainCompatibleWithService(cap, 'stores');
+    if (!storeCompat.compatible) {
+      return res.status(400).json({ error: storeCompat.reason || 'مركبة الطيار أو حسابه غير متوافق مع توصيل المنتجات' });
+    }
+    nextCaptainId = String(cap.id);
+    nextCaptainName = String(cap.full_name);
   } else if (assign_best_captain) {
     const anchor = getAnchorStoreSection(sections);
     const dispatch = runSmartDispatch({
@@ -5245,8 +5253,11 @@ app.post('/api/products', requireAuth, requireRole('merchant', ...ALL_ADMIN_ROLE
   if (parsedSale !== null && (!Number.isFinite(parsedSale) || parsedSale < 0 || parsedSale > parsedBase)) {
     return res.status(400).json({ error: 'سعر العرض يجب أن يكون رقمًا غير سالب ولا يتجاوز السعر الأساسي' });
   }
-  const parsedStock = Math.max(0, Math.floor(Number(stock_quantity ?? 10)));
-  const parsedThreshold = Math.max(0, Math.floor(Number(low_stock_threshold ?? 5)));
+  const parsedStock =
+    stock_quantity !== undefined && stock_quantity !== null && stock_quantity !== '' && Number.isFinite(Number(stock_quantity))
+      ? Math.max(0, Math.floor(Number(stock_quantity)))
+      : 999999;
+  const parsedThreshold = Math.max(0, Math.floor(Number(low_stock_threshold ?? 0)));
   const parsedIsWeighted = Boolean(is_weighted) ? 1 : 0;
   const rawWeightStep = Number(weight_step ?? 0.25);
   const parsedWeightStep =
@@ -5284,7 +5295,7 @@ app.post('/api/products', requireAuth, requireRole('merchant', ...ALL_ADMIN_ROLE
       .prepare('SELECT id FROM products WHERE merchant_id = ? AND master_product_id = ? AND is_available = 1')
       .get(effectiveMerchantId, finalMasterId);
     if (dupMasterListing) {
-      return res.status(409).json({ error: 'لديك بالفعل عرض نشط لهذا المنتج في متجرك؛ قم بتعديل السعر أو المخزون بدلًا من التكرار' });
+      return res.status(409).json({ error: 'لديك بالفعل عرض نشط لهذا المنتج في متجرك؛ قم بتعديل السعر أو التوافر بدلًا من التكرار' });
     }
   }
 
@@ -5351,7 +5362,7 @@ app.post('/api/products', requireAuth, requireRole('merchant', ...ALL_ADMIN_ROLE
     action: 'PRODUCT_CREATED',
     entity_type: 'products',
     entity_id: id,
-    details: `إضافة منتج جديد: ${String(name_ar).trim()} (الكود ${finalCode}، السعر ${parsedBase} ج.م، المخزون ${parsedStock}${effectiveIsOffer ? ' · مضاف للعروض' : ''})`,
+    details: `إضافة منتج جديد: ${String(name_ar).trim()} (الكود ${finalCode}، السعر ${parsedBase} ج.م${effectiveIsOffer ? ' · مضاف للعروض' : ''})`,
   });
 
   if (is_available !== false && effectiveMerchantId) {
@@ -5813,7 +5824,7 @@ app.patch('/api/products/:id', requireAuth, requireRole('merchant', ...ALL_ADMIN
           merchantId: targetMerchantId,
           eventType: 'back_in_stock',
           titleAr: `عاد للتوفر في ${storeName}`,
-          bodyAr: `المنتج "${prodTitle}" عاد متوفراً الآن في المخزون بسعر ${nowSale ?? nextBase} ج.م.`,
+          bodyAr: `المنتج "${prodTitle}" عاد متوفراً الآن بسعر ${nowSale ?? nextBase} ج.م.`,
           refId: String(id),
         });
       } else if (nowAvailable && nowSale !== null && nowSale < prevEffective) {
@@ -5831,6 +5842,44 @@ app.patch('/api/products/:id', requireAuth, requireRole('merchant', ...ALL_ADMIN
   }
 
   res.json({ ok: true, is_offer: Boolean(nextIsOffer) });
+});
+
+app.post('/api/merchant/products/remove-background', requireAuth, async (req, res) => {
+  const auth = req.auth!;
+  const allowed =
+    auth.role === 'merchant' ||
+    ALL_ADMIN_ROLES.includes(auth.role as (typeof ALL_ADMIN_ROLES)[number]) ||
+    isCustomerAppProductAdmin(auth);
+  if (!allowed) {
+    return res.status(403).json({ error: 'غير مصرح لك بمعالجة صور المنتجات.' });
+  }
+
+  const body = (req.body || {}) as Record<string, unknown>;
+  const rawImage = String(body.image_data_url ?? body.image_base64 ?? body.image ?? '').trim();
+  const mimeType = typeof body.mime_type === 'string' ? body.mime_type : undefined;
+
+  if (!rawImage) {
+    return res.status(400).json({ error: 'يرجى اختيار أو التقاط صورة للمنتج أولًا.' });
+  }
+
+  try {
+    const result = await processProductImageWhiteBackground(rawImage, mimeType);
+    return res.json({
+      ok: true,
+      image_url: result.image_url,
+      mime_type: result.mime_type,
+      width: result.width,
+      height: result.height,
+      bytes: result.bytes,
+      processing_ms: result.ms,
+    });
+  } catch (err) {
+    if (err instanceof ProductImageAiError) {
+      return res.status(err.statusCode).json({ error: err.message, code: err.code });
+    }
+    console.error('[POST /api/merchant/products/remove-background] unexpected error:', err);
+    return res.status(500).json({ error: 'حدث خطأ أثناء إزالة خلفية الصورة. يرجى المحاولة مرة أخرى.' });
+  }
 });
 
 function isSafeProductImageUrl(raw: string): boolean {
@@ -6115,7 +6164,7 @@ app.patch('/api/storefront/admin/products/:id', requireAuth, (req, res) => {
           merchantId: targetMerchantId,
           eventType: 'back_in_stock',
           titleAr: `عاد للتوفر في ${storeName}`,
-          bodyAr: `المنتج "${nextNameAr}" عاد متوفراً الآن في المخزون بسعر ${nowSale ?? nextBase} ج.م.`,
+          bodyAr: `المنتج "${nextNameAr}" عاد متوفراً الآن بسعر ${nowSale ?? nextBase} ج.م.`,
           refId: id,
         });
       } else if (nowAvailable && nowSale !== null && nowSale < prevEffective) {
@@ -8733,13 +8782,14 @@ app.get('/api/mobile/parcels', requireAuth, (req, res) => {
   } else if (auth.role === 'customer') {
     rows = db.prepare('SELECT * FROM deliveries WHERE customer_id = ? ORDER BY created_at DESC LIMIT 50').all(auth.id) as Array<Record<string, unknown>>;
   } else if (auth.role === 'captain') {
-    const cap = db.prepare('SELECT verification_status FROM captains WHERE id = ?').get(auth.id) as
-      | { verification_status?: string }
-      | undefined;
-    const sql =
-      cap?.verification_status === 'approved'
-        ? "SELECT * FROM deliveries WHERE captain_id = ? OR (captain_id IS NULL AND status = 'pending') ORDER BY created_at DESC LIMIT 50"
-        : 'SELECT * FROM deliveries WHERE captain_id = ? ORDER BY created_at DESC LIMIT 50';
+    const cap = db
+      .prepare('SELECT verification_status, vehicle_type, allowed_services_json, is_eligible_for_rides FROM captains WHERE id = ?')
+      .get(auth.id) as Record<string, any> | undefined;
+    const canTakeParcels =
+      cap?.verification_status === 'approved' && isCaptainCompatibleWithService(cap, 'parcels').compatible;
+    const sql = canTakeParcels
+      ? "SELECT * FROM deliveries WHERE captain_id = ? OR (captain_id IS NULL AND status = 'pending') ORDER BY created_at DESC LIMIT 50"
+      : 'SELECT * FROM deliveries WHERE captain_id = ? ORDER BY created_at DESC LIMIT 50';
     rows = db.prepare(sql).all(auth.id) as Array<Record<string, unknown>>;
   } else {
     return res.status(403).json({ error: 'غير مصرح بعرض الطرود' });
@@ -8772,14 +8822,16 @@ app.get('/api/trips', requireAuth, (req, res) => {
     clauses.push('t.customer_id = ?');
     params.push(auth.id);
   } else if (auth.role === 'captain') {
-    const cap = db.prepare('SELECT verification_status FROM captains WHERE id = ?').get(auth.id) as
-      | { verification_status?: string }
-      | undefined;
-    if (cap?.verification_status === 'approved') {
+    const cap = db
+      .prepare('SELECT verification_status, vehicle_type, allowed_services_json, is_eligible_for_rides FROM captains WHERE id = ?')
+      .get(auth.id) as Record<string, any> | undefined;
+    const canTakeRides =
+      cap?.verification_status === 'approved' && isCaptainCompatibleWithService(cap, 'rides').compatible;
+    if (canTakeRides) {
       clauses.push(
-        "(t.captain_id = ? OR (t.status = 'searching' AND (t.preferred_captain_id IS NULL OR t.preferred_captain_id = ?)))"
+        "(t.captain_id = ? OR (t.status = 'searching' AND t.vehicle_type = ? AND (t.preferred_captain_id IS NULL OR t.preferred_captain_id = ?)))"
       );
-      params.push(auth.id, auth.id);
+      params.push(auth.id, String(cap?.vehicle_type || 'car'), auth.id);
     } else {
       clauses.push('t.captain_id = ?');
       params.push(auth.id);
@@ -9635,22 +9687,31 @@ app.post('/api/mobile/parcels', requireAuth, requireRole('customer', ...ALL_ADMI
       : NaN;
   const effectiveFee = Number.isFinite(parsedCustomFee) && parsedCustomFee > 0 ? parsedCustomFee : price.customer_total;
 
+  if (required_vehicle_type) {
+    const vehCompat = isVehicleCompatibleWithService(String(required_vehicle_type), 'parcels');
+    if (!vehCompat.compatible) {
+      return res.status(400).json({ error: vehCompat.reason || 'نوع المركبة المطلوب غير متوافق مع خدمة الطرود' });
+    }
+  }
+
   let chosenCapId: string | null = null;
   let chosenCapName: string | null = null;
   if (preferred_captain_id) {
     const capRow = db
-      .prepare("SELECT id, full_name FROM captains WHERE id = ? AND verification_status = 'approved' AND availability_status = 'available'")
-      .get(String(preferred_captain_id)) as { id: string; full_name: string } | undefined;
-    if (capRow) {
-      chosenCapId = capRow.id;
-      chosenCapName = capRow.full_name;
+      .prepare(
+        "SELECT id, full_name, vehicle_type, allowed_services_json, is_eligible_for_rides FROM captains WHERE id = ? AND verification_status = 'approved' AND availability_status = 'available'"
+      )
+      .get(String(preferred_captain_id)) as Record<string, any> | undefined;
+    if (capRow && isCaptainCompatibleWithService(capRow, 'parcels').compatible) {
+      chosenCapId = String(capRow.id);
+      chosenCapName = String(capRow.full_name);
     }
   }
   const dispatch = chosenCapId
     ? null
     : runSmartDispatch({
         service_type: 'parcels',
-        required_vehicle: required_vehicle_type || 'moto',
+        required_vehicle: required_vehicle_type ? String(required_vehicle_type) : undefined,
         pickup_lat: 31.1583,
         pickup_lng: 31.9369,
       });
@@ -12275,10 +12336,14 @@ app.post('/api/mobile/captain/register', (req, res) => {
   const id = uid('cap');
   const userId = uid('usr');
   const pwHash = hashPassword(String(password));
+  const selectedVehicleType = String(vehicle_type || 'moto').trim().toLowerCase();
+  const vehicleDefaults = getVehicleTypeCompatibility(selectedVehicleType).allowed_services;
   const servicesList =
     Array.isArray(allowed_services) && allowed_services.length > 0
-      ? allowed_services
-      : ['stores', 'parcels', 'rides'];
+      ? normalizeAllowedServices(allowed_services)
+      : vehicleDefaults.length > 0
+      ? vehicleDefaults
+      : ['stores', 'parcels'];
   db.prepare(`
     INSERT INTO captains (
       id, user_id, username, password_hash, full_name, phone, email, avatar_url,
@@ -12498,11 +12563,17 @@ app.patch(
   if (!order) return res.status(404).json({ error: 'الطلب غير موجود' });
   const cap = db.prepare('SELECT * FROM captains WHERE id = ?').get(id) as Record<string, unknown> | undefined;
   if (!cap) return res.status(404).json({ error: 'الكابتن غير موجود' });
-  if (order.captain_id && String(order.captain_id) !== id && !isAdminAuth(auth)) {
-    return res.status(403).json({ error: 'غير مصرح لك بتعديل طلب مسند لكابتن آخر' });
-  }
-  if (!order.captain_id && cap.verification_status !== 'approved' && !isAdminAuth(auth)) {
-    return res.status(403).json({ error: 'لا يمكنك استلام الطلبات قبل اعتماد حسابك ومستنداتك من الإدارة' });
+  if (!isAdminAuth(auth)) {
+    if (!order.captain_id) {
+      return res.status(403).json({ error: 'لا يمكن استلام هذا الطلب إلا بعد تعيينه لك من إدارة اطلبها' });
+    }
+    if (String(order.captain_id) !== id) {
+      return res.status(403).json({ error: 'غير مصرح لك بتعديل طلب مسند لكابتن آخر' });
+    }
+  } else if ((!order.captain_id || String(order.captain_id) !== id) && !isOrderDispatchAdmin(auth)) {
+    return res.status(403).json({
+      error: 'التحكم في تعيين أو تغيير طيار التوصيل متاح حصريًا لحساب الإدارة الرئيسي (anas2002abdo@gmail.com)',
+    });
   }
   if (String(order.status) === 'delivered' || String(order.status) === 'cancelled') {
     return res.status(409).json({ error: 'تم تسليم أو إلغاء هذا الطلب بالفعل' });
@@ -12541,12 +12612,20 @@ app.patch(
     let claimConflict = false;
 
     db.transaction(() => {
-      const claimRes = db
-        .prepare("UPDATE orders SET captain_id = ?, captain_name = ? WHERE id = ? AND (captain_id IS NULL OR captain_id = ?)")
-        .run(id, String(cap.full_name), order_id, id);
-      if (claimRes.changes === 0 && !isAdminAuth(auth)) {
-        claimConflict = true;
-        return;
+      if (!isAdminAuth(auth)) {
+        const claimRes = db
+          .prepare('UPDATE orders SET captain_name = ? WHERE id = ? AND captain_id = ?')
+          .run(String(cap.full_name), order_id, id);
+        if (claimRes.changes === 0) {
+          claimConflict = true;
+          return;
+        }
+      } else {
+        db.prepare('UPDATE orders SET captain_id = ?, captain_name = ? WHERE id = ?').run(
+          id,
+          String(cap.full_name),
+          order_id
+        );
       }
 
       for (const ts of targetSections) {
@@ -12661,8 +12740,8 @@ app.patch(
   const tx = db.transaction(() => {
     if (!isAdminAuth(auth)) {
       const claimRes = db
-        .prepare('UPDATE orders SET captain_id = ?, captain_name = ? WHERE id = ? AND (captain_id IS NULL OR captain_id = ?)')
-        .run(id, String(cap.full_name), order_id, id);
+        .prepare('UPDATE orders SET captain_name = ? WHERE id = ? AND captain_id = ?')
+        .run(String(cap.full_name), order_id, id);
       if (claimRes.changes === 0) {
         claimConflict = true;
         return;
@@ -13896,7 +13975,57 @@ app.post('/api/auth/merchant/login', (req, res) => {
   }
 
   if (!merchant) {
-    return res.status(401).json({ error: 'البريد الإلكتروني غير مسجل في بوابة التجار والصيدليات' });
+    // Also support approved «صنايعي / مقدم خدمة» login inside the Merchant App using phone or email
+    const prov = db
+      .prepare('SELECT * FROM service_providers WHERE LOWER(COALESCE(email, \'\')) = LOWER(?) OR phone = ? LIMIT 1')
+      .get(rawIdent, rawIdent) as Record<string, any> | undefined;
+
+    if (prov) {
+      if (!verifyPassword(cleanPass, String(prov.password_hash || ''))) {
+        return res.status(401).json({ error: 'كلمة المرور غير صحيحة' });
+      }
+      if (String(prov.approval_status) === 'pending_review') {
+        return res.status(403).json({
+          error: 'طلب تسجيلك كصنايعي / مقدم خدمة ما زال قيد مراجعة الإدارة — سيتم تفعيل حسابك فور الاعتماد',
+        });
+      }
+      if (String(prov.approval_status) !== 'approved') {
+        return res.status(403).json({
+          error: `حسابك كمقدم خدمة حاليًا في حالة (${String(prov.approval_status)})${prov.rejection_reason ? ` — ${String(prov.rejection_reason)}` : ''}`,
+        });
+      }
+
+      const tokens = issueSessionForUser(req, res, {
+        userId: String(prov.id),
+        role: 'service_provider',
+        actorType: 'service_provider',
+        tokenVersion: Number(prov.token_version || 0),
+      });
+
+      recordAuditLog({
+        actor_name: String(prov.display_name_ar || prov.full_name),
+        actor_role: 'service_provider',
+        action: 'SERVICE_PROVIDER_LOGIN',
+        entity_type: 'service_providers',
+        entity_id: String(prov.id),
+        details: `تسجيل دخول مقدم الخدمة ${String(prov.display_name_ar || prov.full_name)} (${String(prov.phone)})`,
+      });
+
+      return res.json({
+        ok: true,
+        role: 'service_provider',
+        account_type: 'service_provider',
+        user: serializeServiceProviderRow(prov, { includePrivate: true }),
+        tokens: {
+          access_token: tokens.access_token,
+          refresh_token: tokens.refresh_token,
+          token_type: tokens.token_type,
+          expires_in: tokens.expires_in,
+        },
+      });
+    }
+
+    return res.status(401).json({ error: 'البريد الإلكتروني أو رقم الهاتف غير مسجل في بوابة التجار ومقدمي الخدمات' });
   }
   if (!isSuperAdminCrossLogin && !merchantPassOk) {
     return res.status(401).json({ error: 'كلمة المرور غير صحيحة' });
@@ -13993,6 +14122,24 @@ registerRecipesRoutes(app);
 
 // Register Platform Main Categories & Store Internal Categories System
 registerMainCategoriesRoutes(app);
+
+// Register Otlobha "انقل أشيائك" Cargo Moving System (Tricycle / Quarter Truck / AI Help Me Choose)
+registerCargoMovingRoutes(app, {
+  broadcastToRooms,
+  enqueueSystemPushNotification,
+  checkRateLimit,
+  getClientIp,
+});
+
+// Register Otlobha Home Services («اطلبها خدمات» + «صنايعي / مقدم خدمة»)
+registerHomeServicesRoutes(app, {
+  broadcastToRooms,
+  enqueueSystemPushNotification,
+  recordAuditLog,
+});
+
+// Register Otlobha Intercity Travel Bookings System («حجز للسفر» - Private & Public)
+registerTravelRoutes(app);
 
 async function startServer() {
   const PORT = Number(process.env.PORT || 3000);

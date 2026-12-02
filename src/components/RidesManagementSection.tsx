@@ -44,10 +44,21 @@ const STATUS_LABELS: Record<string, { ar: string; color: string }> = {
 };
 
 const VEHICLE_LABELS: Record<string, string> = {
-  car: 'سيارة',
+  car: 'سيارة ملاكي',
   moto: 'موتوسيكل',
   tuktuk: 'توك توك',
+  tricycle: 'تروسيكل',
+  quarter_truck: 'ربع نقل',
+  microbus: 'ميكروباص',
+  bicycle: 'دراجة',
 };
+
+const VEHICLE_SERVICE_OPTIONS: Array<{ key: 'stores' | 'parcels' | 'rides' | 'cargo'; label: string }> = [
+  { key: 'stores', label: 'توصيل المنتجات' },
+  { key: 'parcels', label: 'الطرود' },
+  { key: 'rides', label: 'المشاوير' },
+  { key: 'cargo', label: 'نقل الأغراض' },
+];
 
 function LiveAdminRidesMap({
   drivers,
@@ -181,7 +192,21 @@ export function RidesManagementSection({ captains, onRefreshCore, notify }: Prop
 
   // Vehicles & Pricing & Dispatch
   const [vehicleTypes, setVehicleTypes] = useState<any[]>([]);
-  const [newVehicle, setNewVehicle] = useState({ code: '', name_ar: '', name_en: '', max_passengers: 4, routing_profile: 'car' });
+  const [newVehicle, setNewVehicle] = useState<{
+    code: string;
+    name_ar: string;
+    name_en: string;
+    max_passengers: number;
+    routing_profile: string;
+    allowed_services: Array<'stores' | 'parcels' | 'rides' | 'cargo'>;
+  }>({
+    code: '',
+    name_ar: '',
+    name_en: '',
+    max_passengers: 4,
+    routing_profile: 'car',
+    allowed_services: ['rides'],
+  });
   const [fareSettings, setFareSettings] = useState<any[]>([]);
   const [fareHistory, setFareHistory] = useState<any[]>([]);
   const [fareReason, setFareReason] = useState('');
@@ -297,13 +322,39 @@ export function RidesManagementSection({ captains, onRefreshCore, notify }: Prop
     }
   };
 
+  const handleToggleVehicleService = async (
+    vt: any,
+    serviceKey: 'stores' | 'parcels' | 'rides' | 'cargo'
+  ) => {
+    const current: string[] = Array.isArray(vt.allowed_services) ? vt.allowed_services : [];
+    const exists = current.includes(serviceKey);
+    const next = exists ? current.filter((s) => s !== serviceKey) : [...current, serviceKey];
+    try {
+      await api.updateAdminRideVehicleType(vt.code, { allowed_services: next });
+      const label = VEHICLE_SERVICE_OPTIONS.find((s) => s.key === serviceKey)?.label || serviceKey;
+      notify(
+        `${exists ? 'تم إزالة' : 'تم تفعيل'} خدمة «${label}» لمركبة ${vt.name_ar} — تم التحديث في محرك التوزيع فورًا`
+      );
+      await loadAll();
+    } catch (err) {
+      notify(err instanceof Error ? err.message : 'تعذر تحديث خدمات المركبة');
+    }
+  };
+
   const handleCreateVehicle = async (e: React.FormEvent) => {
     e.preventDefault();
     if (!newVehicle.code.trim() || !newVehicle.name_ar.trim()) return;
     try {
       await api.createAdminRideVehicleType(newVehicle);
-      setNewVehicle({ code: '', name_ar: '', name_en: '', max_passengers: 4, routing_profile: 'car' });
-      notify('تمت إضافة فئة المركبة الجديدة بنجاح');
+      setNewVehicle({
+        code: '',
+        name_ar: '',
+        name_en: '',
+        max_passengers: 4,
+        routing_profile: 'car',
+        allowed_services: ['rides'],
+      });
+      notify('تمت إضافة فئة المركبة الجديدة وتوافق خدماتها بنجاح');
       await loadAll();
     } catch (err) {
       notify(err instanceof Error ? err.message : 'تعذر إضافة الفئة');
@@ -703,75 +754,140 @@ export function RidesManagementSection({ captains, onRefreshCore, notify }: Prop
             </div>
           </div>
 
-          {/* Vehicle Types Management */}
+          {/* Vehicle Types & Service Compatibility Matrix */}
           <div className="bg-white rounded-2xl border border-slate-200 p-4 space-y-4 shadow-sm">
-            <h3 className="text-sm font-black text-slate-900">إدارة فئات المركبات وملفات التوجيه</h3>
-            <div className="grid grid-cols-1 md:grid-cols-3 gap-3">
-              {vehicleTypes.map((vt) => (
-                <div key={vt.code} className="p-3.5 rounded-xl border border-slate-200 space-y-2">
-                  <div className="flex items-center justify-between">
-                    <div>
-                      <div className="font-black text-sm text-slate-900">{vt.name_ar} ({vt.code})</div>
-                      <div className="text-[11px] text-slate-500">حتى {vt.max_passengers} ركاب · توجيه: {vt.routing_profile}</div>
-                    </div>
-                    <button
-                      type="button"
-                      onClick={() => void handleToggleVehicle(vt)}
-                      className={`px-2.5 py-1 rounded-lg text-[11px] font-bold cursor-pointer ${
-                        vt.is_active ? 'bg-emerald-100 text-emerald-800' : 'bg-slate-200 text-slate-600'
-                      }`}
-                    >
-                      {vt.is_active ? 'مفعّل' : 'موقوف'}
-                    </button>
-                  </div>
-                  <div className="text-[11px] text-slate-600">{vt.description_ar}</div>
-                  {Array.isArray(vt.required_docs) && vt.required_docs.length > 0 && (
-                    <div className="text-[10px] text-slate-500">المستندات المطلوبة: {vt.required_docs.join(' · ')}</div>
-                  )}
-                </div>
-              ))}
+            <div className="flex flex-wrap items-center justify-between gap-2">
+              <div>
+                <h3 className="text-sm font-black text-slate-900">إدارة فئات المركبات وتوافق الخدمات مع محرك التوزيع</h3>
+                <p className="text-[11px] text-slate-500 mt-0.5">
+                  حدّد لكل نوع مركبة الخدمات المسموح لها بتنفيذها — يتم تطبيق الإعدادات فورًا على توزيع الطلبات واستقبال الطيارين
+                </p>
+              </div>
+              <span className="text-[11px] font-bold text-teal-800 bg-teal-50 border border-teal-200 px-2.5 py-1 rounded-lg">
+                {vehicleTypes.length} فئات مركبات مسجلة
+              </span>
             </div>
 
-            <form onSubmit={handleCreateVehicle} className="grid grid-cols-1 md:grid-cols-6 gap-2 pt-3 border-t border-slate-100">
-              <input
-                value={newVehicle.code}
-                onChange={(e) => setNewVehicle({ ...newVehicle, code: e.target.value })}
-                placeholder="رمز الفئة (مثال: van)"
-                className="px-3 py-2 text-xs rounded-xl border border-slate-300"
-              />
-              <input
-                value={newVehicle.name_ar}
-                onChange={(e) => setNewVehicle({ ...newVehicle, name_ar: e.target.value })}
-                placeholder="الاسم بالعربية"
-                className="px-3 py-2 text-xs rounded-xl border border-slate-300"
-              />
-              <input
-                value={newVehicle.name_en}
-                onChange={(e) => setNewVehicle({ ...newVehicle, name_en: e.target.value })}
-                placeholder="الاسم بالإنجليزية"
-                className="px-3 py-2 text-xs rounded-xl border border-slate-300"
-              />
-              <input
-                type="number"
-                min={1}
-                max={14}
-                value={newVehicle.max_passengers}
-                onChange={(e) => setNewVehicle({ ...newVehicle, max_passengers: Number(e.target.value) })}
-                placeholder="عدد الركاب"
-                className="px-3 py-2 text-xs rounded-xl border border-slate-300"
-              />
-              <select
-                value={newVehicle.routing_profile}
-                onChange={(e) => setNewVehicle({ ...newVehicle, routing_profile: e.target.value })}
-                className="px-3 py-2 text-xs rounded-xl border border-slate-300 bg-white"
-              >
-                <option value="car">ملف توجيه سيارة</option>
-                <option value="moto">ملف توجيه موتوسيكل</option>
-                <option value="tuktuk">ملف توجيه توك توك</option>
-              </select>
-              <button type="submit" className="px-3 py-2 rounded-xl bg-slate-900 text-white text-xs font-bold flex items-center justify-center gap-1 cursor-pointer">
-                <Plus className="w-4 h-4" /> إضافة مركبة
-              </button>
+            <div className="grid grid-cols-1 md:grid-cols-2 lg:grid-cols-3 gap-3">
+              {vehicleTypes.map((vt) => {
+                const allowed: string[] = Array.isArray(vt.allowed_services) ? vt.allowed_services : [];
+                return (
+                  <div key={vt.code} className="p-3.5 rounded-xl border border-slate-200 bg-slate-50/40 space-y-2.5">
+                    <div className="flex items-center justify-between gap-2">
+                      <div>
+                        <div className="font-black text-sm text-slate-900">{vt.name_ar} <span className="text-[11px] font-mono text-slate-400">({vt.code})</span></div>
+                        <div className="text-[11px] text-slate-500">حتى {vt.max_passengers} ركاب · توجيه: {vt.routing_profile}</div>
+                      </div>
+                      <button
+                        type="button"
+                        onClick={() => void handleToggleVehicle(vt)}
+                        className={`px-2.5 py-1 rounded-lg text-[11px] font-bold cursor-pointer ${
+                          vt.is_active ? 'bg-emerald-100 text-emerald-800' : 'bg-slate-200 text-slate-600'
+                        }`}
+                      >
+                        {vt.is_active ? 'مفعّل' : 'موقوف'}
+                      </button>
+                    </div>
+                    {vt.description_ar && <div className="text-[11px] text-slate-600">{vt.description_ar}</div>}
+                    <div className="pt-2 border-t border-slate-200/80 space-y-1.5">
+                      <div className="text-[11px] font-bold text-slate-700">الخدمات المعتمدة لهذه المركبة:</div>
+                      <div className="grid grid-cols-2 gap-1.5">
+                        {VEHICLE_SERVICE_OPTIONS.map((svc) => {
+                          const enabled = allowed.includes(svc.key);
+                          return (
+                            <button
+                              key={svc.key}
+                              type="button"
+                              onClick={() => void handleToggleVehicleService(vt, svc.key)}
+                              className={`px-2 py-1.5 rounded-lg text-[11px] font-bold border transition flex items-center justify-between cursor-pointer ${
+                                enabled
+                                  ? 'bg-teal-600 text-white border-teal-700 shadow-xs'
+                                  : 'bg-white text-slate-500 border-slate-200 hover:bg-slate-100'
+                              }`}
+                            >
+                              <span>{svc.label}</span>
+                              <span>{enabled ? '✓' : '—'}</span>
+                            </button>
+                          );
+                        })}
+                      </div>
+                    </div>
+                    {Array.isArray(vt.required_docs) && vt.required_docs.length > 0 && (
+                      <div className="text-[10px] text-slate-500">المستندات المطلوبة: {vt.required_docs.join(' · ')}</div>
+                    )}
+                  </div>
+                );
+              })}
+            </div>
+
+            <form onSubmit={handleCreateVehicle} className="space-y-3 pt-3 border-t border-slate-100">
+              <div className="text-xs font-bold text-slate-800">إضافة نوع مركبة جديدة وربطها بالخدمات</div>
+              <div className="grid grid-cols-1 md:grid-cols-6 gap-2">
+                <input
+                  value={newVehicle.code}
+                  onChange={(e) => setNewVehicle({ ...newVehicle, code: e.target.value })}
+                  placeholder="رمز الفئة (مثال: van)"
+                  className="px-3 py-2 text-xs rounded-xl border border-slate-300"
+                />
+                <input
+                  value={newVehicle.name_ar}
+                  onChange={(e) => setNewVehicle({ ...newVehicle, name_ar: e.target.value })}
+                  placeholder="الاسم بالعربية"
+                  className="px-3 py-2 text-xs rounded-xl border border-slate-300"
+                />
+                <input
+                  value={newVehicle.name_en}
+                  onChange={(e) => setNewVehicle({ ...newVehicle, name_en: e.target.value })}
+                  placeholder="الاسم بالإنجليزية"
+                  className="px-3 py-2 text-xs rounded-xl border border-slate-300"
+                />
+                <input
+                  type="number"
+                  min={1}
+                  max={30}
+                  value={newVehicle.max_passengers}
+                  onChange={(e) => setNewVehicle({ ...newVehicle, max_passengers: Number(e.target.value) })}
+                  placeholder="عدد الركاب"
+                  className="px-3 py-2 text-xs rounded-xl border border-slate-300"
+                />
+                <select
+                  value={newVehicle.routing_profile}
+                  onChange={(e) => setNewVehicle({ ...newVehicle, routing_profile: e.target.value })}
+                  className="px-3 py-2 text-xs rounded-xl border border-slate-300 bg-white"
+                >
+                  <option value="car">ملف توجيه سيارة / نقل</option>
+                  <option value="moto">ملف توجيه موتوسيكل</option>
+                  <option value="tuktuk">ملف توجيه توك توك / تروسيكل</option>
+                </select>
+                <button type="submit" className="px-3 py-2 rounded-xl bg-slate-900 text-white text-xs font-bold flex items-center justify-center gap-1 cursor-pointer">
+                  <Plus className="w-4 h-4" /> إضافة مركبة
+                </button>
+              </div>
+              <div className="flex flex-wrap items-center gap-2">
+                <span className="text-[11px] font-bold text-slate-600">الخدمات المتوافقة مع المركبة الجديدة:</span>
+                {VEHICLE_SERVICE_OPTIONS.map((svc) => {
+                  const checked = newVehicle.allowed_services.includes(svc.key);
+                  return (
+                    <button
+                      key={svc.key}
+                      type="button"
+                      onClick={() => {
+                        const next = checked
+                          ? newVehicle.allowed_services.filter((s) => s !== svc.key)
+                          : [...newVehicle.allowed_services, svc.key];
+                        setNewVehicle({ ...newVehicle, allowed_services: next });
+                      }}
+                      className={`px-2.5 py-1 rounded-lg text-[11px] font-bold border cursor-pointer ${
+                        checked
+                          ? 'bg-teal-600 text-white border-teal-700'
+                          : 'bg-white text-slate-600 border-slate-300'
+                      }`}
+                    >
+                      {checked ? '✓ ' : '+ '}{svc.label}
+                    </button>
+                  );
+                })}
+              </div>
             </form>
           </div>
         </div>

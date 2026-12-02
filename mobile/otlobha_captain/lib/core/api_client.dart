@@ -370,6 +370,47 @@ class OtlobhaCaptainApi {
     return _decodeList(res, endpointHint: '/api/mobile/parcels');
   }
 
+  Future<List<Map<String, dynamic>>> getAssignedCargoMoves() async {
+    final res = await _sendWithAuth((h) => http.get(_apiUri('/api/cargo-moves'), headers: h));
+    final decoded = _decode(res, endpointHint: '/api/cargo-moves');
+    final items = (decoded['items'] as List?) ?? [];
+    return items.whereType<Map>().map((e) => Map<String, dynamic>.from(e)).toList();
+  }
+
+  Future<Map<String, dynamic>> updateCargoMoveStatus(
+    String moveId,
+    String status, {
+    String? deliveryOtp,
+    double? lat,
+    double? lng,
+  }) async {
+    final res = await _sendWithAuth(
+      (h) => http.patch(
+        _apiUri('/api/cargo-moves/${Uri.encodeComponent(moveId)}/status'),
+        headers: h,
+        body: jsonEncode({
+          'status': status,
+          if (deliveryOtp != null && deliveryOtp.isNotEmpty) 'delivery_otp': deliveryOtp,
+          if (lat != null) 'captain_lat': lat,
+          if (lng != null) 'captain_lng': lng,
+        }),
+      ),
+      json: true,
+    );
+    return _decode(res, endpointHint: '/api/cargo-moves/$moveId/status');
+  }
+
+  Future<void> updateCargoMoveLocation(String moveId, double lat, double lng) async {
+    await _sendWithAuth(
+      (h) => http.patch(
+        _apiUri('/api/cargo-moves/${Uri.encodeComponent(moveId)}/location'),
+        headers: h,
+        body: jsonEncode({'lat': lat, 'lng': lng}),
+      ),
+      json: true,
+    );
+  }
+
   Future<List<dynamic>> getTrips() async {
     final res = await _sendWithAuth((h) => http.get(_apiUri('/api/trips'), headers: h));
     return _decodeList(res, endpointHint: '/api/trips');

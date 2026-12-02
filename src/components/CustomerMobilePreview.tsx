@@ -74,6 +74,7 @@ import { CustomerRidesView } from './rides/CustomerRidesView.tsx';
 import { OtlobhaRecipesView } from './storefront/OtlobhaRecipesView.tsx';
 import type { SelectedRecipeCartItem } from './storefront/OtlobhaRecipeDetailView.tsx';
 import { OtlobhaSplashScreen } from './storefront/OtlobhaSplashScreen.tsx';
+import { DeliveryMissionCinematicModal } from './DeliveryMissionCinematicModal.tsx';
 import type {
   CaptainRatingRecord,
   CategoryRecord,
@@ -178,6 +179,7 @@ export const CustomerMobilePreview: React.FC<Props> = ({ lang, onNotify, onRefre
   const [selectedZoneId, setSelectedZoneId] = useState('zn_city_center');
   const [addressLandmark, setAddressLandmark] = useState('');
   const [deleteAccountModalOpen, setDeleteAccountModalOpen] = useState(false);
+  const [activeMissionOrder, setActiveMissionOrder] = useState<OrderRecord | null>(null);
   const [savingProfile, setSavingProfile] = useState(false);
 
   const handleCustomerVerified = (user: any) => {
@@ -844,6 +846,36 @@ export const CustomerMobilePreview: React.FC<Props> = ({ lang, onNotify, onRefre
         );
       }
       prevMap[o.id] = o.status;
+    }
+  }, [orders, trackedOrderId, customerSession?.id, customerName]);
+
+  // Auto-trigger 8-second GTA-style 3D Cinematic Mission Completed when an order is marked as delivered
+  useEffect(() => {
+    if (!orders.length) return;
+    const prevMap = prevOrderStatusMapRef.current;
+    const isInitialLoad = Object.keys(prevMap).length === 0;
+
+    for (const o of orders) {
+      const prevStatus = prevMap[o.id];
+      const isMyOrder =
+        o.id === trackedOrderId ||
+        (customerSession?.id && (o as any).customer_id === customerSession.id) ||
+        o.customer_name === customerName;
+
+      const shownKey = `otlobha_mission_shown_${o.id}`;
+      const alreadyShown = localStorage.getItem(shownKey) === 'true';
+
+      if (isInitialLoad && o.status === 'delivered') {
+        localStorage.setItem(shownKey, 'true');
+      } else if (
+        isMyOrder &&
+        o.status === 'delivered' &&
+        !alreadyShown &&
+        (prevStatus && prevStatus !== 'delivered')
+      ) {
+        localStorage.setItem(shownKey, 'true');
+        setActiveMissionOrder(o);
+      }
     }
   }, [orders, trackedOrderId, customerSession?.id, customerName]);
 
@@ -5484,6 +5516,13 @@ export const CustomerMobilePreview: React.FC<Props> = ({ lang, onNotify, onRefre
           void loadBootstrap(Boolean(customerSession)).catch(() => {});
           void onRefreshCore().catch(() => {});
         }}
+      />
+
+      <DeliveryMissionCinematicModal
+        open={Boolean(activeMissionOrder)}
+        orderNumber={String(activeMissionOrder?.order_number || '1')}
+        isAr={isAr}
+        onComplete={() => setActiveMissionOrder(null)}
       />
 
       <OtlobhaSmartAssistantModal

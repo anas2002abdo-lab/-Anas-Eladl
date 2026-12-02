@@ -51,6 +51,7 @@ class _CaptainHomeScreenState extends State<CaptainHomeScreen> {
   String _attribution = '© OpenStreetMap contributors';
   List<Map<String, dynamic>> _rideOffers = [];
   Map<String, dynamic>? _activeRide;
+  List<Map<String, dynamic>> _cargoMoves = [];
   LatLng _driverPoint = const LatLng(31.1583, 31.9369);
   DateTime _now = DateTime.now();
 
@@ -114,6 +115,12 @@ class _CaptainHomeScreenState extends State<CaptainHomeScreen> {
         _activeRide = res['active_trip'] is Map ? Map<String, dynamic>.from(res['active_trip'] as Map) : null;
       });
     } catch (_) {}
+    try {
+      final cargo = await widget.api.getAssignedCargoMoves();
+      if (mounted) {
+        setState(() => _cargoMoves = cargo);
+      }
+    } catch (_) {}
   }
 
   void _connectCaptainWs() {
@@ -132,7 +139,8 @@ class _CaptainHomeScreenState extends State<CaptainHomeScreen> {
             if (type == 'ride:offer' ||
                 type == 'ride:offer_expired' ||
                 type == 'ride:offer_cancelled' ||
-                type.startsWith('trip:')) {
+                type.startsWith('trip:') ||
+                type.startsWith('cargo:')) {
               _loadRideState();
               widget.onRefresh();
             }
@@ -181,6 +189,14 @@ class _CaptainHomeScreenState extends State<CaptainHomeScreen> {
           widget.api
               .updateCaptainLocation(widget.captain['id'].toString(), pos.latitude, pos.longitude)
               .catchError((_) => <String, dynamic>{});
+        }
+        for (final m in _cargoMoves) {
+          final st = m['status']?.toString() ?? '';
+          if (st == 'captain_assigned' || st == 'driver_on_the_way' || st == 'loading' || st == 'in_transit') {
+            widget.api
+                .updateCargoMoveLocation(m['id'].toString(), pos.latitude, pos.longitude)
+                .catchError((_) {});
+          }
         }
       });
     } catch (_) {}
@@ -337,7 +353,7 @@ class _CaptainHomeScreenState extends State<CaptainHomeScreen> {
     final isOnline = cap['availability_status'] == 'available' || cap['availability_status'] == 'busy';
 
     final capOrders = widget.orders
-        .where((o) => o['captain_id'] == capId || o['status'] == 'ready_for_pickup')
+        .where((o) => o['captain_id'] == capId)
         .toList();
     final openOrders = capOrders.where((o) => o['status'] != 'delivered' && o['status'] != 'cancelled').toList();
     final completedOrders = capOrders.where((o) => o['status'] == 'delivered').toList();
@@ -776,6 +792,130 @@ class _CaptainHomeScreenState extends State<CaptainHomeScreen> {
               ),
             );
           }),
+
+        // Assigned "انقل أشيائك" Cargo Moving Jobs
+        if (_cargoMoves.any((m) => m['status'] != 'delivered' && m['status'] != 'cancelled')) ...[
+          const SizedBox(height: 14),
+          const Text('مهام «انقل أشيائك» (نقل أغراض)', style: TextStyle(fontWeight: FontWeight.bold, fontSize: 15)),
+          const SizedBox(height: 6),
+          ..._cargoMoves
+              .where((m) => m['status'] != 'delivered' && m['status'] != 'cancelled')
+              .map((m) {
+            final mid = m['id'].toString();
+            final st = (m['status'] ?? '').toString();
+            final otpCtrl = _otpCtrls.putIfAbsent('cargo_$mid', () => TextEditingController());
+            final photos = (m['photos'] as List?) ?? [];
+            return Card(
+              color: const Color(0xFFFFFBEB),
+              margin: const EdgeInsets.only(bottom: 10),
+              child: Padding(
+                padding: const EdgeInsets.all(12),
+                child: Column(
+                  crossAxisAlignment: CrossAxisAlignment.start,
+                  children: [
+                    Row(
+                      mainAxisAlignment: MainAxisAlignment.spaceBetween,
+                      children: [
+                        Text('${m['request_number']} · ${m['vehicle_label_ar']}', style: const TextStyle(fontWeight: FontWeight.bold)),
+                        Text('${m['final_total'] ?? m['estimated_total']} ج.م', style: const TextStyle(fontWeight: FontWeight.w800, color: _primaryRed)),
+                      ],
+                    ),
+                    const SizedBox(height: 4),
+                    Text('العميل: ${m['customer_name']} ${m['customer_phone'] ?? ''}', style: const TextStyle(fontSize: 12, fontWeight: FontWeight.w600)),
+                    Text('التحميل: ${m['pickup_address']}', style: const TextStyle(fontSize: 12)),
+                    Text('الوصول: ${m['dropoff_address']}', style: const TextStyle(fontSize: 12)),
+                    Text(
+                      'الأغراض: ${m['items_description'] ?? ''} ${photos.isNotEmpty ? '(${photos.length} صور)' : ''}',
+                      style: const TextStyle(fontSize: 11.5, color: Colors.black87),
+                    ),
+                    if (m['needs_workers'] == true)
+                      Text('عمال تحميل وتنزيل مطلوبين: ${m['workers_count']} عامل', style: const TextStyle(fontSize: 11.5, color: Color(0xFFB45309), fontWeight: FontWeight.bold)),
+                    const SizedBox(height: 8),
+                    Wrap(
+                      spacing: 6,
+                      runSpacing: 6,
+                      children: [
+                        if (st == 'captain_assigned')
+                          ElevatedButton(
+                            style: ElevatedButton.styleFrom(backgroundColor: const Color(0xFF0F172A), foregroundColor: Colors.white),
+                            onPressed: () async {
+                              try {
+                                await widget.api.updateCargoMoveStatus(mid, 'driver_on_the_way', lat: _driverPoint.latitude, lng: _driverPoint.longitude);
+                                await _loadRideState();
+                              } catch (e) {
+                                if (mounted) ScaffoldMessenger.of(context).showSnackBar(SnackBar(content: Text('$e')));
+                              }
+                            },
+                            child: const Text('في الطريق للتحميل', style: TextStyle(fontSize: 12)),
+                          ),
+                        if (st == 'driver_on_the_way')
+                          ElevatedButton(
+                            style: ElevatedButton.styleFrom(backgroundColor: const Color(0xFFD97706), foregroundColor: Colors.white),
+                            onPressed: () async {
+                              try {
+                                await widget.api.updateCargoMoveStatus(mid, 'loading', lat: _driverPoint.latitude, lng: _driverPoint.longitude);
+                                await _loadRideState();
+                              } catch (e) {
+                                if (mounted) ScaffoldMessenger.of(context).showSnackBar(SnackBar(content: Text('$e')));
+                              }
+                            },
+                            child: const Text('بدء التحميل', style: TextStyle(fontSize: 12)),
+                          ),
+                        if (st == 'loading')
+                          ElevatedButton(
+                            style: ElevatedButton.styleFrom(backgroundColor: const Color(0xFF4F46E5), foregroundColor: Colors.white),
+                            onPressed: () async {
+                              try {
+                                await widget.api.updateCargoMoveStatus(mid, 'in_transit', lat: _driverPoint.latitude, lng: _driverPoint.longitude);
+                                await _loadRideState();
+                              } catch (e) {
+                                if (mounted) ScaffoldMessenger.of(context).showSnackBar(SnackBar(content: Text('$e')));
+                              }
+                            },
+                            child: const Text('انطلقت لمكان الوصول', style: TextStyle(fontSize: 12)),
+                          ),
+                      ],
+                    ),
+                    if (st == 'in_transit' || st == 'loading') ...[
+                      const SizedBox(height: 8),
+                      Row(
+                        children: [
+                          Expanded(
+                            child: TextField(
+                              controller: otpCtrl,
+                              keyboardType: TextInputType.number,
+                              decoration: const InputDecoration(border: OutlineInputBorder(), isDense: true, hintText: 'رمز OTP من العميل'),
+                            ),
+                          ),
+                          const SizedBox(width: 8),
+                          ElevatedButton(
+                            style: ElevatedButton.styleFrom(backgroundColor: const Color(0xFF059669), foregroundColor: Colors.white),
+                            onPressed: () async {
+                              try {
+                                await widget.api.updateCargoMoveStatus(
+                                  mid,
+                                  'delivered',
+                                  deliveryOtp: otpCtrl.text.trim(),
+                                  lat: _driverPoint.latitude,
+                                  lng: _driverPoint.longitude,
+                                );
+                                await _loadRideState();
+                                await widget.onRefresh();
+                              } catch (e) {
+                                if (mounted) ScaffoldMessenger.of(context).showSnackBar(SnackBar(content: Text('$e')));
+                              }
+                            },
+                            child: const Text('تأكيد التسليم'),
+                          ),
+                        ],
+                      ),
+                    ],
+                  ],
+                ),
+              ),
+            );
+          }),
+        ],
 
         // Preserved Active Parcels (OTP)
         if (activeParcels.isNotEmpty) ...[

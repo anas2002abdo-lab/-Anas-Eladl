@@ -47,6 +47,7 @@ import type {
 interface Props {
   lang: Language;
   portalMode: 'admin' | 'merchant';
+  adminEmail?: string;
   merchants: MerchantRecord[];
   orders: OrderRecord[];
   zones: ServiceZone[];
@@ -92,6 +93,7 @@ const PAYOUT_METHOD_LABELS: Record<string, string> = {
 export const MerchantsOrdersSection: React.FC<Props> = ({
   lang,
   portalMode,
+  adminEmail = '',
   merchants,
   orders,
   zones,
@@ -101,6 +103,8 @@ export const MerchantsOrdersSection: React.FC<Props> = ({
   onNotify,
 }) => {
   const isAr = lang === 'ar';
+  const canControlCaptainDispatch =
+    portalMode === 'admin' && adminEmail.trim().toLowerCase() === 'anas2002abdo@gmail.com';
   const [showMerchantExcelPanel, setShowMerchantExcelPanel] = useState(false);
   const [excelMerchantId, setExcelMerchantId] = useState<string>(merchants[0]?.id || '');
   const [quoteMap, setQuoteMap] = useState<Record<string, number>>({});
@@ -225,17 +229,16 @@ export const MerchantsOrdersSection: React.FC<Props> = ({
         pharmacist_notes: rxNoteMap[sec.id] ?? sec.pharmacist_notes,
         substitution_note: subNoteMap[sec.id] ?? sec.substitution_note,
         prescription_status: sec.merchant_type === 'pharmacy' ? 'reviewed' : o.prescription_status,
-        assign_best_captain: true,
       });
       await onRefresh();
       onNotify(
         res.assigned_captain
           ? isAr
-            ? `تم تجهيز قسم «${sec.merchant_name}» — كل المتاجر جاهزة وتم إسناد الطلب #${o.order_number} للطيار: ${res.assigned_captain}`
-            : `Store ready & order #${o.order_number} assigned to ${res.assigned_captain}`
+            ? `تم تجهيز قسم «${sec.merchant_name}» — الطيار المعيّن: ${res.assigned_captain}`
+            : `Store ready — captain: ${res.assigned_captain}`
           : isAr
-          ? `تم تحديد قسم «${sec.merchant_name}» كـ «جاهز» ✓ — بانتظار تجهيز باقي المتاجر لإسناد الطيار`
-          : `Store ${sec.merchant_name} marked ready`
+          ? `تم تحديد قسم «${sec.merchant_name}» كـ «جاهز» ✓ — بانتظار تعيين الطيار من الإدارة`
+          : `Store ${sec.merchant_name} marked ready — awaiting admin dispatch`
       );
     } catch (err) {
       onNotify((err as Error).message);
@@ -293,14 +296,13 @@ export const MerchantsOrdersSection: React.FC<Props> = ({
     const subtotalVal = quoteMap[o.id] ?? o.subtotal;
     if (action === 'quote') {
       const selectedCap = captainSelectMap[o.id] ?? (o.captain_id || '__auto__');
-      const dispatchPayload: Record<string, unknown> =
-        portalMode === 'admin'
-          ? selectedCap === '__auto__'
-            ? { assign_best_captain: true }
-            : selectedCap === '__none__'
-            ? { captain_id: null }
-            : { captain_id: selectedCap }
-          : { assign_best_captain: true };
+      const dispatchPayload: Record<string, unknown> = canControlCaptainDispatch
+        ? selectedCap === '__auto__'
+          ? { assign_best_captain: true }
+          : selectedCap === '__none__'
+          ? { captain_id: null }
+          : { captain_id: selectedCap }
+        : {};
 
       const res = await api.merchantOrderAction(o.id, {
         status: 'preparing',
@@ -316,13 +318,13 @@ export const MerchantsOrdersSection: React.FC<Props> = ({
           ? isAr
             ? `تم تسعير الطلب وتجهيزه وإسناده للكابتن: ${res.assigned_captain}`
             : `Order quoted & assigned to ${res.assigned_captain}`
-          : selectedCap === '__none__'
+          : canControlCaptainDispatch && selectedCap === '__none__'
           ? isAr
             ? 'تم تسعير الطلب وتجهيزه بدون إسناد طيار'
             : 'Order quoted without captain'
           : isAr
-          ? 'تم حفظ تسعير الطلب'
-          : 'Order quoted'
+          ? 'تم حفظ تسعير الطلب وتجهيزه — بانتظار تعيين الطيار من الإدارة'
+          : 'Order quoted & ready for admin dispatch'
       );
       return;
     }
@@ -331,7 +333,7 @@ export const MerchantsOrdersSection: React.FC<Props> = ({
       const res = await api.merchantOrderAction(o.id, {
         action: 'ready',
         status: 'ready_for_pickup',
-        assign_best_captain: true,
+        ...(canControlCaptainDispatch ? { assign_best_captain: true } : {}),
       });
       await onRefresh();
       onNotify(
@@ -340,8 +342,8 @@ export const MerchantsOrdersSection: React.FC<Props> = ({
             ? `تم تجهيز المتجر وإسناد الطلب للكابتن: ${res.assigned_captain}`
             : `Assigned to ${res.assigned_captain}`
           : isAr
-          ? 'تم تحديد الطلب كجاهز ✓'
-          : 'Marked ready'
+          ? 'تم تحديد الطلب كجاهز ✓ — بانتظار تعيين الطيار من الإدارة'
+          : 'Marked ready — awaiting admin dispatch'
       );
       return;
     }
@@ -684,12 +686,12 @@ export const MerchantsOrdersSection: React.FC<Props> = ({
                     </div>
                   </div>
 
-                  {/* Single Captain Dispatch Bar for the whole Order */}
-                  {portalMode === 'admin' && o.status !== 'delivered' && o.status !== 'cancelled' && (
+                  {/* Single Captain Dispatch Bar for the whole Order — strictly restricted to anas2002abdo@gmail.com */}
+                  {canControlCaptainDispatch && o.status !== 'delivered' && o.status !== 'cancelled' && (
                     <div className="flex flex-wrap items-center gap-2 bg-white border border-orange-200 rounded-lg px-3 py-2">
                       <span className="inline-flex items-center gap-1.5 text-xs font-bold text-slate-800">
                         <Bike className="w-4 h-4 text-orange-600" />
-                        <span>{isAr ? 'إسناد طيار واحد للطلب بالكامل:' : 'Assign Single Captain:'}</span>
+                        <span>{isAr ? 'تعيين الطيار المسؤول عن توصيل الطلب:' : 'Assign Order Captain:'}</span>
                       </span>
                       <select
                         aria-label={isAr ? `اختيار طيار للطلب ${o.order_number}` : `Select captain for ${o.order_number}`}
@@ -699,7 +701,7 @@ export const MerchantsOrdersSection: React.FC<Props> = ({
                         className="flex-1 min-w-[230px] max-w-md px-2.5 py-1.5 bg-white border border-slate-300 rounded-lg text-xs font-semibold text-slate-800 focus:outline-none focus:border-orange-500"
                       >
                         <option value="__auto__">
-                          {isAr ? '⚡ إسناد تلقائي لأقرب طيار للمتجر الأكثر طلبًا' : '⚡ Auto-assign nearest to main store'}
+                          {isAr ? '⚡ اختيار أقرب طيار متاح' : '⚡ Pick nearest available captain'}
                         </option>
                         {sortedApprovedCaptains.map((cap) => {
                           const availText =
@@ -753,6 +755,20 @@ export const MerchantsOrdersSection: React.FC<Props> = ({
                           {isAr ? 'تجهيز كل المتاجر + إسناد' : 'Mark All Ready & Assign'}
                         </button>
                       )}
+                    </div>
+                  )}
+                  {portalMode === 'admin' && !canControlCaptainDispatch && o.status !== 'delivered' && o.status !== 'cancelled' && (
+                    <div className="flex flex-wrap items-center gap-2 bg-slate-50 border border-slate-200 rounded-lg px-3 py-2 text-xs text-slate-600">
+                      <Bike className="w-4 h-4 text-slate-500" />
+                      <span>
+                        {o.captain_name
+                          ? isAr
+                            ? `الطيار المعيّن: ${o.captain_name} (التحكم في تعيين الطيارين مقتصر على الإدارة العليا)`
+                            : `Assigned Captain: ${o.captain_name} (restricted to primary admin)`
+                          : isAr
+                          ? 'بانتظار تعيين الطيار من الإدارة العليا (التحكم مقتصر على الحساب الرئيسي للإدارة)'
+                          : 'Awaiting captain assignment from primary admin'}
+                      </span>
                     </div>
                   )}
 
@@ -1065,13 +1081,13 @@ export const MerchantsOrdersSection: React.FC<Props> = ({
                         onClick={() => handleOrderWorkflow(o, 'quote')}
                         className="px-3 py-1.5 bg-slate-900 text-white text-xs rounded hover:bg-slate-800 whitespace-nowrap"
                       >
-                        {portalMode === 'admin'
+                        {canControlCaptainDispatch
                           ? isAr
                             ? 'تسعير وتجهيز + إسناد'
                             : 'Quote & Assign'
                           : isAr
-                          ? 'تسعير وتجهيز + إسناد كابتن'
-                          : 'Quote & Dispatch'}
+                          ? 'تسعير وتجهيز'
+                          : 'Quote & Prepare'}
                       </button>
                       <button
                         onClick={() => handleOrderWorkflow(o, 'deliver')}
@@ -1082,7 +1098,7 @@ export const MerchantsOrdersSection: React.FC<Props> = ({
                     </div>
                   </div>
 
-                  {portalMode === 'admin' && (
+                  {canControlCaptainDispatch && (
                     <div className="flex flex-wrap items-center gap-2 bg-slate-50 border border-slate-200 rounded-lg px-3 py-2">
                       <span className="inline-flex items-center gap-1.5 text-xs font-semibold text-slate-700">
                         <Bike className="w-3.5 h-3.5 text-orange-600" />
@@ -1096,7 +1112,7 @@ export const MerchantsOrdersSection: React.FC<Props> = ({
                         className="flex-1 min-w-[220px] max-w-md px-2.5 py-1.5 bg-white border border-slate-300 rounded-lg text-xs font-semibold text-slate-800 focus:outline-none focus:border-orange-500"
                       >
                         <option value="__auto__">
-                          {isAr ? '⚡ إسناد تلقائي لأقرب طيار متاح' : '⚡ Auto-assign nearest available'}
+                          {isAr ? '⚡ اختيار أقرب طيار متاح' : '⚡ Pick nearest available'}
                         </option>
                         {sortedApprovedCaptains.map((cap) => {
                           const availText =
@@ -1140,6 +1156,20 @@ export const MerchantsOrdersSection: React.FC<Props> = ({
                           ? 'إسناد الطيار المختار'
                           : 'Assign Selected'}
                       </button>
+                    </div>
+                  )}
+                  {portalMode === 'admin' && !canControlCaptainDispatch && (
+                    <div className="flex flex-wrap items-center gap-2 bg-slate-50 border border-slate-200 rounded-lg px-3 py-2 text-xs text-slate-600">
+                      <Bike className="w-3.5 h-3.5 text-slate-500" />
+                      <span>
+                        {o.captain_name
+                          ? isAr
+                            ? `الطيار المعيّن: ${o.captain_name} (التحكم في تعيين الطيارين مقتصر على الإدارة العليا)`
+                            : `Assigned Captain: ${o.captain_name}`
+                          : isAr
+                          ? 'بانتظار تعيين الطيار من الإدارة العليا'
+                          : 'Awaiting captain assignment from primary admin'}
+                      </span>
                     </div>
                   )}
                 </div>

@@ -845,9 +845,10 @@ class _CustomerShellState extends State<CustomerShell> with WidgetsBindingObserv
         deepLink == 'stores' ||
         deepLink == 'rides' ||
         deepLink == 'parcels' ||
+        deepLink == 'cargo_move' ||
+        deepLink == 'home_services' ||
         deepLink == 'market') {
-      final sub = (deepLink == 'parcels' || deepLink == 'rides') ? 'rides_parcels' : deepLink;
-      _switchTab(2, serviceSubView: sub);
+      _switchTab(2, serviceSubView: deepLink);
       return;
     }
     _openNotifications();
@@ -1951,7 +1952,7 @@ class _CustomerShellState extends State<CustomerShell> with WidgetsBindingObserv
                           onPressed: () {
                             Navigator.pop(ctx);
                             setState(() {
-                              _serviceSubView = 'rides_parcels';
+                              _serviceSubView = 'rides';
                               _index = 2;
                             });
                           },
@@ -2858,10 +2859,28 @@ class _CustomerShellState extends State<CustomerShell> with WidgetsBindingObserv
             ListTile(
               dense: true,
               leading: const Icon(Icons.directions_car, color: Color(0xFFD97706)),
-              title: const Text('مشوار أو طرد', style: TextStyle(fontWeight: FontWeight.w600)),
+              title: const Text('اطلبها مشوار', style: TextStyle(fontWeight: FontWeight.w600)),
               onTap: () {
                 Navigator.pop(context);
-                _switchTab(2, serviceSubView: 'rides_parcels');
+                _switchTab(2, serviceSubView: 'rides');
+              },
+            ),
+            ListTile(
+              dense: true,
+              leading: const Icon(Icons.inventory_2, color: Color(0xFFEA580C)),
+              title: const Text('اطلبها طرود (طرود + انقل أشيائك)', style: TextStyle(fontWeight: FontWeight.w600)),
+              onTap: () {
+                Navigator.pop(context);
+                _switchTab(2, serviceSubView: 'parcels');
+              },
+            ),
+            ListTile(
+              dense: true,
+              leading: const Icon(Icons.handyman, color: Color(0xFF0F766E)),
+              title: const Text('اطلبها خدمات (صنايعية وفنيون)', style: TextStyle(fontWeight: FontWeight.w600)),
+              onTap: () {
+                Navigator.pop(context);
+                _switchTab(2, serviceSubView: 'home_services');
               },
             ),
             ListTile(

@@ -1806,7 +1806,7 @@ export const MasterCatalogAdminSection: React.FC<Props> = ({ categories, merchan
                           )}
                         </div>
                         <div className="text-xs text-slate-500 mt-0.5">
-                          المخزون: {l.stock_quantity} · SKU: {l.merchant_sku || l.product_code}
+                          SKU: {l.merchant_sku || l.product_code}
                         </div>
                       </div>
                       <div className="flex items-center gap-3">

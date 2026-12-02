@@ -9,7 +9,6 @@ import 'package:url_launcher/url_launcher.dart';
 import 'package:web_socket_channel/io.dart';
 import 'package:web_socket_channel/web_socket_channel.dart';
 import '../core/api_client.dart';
-import '../core/num_utils.dart';
 
 class RidesParcelsScreen extends StatefulWidget {
   final OtlobhaCustomerApi api;
@@ -70,14 +69,6 @@ class _RidesParcelsScreenState extends State<RidesParcelsScreen> {
   final TextEditingController _dropoffCtrl = TextEditingController();
   final TextEditingController _waypointCtrl = TextEditingController();
 
-  // Parcels (preserved 100%)
-  final TextEditingController _parcelDropoffCtrl = TextEditingController(text: 'البصراط - بجوار الوحدة');
-  final TextEditingController _receiverPhoneCtrl = TextEditingController(text: '01099887766');
-  final TextEditingController _itemCatCtrl = TextEditingController(text: 'مستندات وأوراق');
-  final TextEditingController _parcelFeeCtrl = TextEditingController();
-  bool _prohibitedConfirmed = true;
-  String? _lastOtp;
-
   final MapController _mapController = MapController();
   WebSocketChannel? _wsChannel;
   StreamSubscription? _wsSub;
@@ -104,10 +95,6 @@ class _RidesParcelsScreenState extends State<RidesParcelsScreen> {
     _pickupCtrl.dispose();
     _dropoffCtrl.dispose();
     _waypointCtrl.dispose();
-    _parcelDropoffCtrl.dispose();
-    _receiverPhoneCtrl.dispose();
-    _itemCatCtrl.dispose();
-    _parcelFeeCtrl.dispose();
     super.dispose();
   }
 
@@ -929,50 +916,6 @@ class _RidesParcelsScreenState extends State<RidesParcelsScreen> {
             ),
           ),
         ],
-
-        // Preserved Parcels (OTP) Service Card
-        const SizedBox(height: 14),
-        Card(
-          child: Padding(
-            padding: const EdgeInsets.all(14),
-            child: Column(
-              crossAxisAlignment: CrossAxisAlignment.start,
-              children: [
-                const Text('اطلبها أي حاجة (توصيل طرود بـ OTP)', style: TextStyle(fontSize: 15, fontWeight: FontWeight.bold)),
-                const SizedBox(height: 10),
-                TextField(controller: _parcelDropoffCtrl, decoration: const InputDecoration(border: OutlineInputBorder(), labelText: 'عنوان التسليم')),
-                const SizedBox(height: 10),
-                TextField(controller: _receiverPhoneCtrl, decoration: const InputDecoration(border: OutlineInputBorder(), labelText: 'هاتف المستلم')),
-                const SizedBox(height: 10),
-                TextField(controller: _itemCatCtrl, decoration: const InputDecoration(border: OutlineInputBorder(), labelText: 'نوع الغرض')),
-                const SizedBox(height: 10),
-                TextField(
-                  controller: _parcelFeeCtrl,
-                  keyboardType: const TextInputType.numberWithOptions(decimal: true),
-                  decoration: const InputDecoration(
-                    border: OutlineInputBorder(),
-                    labelText: 'رسوم التوصيل المقترحة (اختياري - ج.م)',
-                  ),
-                ),
-                CheckboxListTile(
-                  value: _prohibitedConfirmed,
-                  onChanged: (v) => setState(() => _prohibitedConfirmed = v ?? false),
-                  title: const Text('أقر بعدم احتواء الطرد على مواد محظورة قانونًا', style: TextStyle(fontSize: 12)),
-                  contentPadding: EdgeInsets.zero,
-                ),
-                ElevatedButton(
-                  style: ElevatedButton.styleFrom(backgroundColor: const Color(0xFFEA580C), foregroundColor: Colors.white, minimumSize: const Size.fromHeight(46)),
-                  onPressed: _submitParcel,
-                  child: const Text('إرسال الطرد وتوليد رمز OTP'),
-                ),
-                if (_lastOtp != null) ...[
-                  const SizedBox(height: 10),
-                  Text('رمز التسليم OTP الخاص بالمستلم: $_lastOtp', style: const TextStyle(fontWeight: FontWeight.bold, color: Color(0xFF0D9488))),
-                ],
-              ],
-            ),
-          ),
-        ),
       ],
     );
   }
@@ -1385,28 +1328,5 @@ class _RidesParcelsScreenState extends State<RidesParcelsScreen> {
         ),
       ),
     );
-  }
-
-  Future<void> _submitParcel() async {
-    try {
-      final parsedFee = parseLocalizedNumber(_parcelFeeCtrl.text);
-      final res = await widget.api.requestParcel({
-        'sender_name': widget.customerName,
-        if (widget.customerPhone.isNotEmpty) 'sender_phone': widget.customerPhone,
-        'receiver_phone': _receiverPhoneCtrl.text,
-        'pickup_address': _pickupCtrl.text,
-        'dropoff_address': _parcelDropoffCtrl.text,
-        'zone_id': widget.selectedZoneId,
-        'item_category': _itemCatCtrl.text,
-        'size_tier': 'small',
-        'required_vehicle_type': 'moto',
-        'prohibited_confirmed': _prohibitedConfirmed,
-        if (parsedFee != null && parsedFee > 0) 'customer_proposed_fee': parsedFee,
-      });
-      setState(() => _lastOtp = '${res['delivery_otp']} (${res['delivery_number']})');
-      await widget.onRefresh();
-    } catch (e) {
-      if (mounted) ScaffoldMessenger.of(context).showSnackBar(SnackBar(content: Text(e.toString())));
-    }
   }
 }

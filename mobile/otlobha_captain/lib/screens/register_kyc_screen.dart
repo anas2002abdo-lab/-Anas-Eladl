@@ -345,9 +345,12 @@ class _RegisterKycScreenState extends State<RegisterKycScreen> {
               value: _vehicleType,
               decoration: const InputDecoration(border: OutlineInputBorder(), labelText: 'اختر نوع المركبة'),
               items: const [
-                DropdownMenuItem(value: 'car', child: Text('سيارة')),
                 DropdownMenuItem(value: 'moto', child: Text('موتوسيكل')),
                 DropdownMenuItem(value: 'tuktuk', child: Text('توك توك')),
+                DropdownMenuItem(value: 'tricycle', child: Text('تروسيكل')),
+                DropdownMenuItem(value: 'quarter_truck', child: Text('ربع نقل')),
+                DropdownMenuItem(value: 'microbus', child: Text('ميكروباص')),
+                DropdownMenuItem(value: 'car', child: Text('سيارة ملاكي')),
                 DropdownMenuItem(value: 'bicycle', child: Text('دراجة')),
               ],
               onChanged: (v) => setState(() => _vehicleType = v ?? 'moto'),

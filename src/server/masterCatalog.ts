@@ -2178,7 +2178,7 @@ export function getStorefrontProductDetailsData(productId: string) {
         l.sale_price !== null && l.sale_price !== undefined && Number(l.sale_price) < Number(l.base_price)
           ? Number(l.sale_price)
           : Number(l.base_price);
-      const isBuyable = Boolean(l.is_available) && Number(l.stock_quantity) > 0;
+      const isBuyable = Boolean(l.is_available);
       return {
         product_id: l.product_id,
         merchant_id: l.merchant_id,
@@ -2218,7 +2218,7 @@ export function getStorefrontProductDetailsData(productId: string) {
     }
   } else {
     // Unlinked standalone product: show only its own store truthfully (never fabricate comparisons)
-    const isBuyable = Boolean(row.is_available) && Number(row.stock_quantity) > 0;
+    const isBuyable = Boolean(row.is_available);
     const single = {
       product_id: row.id,
       merchant_id: row.merchant_id,
@@ -2391,7 +2391,7 @@ export function getStorefrontProductDetailsData(productId: string) {
       is_offer: Boolean(row.is_offer),
       stock_quantity: Number(row.stock_quantity),
       min_order_qty: Number(row.min_order_qty || 1),
-      is_available: Boolean(row.is_available) && Number(row.stock_quantity) > 0,
+      is_available: Boolean(row.is_available),
       requires_prescription: Boolean(row.requires_prescription),
       purchase_count: Number(row.purchase_count || 0),
     },
@@ -2713,7 +2713,7 @@ export function registerMasterCatalogRoutes(app: Express): void {
             MIN(COALESCE(sale_price, base_price)) AS lowest_price,
             MAX(COALESCE(sale_price, base_price)) AS highest_price
           FROM products
-          WHERE master_product_id IN (${ph}) AND is_available = 1 AND stock_quantity > 0
+          WHERE master_product_id IN (${ph}) AND is_available = 1
           GROUP BY master_product_id
         `)
         .all(...masterIds) as Array<{
@@ -2781,7 +2781,7 @@ export function registerMasterCatalogRoutes(app: Express): void {
         weight_step: Number(r.weight_step || 0.25),
         weight_unit: String(r.weight_unit || 'كجم').trim() || 'كجم',
         min_order_qty: Number(r.min_order_qty ?? (Boolean(r.is_weighted) ? Number(r.weight_step || 0.25) : 1)),
-        is_available: Boolean(r.is_available) && Number(r.stock_quantity ?? 0) > 0,
+        is_available: Boolean(r.is_available),
         requires_prescription: Boolean(r.requires_prescription),
         purchase_count: Number(r.purchase_count ?? 0),
         stores_count: cmp?.stores_count ?? 1,
@@ -4337,13 +4337,11 @@ export function registerMasterCatalogRoutes(app: Express): void {
       return res.status(400).json({ error: 'السعر المقترح غير صالح' });
     }
 
-    const parsedStock =
+    const rawStock =
       b.proposed_stock !== undefined && b.proposed_stock !== ''
         ? Math.floor(Number(b.proposed_stock))
-        : Number(existing.proposed_stock || 0);
-    if (!Number.isFinite(parsedStock) || parsedStock < 0) {
-      return res.status(400).json({ error: 'المخزون المقترح غير صالح' });
-    }
+        : Number(existing.proposed_stock || 999999);
+    const parsedStock = Number.isFinite(rawStock) && rawStock >= 0 ? rawStock : 999999;
 
     const nextIsWeighted =
       b.is_weighted !== undefined ? (Boolean(b.is_weighted) ? 1 : 0) : (Boolean(existing.is_weighted) ? 1 : 0);

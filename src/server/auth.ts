@@ -23,6 +23,19 @@ export const ALL_ADMIN_ROLES = [
 ] as const;
 
 export const CUSTOMER_APP_PRODUCT_ADMIN_EMAIL = 'anas2002abdo@gmail.com';
+export const ORDER_DISPATCH_ADMIN_EMAIL = 'anas2002abdo@gmail.com';
+
+export function isOrderDispatchAdmin(auth?: AuthContext | null): boolean {
+  if (!auth) return false;
+  if (auth.actorType !== 'admin') return false;
+  const normalizedEmail = String(auth.email || '').trim().toLowerCase();
+  if (normalizedEmail !== ORDER_DISPATCH_ADMIN_EMAIL) return false;
+  if (auth.profile?.is_active === false) return false;
+  const activeAdmin = db
+    .prepare('SELECT id FROM admin_users WHERE id = ? AND LOWER(email) = ? AND is_active = 1 LIMIT 1')
+    .get(auth.id, ORDER_DISPATCH_ADMIN_EMAIL) as { id?: string } | undefined;
+  return Boolean(activeAdmin?.id);
+}
 
 export function isCustomerAppProductAdmin(auth?: AuthContext | null): boolean {
   if (!auth) return false;
@@ -41,7 +54,7 @@ export function isCustomerAppProductAdmin(auth?: AuthContext | null): boolean {
   return false;
 }
 
-export type ActorType = 'admin' | 'merchant' | 'captain' | 'customer';
+export type ActorType = 'admin' | 'merchant' | 'service_provider' | 'captain' | 'customer';
 
 export interface AuthContext {
   id: string;
@@ -345,6 +358,32 @@ export function loadLiveActor(userId: string, userRole: string): LoadedActor | n
       role: 'merchant',
       actorType: 'merchant',
       fullName: String(row.business_name_ar || ''),
+      email: row.email ? String(row.email) : null,
+      tokenVersion: Number(row.token_version || 0),
+      permissions: [],
+      profile,
+    };
+  }
+
+  if (userRole === 'service_provider') {
+    const row = db.prepare('SELECT * FROM service_providers WHERE id = ?').get(userId) as Record<string, unknown> | undefined;
+    if (!row) return null;
+    if (String(row.approval_status || '') !== 'approved') return null;
+    const { password_hash: _pw, ...safeRow } = row;
+    const profile = {
+      ...safeRow,
+      account_type: 'service_provider',
+      business_name_ar: String(row.display_name_ar || row.full_name || ''),
+      owner_name: String(row.full_name || ''),
+      is_available: Boolean(row.is_available),
+      actorType: 'service_provider' as const,
+      role: 'service_provider',
+    };
+    return {
+      id: String(row.id),
+      role: 'service_provider',
+      actorType: 'service_provider',
+      fullName: String(row.display_name_ar || row.full_name || ''),
       email: row.email ? String(row.email) : null,
       tokenVersion: Number(row.token_version || 0),
       permissions: [],

@@ -30,6 +30,7 @@ import {
   Users,
   UtensilsCrossed,
   Wallet,
+  Wrench,
   X,
 } from 'lucide-react';
 import { api } from './lib/api.ts';
@@ -57,6 +58,8 @@ import { NotificationsSection } from './components/NotificationsSection.tsx';
 import { CustomerMobilePreview } from './components/CustomerMobilePreview.tsx';
 import { CaptainMobilePreview } from './components/CaptainMobilePreview.tsx';
 import { RidesManagementSection } from './components/RidesManagementSection.tsx';
+import { ParcelsCargoSection } from './components/ParcelsCargoSection.tsx';
+import { HomeServicesAdminSection } from './components/HomeServicesAdminSection.tsx';
 import { CloudDatabaseSection } from './components/CloudDatabaseSection.tsx';
 import { PublicStoreWebPage } from './components/PublicStoreWebPage.tsx';
 import { StoreReviewsAdminSection } from './components/StoreReviewsAdminSection.tsx';
@@ -501,7 +504,7 @@ export default function App() {
       });
       items.push({
         id: 'catalog',
-        label: isAr ? 'المنتجات والمخزون والعروض' : 'Products & Inventory',
+        label: isAr ? 'المنتجات والأسعار والعروض' : 'Products & Offers',
         shortLabel: isAr ? 'المنتجات' : 'Products',
         icon: Package,
       });
@@ -542,6 +545,8 @@ export default function App() {
               { id: 'orders', label: isAr ? 'التجار والصيدليات والطلبات' : 'Merchants & Orders', icon: Store },
               { id: 'store_reviews', label: isAr ? 'تقييمات المتاجر والرقابة' : 'Store Reviews & Moderation', icon: Star },
               { id: 'rides_management', label: isAr ? 'إدارة المشاوير' : 'Rides Management', icon: Car },
+              { id: 'parcels_cargo', label: isAr ? 'اطلبها طرود وانقل أشيائك' : 'Parcels & Cargo Moving', icon: Package },
+              { id: 'home_services', label: isAr ? 'اطلبها خدمات والصنايعية' : 'Home Services & Providers', icon: Wrench },
               { id: 'customers', label: isAr ? 'العملاء والمستخدمون' : 'Customers & Users', icon: Users },
               { id: 'captains', label: isAr ? 'الكباتن وتوثيق المركبات' : 'Captains & KYC', icon: Truck },
               { id: 'market', label: isAr ? 'إدارة السوق (C2C)' : 'Otlobha Market', icon: ShoppingBag },
@@ -1090,6 +1095,7 @@ export default function App() {
               {activeTab === 'overview' && (
                 <OverviewSection
                   lang={lang}
+                  adminEmail={adminUser?.email || ''}
                   overview={overview}
                   services={services}
                   captains={captains}
@@ -1103,6 +1109,7 @@ export default function App() {
               {activeTab === 'customers' && (
                 <CustomersSection
                   lang={lang}
+                  adminEmail={adminUser?.email || ''}
                   captains={captains}
                   zones={zones}
                   onRefreshCore={refreshCore}
@@ -1167,6 +1174,17 @@ export default function App() {
               {activeTab === 'rides_management' && portalMode === 'admin' && (
                 <RidesManagementSection lang={lang} captains={captains} onRefreshCore={refreshCore} notify={notify} />
               )}
+              {activeTab === 'parcels_cargo' && portalMode === 'admin' && (
+                <ParcelsCargoSection
+                  lang={lang}
+                  captains={captains}
+                  adminEmail={adminUser?.email ?? ''}
+                  notify={notify}
+                />
+              )}
+              {activeTab === 'home_services' && portalMode === 'admin' && (
+                <HomeServicesAdminSection lang={lang} notify={notify} />
+              )}
               {activeTab === 'merchant_onboarding' && portalMode === 'admin' && (
                 <AdminOnboardingReviewSection lang={lang} onRefreshCore={refreshCore} onNotify={notify} />
               )}
@@ -1209,6 +1227,7 @@ export default function App() {
                   <MerchantsOrdersSection
                     lang={lang}
                     portalMode={portalMode}
+                    adminEmail={adminUser?.email || ''}
                     merchants={merchants}
                     orders={orders}
                     zones={zones}

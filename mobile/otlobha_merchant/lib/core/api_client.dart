@@ -343,7 +343,6 @@ class MerchantApiClient {
     final body = <String, dynamic>{
       'action': 'ready',
       'merchant_id': merchantId,
-      'assign_best_captain': true,
     };
     if (notes != null && notes.trim().isNotEmpty) {
       body['pharmacist_notes'] = notes.trim();
@@ -563,6 +562,24 @@ class MerchantApiClient {
     _decode(res);
   }
 
+  Future<String> removeProductBackground(String imageDataUrl) async {
+    final uri = Uri.parse(
+      '${MerchantAppConfig.normalizedBaseUrl}/api/merchant/products/remove-background',
+    );
+    final res = await _authedRequest(() => http
+        .post(
+          uri,
+          headers: _headers(),
+          body: jsonEncode({'image_data_url': imageDataUrl}),
+        )
+        .timeout(const Duration(seconds: 45)));
+    final data = _decode(res);
+    if (data is Map && data['image_url'] is String && (data['image_url'] as String).trim().isNotEmpty) {
+      return (data['image_url'] as String).trim();
+    }
+    throw Exception('تعذر استلام الصورة المعالجة بالخلفية البيضاء من الخادم.');
+  }
+
   Future<Map<String, dynamic>> submitNewProductRequest({
     required String merchantId,
     required String productNameAr,
@@ -570,7 +587,7 @@ class MerchantApiClient {
     String? categoryPath,
     required double proposedPrice,
     double? proposedSalePrice,
-    int proposedStock = 20,
+    int proposedStock = 999999,
     String? brand,
     String? sizeLabel,
     String? barcode,
@@ -853,6 +870,7 @@ class MerchantApiClient {
   Future<Map<String, dynamic>> createMenuItem({
     required String nameAr,
     String? description,
+    String? imageUrl,
     required double basePrice,
     double? salePrice,
     int prepTimeMinutes = 15,
@@ -868,6 +886,7 @@ class MerchantApiClient {
           body: jsonEncode({
             'name_ar': nameAr.trim(),
             if (description != null && description.trim().isNotEmpty) 'description': description.trim(),
+            if (imageUrl != null && imageUrl.trim().isNotEmpty) 'image_url': imageUrl.trim(),
             'base_price': basePrice,
             if (salePrice != null && salePrice > 0) 'sale_price': salePrice,
             'prep_time_minutes': prepTimeMinutes,
@@ -997,6 +1016,86 @@ class MerchantApiClient {
     accessToken = null;
     refreshToken = null;
     return data is Map ? Map<String, dynamic>.from(data) : <String, dynamic>{};
+  }
+
+  // ═══════════════════════════════════════════════════════════════════════════
+  // Service Provider («صنايعي / مقدم خدمة») & «اطلبها خدمات» APIs
+  // ═══════════════════════════════════════════════════════════════════════════
+
+  Future<List<Map<String, dynamic>>> fetchHomeServiceCategories() async {
+    final uri = Uri.parse('${MerchantAppConfig.normalizedBaseUrl}/api/home-services/categories');
+    final res = await _sendWithRetry(() => http.get(uri, headers: const {'Accept': 'application/json'}));
+    final data = _decode(res);
+    if (data is Map && data['categories'] is List) {
+      return (data['categories'] as List).whereType<Map>().map((e) => Map<String, dynamic>.from(e)).toList();
+    }
+    return [];
+  }
+
+  Future<Map<String, dynamic>> registerServiceProvider(Map<String, dynamic> payload) async {
+    final uri = Uri.parse('${MerchantAppConfig.normalizedBaseUrl}/api/service-providers/register');
+    final res = await http
+        .post(
+          uri,
+          headers: const {'Content-Type': 'application/json', 'Accept': 'application/json'},
+          body: jsonEncode(payload),
+        )
+        .timeout(const Duration(seconds: 40));
+    return Map<String, dynamic>.from(_decode(res) as Map);
+  }
+
+  Future<Map<String, dynamic>> trackServiceProvider(String query) async {
+    final uri = Uri.parse('${MerchantAppConfig.normalizedBaseUrl}/api/service-providers/track');
+    final res = await http
+        .post(
+          uri,
+          headers: const {'Content-Type': 'application/json', 'Accept': 'application/json'},
+          body: jsonEncode({'query': query.trim()}),
+        )
+        .timeout(const Duration(seconds: 20));
+    return Map<String, dynamic>.from(_decode(res) as Map);
+  }
+
+  Future<Map<String, dynamic>> fetchMyServiceProviderProfile() async {
+    final uri = Uri.parse('${MerchantAppConfig.normalizedBaseUrl}/api/service-providers/me');
+    final res = await _authedRequest(() => http.get(uri, headers: _headers()).timeout(const Duration(seconds: 20)));
+    final data = _decode(res);
+    if (data is Map && data['provider'] is Map) {
+      return Map<String, dynamic>.from(data['provider'] as Map);
+    }
+    return {};
+  }
+
+  Future<Map<String, dynamic>> updateMyServiceProviderProfile(Map<String, dynamic> payload) async {
+    final uri = Uri.parse('${MerchantAppConfig.normalizedBaseUrl}/api/service-providers/me');
+    final res = await _authedRequest(() => http
+        .put(uri, headers: _headers(), body: jsonEncode(payload))
+        .timeout(const Duration(seconds: 35)));
+    final data = _decode(res);
+    if (data is Map && data['provider'] is Map) {
+      return Map<String, dynamic>.from(data['provider'] as Map);
+    }
+    return {};
+  }
+
+  Future<List<Map<String, dynamic>>> fetchMyServiceProviderRequests() async {
+    final uri = Uri.parse('${MerchantAppConfig.normalizedBaseUrl}/api/home-services/requests');
+    final res = await _authedRequest(() => http.get(uri, headers: _headers()).timeout(const Duration(seconds: 20)));
+    final data = _decode(res);
+    if (data is Map && data['requests'] is List) {
+      return (data['requests'] as List).whereType<Map>().map((e) => Map<String, dynamic>.from(e)).toList();
+    }
+    return [];
+  }
+
+  Future<Map<String, dynamic>> updateServiceRequestStatus(String id, Map<String, dynamic> payload) async {
+    final uri = Uri.parse(
+      '${MerchantAppConfig.normalizedBaseUrl}/api/home-services/requests/${Uri.encodeComponent(id)}/status',
+    );
+    final res = await _authedRequest(() => http
+        .patch(uri, headers: _headers(), body: jsonEncode(payload))
+        .timeout(const Duration(seconds: 20)));
+    return Map<String, dynamic>.from(_decode(res) as Map);
   }
 }
 

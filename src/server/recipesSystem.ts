@@ -54,12 +54,11 @@ function isProductCurrentlyAvailable(p: {
   merchant_verification_status?: string | null;
 }): boolean {
   const avail = p.is_available === 1 || p.is_available === true;
-  const stockOk = p.stock_quantity === null || p.stock_quantity === undefined || Number(p.stock_quantity) > 0;
   const merchantOk =
     !p.merchant_verification_status ||
     p.merchant_verification_status === 'approved' ||
     p.merchant_verification_status === 'active';
-  return avail && stockOk && merchantOk;
+  return avail && merchantOk;
 }
 
 function effectiveUnitPrice(basePrice: number, salePrice: number | null, isOffer: number): number {
@@ -153,7 +152,6 @@ function findAutoAlternatives(params: {
     FROM products p
     INNER JOIN merchants m ON m.id = p.merchant_id
     WHERE p.is_available = 1
-      AND (p.stock_quantity IS NULL OR p.stock_quantity > 0)
       AND m.verification_status IN ('approved', 'active')
   `;
 
@@ -296,7 +294,6 @@ function findRealProductByKeywords(keywords: string[], excludeIds: Set<string> =
         `SELECT p.id FROM products p
          INNER JOIN merchants m ON m.id = p.merchant_id
          WHERE p.is_available = 1
-           AND (p.stock_quantity IS NULL OR p.stock_quantity > 0)
            AND m.verification_status IN ('approved', 'active')
            AND p.name_ar LIKE ?
          ORDER BY p.purchase_count DESC, COALESCE(p.sale_price, p.base_price) ASC

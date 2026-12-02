@@ -1,4 +1,6 @@
 import 'dart:async';
+import 'dart:convert';
+import 'dart:typed_data';
 import 'package:flutter/material.dart';
 import 'package:flutter/services.dart';
 import 'package:url_launcher/url_launcher.dart';
@@ -624,6 +626,32 @@ class _StorePageScreenState extends State<StorePageScreen> with SingleTickerProv
     );
   }
 
+  Widget _buildStoreMediaImage(String url, {required Widget fallback}) {
+    final trimmed = url.trim();
+    if (trimmed.isEmpty) return fallback;
+    if (trimmed.startsWith('data:image/')) {
+      final comma = trimmed.indexOf(',');
+      if (comma > 0) {
+        try {
+          final bytes = base64Decode(trimmed.substring(comma + 1).replaceAll(RegExp(r'\s+'), ''));
+          return Image.memory(
+            Uint8List.fromList(bytes),
+            fit: BoxFit.cover,
+            errorBuilder: (_, __, ___) => fallback,
+          );
+        } catch (_) {
+          return fallback;
+        }
+      }
+      return fallback;
+    }
+    return Image.network(
+      trimmed,
+      fit: BoxFit.cover,
+      errorBuilder: (_, __, ___) => fallback,
+    );
+  }
+
   @override
   Widget build(BuildContext context) {
     final storeName = (_store['business_name_ar'] ?? widget.initialStoreName ?? 'صفحة المتجر').toString();
@@ -710,11 +738,7 @@ class _StorePageScreenState extends State<StorePageScreen> with SingleTickerProv
                             fit: StackFit.expand,
                             children: [
                               if (coverUrl.isNotEmpty)
-                                Image.network(
-                                  coverUrl,
-                                  fit: BoxFit.cover,
-                                  errorBuilder: (_, __, ___) => _defaultCoverGradient(),
-                                )
+                                _buildStoreMediaImage(coverUrl, fallback: _defaultCoverGradient())
                               else
                                 _defaultCoverGradient(),
                               Container(
@@ -746,10 +770,9 @@ class _StorePageScreenState extends State<StorePageScreen> with SingleTickerProv
                                       ),
                                       clipBehavior: Clip.antiAlias,
                                       child: logoUrl.isNotEmpty
-                                          ? Image.network(
+                                          ? _buildStoreMediaImage(
                                               logoUrl,
-                                              fit: BoxFit.cover,
-                                              errorBuilder: (_, __, ___) => const Icon(Icons.storefront_rounded, size: 34, color: _brandRed),
+                                              fallback: const Icon(Icons.storefront_rounded, size: 34, color: _brandRed),
                                             )
                                           : const Icon(Icons.storefront_rounded, size: 34, color: _brandRed),
                                     ),

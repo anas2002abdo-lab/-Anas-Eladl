@@ -4,6 +4,7 @@ import {
   AlertTriangle,
   Bike,
   Car,
+  Calendar,
   CheckCircle2,
   Clock,
   Copy,
@@ -22,6 +23,7 @@ import {
   X,
 } from 'lucide-react';
 import { api } from '../../lib/api.ts';
+import { CustomerTravelBookingView } from './CustomerTravelBookingView.tsx';
 
 interface Props {
   customerName: string;
@@ -90,6 +92,9 @@ export function CustomerRidesView({ customerName, customerPhone, selectedZoneId,
   const [activeTrip, setActiveTrip] = useState<any | null>(null);
   const [rideHistory, setRideHistory] = useState<any[]>([]);
   const [liveDriverPos, setLiveDriverPos] = useState<{ lat: number; lng: number; eta?: number; dist?: number } | null>(null);
+
+  // Tab navigation between instant rides and intercity travel bookings
+  const [rideTab, setRideTab] = useState<'instant' | 'travel'>('instant');
 
   // Rating & Dispute
   const [ratingTrip, setRatingTrip] = useState<any | null>(null);
@@ -488,9 +493,36 @@ export function CustomerRidesView({ customerName, customerPhone, selectedZoneId,
   };
 
   return (
-    <div className="space-y-3">
-      {/* Interactive Full-Width OpenStreetMap */}
-      <div className="relative rounded-2xl overflow-hidden border border-slate-200 shadow-sm bg-slate-100">
+    <div className="space-y-4">
+      {/* Top Navigation Bar / Tabs */}
+      <div className="bg-white rounded-2xl p-2 shadow-sm border border-slate-200 flex items-center justify-center gap-2">
+        <button
+          type="button"
+          onClick={() => setRideTab('instant')}
+          className={`flex-1 py-2.5 px-4 rounded-xl text-xs font-bold transition flex items-center justify-center gap-2 ${
+            rideTab === 'instant' ? 'bg-[#A92224] text-white shadow-sm' : 'text-slate-600 hover:bg-slate-50'
+          }`}
+        >
+          <Car className="w-4 h-4" />
+          حجز مشوار فوري (City Rides)
+        </button>
+        <button
+          type="button"
+          onClick={() => setRideTab('travel')}
+          className={`flex-1 py-2.5 px-4 rounded-xl text-xs font-bold transition flex items-center justify-center gap-2 ${
+            rideTab === 'travel' ? 'bg-[#A92224] text-white shadow-sm' : 'text-slate-600 hover:bg-slate-50'
+          }`}
+        >
+          <Calendar className="w-4 h-4" />
+          حجز للسفر (Intercity Travel)
+        </button>
+      </div>
+
+      {rideTab === 'travel' ? (
+        <CustomerTravelBookingView notify={notify} />
+      ) : <div className="space-y-3">
+          {/* Interactive Full-Width OpenStreetMap */}
+          <div className="relative rounded-2xl overflow-hidden border border-slate-200 shadow-sm bg-slate-100">
         <div ref={mapContainerRef} className="w-full h-[300px] z-0" />
         {/* Floating GPS & Pick Target Controls */}
         {!activeTrip && (
@@ -1019,6 +1051,7 @@ export function CustomerRidesView({ customerName, customerPhone, selectedZoneId,
           </div>
         </div>
       )}
+      </div>}
     </div>
   );
 }

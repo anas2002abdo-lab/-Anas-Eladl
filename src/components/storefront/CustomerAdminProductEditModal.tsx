@@ -350,17 +350,6 @@ export const CustomerAdminProductEditModal: React.FC<Props> = ({
                 </div>
 
                 <div>
-                  <label className="block text-xs font-bold text-slate-700 mb-1">المخزون</label>
-                  <input
-                    type="number"
-                    min="0"
-                    value={stockQty}
-                    onChange={(e) => setStockQty(e.target.value)}
-                    className="w-full px-3 py-2 border border-slate-200 rounded-xl text-sm tabular-nums focus:outline-none focus:border-[#A92224]"
-                  />
-                </div>
-
-                <div>
                   <label className="block text-xs font-bold text-slate-700 mb-1">القسم داخل المتجر</label>
                   <select
                     value={categoryId}

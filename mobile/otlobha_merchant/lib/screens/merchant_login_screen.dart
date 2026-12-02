@@ -1,6 +1,7 @@
 import 'package:flutter/material.dart';
 import '../core/api_client.dart';
 import '../core/config.dart';
+import '../widgets/merchant_terms_dialog.dart';
 import 'merchant_join_screen.dart';
 
 class MerchantLoginScreen extends StatefulWidget {
@@ -275,6 +276,22 @@ class _MerchantLoginScreenState extends State<MerchantLoginScreen> {
                           label: const Text(
                             'متابعة حالة طلب انضمام سابق أو استكمال مسودة',
                             style: TextStyle(fontSize: 12.5, fontWeight: FontWeight.w700),
+                          ),
+                        ),
+                        const SizedBox(height: 2),
+                        TextButton.icon(
+                          onPressed: _loading
+                              ? null
+                              : () {
+                                  showMerchantTermsDialog(context, showAcceptAction: false);
+                                },
+                          style: TextButton.styleFrom(
+                            foregroundColor: const Color(0xFF475569),
+                          ),
+                          icon: const Icon(Icons.gavel_rounded, size: 17),
+                          label: const Text(
+                            'قواعد وقوانين المنصة (اتفاقية انضمام التاجر)',
+                            style: TextStyle(fontSize: 12, fontWeight: FontWeight.w700),
                           ),
                         ),
                       ],

@@ -1154,6 +1154,152 @@ class OtlobhaCustomerApi {
     return _decode(res, endpointHint: '/api/mobile/parcels');
   }
 
+  Future<List<dynamic>> getMyParcels() async {
+    final res = await _sendWithAuth(
+      (h) => http.get(_apiUri('/api/mobile/parcels'), headers: h),
+    );
+    return _decodeList(res, endpointHint: '/api/mobile/parcels', fallbackError: 'تعذر تحميل قائمة الطرود');
+  }
+
+  Future<Map<String, dynamic>> estimateCargoMove(Map<String, dynamic> payload) async {
+    final res = await _sendWithAuth(
+      (h) => http.post(_apiUri('/api/cargo-moves/estimate'), headers: h, body: jsonEncode(payload)),
+      json: true,
+    );
+    return _decode(res, endpointHint: '/api/cargo-moves/estimate');
+  }
+
+  Future<Map<String, dynamic>> recommendCargoVehicle(Map<String, dynamic> payload) async {
+    final res = await _sendWithAuth(
+      (h) => http.post(_apiUri('/api/cargo-moves/recommend-vehicle'), headers: h, body: jsonEncode(payload)),
+      json: true,
+      timeout: _uploadTimeout,
+    );
+    return _decode(res, endpointHint: '/api/cargo-moves/recommend-vehicle');
+  }
+
+  Future<Map<String, dynamic>> createCargoMove(Map<String, dynamic> payload) async {
+    final res = await _sendWithAuth(
+      (h) => http.post(_apiUri('/api/cargo-moves'), headers: h, body: jsonEncode(payload)),
+      json: true,
+      timeout: _uploadTimeout,
+    );
+    return _decode(res, endpointHint: '/api/cargo-moves');
+  }
+
+  Future<List<Map<String, dynamic>>> getMyCargoMoves() async {
+    final res = await _sendWithAuth(
+      (h) => http.get(_apiUri('/api/cargo-moves'), headers: h),
+    );
+    final decoded = _decode(res, endpointHint: '/api/cargo-moves');
+    final list = (decoded['items'] as List?) ?? [];
+    return list.whereType<Map>().map((e) => Map<String, dynamic>.from(e)).toList();
+  }
+
+  Future<Map<String, dynamic>> getCargoMoveDetail(String id) async {
+    final res = await _sendWithAuth(
+      (h) => http.get(_apiUri('/api/cargo-moves/${Uri.encodeComponent(id)}'), headers: h),
+    );
+    return _decode(res, endpointHint: '/api/cargo-moves/$id');
+  }
+
+  Future<Map<String, dynamic>> confirmCargoMoveDelivery(String id) async {
+    final res = await _sendWithAuth(
+      (h) => http.patch(
+        _apiUri('/api/cargo-moves/${Uri.encodeComponent(id)}/confirm-delivery'),
+        headers: h,
+        body: jsonEncode({}),
+      ),
+      json: true,
+    );
+    return _decode(res, endpointHint: '/api/cargo-moves/$id/confirm-delivery');
+  }
+
+  Future<Map<String, dynamic>> cancelCargoMove(String id, {String? reason}) async {
+    final res = await _sendWithAuth(
+      (h) => http.patch(
+        _apiUri('/api/cargo-moves/${Uri.encodeComponent(id)}/cancel'),
+        headers: h,
+        body: jsonEncode({if (reason != null && reason.isNotEmpty) 'reason': reason}),
+      ),
+      json: true,
+    );
+    return _decode(res, endpointHint: '/api/cargo-moves/$id/cancel');
+  }
+
+  Future<List<Map<String, dynamic>>> getHomeServiceCategories() async {
+    final res = await _sendWithAuth(
+      (h) => http.get(_apiUri('/api/home-services/categories'), headers: h),
+    );
+    final decoded = _decode(res, endpointHint: '/api/home-services/categories');
+    final list = (decoded['categories'] as List?) ?? [];
+    return list.whereType<Map>().map((e) => Map<String, dynamic>.from(e)).toList();
+  }
+
+  Future<List<Map<String, dynamic>>> getHomeServiceProviders({String? categoryId, String? query}) async {
+    final qp = <String, String>{};
+    if (categoryId != null && categoryId.isNotEmpty && categoryId != 'all') {
+      qp['category_id'] = categoryId;
+    }
+    if (query != null && query.trim().isNotEmpty) {
+      qp['q'] = query.trim();
+    }
+    final res = await _sendWithAuth(
+      (h) => http.get(
+        _apiUri('/api/home-services/providers', queryParameters: qp.isEmpty ? null : qp),
+        headers: h,
+      ),
+    );
+    final decoded = _decode(res, endpointHint: '/api/home-services/providers');
+    final list = (decoded['providers'] as List?) ?? [];
+    return list.whereType<Map>().map((e) => Map<String, dynamic>.from(e)).toList();
+  }
+
+  Future<Map<String, dynamic>> createHomeServiceRequest(Map<String, dynamic> payload) async {
+    final res = await _sendWithAuth(
+      (h) => http.post(_apiUri('/api/home-services/requests'), headers: h, body: jsonEncode(payload)),
+      json: true,
+      timeout: _uploadTimeout,
+    );
+    return _decode(res, endpointHint: '/api/home-services/requests');
+  }
+
+  Future<List<Map<String, dynamic>>> getMyHomeServiceRequests() async {
+    final res = await _sendWithAuth(
+      (h) => http.get(_apiUri('/api/home-services/requests'), headers: h),
+    );
+    final decoded = _decode(res, endpointHint: '/api/home-services/requests');
+    final list = (decoded['requests'] as List?) ?? [];
+    return list.whereType<Map>().map((e) => Map<String, dynamic>.from(e)).toList();
+  }
+
+  Future<Map<String, dynamic>> confirmHomeServiceComplete(String id, {int? rating, String? review}) async {
+    final res = await _sendWithAuth(
+      (h) => http.patch(
+        _apiUri('/api/home-services/requests/${Uri.encodeComponent(id)}/confirm-complete'),
+        headers: h,
+        body: jsonEncode({
+          if (rating != null) 'rating': rating,
+          if (review != null && review.trim().isNotEmpty) 'review': review.trim(),
+        }),
+      ),
+      json: true,
+    );
+    return _decode(res, endpointHint: '/api/home-services/requests/$id/confirm-complete');
+  }
+
+  Future<Map<String, dynamic>> cancelHomeServiceRequest(String id) async {
+    final res = await _sendWithAuth(
+      (h) => http.patch(
+        _apiUri('/api/home-services/requests/${Uri.encodeComponent(id)}/cancel'),
+        headers: h,
+        body: jsonEncode({}),
+      ),
+      json: true,
+    );
+    return _decode(res, endpointHint: '/api/home-services/requests/$id/cancel');
+  }
+
   Future<Map<String, dynamic>> createMarketListing(Map<String, dynamic> payload) async {
     final res = await _sendWithAuth(
       (h) => http.post(_apiUri('/api/market'), headers: h, body: jsonEncode(payload)),

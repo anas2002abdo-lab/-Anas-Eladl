@@ -52,7 +52,7 @@ class _CaptainOrdersScreenState extends State<CaptainOrdersScreen> {
   Widget build(BuildContext context) {
     final capId = widget.captain['id'].toString();
     final capOrders = widget.orders
-        .where((o) => o['captain_id'] == capId || o['status'] == 'ready_for_pickup')
+        .where((o) => o['captain_id'] == capId)
         .toList();
 
     final openOrders = capOrders.where((o) => o['status'] != 'delivered' && o['status'] != 'cancelled').toList();

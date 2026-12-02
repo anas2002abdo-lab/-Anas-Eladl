@@ -2,12 +2,14 @@ import React, { useEffect, useMemo, useRef, useState } from 'react';
 import {
   AlertTriangle,
   Barcode,
+  Camera,
   CheckCircle2,
   Download,
   FileSpreadsheet,
   FolderTree,
   Gift,
   Image as ImageIcon,
+  ImagePlus,
   Layers,
   Link2,
   Loader2,
@@ -114,6 +116,26 @@ export const MerchantMasterLinkPanel: React.FC<Props> = ({
     weight_step: '0.25',
     weight_unit: 'كجم',
   });
+  const [processingReqImage, setProcessingReqImage] = useState(false);
+
+  const handlePickReqImage = async (file: File) => {
+    setProcessingReqImage(true);
+    try {
+      const rawDataUrl = await new Promise<string>((resolve, reject) => {
+        const reader = new FileReader();
+        reader.onload = () => resolve(String(reader.result || ''));
+        reader.onerror = () => reject(new Error('تعذر قراءة الصورة'));
+        reader.readAsDataURL(file);
+      });
+      const res = await api.removeProductBackground(rawDataUrl);
+      setReqForm((prev) => ({ ...prev, image_url: res.image_url }));
+      onToast('تمت إزالة خلفية صورة المنتج بالذكاء الاصطناعي لخلفية بيضاء نقية ✓');
+    } catch (err) {
+      onToast((err as Error).message || 'تعذر معالجة صورة المنتج');
+    } finally {
+      setProcessingReqImage(false);
+    }
+  };
   const [myRequests, setMyRequests] = useState<ProductMatchingRequestRecord[]>([]);
 
   // Deals state
@@ -727,7 +749,7 @@ export const MerchantMasterLinkPanel: React.FC<Props> = ({
                           <th className="p-2.5 font-black">الصورة</th>
                           <th className="p-2.5 font-black">المنتج والمطابقة مع الكتالوج المركزي</th>
                           <th className="p-2.5 font-black">القسم (التقسيم)</th>
-                          <th className="p-2.5 font-black">السعر والمخزون</th>
+                          <th className="p-2.5 font-black">السعر</th>
                         </tr>
                       </thead>
                       <tbody className="divide-y divide-slate-100 bg-white">
@@ -825,7 +847,6 @@ export const MerchantMasterLinkPanel: React.FC<Props> = ({
                                   عرض: {row.proposed_sale_price} ج.م
                                 </div>
                               )}
-                              <div className="text-[10px] text-slate-500">المخزون: {row.proposed_stock}</div>
                             </td>
                           </tr>
                         ))}
@@ -1007,7 +1028,7 @@ export const MerchantMasterLinkPanel: React.FC<Props> = ({
                     لا يؤثر على أسعار المتاجر الأخرى
                   </span>
                 </div>
-                <div className="grid grid-cols-2 md:grid-cols-5 gap-2.5">
+                <div className="grid grid-cols-2 md:grid-cols-4 gap-2.5">
                   <div>
                     <label className="text-[11px] font-bold text-slate-700">السعر الأساسي (ج.م) *</label>
                     <input
@@ -1026,15 +1047,6 @@ export const MerchantMasterLinkPanel: React.FC<Props> = ({
                       step="0.5"
                       value={linkForm.sale_price}
                       onChange={(e) => setLinkForm({ ...linkForm, sale_price: e.target.value })}
-                      className="w-full mt-1 px-3 py-2 rounded-xl border border-slate-200 text-sm bg-white"
-                    />
-                  </div>
-                  <div>
-                    <label className="text-[11px] font-bold text-slate-700">المخزون المتاح</label>
-                    <input
-                      type="number"
-                      value={linkForm.stock_quantity}
-                      onChange={(e) => setLinkForm({ ...linkForm, stock_quantity: e.target.value })}
                       className="w-full mt-1 px-3 py-2 rounded-xl border border-slate-200 text-sm bg-white"
                     />
                   </div>
@@ -1091,7 +1103,7 @@ export const MerchantMasterLinkPanel: React.FC<Props> = ({
                     setReqForm((prev) => ({ ...prev, category_id, category_path }))
                   }
                 />
-                <div className="grid grid-cols-1 md:grid-cols-3 gap-2.5">
+                <div className="grid grid-cols-1 md:grid-cols-2 gap-2.5">
                   <input
                     required
                     type="number"
@@ -1101,20 +1113,67 @@ export const MerchantMasterLinkPanel: React.FC<Props> = ({
                     placeholder="سعرك المقترح (ج.م) *"
                     className="px-3 py-2 rounded-xl border border-amber-200 text-sm bg-white"
                   />
-                  <input
-                    type="number"
-                    value={reqForm.proposed_stock}
-                    onChange={(e) => setReqForm({ ...reqForm, proposed_stock: e.target.value })}
-                    placeholder="المخزون"
-                    className="px-3 py-2 rounded-xl border border-amber-200 text-sm bg-white"
-                  />
                   <button
                     type="submit"
-                    className="px-4 py-2 rounded-xl bg-[#A92224] hover:bg-[#86191B] text-white text-sm font-bold flex items-center justify-center gap-1.5 cursor-pointer"
+                    disabled={processingReqImage}
+                    className="px-4 py-2 rounded-xl bg-[#A92224] hover:bg-[#86191B] disabled:opacity-60 text-white text-sm font-bold flex items-center justify-center gap-1.5 cursor-pointer"
                   >
                     <Send className="w-4 h-4" />
                     إرسال للمراجعة
                   </button>
+                </div>
+                <div className="rounded-xl border border-amber-200 bg-white p-2.5 flex flex-wrap items-center gap-2.5">
+                  {reqForm.image_url ? (
+                    <div className="relative shrink-0">
+                      <img
+                        src={reqForm.image_url}
+                        alt="معاينة"
+                        className="w-12 h-12 rounded-lg object-contain border border-slate-200 bg-white p-0.5"
+                      />
+                      <button
+                        type="button"
+                        onClick={() => setReqForm((prev) => ({ ...prev, image_url: '' }))}
+                        className="absolute -top-1.5 -end-1.5 w-4 h-4 rounded-full bg-rose-600 text-white flex items-center justify-center"
+                      >
+                        <Trash2 className="w-2.5 h-2.5" />
+                      </button>
+                    </div>
+                  ) : null}
+                  <label className={`inline-flex items-center gap-1.5 px-3 py-1.5 rounded-lg bg-[#A92224] hover:bg-[#86191B] text-white text-xs font-bold cursor-pointer ${processingReqImage ? 'opacity-60 pointer-events-none' : ''}`}>
+                    {processingReqImage ? <Loader2 className="w-3.5 h-3.5 animate-spin" /> : <ImagePlus className="w-3.5 h-3.5" />}
+                    <span>{processingReqImage ? 'جاري إزالة الخلفية...' : 'إضافة صورة المنتج'}</span>
+                    <input
+                      type="file"
+                      accept="image/*"
+                      disabled={processingReqImage}
+                      className="hidden"
+                      onChange={async (e) => {
+                        const file = e.target.files?.[0];
+                        e.target.value = '';
+                        if (file) await handlePickReqImage(file);
+                      }}
+                    />
+                  </label>
+                  <label className={`inline-flex items-center gap-1.5 px-3 py-1.5 rounded-lg border border-slate-300 bg-slate-50 hover:bg-slate-100 text-slate-800 text-xs font-bold cursor-pointer ${processingReqImage ? 'opacity-60 pointer-events-none' : ''}`}>
+                    <Camera className="w-3.5 h-3.5 text-[#A92224]" />
+                    <span>التقاط بالكاميرا</span>
+                    <input
+                      type="file"
+                      accept="image/*"
+                      capture="environment"
+                      disabled={processingReqImage}
+                      className="hidden"
+                      onChange={async (e) => {
+                        const file = e.target.files?.[0];
+                        e.target.value = '';
+                        if (file) await handlePickReqImage(file);
+                      }}
+                    />
+                  </label>
+                  <span className="text-[11px] text-slate-500 inline-flex items-center gap-1">
+                    <Sparkles className="w-3.5 h-3.5 text-amber-500" />
+                    تُحذف الخلفية تلقائيًا وتظهر بخلفية بيضاء
+                  </span>
                 </div>
                 <div className="rounded-xl border border-amber-200 bg-white p-2.5 flex flex-wrap items-center gap-2.5">
                   <label className="flex items-center gap-2 text-xs font-bold text-amber-900 cursor-pointer">
@@ -1210,7 +1269,7 @@ export const MerchantMasterLinkPanel: React.FC<Props> = ({
                           )}
                         </div>
                         <div className="text-slate-500 mt-0.5">
-                          السعر المقترح: <b className="text-slate-800">{r.proposed_price} ج.م</b> · المخزون: {r.proposed_stock} ·{' '}
+                          السعر المقترح: <b className="text-slate-800">{r.proposed_price} ج.م</b> ·{' '}
                           {r.admin_note || (r.status === 'pending' ? 'بانتظار موافقة الإدارة للنشر بالمنصة' : '')}
                         </div>
                       </div>

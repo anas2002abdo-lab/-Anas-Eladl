@@ -3,6 +3,8 @@ import '../core/api_client.dart';
 import 'stores_order_screen.dart';
 import 'pharmacy_screen.dart';
 import 'rides_parcels_screen.dart';
+import 'parcels_hub_screen.dart';
+import 'home_services_screen.dart';
 import 'market_wallet_screen.dart';
 
 class ServicesHubScreen extends StatelessWidget {
@@ -13,7 +15,7 @@ class ServicesHubScreen extends StatelessWidget {
   final void Function(Map<String, dynamic> product, int delta) onAddProduct;
   final VoidCallback onOpenCart;
   final Future<void> Function() onRefresh;
-  final String activeSubView; // 'hub' | 'stores' | 'pharmacy' | 'rides_parcels' | 'market'
+  final String activeSubView; // 'hub' | 'stores' | 'pharmacy' | 'rides' | 'parcels' | 'cargo_move' | 'market'
   final void Function(String subView) onSelectSubView;
   final VoidCallback onOpenFreeOrderCart;
   final String customerName;
@@ -74,6 +76,7 @@ class ServicesHubScreen extends StatelessWidget {
             onRefresh: onRefresh,
           );
           break;
+        case 'rides':
         case 'rides_parcels':
           body = RidesParcelsScreen(
             api: api,
@@ -83,6 +86,28 @@ class ServicesHubScreen extends StatelessWidget {
             selectedZoneId: selectedZoneId,
             onRefresh: onRefresh,
             onOpenTripChat: onOpenTripChat,
+          );
+          break;
+        case 'parcels':
+        case 'cargo_move':
+          body = ParcelsHubScreen(
+            api: api,
+            bootstrap: bootstrap,
+            customerName: customerName,
+            customerPhone: customerPhone,
+            selectedZoneId: selectedZoneId,
+            onRefresh: onRefresh,
+            initialTab: activeSubView == 'cargo_move' ? 1 : 0,
+          );
+          break;
+        case 'home_services':
+          body = HomeServicesScreen(
+            api: api,
+            customerName: customerName,
+            customerPhone: customerPhone,
+            selectedZoneId: selectedZoneId,
+            addressLandmark: addressLandmark,
+            onRefresh: onRefresh,
           );
           break;
         case 'market':
@@ -120,17 +145,25 @@ class ServicesHubScreen extends StatelessWidget {
       },
       {
         'key': 'parcels',
-        'sub': 'rides_parcels',
-        'title': 'اطلبها أي حاجة (طرد OTP)',
-        'desc': 'توصيل أوراق وأغراض داخل المنزلة والقرى برمز استلام آمن',
+        'sub': 'parcels',
+        'title': 'اطلبها طرود (طرود + انقل أشيائك)',
+        'desc': 'توصيل طرود بـ OTP + نقل أثاث وأغراض بربع نقل أو تروسيكل',
         'icon': Icons.inventory_2,
         'color': const Color(0xFF0F172A),
       },
       {
+        'key': 'home_services',
+        'sub': 'home_services',
+        'title': 'اطلبها خدمات (صنايعية وفنيون)',
+        'desc': 'سباكة، كهرباء، نجارة، تكييف، أجهزة، نقاشة، تنظيف وعمالة',
+        'icon': Icons.handyman,
+        'color': const Color(0xFF0F766E),
+      },
+      {
         'key': 'rides',
-        'sub': 'rides_parcels',
+        'sub': 'rides',
         'title': 'اطلبها مشوار',
-        'desc': 'حجز موتوسيكل أو توك توك مرخص للتنقل السريع',
+        'desc': 'حجز سيارة أو موتوسيكل أو توك توك للتنقل السريع',
         'icon': Icons.directions_car,
         'color': const Color(0xFFD97706),
       },

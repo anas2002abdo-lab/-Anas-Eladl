@@ -21,6 +21,14 @@ import {
   type GeoPlaceSuggestion,
   type GeoPoint,
 } from './geoService.ts';
+import {
+  initVehicleCompatibilitySchema,
+  isCaptainCompatibleWithService,
+  isVehicleCompatibleWithService,
+  normalizeAllowedServices,
+  VEHICLE_SERVICE_KEYS,
+  VEHICLE_SERVICE_LABELS_AR,
+} from './vehicleCompatibility.ts';
 
 export interface RidesSystemDeps {
   broadcastToRooms: (roomKeys: string[], payload: Record<string, unknown>) => void;
@@ -477,6 +485,8 @@ export function ensureRidesSchema(): void {
       v.fare.extra_fee_label_ar
     );
   }
+
+  initVehicleCompatibilitySchema();
 }
 
 export interface FareBreakdown {
@@ -797,13 +807,9 @@ export function registerRidesRoutes(app: Express, deps: RidesSystemDeps) {
     }> = [];
 
     for (const c of rows) {
-      // Also check allowed_services_json contains rides
-      try {
-        const allowed: string[] = JSON.parse(String(c.allowed_services_json || '["rides"]'));
-        if (Array.isArray(allowed) && allowed.length > 0 && !allowed.includes('rides')) continue;
-      } catch {
-        // default allowed
-      }
+      // Enforce BOTH vehicle-type compatibility from Admin matrix AND captain allowed_services
+      const compat = isCaptainCompatibleWithService(c, 'rides');
+      if (!compat.compatible) continue;
       const distKm = haversineKm(pickupLat, pickupLng, Number(c.lat || 0), Number(c.lng || 0));
       if (distKm > radiusKm) continue;
       const etaMin = Math.max(2, Math.round((distKm * 1.25 / speedKmh) * 60));
@@ -1261,6 +1267,11 @@ export function registerRidesRoutes(app: Express, deps: RidesSystemDeps) {
       const options: Array<Record<string, any>> = [];
 
       for (const vt of vehicleTypes) {
+        // Enforce Admin vehicle-service compatibility: only vehicles enabled for 'rides' appear in rides estimates
+        const rideCompat = isVehicleCompatibleWithService(String(vt.code), 'rides');
+        if (!rideCompat.compatible) {
+          continue;
+        }
         // Check zone availability rule ("لا تعرض أي نوع مركبة غير متاح في منطقة العميل")
         let allowedZones: string[] = ['all'];
         try {
@@ -1384,6 +1395,10 @@ export function registerRidesRoutes(app: Express, deps: RidesSystemDeps) {
         .get(vehCode) as Record<string, any> | undefined;
       if (!vehRow) {
         return res.status(400).json({ error: 'نوع المركبة المختار غير متاح حالياً' });
+      }
+      const rideVehCompat = isVehicleCompatibleWithService(vehCode, 'rides');
+      if (!rideVehCompat.compatible) {
+        return res.status(400).json({ error: rideVehCompat.reason || 'هذا النوع من المركبات غير مصرح له بخدمة المشاوير' });
       }
 
       const pLat = Number(pickup_lat);
@@ -1812,6 +1827,10 @@ export function registerRidesRoutes(app: Express, deps: RidesSystemDeps) {
     if (!trip) return res.status(404).json({ error: 'الرحلة غير موجودة' });
     if (String(cap.vehicle_type) !== String(trip.vehicle_type)) {
       return res.status(403).json({ error: 'نوع مركبتك المعتمدة لا يطابق نوع المركبة المطلوب في هذه الرحلة' });
+    }
+    const captainRideCompat = isCaptainCompatibleWithService(cap, 'rides');
+    if (!captainRideCompat.compatible) {
+      return res.status(403).json({ error: captainRideCompat.reason || 'مركبتك أو حسابك غير مصرح له بخدمة المشاوير' });
     }
 
     // Rule #5: Atomic SQLite IMMEDIATE transaction prevents double-acceptance by 2 drivers!
@@ -2958,13 +2977,34 @@ export function registerRidesRoutes(app: Express, deps: RidesSystemDeps) {
     res.json({ trips, total: trips.length });
   });
 
+  // Public vehicle types list (for captain registration & service discovery)
+  app.get('/api/vehicle-types', (_req: Request, res: Response) => {
+    const rows = db
+      .prepare('SELECT code, name_ar, name_en, description_ar, icon_key, max_passengers, is_active, allowed_services_json, sort_order FROM ride_vehicle_types WHERE is_active = 1 ORDER BY sort_order ASC')
+      .all() as Array<Record<string, any>>;
+    res.json({
+      service_catalog: VEHICLE_SERVICE_KEYS.map((key) => ({ key, label_ar: VEHICLE_SERVICE_LABELS_AR[key] })),
+      vehicle_types: rows.map((r) => ({
+        code: String(r.code),
+        name_ar: String(r.name_ar || r.code),
+        name_en: String(r.name_en || r.code),
+        description_ar: String(r.description_ar || ''),
+        icon_key: String(r.icon_key || 'car'),
+        max_passengers: Number(r.max_passengers || 1),
+        allowed_services: normalizeAllowedServices(r.allowed_services_json),
+      })),
+    });
+  });
+
   // Vehicle Types Management
   app.get('/api/admin/rides/vehicle-types', ...requireAdminRides, (_req: Request, res: Response) => {
     const rows = db.prepare('SELECT * FROM ride_vehicle_types ORDER BY sort_order ASC').all() as Array<Record<string, any>>;
     res.json({
+      service_catalog: VEHICLE_SERVICE_KEYS.map((key) => ({ key, label_ar: VEHICLE_SERVICE_LABELS_AR[key] })),
       vehicle_types: rows.map((r) => ({
         ...r,
         is_active: Number(r.is_active) === 1,
+        allowed_services: normalizeAllowedServices(r.allowed_services_json),
         required_docs: (() => {
           try {
             return JSON.parse(String(r.required_docs_json || '[]'));
@@ -2991,15 +3031,22 @@ export function registerRidesRoutes(app: Express, deps: RidesSystemDeps) {
     if (!code || !nameAr) {
       return res.status(400).json({ error: 'يرجى إدخال رمز المركبة واسمها بالعربية' });
     }
-    const maxPassengers = Math.max(1, Math.min(20, Number(req.body?.max_passengers || 4)));
+    const existing = db.prepare('SELECT code FROM ride_vehicle_types WHERE code = ?').get(code);
+    if (existing) {
+      return res.status(409).json({ error: 'رمز المركبة موجود بالفعل، اختر رمزًا مختلفًا' });
+    }
+    const maxPassengers = Math.max(1, Math.min(30, Number(req.body?.max_passengers || 4)));
     const requiredDocs = Array.isArray(req.body?.required_docs) ? req.body.required_docs : [];
     const availableZones = Array.isArray(req.body?.available_zones) && req.body.available_zones.length > 0 ? req.body.available_zones : ['all'];
+    const allowedServices = Array.isArray(req.body?.allowed_services)
+      ? normalizeAllowedServices(req.body.allowed_services)
+      : normalizeAllowedServices(['rides']);
     const routingProfile = String(req.body?.routing_profile || 'car');
 
     db.prepare(`
       INSERT INTO ride_vehicle_types
-        (code, name_ar, name_en, description_ar, icon_key, image_url, max_passengers, required_docs_json, routing_profile, is_active, available_zones_json, sort_order)
-      VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, 1, ?, 10)
+        (code, name_ar, name_en, description_ar, icon_key, image_url, max_passengers, required_docs_json, routing_profile, is_active, available_zones_json, allowed_services_json, sort_order)
+      VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, 1, ?, ?, 10)
     `).run(
       code,
       nameAr,
@@ -3010,7 +3057,8 @@ export function registerRidesRoutes(app: Express, deps: RidesSystemDeps) {
       maxPassengers,
       JSON.stringify(requiredDocs),
       routingProfile,
-      JSON.stringify(availableZones)
+      JSON.stringify(availableZones),
+      JSON.stringify(allowedServices)
     );
 
     db.prepare(`
@@ -3025,10 +3073,10 @@ export function registerRidesRoutes(app: Express, deps: RidesSystemDeps) {
       action: 'RIDE_VEHICLE_TYPE_CREATED',
       entity_type: 'ride_vehicle_types',
       entity_id: code,
-      details: `إضافة فئة مركبة جديدة: ${nameAr} (${code})`,
+      details: `إضافة فئة مركبة جديدة: ${nameAr} (${code}) — الخدمات المعتمدة: ${allowedServices.map((s) => VEHICLE_SERVICE_LABELS_AR[s]).join('، ') || 'لا يوجد'}`,
     });
 
-    res.status(201).json({ ok: true, code });
+    res.status(201).json({ ok: true, code, allowed_services: allowedServices });
   });
 
   app.patch('/api/admin/rides/vehicle-types/:code', ...requireAdminRides, requirePermission('pricing.manage', 'services.manage'), (req: Request, res: Response) => {
@@ -3045,13 +3093,28 @@ export function registerRidesRoutes(app: Express, deps: RidesSystemDeps) {
     const nextDocs = Array.isArray(req.body?.required_docs) ? JSON.stringify(req.body.required_docs) : existing.required_docs_json;
     const nextZones = Array.isArray(req.body?.available_zones) ? JSON.stringify(req.body.available_zones) : existing.available_zones_json;
     const nextProfile = req.body?.routing_profile !== undefined ? String(req.body.routing_profile) : existing.routing_profile;
+    const nextAllowedServices =
+      req.body?.allowed_services !== undefined
+        ? normalizeAllowedServices(req.body.allowed_services)
+        : normalizeAllowedServices(existing.allowed_services_json);
 
     db.prepare(`
       UPDATE ride_vehicle_types
       SET name_ar = ?, name_en = ?, description_ar = ?, max_passengers = ?, is_active = ?,
-          required_docs_json = ?, available_zones_json = ?, routing_profile = ?, updated_at = datetime('now')
+          required_docs_json = ?, available_zones_json = ?, allowed_services_json = ?, routing_profile = ?, updated_at = datetime('now')
       WHERE code = ?
-    `).run(nextNameAr, nextNameEn, nextDesc, nextMaxPass, nextActive, nextDocs, nextZones, nextProfile, code);
+    `).run(
+      nextNameAr,
+      nextNameEn,
+      nextDesc,
+      nextMaxPass,
+      nextActive,
+      nextDocs,
+      nextZones,
+      JSON.stringify(nextAllowedServices),
+      nextProfile,
+      code
+    );
 
     deps.recordAuditLog({
       actor_name: auth.fullName,
@@ -3059,10 +3122,10 @@ export function registerRidesRoutes(app: Express, deps: RidesSystemDeps) {
       action: 'RIDE_VEHICLE_TYPE_UPDATED',
       entity_type: 'ride_vehicle_types',
       entity_id: code,
-      details: `تعديل فئة المركبة ${nextNameAr} (${code}) — الحالة: ${nextActive ? 'مفعل' : 'موقوف'}`,
+      details: `تعديل فئة المركبة ${nextNameAr} (${code}) — الحالة: ${nextActive ? 'مفعل' : 'موقوف'} — الخدمات: ${nextAllowedServices.map((s) => VEHICLE_SERVICE_LABELS_AR[s]).join('، ') || 'لا يوجد'}`,
     });
 
-    res.json({ ok: true });
+    res.json({ ok: true, allowed_services: nextAllowedServices });
   });
 
   // Per-Vehicle Fare Settings + Immutable History Audit

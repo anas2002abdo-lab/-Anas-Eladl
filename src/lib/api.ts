@@ -275,6 +275,19 @@ export const api = {
     request<{ id: string }>('/api/products', { method: 'POST', body: JSON.stringify(body) }),
   updateProduct: (id: string, body: Record<string, unknown>) =>
     request('/api/products/' + id, { method: 'PATCH', body: JSON.stringify(body) }),
+  removeProductBackground: (image_data_url: string) =>
+    request<{
+      ok: boolean;
+      image_url: string;
+      mime_type: string;
+      width: number;
+      height: number;
+      bytes: number;
+      processing_ms: number;
+    }>('/api/merchant/products/remove-background', {
+      method: 'POST',
+      body: JSON.stringify({ image_data_url }),
+    }),
   getCustomerAdminProductEditMeta: (id: string) =>
     request<{
       ok: boolean;
@@ -2135,6 +2148,133 @@ export const api = {
       `/api/admin/products/${encodeURIComponent(productId)}/main-categories`,
       { method: 'PUT', body: JSON.stringify({ main_category_ids }) }
     ),
+
+  // =========================================================================
+  // Otlobha Parcels & "انقل أشيائك" Cargo Moving APIs
+  // =========================================================================
+  getCargoMoves: (status?: string) =>
+    request<{ items: any[] }>(
+      `/api/cargo-moves${status ? `?status=${encodeURIComponent(status)}` : ''}`,
+      { cache: 'no-store' }
+    ),
+  assignCargoMove: (
+    id: string,
+    body: { captain_id?: string; final_vehicle?: 'tricycle' | 'quarter_truck'; final_total?: number; admin_notes?: string }
+  ) =>
+    request<{ ok: boolean; cargo_move: any }>(`/api/cargo-moves/${encodeURIComponent(id)}/assign`, {
+      method: 'PATCH',
+      body: JSON.stringify(body),
+    }),
+  updateCargoMoveStatus: (id: string, body: { status: string; delivery_otp?: string }) =>
+    request<{ ok: boolean; cargo_move: any }>(`/api/cargo-moves/${encodeURIComponent(id)}/status`, {
+      method: 'PATCH',
+      body: JSON.stringify(body),
+    }),
+  cancelCargoMove: (id: string, reason?: string) =>
+    request<{ ok: boolean; cargo_move: any }>(`/api/cargo-moves/${encodeURIComponent(id)}/cancel`, {
+      method: 'PATCH',
+      body: JSON.stringify({ reason }),
+    }),
+
+  // =========================================================================
+  // Otlobha Home Services («اطلبها خدمات» + «صنايعي / مقدم خدمة») Admin APIs
+  // =========================================================================
+  getAdminHomeServiceCategories: () =>
+    request<{ categories: any[] }>('/api/admin/home-services/categories', { cache: 'no-store' }),
+  createAdminHomeServiceCategory: (body: {
+    name_ar: string;
+    name_en?: string;
+    slug?: string;
+    icon_key?: string;
+    description_ar?: string;
+    sort_order?: number;
+  }) =>
+    request<{ ok: boolean; category: any }>('/api/admin/home-services/categories', {
+      method: 'POST',
+      body: JSON.stringify(body),
+    }),
+  updateAdminHomeServiceCategory: (id: string, body: Record<string, unknown>) =>
+    request<{ ok: boolean }>(`/api/admin/home-services/categories/${encodeURIComponent(id)}`, {
+      method: 'PATCH',
+      body: JSON.stringify(body),
+    }),
+  getAdminServiceProviders: (params?: { status?: string; category_id?: string }) => {
+    const qs = new URLSearchParams();
+    if (params?.status) qs.set('status', params.status);
+    if (params?.category_id) qs.set('category_id', params.category_id);
+    const suffix = qs.toString() ? `?${qs.toString()}` : '';
+    return request<{ providers: any[] }>(`/api/admin/home-services/providers${suffix}`, { cache: 'no-store' });
+  },
+  reviewAdminServiceProvider: (
+    id: string,
+    body: { approval_status: 'approved' | 'rejected' | 'suspended' | 'pending_review'; rejection_reason?: string; admin_notes?: string }
+  ) =>
+    request<{ ok: boolean; provider: any }>(`/api/admin/home-services/providers/${encodeURIComponent(id)}/review`, {
+      method: 'PATCH',
+      body: JSON.stringify(body),
+    }),
+  getHomeServiceRequests: (params?: { status?: string; category_id?: string; q?: string }) => {
+    const qs = new URLSearchParams();
+    if (params?.status) qs.set('status', params.status);
+    if (params?.category_id) qs.set('category_id', params.category_id);
+    if (params?.q) qs.set('q', params.q);
+    const suffix = qs.toString() ? `?${qs.toString()}` : '';
+    return request<{ requests: any[] }>(`/api/home-services/requests${suffix}`, { cache: 'no-store' });
+  },
+  assignHomeServiceRequest: (
+    id: string,
+    body: { provider_id?: string; status?: string; admin_notes?: string }
+  ) =>
+    request<{ ok: boolean; request: any }>(`/api/admin/home-services/requests/${encodeURIComponent(id)}/assign`, {
+      method: 'PATCH',
+      body: JSON.stringify(body),
+    }),
+
+  // Intercity Travel Bookings («حجز للسفر» - Private & Public)
+  getTravelTrips: (params?: { travel_type?: 'private' | 'public'; from?: string; to?: string }) => {
+    const qs = new URLSearchParams();
+    if (params?.travel_type) qs.set('travel_type', params.travel_type);
+    if (params?.from) qs.set('from', params.from);
+    if (params?.to) qs.set('to', params.to);
+    const suffix = qs.toString() ? `?${qs.toString()}` : '';
+    return request<{ ok: boolean; travel_trips: any[] }>(`/api/travel-trips${suffix}`, { cache: 'no-store' });
+  },
+  publishTravelTrip: (body: {
+    travel_type: 'private' | 'public';
+    from_city: string;
+    to_city: string;
+    departure_time: string;
+    price: number;
+    total_seats: number;
+    car_model?: string;
+    notes?: string;
+  }) =>
+    request<any>('/api/captain/travel-trips', {
+      method: 'POST',
+      body: JSON.stringify(body),
+    }),
+  getCaptainTravelTrips: () =>
+    request<{ ok: boolean; travel_trips: any[] }>('/api/captain/travel-trips', { cache: 'no-store' }),
+  updateCaptainTravelTripStatus: (id: string, status: 'active' | 'completed' | 'cancelled') =>
+    request<any>(`/api/captain/travel-trips/${encodeURIComponent(id)}/status`, {
+      method: 'PATCH',
+      body: JSON.stringify({ status }),
+    }),
+  bookTravelTrip: (id: string, seats_booked: number) =>
+    request<any>(`/api/travel-trips/${encodeURIComponent(id)}/book`, {
+      method: 'POST',
+      body: JSON.stringify({ seats_booked }),
+    }),
+  getCustomerTravelBookings: () =>
+    request<{ ok: boolean; bookings: any[] }>('/api/customer/travel-bookings', { cache: 'no-store' }),
+  updateCaptainTravelPermissions: (
+    captainId: string,
+    body: { can_publish_private_travel: boolean; can_publish_public_travel: boolean }
+  ) =>
+    request<any>(`/api/admin/captains/${encodeURIComponent(captainId)}/travel-permissions`, {
+      method: 'PATCH',
+      body: JSON.stringify(body),
+    }),
 };
 
 

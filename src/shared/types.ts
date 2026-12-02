@@ -137,6 +137,8 @@ export interface CaptainRecord {
   cancellation_rate: number;
   completed_count: number;
   idle_minutes: number;
+  can_publish_private_travel?: boolean;
+  can_publish_public_travel?: boolean;
   documents: CaptainDocument[];
 }
 

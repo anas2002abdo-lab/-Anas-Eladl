@@ -1,9 +1,13 @@
 import 'dart:convert';
+import 'dart:typed_data';
 import 'package:flutter/material.dart';
 import 'package:flutter/services.dart';
+import 'package:image_picker/image_picker.dart';
 import 'package:shared_preferences/shared_preferences.dart';
 import '../core/api_client.dart';
 import '../core/config.dart';
+import '../widgets/merchant_terms_dialog.dart';
+import 'service_provider_join_screen.dart';
 
 class MerchantJoinScreen extends StatefulWidget {
   final MerchantApiClient api;
@@ -70,7 +74,14 @@ class _MerchantJoinScreenState extends State<MerchantJoinScreen> {
 
   // Other activity fields
   final _customActivityCtrl = TextEditingController();
-  bool _termsAccepted = true;
+  bool _termsAccepted = false;
+  bool _promptedRulesOnEntry = false;
+
+  // Store branding images (shown as profile avatar & cover background in Customer App)
+  final ImagePicker _imagePicker = ImagePicker();
+  String _logoImageUrl = '';
+  String _coverImageUrl = '';
+  final Map<String, Uint8List> _docPreviewBytes = {};
 
   // Track mode controllers
   final _trackNumberCtrl = TextEditingController();
@@ -81,7 +92,7 @@ class _MerchantJoinScreenState extends State<MerchantJoinScreen> {
     {
       'key': 'store',
       'title': 'متجر / سوبر ماركت / بقالة',
-      'subtitle': 'إدارة المنتجات، الأسعار، العروض، المخزون، الفواتير وملفات Excel',
+      'subtitle': 'إدارة المنتجات، الأسعار، العروض، الفواتير وملفات Excel',
       'icon': Icons.storefront_rounded,
       'defaultType': 'supermarket',
       'subtypes': [
@@ -140,7 +151,20 @@ class _MerchantJoinScreenState extends State<MerchantJoinScreen> {
   void initState() {
     super.initState();
     _trackMode = widget.startInTrackMode;
-    _restoreSavedDraftIfAny();
+    _restoreSavedDraftIfAny().then((_) {
+      if (!mounted || _trackMode || _termsAccepted || _promptedRulesOnEntry) return;
+      _promptedRulesOnEntry = true;
+      WidgetsBinding.instance.addPostFrameCallback((_) async {
+        if (!mounted || _trackMode || _termsAccepted) return;
+        final agreed = await showMerchantTermsDialog(context, showAcceptAction: true);
+        if (agreed && mounted) {
+          setState(() {
+            _termsAccepted = true;
+            _error = null;
+          });
+        }
+      });
+    });
   }
 
   @override
@@ -193,7 +217,8 @@ class _MerchantJoinScreenState extends State<MerchantJoinScreen> {
     final app = data['application'] is Map
         ? Map<String, dynamic>.from(data['application'] as Map)
         : Map<String, dynamic>.from(data);
-    final docs = (data['documents'] as List? ?? const [])
+    final rawDocsList = (data['documents'] is List ? data['documents'] : app['documents']) as List? ?? const [];
+    final docs = rawDocsList
         .whereType<Map>()
         .map((e) => Map<String, dynamic>.from(e))
         .toList();
@@ -229,13 +254,21 @@ class _MerchantJoinScreenState extends State<MerchantJoinScreen> {
       _taxCardCtrl.text = app['tax_card_no']?.toString() ?? '';
       _descriptionCtrl.text = app['description_ar']?.toString() ?? '';
       _cuisineCtrl.text = extra['cuisine_type']?.toString() ?? '';
-      _prepTimeCtrl.text = (extra['avg_prep_time_min'] ?? '20').toString();
+      _prepTimeCtrl.text = (extra['avg_prep_time_min'] ?? extra['avg_prep_minutes'] ?? '20').toString();
       _supportsMenuVariants = extra['supports_menu_variants'] != false;
       _pharmacyLicenseCtrl.text = extra['pharmacy_license_no']?.toString() ?? '';
       _pharmacistNameCtrl.text = extra['pharmacist_name']?.toString() ?? '';
       _syndicateNoCtrl.text = extra['syndicate_no']?.toString() ?? '';
       _acceptsPrescriptions = extra['accepts_prescriptions'] != false;
-      _customActivityCtrl.text = extra['custom_activity_name']?.toString() ?? '';
+      _customActivityCtrl.text =
+          app['custom_activity_label']?.toString() ?? extra['custom_activity_name']?.toString() ?? '';
+      final srvLogo = (app['logo_image_url'] ?? '').toString().trim();
+      if (srvLogo.isNotEmpty) _logoImageUrl = srvLogo;
+      final srvCover = (app['cover_image_url'] ?? '').toString().trim();
+      if (srvCover.isNotEmpty) _coverImageUrl = srvCover;
+      if (app['terms_accepted'] == true) {
+        _termsAccepted = true;
+      }
     });
   }
 
@@ -244,6 +277,7 @@ class _MerchantJoinScreenState extends State<MerchantJoinScreen> {
     if (_activityCategory == 'restaurant_cafe') {
       extra['cuisine_type'] = _cuisineCtrl.text.trim();
       extra['avg_prep_time_min'] = int.tryParse(_prepTimeCtrl.text.trim()) ?? 20;
+      extra['avg_prep_minutes'] = int.tryParse(_prepTimeCtrl.text.trim()) ?? 20;
       extra['supports_menu_variants'] = _supportsMenuVariants;
     } else if (_activityCategory == 'pharmacy') {
       extra['pharmacy_license_no'] = _pharmacyLicenseCtrl.text.trim();
@@ -257,20 +291,27 @@ class _MerchantJoinScreenState extends State<MerchantJoinScreen> {
     final map = <String, dynamic>{
       'activity_category': _activityCategory,
       'merchant_type': _merchantType,
+      'custom_activity_label': _customActivityCtrl.text.trim(),
       'owner_name': _ownerNameCtrl.text.trim(),
       'owner_national_id': _ownerNationalIdCtrl.text.trim(),
       'business_name_ar': _bizNameArCtrl.text.trim(),
       'business_name_en': _bizNameEnCtrl.text.trim(),
-      'branch_name': _branchNameCtrl.text.trim(),
+      'branch_name': _branchNameCtrl.text.trim().isNotEmpty
+          ? _branchNameCtrl.text.trim()
+          : (_zoneNameCtrl.text.trim().isNotEmpty ? _zoneNameCtrl.text.trim() : 'الفرع الرئيسي'),
       'phone': _phoneCtrl.text.trim(),
       'whatsapp_phone': _whatsappCtrl.text.trim(),
       'email': _emailCtrl.text.trim(),
       'zone_name': _zoneNameCtrl.text.trim(),
       'address_detail': _addressCtrl.text.trim(),
+      'lat': 31.1583,
+      'lng': 31.9369,
       'working_hours': _workingHoursCtrl.text.trim(),
       'commercial_reg_no': _commercialRegCtrl.text.trim(),
       'tax_card_no': _taxCardCtrl.text.trim(),
       'description_ar': _descriptionCtrl.text.trim(),
+      'logo_image_url': _logoImageUrl,
+      'cover_image_url': _coverImageUrl,
       'activity_details': extra,
       'terms_accepted': _termsAccepted,
     };
@@ -326,75 +367,191 @@ class _MerchantJoinScreenState extends State<MerchantJoinScreen> {
     }
   }
 
-  Future<void> _attachTextDocument(String docType, String docLabel) async {
-    final ok = await _saveDraft(showMessage: false);
-    if (!ok || _appNumber == null || _appSecret == null) return;
-
-    final noteCtrl = TextEditingController();
-    final submitted = await showDialog<String>(
+  Future<ImageSource?> _pickImageSourceSheet({
+    required String title,
+    required String subtitle,
+  }) async {
+    return showModalBottomSheet<ImageSource>(
       context: context,
-      builder: (ctx) => AlertDialog(
-        title: Text('إرفاق مستند: $docLabel', style: const TextStyle(fontSize: 15, fontWeight: FontWeight.w800)),
-        content: Column(
-          mainAxisSize: MainAxisSize.min,
-          crossAxisAlignment: CrossAxisAlignment.start,
-          children: [
-            const Text(
-              'أدخل رقم المستند / رابط الصورة أو ملاحظة التوثيق (لرفع صور من المعرض بسهولة يمكنك أيضًا استخدام بوابة الويب):',
-              style: TextStyle(fontSize: 12, color: Color(0xFF475569)),
+      backgroundColor: Colors.white,
+      shape: const RoundedRectangleBorder(
+        borderRadius: BorderRadius.vertical(top: Radius.circular(20)),
+      ),
+      builder: (ctx) => Directionality(
+        textDirection: TextDirection.rtl,
+        child: SafeArea(
+          child: Padding(
+            padding: const EdgeInsets.fromLTRB(16, 14, 16, 18),
+            child: Column(
+              mainAxisSize: MainAxisSize.min,
+              crossAxisAlignment: CrossAxisAlignment.start,
+              children: [
+                Text(
+                  title,
+                  style: const TextStyle(fontSize: 15, fontWeight: FontWeight.w900, color: Color(0xFF0F172A)),
+                ),
+                const SizedBox(height: 4),
+                Text(
+                  subtitle,
+                  style: const TextStyle(fontSize: 12, color: Color(0xFF64748B)),
+                ),
+                const SizedBox(height: 12),
+                ListTile(
+                  shape: RoundedRectangleBorder(borderRadius: BorderRadius.circular(14)),
+                  tileColor: const Color(0xFFFFF1F2),
+                  leading: const Icon(Icons.photo_library_rounded, color: MerchantAppConfig.brandRed),
+                  title: const Text('اختيار صورة من الهاتف', style: TextStyle(fontWeight: FontWeight.w800)),
+                  subtitle: const Text('اختر صورة محفوظة من معرض الصور على هاتفك', style: TextStyle(fontSize: 11.5)),
+                  onTap: () => Navigator.pop(ctx, ImageSource.gallery),
+                ),
+                const SizedBox(height: 8),
+                ListTile(
+                  shape: RoundedRectangleBorder(borderRadius: BorderRadius.circular(14)),
+                  tileColor: const Color(0xFFF8FAFC),
+                  leading: const Icon(Icons.camera_alt_rounded, color: MerchantAppConfig.brandRed),
+                  title: const Text('التقاط صورة بالكاميرا', style: TextStyle(fontWeight: FontWeight.w800)),
+                  subtitle: const Text('صوّر مباشرة باستخدام كاميرا الهاتف', style: TextStyle(fontSize: 11.5)),
+                  onTap: () => Navigator.pop(ctx, ImageSource.camera),
+                ),
+              ],
             ),
-            const SizedBox(height: 10),
-            TextField(
-              controller: noteCtrl,
-              maxLines: 3,
-              decoration: const InputDecoration(
-                hintText: 'رقم الترخيص / رابط الصورة / تفاصيل المستند',
-                border: OutlineInputBorder(),
-              ),
-            ),
-          ],
-        ),
-        actions: [
-          TextButton(onPressed: () => Navigator.pop(ctx), child: const Text('إلغاء')),
-          FilledButton(
-            style: FilledButton.styleFrom(backgroundColor: MerchantAppConfig.brandRed),
-            onPressed: () => Navigator.pop(ctx, noteCtrl.text.trim()),
-            child: const Text('حفظ المستند'),
           ),
-        ],
+        ),
       ),
     );
-    noteCtrl.dispose();
-    if (submitted == null || submitted.isEmpty) return;
+  }
+
+  String _mimeFromFileName(String name) {
+    final lower = name.toLowerCase();
+    if (lower.endsWith('.png')) return 'image/png';
+    if (lower.endsWith('.webp')) return 'image/webp';
+    return 'image/jpeg';
+  }
+
+  Future<void> _attachImageDocument(String docType, String docLabel) async {
+    final source = await _pickImageSourceSheet(
+      title: 'إرفاق صورة: $docLabel',
+      subtitle: 'اختر صورة واضحة للمستند من الهاتف أو التقطها بالكاميرا (تُحفظ بشكل مشفر للإدارة فقط).',
+    );
+    if (source == null || !mounted) return;
+
+    final XFile? picked = await _imagePicker.pickImage(
+      source: source,
+      maxWidth: 1600,
+      maxHeight: 1600,
+      imageQuality: 85,
+    );
+    if (picked == null || !mounted) return;
+
+    final ok = await _saveDraft(showMessage: false);
+    if (!ok || _appNumber == null || _appSecret == null) return;
 
     setState(() {
       _busy = true;
       _error = null;
+      _notice = null;
     });
     try {
-      final encoded = base64Encode(utf8.encode('OTLOBHA_DOC::$docType::$submitted'));
+      final bytes = await picked.readAsBytes();
+      if (bytes.isEmpty) {
+        throw MerchantApiException('تعذر قراءة الصورة المختارة — يرجى المحاولة مرة أخرى');
+      }
+      if (bytes.length > 5 * 1024 * 1024) {
+        throw MerchantApiException('حجم الصورة كبير جدًا — الحد الأقصى 5 ميجابايت');
+      }
+      final mime = _mimeFromFileName(picked.name);
+      final ext = mime == 'image/png' ? 'png' : mime == 'image/webp' ? 'webp' : 'jpg';
+      final dataUrl = 'data:$mime;base64,${base64Encode(bytes)}';
+
       await widget.api.uploadOnboardingDocument(
         applicationNumber: _appNumber!,
         secret: _appSecret!,
         docType: docType,
         docLabel: docLabel,
-        fileName: '$docType.txt',
-        mimeType: 'text/plain',
-        fileData: 'data:text/plain;base64,$encoded',
+        fileName: '${docType}_${DateTime.now().millisecondsSinceEpoch}.$ext',
+        mimeType: mime,
+        fileData: dataUrl,
       );
       final refreshed = await widget.api.fetchOnboardingApplication(
         applicationNumber: _appNumber!,
         secret: _appSecret!,
       );
+      if (mounted) {
+        _docPreviewBytes[docType] = bytes;
+      }
       _hydrateFromApplication(refreshed);
       if (mounted) {
-        setState(() => _notice = 'تم حفظ مستند "$docLabel" بشكل آمن ✓');
+        setState(() => _notice = 'تم إرفاق صورة "$docLabel" بنجاح ✓');
       }
     } catch (e) {
       if (mounted) setState(() => _error = e.toString());
     } finally {
       if (mounted) setState(() => _busy = false);
     }
+  }
+
+  Future<void> _pickStoreBrandingImage({required bool isCover}) async {
+    final source = await _pickImageSourceSheet(
+      title: isCover ? 'إضافة خلفية المتجر' : 'إضافة صورة / شعار المتجر',
+      subtitle: isCover
+          ? 'تظهر هذه الصورة كغلاف/خلفية أعلى صفحة متجرك في تطبيق العميل.'
+          : 'تظهر هذه الصورة كالصورة الشخصية/شعار متجرك للعملاء في تطبيق العميل.',
+    );
+    if (source == null || !mounted) return;
+
+    try {
+      final XFile? picked = await _imagePicker.pickImage(
+        source: source,
+        maxWidth: isCover ? 1400 : 900,
+        maxHeight: isCover ? 900 : 900,
+        imageQuality: 85,
+      );
+      if (picked == null || !mounted) return;
+      final bytes = await picked.readAsBytes();
+      if (bytes.isEmpty) {
+        setState(() => _error = 'تعذر قراءة الصورة المختارة');
+        return;
+      }
+      if (bytes.length > 5 * 1024 * 1024) {
+        setState(() => _error = 'حجم الصورة يتجاوز 5 ميجابايت — اختر صورة أصغر');
+        return;
+      }
+      final mime = _mimeFromFileName(picked.name);
+      final dataUrl = 'data:$mime;base64,${base64Encode(bytes)}';
+      setState(() {
+        if (isCover) {
+          _coverImageUrl = dataUrl;
+        } else {
+          _logoImageUrl = dataUrl;
+        }
+        _error = null;
+        _notice = isCover ? 'تم اختيار خلفية المتجر بنجاح ✓' : 'تم اختيار صورة / شعار المتجر بنجاح ✓';
+      });
+    } catch (e) {
+      if (mounted) {
+        setState(() => _error = e.toString());
+      }
+    }
+  }
+
+  Widget _buildBrandingImageWidget(String rawUrl, {required BoxFit fit, required Widget fallback}) {
+    final trimmed = rawUrl.trim();
+    if (trimmed.isEmpty) return fallback;
+    if (trimmed.startsWith('data:image/')) {
+      final comma = trimmed.indexOf(',');
+      if (comma > 0) {
+        try {
+          final bytes = base64Decode(trimmed.substring(comma + 1).replaceAll(RegExp(r'\s+'), ''));
+          return Image.memory(bytes, fit: fit, errorBuilder: (_, __, ___) => fallback);
+        } catch (_) {
+          return fallback;
+        }
+      }
+    }
+    final resolved = trimmed.startsWith('/')
+        ? '${MerchantAppConfig.normalizedBaseUrl}$trimmed'
+        : trimmed;
+    return Image.network(resolved, fit: fit, errorBuilder: (_, __, ___) => fallback);
   }
 
   Future<void> _submitApplication() async {
@@ -409,6 +566,21 @@ class _MerchantJoinScreenState extends State<MerchantJoinScreen> {
         (_pharmacyLicenseCtrl.text.trim().isEmpty || _pharmacistNameCtrl.text.trim().isEmpty)) {
       setState(() => _error = 'يرجى إدخال رقم ترخيص الصيدلية واسم الصيدلي المسؤول.');
       return;
+    }
+    if (!_termsAccepted) {
+      final agreed = await showMerchantTermsDialog(context, showAcceptAction: true);
+      if (!agreed) {
+        if (mounted) {
+          setState(() => _error = 'يجب قراءة قواعد وقوانين المنصة والموافقة على اتفاقية انضمام التاجر قبل إرسال الطلب.');
+        }
+        return;
+      }
+      if (mounted) {
+        setState(() {
+          _termsAccepted = true;
+          _error = null;
+        });
+      }
     }
 
     final saved = await _saveDraft(showMessage: false);
@@ -745,11 +917,107 @@ class _MerchantJoinScreenState extends State<MerchantJoinScreen> {
               const SizedBox(height: 14),
 
               if (_step == 0) ...[
+                // Prominent Rules & Laws card right at Step 1 so every new merchant reads them clearly
+                Container(
+                  margin: const EdgeInsets.only(bottom: 12),
+                  padding: const EdgeInsets.all(12),
+                  decoration: BoxDecoration(
+                    color: _termsAccepted ? const Color(0xFFECFDF5) : const Color(0xFFFFFBEB),
+                    borderRadius: BorderRadius.circular(14),
+                    border: Border.all(
+                      color: _termsAccepted ? const Color(0xFF10B981) : const Color(0xFFF59E0B),
+                    ),
+                  ),
+                  child: Row(
+                    children: [
+                      Icon(
+                        _termsAccepted ? Icons.verified_rounded : Icons.gavel_rounded,
+                        color: _termsAccepted ? const Color(0xFF059669) : const Color(0xFFB45309),
+                      ),
+                      const SizedBox(width: 10),
+                      Expanded(
+                        child: Column(
+                          crossAxisAlignment: CrossAxisAlignment.start,
+                          children: [
+                            Text(
+                              _termsAccepted
+                                  ? 'تمت قراءة والموافقة على قواعد وقوانين المنصة ✓'
+                                  : 'قواعد وقوانين انضمام التاجر لمنصة اطلبها (10 مواد)',
+                              style: const TextStyle(fontSize: 12.5, fontWeight: FontWeight.w900),
+                            ),
+                            const SizedBox(height: 2),
+                            const Text(
+                              'يجب قراءة القواعد والقوانين وبنود العقد قبل إرسال طلب التسجيل.',
+                              style: TextStyle(fontSize: 11, color: Color(0xFF475569)),
+                            ),
+                          ],
+                        ),
+                      ),
+                      const SizedBox(width: 6),
+                      FilledButton(
+                        onPressed: () async {
+                          final agreed = await showMerchantTermsDialog(context, showAcceptAction: true);
+                          if (agreed && mounted) {
+                            setState(() {
+                              _termsAccepted = true;
+                              _error = null;
+                            });
+                          }
+                        },
+                        style: FilledButton.styleFrom(
+                          backgroundColor: _termsAccepted ? const Color(0xFF059669) : MerchantAppConfig.brandRed,
+                          padding: const EdgeInsets.symmetric(horizontal: 10, vertical: 8),
+                          visualDensity: VisualDensity.compact,
+                        ),
+                        child: Text(
+                          _termsAccepted ? 'عرض العقد' : 'اقرأ القوانين',
+                          style: const TextStyle(fontSize: 11.5, fontWeight: FontWeight.w800),
+                        ),
+                      ),
+                    ],
+                  ),
+                ),
                 const Text(
-                  'اختر نوع النشاط التجاري',
+                  'اختر نوع الحساب أو النشاط',
                   style: TextStyle(fontSize: 15, fontWeight: FontWeight.w800),
                 ),
                 const SizedBox(height: 8),
+                Card(
+                  color: const Color(0xFFF0FDFA),
+                  shape: RoundedRectangleBorder(
+                    borderRadius: BorderRadius.circular(16),
+                    side: const BorderSide(color: Color(0xFF0F766E), width: 1.5),
+                  ),
+                  child: ListTile(
+                    contentPadding: const EdgeInsets.symmetric(horizontal: 14, vertical: 8),
+                    leading: Container(
+                      width: 44,
+                      height: 44,
+                      decoration: BoxDecoration(
+                        color: const Color(0xFF0F766E),
+                        borderRadius: BorderRadius.circular(12),
+                      ),
+                      child: const Icon(Icons.handyman_rounded, color: Colors.white),
+                    ),
+                    title: const Text(
+                      'صنايعي / مقدم خدمة (اطلبها خدمات)',
+                      style: TextStyle(fontWeight: FontWeight.w900, fontSize: 14, color: Color(0xFF134E4A)),
+                    ),
+                    subtitle: const Text(
+                      'سباكة، كهرباء، نجارة، تكييف، أجهزة، نقاشة، تنظيف، عمالة — سجّل مهنتك وأسعارك وصور أعمالك (يخضع لموافقة الإدارة)',
+                      style: TextStyle(fontSize: 11.5, color: Color(0xFF0F766E)),
+                    ),
+                    trailing: const Icon(Icons.arrow_forward_ios_rounded, size: 16, color: Color(0xFF0F766E)),
+                    onTap: () {
+                      Navigator.of(context).push(
+                        MaterialPageRoute(
+                          builder: (_) => ServiceProviderJoinScreen(api: widget.api),
+                        ),
+                      );
+                    },
+                  ),
+                ),
+                const SizedBox(height: 6),
                 ..._activities.map((act) {
                   final key = act['key'] as String;
                   final selected = _activityCategory == key;
@@ -966,21 +1234,83 @@ class _MerchantJoinScreenState extends State<MerchantJoinScreen> {
                           ),
                         ],
                         const SizedBox(height: 14),
-                        const Text('المستندات المطلوبة (محمية ولا تظهر إلا للإدارة)', style: TextStyle(fontWeight: FontWeight.w800, fontSize: 13)),
+                        const Text('المستندات المطلوبة (صور فقط — محمية ولا تظهر إلا للإدارة)', style: TextStyle(fontWeight: FontWeight.w800, fontSize: 13)),
                         const SizedBox(height: 8),
                         ..._requiredDocsForActivity().map((d) {
-                          final attached = _uploadedDocs.any((u) => u['doc_type'] == d['type']);
-                          return ListTile(
-                            contentPadding: EdgeInsets.zero,
-                            leading: Icon(
-                              attached ? Icons.verified_rounded : Icons.upload_file_outlined,
-                              color: attached ? MerchantAppConfig.brandTeal : MerchantAppConfig.brandRed,
+                          final docType = d['type']!;
+                          final docLabel = d['label']!;
+                          final attached = _uploadedDocs.any((u) => u['doc_type'] == docType);
+                          final thumbBytes = _docPreviewBytes[docType];
+                          return Container(
+                            margin: const EdgeInsets.only(bottom: 8),
+                            padding: const EdgeInsets.all(10),
+                            decoration: BoxDecoration(
+                              color: attached ? const Color(0xFFF0FDF4) : const Color(0xFFF8FAFC),
+                              borderRadius: BorderRadius.circular(12),
+                              border: Border.all(
+                                color: attached ? const Color(0xFF86EFAC) : const Color(0xFFE2E8F0),
+                              ),
                             ),
-                            title: Text(d['label']!, style: const TextStyle(fontSize: 13, fontWeight: FontWeight.w700)),
-                            subtitle: Text(attached ? 'مرفق ومحفوظ بأمان ✓' : 'اضغط لإرفاق بيانات/مرجع المستند', style: const TextStyle(fontSize: 11)),
-                            trailing: OutlinedButton(
-                              onPressed: _busy ? null : () => _attachTextDocument(d['type']!, d['label']!),
-                              child: Text(attached ? 'تحديث' : 'إرفاق'),
+                            child: Row(
+                              children: [
+                                if (thumbBytes != null)
+                                  ClipRRect(
+                                    borderRadius: BorderRadius.circular(8),
+                                    child: Image.memory(
+                                      thumbBytes,
+                                      width: 44,
+                                      height: 44,
+                                      fit: BoxFit.cover,
+                                    ),
+                                  )
+                                else
+                                  Container(
+                                    width: 44,
+                                    height: 44,
+                                    decoration: BoxDecoration(
+                                      color: attached ? const Color(0xFFDCFCE7) : const Color(0xFFFFF1F2),
+                                      borderRadius: BorderRadius.circular(10),
+                                    ),
+                                    child: Icon(
+                                      attached ? Icons.verified_rounded : Icons.add_photo_alternate_outlined,
+                                      color: attached ? MerchantAppConfig.brandTeal : MerchantAppConfig.brandRed,
+                                    ),
+                                  ),
+                                const SizedBox(width: 10),
+                                Expanded(
+                                  child: Column(
+                                    crossAxisAlignment: CrossAxisAlignment.start,
+                                    children: [
+                                      Text(docLabel, style: const TextStyle(fontSize: 12.5, fontWeight: FontWeight.w800)),
+                                      const SizedBox(height: 2),
+                                      Text(
+                                        attached
+                                            ? 'تم إرفاق صورة المستند بأمان ✓'
+                                            : 'اضغط «إرفاق صورة» لاختيار صورة من الهاتف أو التصوير',
+                                        style: TextStyle(
+                                          fontSize: 11,
+                                          color: attached ? const Color(0xFF047857) : const Color(0xFF64748B),
+                                        ),
+                                      ),
+                                    ],
+                                  ),
+                                ),
+                                const SizedBox(width: 8),
+                                FilledButton.icon(
+                                  onPressed: _busy ? null : () => _attachImageDocument(docType, docLabel),
+                                  style: FilledButton.styleFrom(
+                                    backgroundColor: attached ? MerchantAppConfig.brandTeal : MerchantAppConfig.brandRed,
+                                    padding: const EdgeInsets.symmetric(horizontal: 10, vertical: 8),
+                                    visualDensity: VisualDensity.compact,
+                                    shape: RoundedRectangleBorder(borderRadius: BorderRadius.circular(10)),
+                                  ),
+                                  icon: Icon(attached ? Icons.refresh_rounded : Icons.photo_camera_rounded, size: 15),
+                                  label: Text(
+                                    attached ? 'تغيير' : 'إرفاق صورة',
+                                    style: const TextStyle(fontSize: 11.5, fontWeight: FontWeight.w800),
+                                  ),
+                                ),
+                              ],
                             ),
                           );
                         }),
@@ -991,6 +1321,182 @@ class _MerchantJoinScreenState extends State<MerchantJoinScreen> {
               ],
 
               if (_step == 3) ...[
+                // Store Logo & Cover Background card (appears on store page in Customer App)
+                Card(
+                  color: Colors.white,
+                  shape: RoundedRectangleBorder(borderRadius: BorderRadius.circular(16)),
+                  child: Padding(
+                    padding: const EdgeInsets.all(14),
+                    child: Column(
+                      crossAxisAlignment: CrossAxisAlignment.start,
+                      children: [
+                        const Row(
+                          children: [
+                            Icon(Icons.storefront_rounded, color: MerchantAppConfig.brandRed, size: 20),
+                            SizedBox(width: 8),
+                            Expanded(
+                              child: Text(
+                                'صورة وشعار المتجر وخلفية الصفحة (تظهر للعملاء)',
+                                style: TextStyle(fontSize: 14, fontWeight: FontWeight.w900),
+                              ),
+                            ),
+                          ],
+                        ),
+                        const SizedBox(height: 4),
+                        const Text(
+                          'أضف شعار/صورة المتجر الشخصية وخلفية المتجر ليظهرا بنفس الشكل في صفحة متجرك على تطبيق العميل.',
+                          style: TextStyle(fontSize: 11.5, color: Color(0xFF64748B)),
+                        ),
+                        const SizedBox(height: 12),
+                        // Live Customer App Store Header Preview
+                        ClipRRect(
+                          borderRadius: BorderRadius.circular(14),
+                          child: SizedBox(
+                            height: 138,
+                            width: double.infinity,
+                            child: Stack(
+                              fit: StackFit.expand,
+                              children: [
+                                _buildBrandingImageWidget(
+                                  _coverImageUrl,
+                                  fit: BoxFit.cover,
+                                  fallback: Container(
+                                    decoration: const BoxDecoration(
+                                      gradient: LinearGradient(
+                                        begin: Alignment.topRight,
+                                        end: Alignment.bottomLeft,
+                                        colors: [Color(0xFF9F1D20), Color(0xFF1E293B)],
+                                      ),
+                                    ),
+                                    alignment: Alignment.center,
+                                    child: const Text(
+                                      'معاينة خلفية المتجر',
+                                      style: TextStyle(color: Colors.white70, fontSize: 12, fontWeight: FontWeight.w700),
+                                    ),
+                                  ),
+                                ),
+                                Container(
+                                  decoration: const BoxDecoration(
+                                    gradient: LinearGradient(
+                                      begin: Alignment.topCenter,
+                                      end: Alignment.bottomCenter,
+                                      colors: [Color(0x33000000), Color(0xBB0F172A)],
+                                    ),
+                                  ),
+                                ),
+                                Positioned(
+                                  right: 12,
+                                  left: 12,
+                                  bottom: 12,
+                                  child: Row(
+                                    crossAxisAlignment: CrossAxisAlignment.end,
+                                    children: [
+                                      Container(
+                                        width: 58,
+                                        height: 58,
+                                        decoration: BoxDecoration(
+                                          color: Colors.white,
+                                          borderRadius: BorderRadius.circular(16),
+                                          border: Border.all(color: Colors.white, width: 2.5),
+                                        ),
+                                        clipBehavior: Clip.antiAlias,
+                                        child: _buildBrandingImageWidget(
+                                          _logoImageUrl,
+                                          fit: BoxFit.cover,
+                                          fallback: const Icon(
+                                            Icons.storefront_rounded,
+                                            color: MerchantAppConfig.brandRed,
+                                            size: 30,
+                                          ),
+                                        ),
+                                      ),
+                                      const SizedBox(width: 10),
+                                      Expanded(
+                                        child: Column(
+                                          crossAxisAlignment: CrossAxisAlignment.start,
+                                          mainAxisSize: MainAxisSize.min,
+                                          children: [
+                                            Text(
+                                              _bizNameArCtrl.text.trim().isEmpty
+                                                  ? 'اسم متجرك هنا'
+                                                  : _bizNameArCtrl.text.trim(),
+                                              maxLines: 1,
+                                              overflow: TextOverflow.ellipsis,
+                                              style: const TextStyle(
+                                                color: Colors.white,
+                                                fontSize: 15,
+                                                fontWeight: FontWeight.w900,
+                                              ),
+                                            ),
+                                            Text(
+                                              _zoneNameCtrl.text.trim().isEmpty
+                                                  ? 'المنزلة'
+                                                  : _zoneNameCtrl.text.trim(),
+                                              style: const TextStyle(color: Colors.white70, fontSize: 11.5),
+                                            ),
+                                          ],
+                                        ),
+                                      ),
+                                    ],
+                                  ),
+                                ),
+                              ],
+                            ),
+                          ),
+                        ),
+                        const SizedBox(height: 12),
+                        Row(
+                          children: [
+                            Expanded(
+                              child: FilledButton.icon(
+                                onPressed: _busy ? null : () => _pickStoreBrandingImage(isCover: false),
+                                style: FilledButton.styleFrom(
+                                  backgroundColor: _logoImageUrl.isNotEmpty
+                                      ? MerchantAppConfig.brandTeal
+                                      : MerchantAppConfig.brandRed,
+                                  padding: const EdgeInsets.symmetric(vertical: 11, horizontal: 8),
+                                  shape: RoundedRectangleBorder(borderRadius: BorderRadius.circular(12)),
+                                ),
+                                icon: const Icon(Icons.account_box_rounded, size: 18),
+                                label: Text(
+                                  _logoImageUrl.isNotEmpty ? 'تغيير شعار المتجر ✓' : 'إضافة شعار / صورة المتجر',
+                                  textAlign: TextAlign.center,
+                                  style: const TextStyle(fontSize: 11.5, fontWeight: FontWeight.w800),
+                                ),
+                              ),
+                            ),
+                            const SizedBox(width: 8),
+                            Expanded(
+                              child: OutlinedButton.icon(
+                                onPressed: _busy ? null : () => _pickStoreBrandingImage(isCover: true),
+                                style: OutlinedButton.styleFrom(
+                                  foregroundColor: _coverImageUrl.isNotEmpty
+                                      ? MerchantAppConfig.brandTeal
+                                      : MerchantAppConfig.brandSlate,
+                                  side: BorderSide(
+                                    color: _coverImageUrl.isNotEmpty
+                                        ? MerchantAppConfig.brandTeal
+                                        : MerchantAppConfig.brandRed,
+                                    width: 1.4,
+                                  ),
+                                  padding: const EdgeInsets.symmetric(vertical: 11, horizontal: 8),
+                                  shape: RoundedRectangleBorder(borderRadius: BorderRadius.circular(12)),
+                                ),
+                                icon: const Icon(Icons.wallpaper_rounded, size: 18),
+                                label: Text(
+                                  _coverImageUrl.isNotEmpty ? 'تغيير خلفية المتجر ✓' : 'إضافة خلفية المتجر',
+                                  textAlign: TextAlign.center,
+                                  style: const TextStyle(fontSize: 11.5, fontWeight: FontWeight.w800),
+                                ),
+                              ),
+                            ),
+                          ],
+                        ),
+                      ],
+                    ),
+                  ),
+                ),
+                const SizedBox(height: 10),
                 Card(
                   color: Colors.white,
                   shape: RoundedRectangleBorder(borderRadius: BorderRadius.circular(16)),
@@ -1007,13 +1513,101 @@ class _MerchantJoinScreenState extends State<MerchantJoinScreen> {
                         Text('الهاتف: ${_phoneCtrl.text.isEmpty ? '-' : _phoneCtrl.text}'),
                         Text('البريد: ${_emailCtrl.text.isEmpty ? '-' : _emailCtrl.text}'),
                         Text('المستندات المرفقة: ${_uploadedDocs.length}'),
-                        const SizedBox(height: 10),
+                        const SizedBox(height: 12),
+                        Container(
+                          width: double.infinity,
+                          padding: const EdgeInsets.all(12),
+                          decoration: BoxDecoration(
+                            color: _termsAccepted ? const Color(0xFFECFDF5) : const Color(0xFFFFF1F2),
+                            borderRadius: BorderRadius.circular(14),
+                            border: Border.all(
+                              color: _termsAccepted ? const Color(0xFF10B981) : const Color(0xFFFDA4AF),
+                            ),
+                          ),
+                          child: Column(
+                            crossAxisAlignment: CrossAxisAlignment.start,
+                            children: [
+                              Row(
+                                children: [
+                                  Icon(
+                                    _termsAccepted ? Icons.verified_rounded : Icons.gavel_rounded,
+                                    color: _termsAccepted ? const Color(0xFF059669) : MerchantAppConfig.brandRed,
+                                    size: 20,
+                                  ),
+                                  const SizedBox(width: 8),
+                                  const Expanded(
+                                    child: Text(
+                                      'قواعد وقوانين واتفاقية انضمام التاجر (10 مواد)',
+                                      style: TextStyle(fontSize: 13, fontWeight: FontWeight.w900),
+                                    ),
+                                  ),
+                                ],
+                              ),
+                              const SizedBox(height: 6),
+                              const Text(
+                                'يجب قراءة جميع القواعد والقوانين وبنود اتفاقية الانضمام (بما في ذلك عمولة المنصة 5% والتزامات التاجر والمنصة) والموافقة عليها قبل اعتماد الحساب.',
+                                style: TextStyle(fontSize: 11.5, height: 1.5, color: Color(0xFF334155)),
+                              ),
+                              const SizedBox(height: 10),
+                              SizedBox(
+                                width: double.infinity,
+                                child: FilledButton.icon(
+                                  onPressed: () async {
+                                    final agreed = await showMerchantTermsDialog(
+                                      context,
+                                      showAcceptAction: true,
+                                    );
+                                    if (agreed && mounted) {
+                                      setState(() {
+                                        _termsAccepted = true;
+                                        _error = null;
+                                      });
+                                    }
+                                  },
+                                  style: FilledButton.styleFrom(
+                                    backgroundColor: _termsAccepted
+                                        ? const Color(0xFF059669)
+                                        : MerchantAppConfig.brandRed,
+                                    padding: const EdgeInsets.symmetric(vertical: 11),
+                                    shape: RoundedRectangleBorder(
+                                      borderRadius: BorderRadius.circular(12),
+                                    ),
+                                  ),
+                                  icon: const Icon(Icons.menu_book_rounded, size: 18),
+                                  label: Text(
+                                    _termsAccepted
+                                        ? 'تمت الموافقة ✓ — إعادة قراءة القواعد والقوانين'
+                                        : 'قراءة القواعد والقوانين والموافقة على العقد',
+                                    style: const TextStyle(fontSize: 12.5, fontWeight: FontWeight.w800),
+                                  ),
+                                ),
+                              ),
+                            ],
+                          ),
+                        ),
+                        const SizedBox(height: 6),
                         CheckboxListTile(
                           contentPadding: EdgeInsets.zero,
                           value: _termsAccepted,
-                          onChanged: (v) => setState(() => _termsAccepted = v == true),
+                          activeColor: MerchantAppConfig.brandRed,
+                          onChanged: (v) async {
+                            if (v == true && !_termsAccepted) {
+                              final agreed = await showMerchantTermsDialog(
+                                context,
+                                showAcceptAction: true,
+                              );
+                              if (agreed && mounted) {
+                                setState(() {
+                                  _termsAccepted = true;
+                                  _error = null;
+                                });
+                              }
+                            } else {
+                              setState(() => _termsAccepted = false);
+                            }
+                          },
                           title: const Text(
-                            'أقر بصحة البيانات والمستندات وأوافق على شروط واتفاقية الانضمام لمنصة اطلبها',
+                            'أقر بقراءة جميع القواعد والقوانين وبصحة البيانات والمستندات وأوافق على اتفاقية انضمام التاجر لمنصة اطلبها',
                             style: TextStyle(fontSize: 12, fontWeight: FontWeight.w700),
                           ),
                         ),

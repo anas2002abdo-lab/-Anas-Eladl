@@ -75,7 +75,7 @@ export const MERCHANT_ACTIVITY_REGISTRY: Record<MerchantActivityCategory, Activi
     category: 'store',
     title_ar: 'متجر / سوبر ماركت / بقالة',
     short_title_ar: 'متجر وسوبر ماركت',
-    subtitle_ar: 'إدارة المنتجات والأسعار والعروض والمخزون والفواتير وملفات Excel',
+    subtitle_ar: 'إدارة المنتجات والأسعار والعروض والفواتير وملفات Excel',
     accent_hex: '#A92224',
     default_merchant_type: 'supermarket',
     subtypes: [
@@ -108,9 +108,9 @@ export const MERCHANT_ACTIVITY_REGISTRY: Record<MerchantActivityCategory, Activi
       },
     ],
     workspace_labels: {
-      portal_subtitle_ar: 'إدارة المتجر · المنتجات والمخزون والفواتير',
+      portal_subtitle_ar: 'إدارة المتجر · المنتجات والأسعار والفواتير',
       orders_tab_ar: 'الطلبات والفواتير',
-      catalog_tab_ar: 'المنتجات والمخزون',
+      catalog_tab_ar: 'المنتجات والأسعار',
       tools_tab_ar: 'ملفات Excel والاعتماد',
       profile_tab_ar: 'متجري والفريق',
     },
@@ -307,7 +307,7 @@ export const MERCHANT_STAFF_ROLES: Record<MerchantStaffRole, MerchantStaffRoleDe
   manager: {
     role: 'manager',
     label_ar: 'المدير',
-    description_ar: 'إدارة التشغيل اليومي والطلبات والمنتجات والعروض والمخزون ومتابعة الفريق.',
+    description_ar: 'إدارة التشغيل اليومي والطلبات والمنتجات والعروض ومتابعة الفريق.',
     permissions: [
       'orders.view',
       'orders.manage',
@@ -331,7 +331,7 @@ export const MERCHANT_STAFF_ROLES: Record<MerchantStaffRole, MerchantStaffRoleDe
   catalog_staff: {
     role: 'catalog_staff',
     label_ar: 'مسؤول المنتجات',
-    description_ar: 'إدارة المنتجات أو قائمة الطعام والأسعار والعروض والمخزون وملفات Excel.',
+    description_ar: 'إدارة المنتجات أو قائمة الطعام والأسعار والعروض وملفات Excel.',
     permissions: ['products.view', 'products.manage', 'menu.manage', 'offers.manage', 'inventory.manage', 'excel.upload'],
   },
 };

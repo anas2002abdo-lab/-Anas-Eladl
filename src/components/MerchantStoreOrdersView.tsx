@@ -437,7 +437,6 @@ export const MerchantStoreOrdersView: React.FC<Props> = ({
         merchant_id: merchant.id,
         pharmacist_notes: rxNoteMap[order.id] ?? view.myNotes,
         prescription_status: merchant.merchant_type === 'pharmacy' ? 'reviewed' : order.prescription_status,
-        assign_best_captain: true,
       };
       // Only send a merchant-entered quote for free-text / prescription orders with no catalog items.
       if (view.myItems.length === 0) {
@@ -451,11 +450,11 @@ export const MerchantStoreOrdersView: React.FC<Props> = ({
       onNotify(
         res.assigned_captain
           ? isAr
-            ? `تم تأكيد أن طلب متجرك #${order.order_number} جاهز وإسناده للطيار: ${res.assigned_captain}`
-            : `Order ready & assigned to ${res.assigned_captain}`
+            ? `تم تأكيد أن طلب متجرك #${order.order_number} جاهز — الطيار المعيّن: ${res.assigned_captain}`
+            : `Order ready — captain: ${res.assigned_captain}`
           : isAr
-          ? `تم تأكيد جاهزية طلب متجرك للطلب #${order.order_number} ✓ — سيتم إسناد الطيار فور جاهزية باقي المتاجر إذا كان الطلب مشتركًا`
-          : `Order #${order.order_number} store section marked ready`
+          ? `تم تأكيد جاهزية طلب متجرك للطلب #${order.order_number} ✓ — بانتظار تعيين الطيار من الإدارة`
+          : `Order #${order.order_number} store section marked ready — awaiting admin dispatch`
       );
     } catch (err) {
       onNotify((err as Error).message);

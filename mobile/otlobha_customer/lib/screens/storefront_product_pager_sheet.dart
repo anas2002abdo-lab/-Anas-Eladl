@@ -1300,7 +1300,7 @@ class _ProductDetailPageCardState extends State<_ProductDetailPageCard> {
                                                   ),
                                                   const SizedBox(height: 2),
                                                   Text(
-                                                    '${(st['size_label'] ?? displaySize).toString().isNotEmpty ? (st['size_label'] ?? displaySize) : 'نفس العبوة'} · متوفر (${st['stock_quantity'] ?? 0})',
+                                                    '${(st['size_label'] ?? displaySize).toString().isNotEmpty ? (st['size_label'] ?? displaySize) : 'نفس العبوة'} · متوفر',
                                                     style: const TextStyle(
                                                       fontSize: 11,
                                                       color: Color(0xFF64748B),
@@ -3218,31 +3218,13 @@ class _AdminProductEditBottomSheetState extends State<_AdminProductEditBottomShe
                             ],
                           ),
                           const SizedBox(height: 10),
-                          Row(
-                            children: [
-                              Expanded(
-                                child: TextField(
-                                  controller: _stockCtrl,
-                                  keyboardType: TextInputType.number,
-                                  decoration: const InputDecoration(
-                                    labelText: 'المخزون',
-                                    border: OutlineInputBorder(),
-                                    isDense: true,
-                                  ),
-                                ),
-                              ),
-                              const SizedBox(width: 10),
-                              Expanded(
-                                child: TextField(
-                                  controller: _sizeCtrl,
-                                  decoration: const InputDecoration(
-                                    labelText: 'الحجم / الوزن',
-                                    border: OutlineInputBorder(),
-                                    isDense: true,
-                                  ),
-                                ),
-                              ),
-                            ],
+                          TextField(
+                            controller: _sizeCtrl,
+                            decoration: const InputDecoration(
+                              labelText: 'الحجم / الوزن',
+                              border: OutlineInputBorder(),
+                              isDense: true,
+                            ),
                           ),
                           const SizedBox(height: 10),
                           if (_categories.isNotEmpty) ...[

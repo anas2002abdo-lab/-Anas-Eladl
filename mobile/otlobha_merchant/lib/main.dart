@@ -11,6 +11,7 @@ import 'core/config.dart';
 import 'core/push_notification_service.dart';
 import 'screens/merchant_home_screen.dart';
 import 'screens/merchant_login_screen.dart';
+import 'screens/service_provider_home_screen.dart';
 
 class _OtlobhaHttpOverrides extends HttpOverrides {
   @override
@@ -219,15 +220,25 @@ class _OtlobhaMerchantAppState extends State<OtlobhaMerchantApp> with WidgetsBin
                   onLoginSuccess: (merchant, token, refreshToken) =>
                       _saveSession(merchant, token, refreshToken),
                 )
-              : MerchantHomeScreen(
-                  api: _api,
-                  merchant: _merchant!,
-                  onLogout: _logout,
-                  onMerchantUpdated: (updated) async {
-                    final token = _api.accessToken ?? '';
-                    await _saveSession(updated, token, _api.refreshToken);
-                  },
-                ),
+              : (_merchant!['account_type'] == 'service_provider' || _merchant!['role'] == 'service_provider')
+                  ? ServiceProviderHomeScreen(
+                      api: _api,
+                      provider: _merchant!,
+                      onLogout: _logout,
+                      onProfileUpdated: (updated) async {
+                        final token = _api.accessToken ?? '';
+                        await _saveSession(updated, token, _api.refreshToken);
+                      },
+                    )
+                  : MerchantHomeScreen(
+                      api: _api,
+                      merchant: _merchant!,
+                      onLogout: _logout,
+                      onMerchantUpdated: (updated) async {
+                        final token = _api.accessToken ?? '';
+                        await _saveSession(updated, token, _api.refreshToken);
+                      },
+                    ),
     );
   }
 }

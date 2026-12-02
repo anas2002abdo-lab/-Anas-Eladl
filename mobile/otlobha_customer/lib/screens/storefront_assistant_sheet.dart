@@ -325,14 +325,14 @@ class _StorefrontAssistantSheetBodyState extends State<_StorefrontAssistantSheet
                         icon: Icons.directions_car_rounded,
                         label: 'مشوار',
                         color: const Color(0xFFD97706),
-                        onTap: () => widget.onOpenService('rides_parcels'),
+                        onTap: () => widget.onOpenService('rides'),
                       ),
                       const SizedBox(width: 8),
                       _serviceChip(
                         icon: Icons.inventory_2_rounded,
-                        label: 'طرود أي حاجة',
+                        label: 'اطلبها طرود',
                         color: const Color(0xFFEA580C),
-                        onTap: () => widget.onOpenService('rides_parcels'),
+                        onTap: () => widget.onOpenService('parcels'),
                       ),
                       const SizedBox(width: 8),
                       _serviceChip(
@@ -575,8 +575,8 @@ class _StorefrontAssistantSheetBodyState extends State<_StorefrontAssistantSheet
     final (label, icon, onTap) = switch (serviceKey) {
       'free_order' => ('افتح الطلب النصي الحر', Icons.edit_note_rounded, widget.onOpenFreeOrder),
       'pharmacy' => ('افتح قسم الصيدليات', Icons.medication_rounded, () => widget.onOpenService('pharmacy')),
-      'rides' => ('احجز مشوار الآن', Icons.directions_car_rounded, () => widget.onOpenService('rides_parcels')),
-      'parcels' => ('أرسل طرد الآن', Icons.inventory_2_rounded, () => widget.onOpenService('rides_parcels')),
+      'rides' => ('احجز مشوار الآن', Icons.directions_car_rounded, () => widget.onOpenService('rides')),
+      'parcels' => ('افتح اطلبها طرود', Icons.inventory_2_rounded, () => widget.onOpenService('parcels')),
       'market' => ('تصفّح سوق اطلبها', Icons.shopping_bag_rounded, () => widget.onOpenService('market')),
       _ => ('', Icons.auto_awesome_rounded, () {}),
     };
