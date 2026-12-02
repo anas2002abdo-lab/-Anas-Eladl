@@ -1,6 +1,11 @@
+import fs from 'node:fs';
+import path from 'node:path';
 import { initializeApp, getApps, type App } from 'firebase-admin/app';
 import { getAuth } from 'firebase-admin/auth';
-import firebaseConfig from '../../firebase-applet-config.json';
+
+const firebaseConfig = JSON.parse(
+  fs.readFileSync(path.resolve(process.cwd(), 'firebase-applet-config.json'), 'utf8')
+) as { projectId?: string };
 
 const ADMIN_APP_NAME = 'otlobha-cloudsql-auth';
 

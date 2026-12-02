@@ -1,10 +1,5 @@
-import { createRequire } from 'node:module';
-import path from 'node:path';
-import { pathToFileURL } from 'node:url';
 import sharp from 'sharp';
-import { removeBackground, type Config } from '@imgly/background-removal-node';
-
-const require = createRequire(import.meta.url);
+import { GoogleGenAI } from '@google/genai';
 
 export class ProductImageAiError extends Error {
   readonly statusCode: number;
@@ -29,19 +24,6 @@ const ALLOWED_MIMES = new Set([
   'image/heic',
   'image/heif',
 ]);
-
-function resolveLocalModelPublicPath(): string {
-  try {
-    const pkgJsonPath = require.resolve('@imgly/background-removal-node/package.json');
-    const distDir = path.join(path.dirname(pkgJsonPath), 'dist');
-    const url = pathToFileURL(distDir).href;
-    return url.endsWith('/') ? url : `${url}/`;
-  } catch {
-    const fallbackDir = path.resolve(process.cwd(), 'node_modules/@imgly/background-removal-node/dist');
-    const url = pathToFileURL(fallbackDir).href;
-    return url.endsWith('/') ? url : `${url}/`;
-  }
-}
 
 function decodeImageInput(rawInput: string, fallbackMime?: string): { buffer: Buffer; mimeType: string } {
   const trimmed = String(rawInput || '').trim();
@@ -94,9 +76,122 @@ export interface WhiteBackgroundResult {
   ms: number;
 }
 
+async function isolateForegroundWithGemini(normalizedJpeg: Buffer): Promise<Buffer | null> {
+  const apiKey = (process.env.GEMINI_API_KEY || '').trim();
+  if (!apiKey) return null;
+
+  try {
+    const ai = new GoogleGenAI({ apiKey });
+    const response = await ai.models.generateContent({
+      model: 'gemini-2.5-flash-image',
+      contents: [
+        {
+          role: 'user',
+          parts: [
+            {
+              inlineData: {
+                mimeType: 'image/jpeg',
+                data: normalizedJpeg.toString('base64'),
+              },
+            },
+            {
+              text: 'Remove the background completely and place the exact product centered on a pure solid white (#FFFFFF) e-commerce studio background. Preserve every detail, shape, color, and label text of the product faithfully without altering or distorting the product.',
+            },
+          ],
+        },
+      ],
+    });
+
+    const parts = response.candidates?.[0]?.content?.parts || [];
+    for (const part of parts) {
+      if (part.inlineData?.data && String(part.inlineData.mimeType || '').startsWith('image/')) {
+        return Buffer.from(part.inlineData.data, 'base64');
+      }
+    }
+    return null;
+  } catch (err) {
+    console.warn('[ProductImageAI] Gemini background isolation unavailable, using studio fallback:', err);
+    return null;
+  }
+}
+
 /**
- * Uses the local ONNX ISNet AI foreground segmentation model (@imgly/background-removal-node)
- * to cleanly isolate the product and place it centered on a pure solid white (#FFFFFF) studio background.
+ * Lightweight border flood-fill fallback when Gemini image editing is unavailable:
+ * removes uniform outer background pixels connected to the image edges.
+ */
+async function stripBorderBackgroundFallback(normalizedPng: Buffer): Promise<Buffer> {
+  const { data, info } = await sharp(normalizedPng)
+    .ensureAlpha()
+    .raw()
+    .toBuffer({ resolveWithObject: true });
+
+  const { width, height } = info;
+  const out = Buffer.from(data);
+
+  // Sample 4 corner pixels to estimate background color
+  const cornerOffsets = [
+    0,
+    (width - 1) * 4,
+    (height - 1) * width * 4,
+    ((height - 1) * width + (width - 1)) * 4,
+  ];
+  let bgR = 0;
+  let bgG = 0;
+  let bgB = 0;
+  for (const off of cornerOffsets) {
+    bgR += out[off];
+    bgG += out[off + 1];
+    bgB += out[off + 2];
+  }
+  bgR = Math.round(bgR / 4);
+  bgG = Math.round(bgG / 4);
+  bgB = Math.round(bgB / 4);
+
+  const threshold = 42;
+  const visited = new Uint8Array(width * height);
+  const queue = new Int32Array(width * height);
+  let head = 0;
+  let tail = 0;
+
+  const tryEnqueue = (x: number, y: number) => {
+    const idx = y * width + x;
+    if (visited[idx]) return;
+    const off = idx * 4;
+    const dr = Math.abs(out[off] - bgR);
+    const dg = Math.abs(out[off + 1] - bgG);
+    const db = Math.abs(out[off + 2] - bgB);
+    if (dr + dg + db <= threshold * 3 && Math.max(dr, dg, db) <= threshold) {
+      visited[idx] = 1;
+      queue[tail++] = idx;
+    }
+  };
+
+  for (let x = 0; x < width; x++) {
+    tryEnqueue(x, 0);
+    tryEnqueue(x, height - 1);
+  }
+  for (let y = 1; y < height - 1; y++) {
+    tryEnqueue(0, y);
+    tryEnqueue(width - 1, y);
+  }
+
+  while (head < tail) {
+    const idx = queue[head++];
+    out[idx * 4 + 3] = 0;
+    const x = idx % width;
+    const y = (idx - x) / width;
+    if (x > 0) tryEnqueue(x - 1, y);
+    if (x < width - 1) tryEnqueue(x + 1, y);
+    if (y > 0) tryEnqueue(x, y - 1);
+    if (y < height - 1) tryEnqueue(x, y + 1);
+  }
+
+  return sharp(out, { raw: { width, height, channels: 4 } }).png().toBuffer();
+}
+
+/**
+ * Isolates the product using Gemini image editing (with lightweight sharp fallback)
+ * and places it centered on a pure solid white (#FFFFFF) 800x800 studio background.
  */
 export async function processProductImageWhiteBackground(
   imageDataUrl: string,
@@ -105,19 +200,18 @@ export async function processProductImageWhiteBackground(
   const startedAt = Date.now();
   const { buffer } = decodeImageInput(imageDataUrl, mimeTypeHint);
 
+  let normalizedJpeg: Buffer;
   let normalizedPng: Buffer;
   try {
-    normalizedPng = await sharp(buffer)
-      .rotate()
-      .resize({
-        width: 1024,
-        height: 1024,
-        fit: 'inside',
-        withoutEnlargement: true,
-      })
-      .png()
-      .toBuffer();
-  } catch (err) {
+    const base = sharp(buffer).rotate().resize({
+      width: 1024,
+      height: 1024,
+      fit: 'inside',
+      withoutEnlargement: true,
+    });
+    normalizedJpeg = await base.clone().jpeg({ quality: 90 }).toBuffer();
+    normalizedPng = await base.clone().png().toBuffer();
+  } catch {
     throw new ProductImageAiError(
       'الملف المرفوع ليس صورة صالحة. يرجى اختيار صورة واضحة للمنتج.',
       400,
@@ -125,36 +219,14 @@ export async function processProductImageWhiteBackground(
     );
   }
 
-  const config: Config = {
-    publicPath: resolveLocalModelPublicPath(),
-    model: 'small',
-    output: {
-      format: 'image/png',
-      quality: 0.95,
-    },
-  };
-
-  let foregroundPng: Buffer;
-  try {
-    const inputBlob = new Blob([new Uint8Array(normalizedPng)], { type: 'image/png' });
-    const resultBlob = await removeBackground(inputBlob, config);
-    const arrayBuf = await resultBlob.arrayBuffer();
-    foregroundPng = Buffer.from(arrayBuf);
-  } catch (err) {
-    console.error('[ProductImageAI] Background removal failed:', err);
-    throw new ProductImageAiError(
-      'تعذر حذف خلفية الصورة بالذكاء الاصطناعي حاليًا. يرجى المحاولة مرة أخرى بصورة أوضح.',
-      502,
-      'BG_REMOVAL_MODEL_ERROR'
-    );
-  }
+  const aiResult = await isolateForegroundWithGemini(normalizedJpeg);
+  const isolatedBuffer = aiResult ?? (await stripBorderBackgroundFallback(normalizedPng));
 
   try {
-    // Trim transparent margins around the isolated product so it sits nicely centered
-    let trimmedFg = foregroundPng;
+    let trimmedFg = isolatedBuffer;
     try {
-      const candidate = await sharp(foregroundPng)
-        .trim({ background: { r: 0, g: 0, b: 0, alpha: 0 }, threshold: 10 })
+      const candidate = await sharp(isolatedBuffer)
+        .trim({ threshold: 14 })
         .png()
         .toBuffer();
       const meta = await sharp(candidate).metadata();
@@ -162,7 +234,7 @@ export async function processProductImageWhiteBackground(
         trimmedFg = candidate;
       }
     } catch {
-      // Keep untrimmed foreground if trim fails (e.g. near-uniform image)
+      // Keep untrimmed image if trim fails (e.g. near-uniform image)
     }
 
     const canvasSize = 800;
@@ -188,7 +260,7 @@ export async function processProductImageWhiteBackground(
     })
       .composite([{ input: fittedFg, gravity: 'centre' }])
       .flatten({ background: { r: 255, g: 255, b: 255 } })
-      .jpeg({ quality: 88, mozjpeg: true })
+      .jpeg({ quality: 86, mozjpeg: true })
       .toBuffer();
 
     const dataUrl = `data:image/jpeg;base64,${finalJpeg.toString('base64')}`;

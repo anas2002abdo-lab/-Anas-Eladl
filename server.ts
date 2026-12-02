@@ -5,7 +5,6 @@ import http from 'http';
 import path from 'path';
 import zlib from 'zlib';
 import nodemailer from 'nodemailer';
-import { createServer as createViteServer } from 'vite';
 import { WebSocket, WebSocketServer } from 'ws';
 import {
   buildFtsMatchQuery,
@@ -583,6 +582,62 @@ function ensureOrderChatStarter(orderId: string, captainName: string) {
     message: { ...created, is_delivery_proof: Boolean(created.is_delivery_proof) },
   });
 }
+
+function initAdminAutoChatSchema() {
+  db.exec(`
+    CREATE TABLE IF NOT EXISTS admin_auto_chat_config (
+      id INTEGER PRIMARY KEY CHECK (id = 1),
+      enabled INTEGER NOT NULL DEFAULT 1,
+      message_type TEXT NOT NULL DEFAULT 'text',
+      message_text TEXT NOT NULL DEFAULT '',
+      media_url TEXT NOT NULL DEFAULT '',
+      poll_options TEXT NOT NULL DEFAULT '',
+      trigger_status TEXT NOT NULL DEFAULT 'delivered',
+      updated_at TEXT
+    );
+  `);
+  db.prepare(`
+    INSERT OR IGNORE INTO admin_auto_chat_config (id, enabled, message_type, message_text, media_url, poll_options, trigger_status)
+    VALUES (1, 1, 'text', 'شكراً لطلبك من اطلبها! كيف تقيّم تجربتك معنا؟', '', 'ممتاز, جيد جداً, مقبول, سيء', 'delivered');
+  `).run();
+}
+initAdminAutoChatSchema();
+
+function injectAdminAutoChatMessage(orderId: string, statusTrigger: string) {
+  const config = db.prepare('SELECT * FROM admin_auto_chat_config WHERE id = 1').get() as Record<string, any> | undefined;
+  if (!config || Number(config.enabled) !== 1) return;
+  if (String(config.trigger_status || 'delivered') !== statusTrigger) return;
+
+  const msgId = uid('msg');
+  const text = String(config.message_text || '');
+  const mediaUrl = String(config.media_url || '');
+  const msgType = String(config.message_type || 'text');
+  const pollOpts = String(config.poll_options || '');
+
+  db.prepare(`
+    INSERT INTO order_chat_messages (id, order_id, sender_role, sender_name, message_text, image_url, is_delivery_proof)
+    VALUES (?, ?, 'admin', 'إدارة اطلبها', ?, ?, 0)
+  `).run(
+    msgId,
+    orderId,
+    JSON.stringify({
+      text,
+      type: msgType,
+      media_url: mediaUrl,
+      poll_options: pollOpts ? pollOpts.split(',').map((s: string) => s.trim()).filter(Boolean) : [],
+      votes: {},
+    }),
+    msgType === 'image' ? mediaUrl : null
+  );
+
+  const created = db.prepare('SELECT * FROM order_chat_messages WHERE id = ?').get(msgId) as Record<string, unknown>;
+  broadcastOrderChat(orderId, {
+    type: 'chat:message',
+    order_id: orderId,
+    message: { ...created, is_delivery_proof: Boolean(created.is_delivery_proof) },
+  });
+}
+
 
 interface ServerOrderStoreSection {
   id: string;
@@ -6598,6 +6653,46 @@ app.get('/api/roles', requireAuth, requireRole(...ALL_ADMIN_ROLES), (_req, res) 
 });
 
 // Admin Team & Custom Permissions Management (Section 19 RBAC & Custom Privileges)
+app.get('/api/admin/auto-chat-config', requireAuth, requireRole(...ALL_ADMIN_ROLES), (_req, res) => {
+  const row = db.prepare('SELECT * FROM admin_auto_chat_config WHERE id = 1').get() || {
+    enabled: 1,
+    message_type: 'text',
+    message_text: 'شكراً لطلبك من اطلبها!',
+    media_url: '',
+    poll_options: 'ممتاز, جيد جداً, مقبول, سيء',
+    trigger_status: 'delivered',
+  };
+  res.json({ ok: true, config: row });
+});
+
+app.put('/api/admin/auto-chat-config', requireAuth, requireRole(...ALL_ADMIN_ROLES), (req, res) => {
+  const auth = req.auth!;
+  if (auth.email !== 'anas2002abdo@gmail.com' && !['super_admin', 'admin'].includes(auth.role)) {
+    return res.status(403).json({ error: 'متاح للإدارة الرئيسية فقط' });
+  }
+  const { enabled, message_type, message_text, media_url, poll_options, trigger_status } = req.body;
+  db.prepare(`
+    INSERT INTO admin_auto_chat_config (id, enabled, message_type, message_text, media_url, poll_options, trigger_status, updated_at)
+    VALUES (1, ?, ?, ?, ?, ?, ?, datetime('now'))
+    ON CONFLICT(id) DO UPDATE SET
+      enabled = excluded.enabled,
+      message_type = excluded.message_type,
+      message_text = excluded.message_text,
+      media_url = excluded.media_url,
+      poll_options = excluded.poll_options,
+      trigger_status = excluded.trigger_status,
+      updated_at = datetime('now')
+  `).run(
+    enabled ? 1 : 0,
+    String(message_type || 'text'),
+    String(message_text || ''),
+    String(media_url || ''),
+    String(poll_options || ''),
+    String(trigger_status || 'delivered')
+  );
+  res.json({ ok: true });
+});
+
 app.get('/api/admin/users', requireAuth, requireRole(...ALL_ADMIN_ROLES), (_req, res) => {
   const rows = db
     .prepare(
@@ -12653,6 +12748,7 @@ app.patch(
 
     if (allPickedUp) {
       ensureOrderChatStarter(order_id, String(cap.full_name));
+      injectAdminAutoChatMessage(order_id, 'on_the_way');
       broadcastOrderChat(order_id, {
         type: 'order:status',
         order_id,
@@ -12787,6 +12883,7 @@ app.patch(
   }
 
   broadcastOrderChat(order_id, { type: 'order:status', order_id, status: effectiveStatus });
+  injectAdminAutoChatMessage(order_id, effectiveStatus);
 
   if (order.customer_id) {
     if (effectiveStatus === 'on_the_way') {
@@ -14373,6 +14470,7 @@ async function startServer() {
 
   if (process.env.NODE_ENV !== 'production' && process.env.DISABLE_VITE !== '1') {
     try {
+      const { createServer: createViteServer } = await import('vite');
       const vite = await createViteServer({
         server: {
           middlewareMode: true,

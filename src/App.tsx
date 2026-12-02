@@ -64,6 +64,7 @@ import { CloudDatabaseSection } from './components/CloudDatabaseSection.tsx';
 import { PublicStoreWebPage } from './components/PublicStoreWebPage.tsx';
 import { StoreReviewsAdminSection } from './components/StoreReviewsAdminSection.tsx';
 import { AdminRecipesSection } from './components/AdminRecipesSection.tsx';
+import { AdminAutoChatConfigSection } from './components/AdminAutoChatConfigSection.tsx';
 import { AdminMainCategoriesSection } from './components/AdminMainCategoriesSection.tsx';
 import { PWAInstallButton, OfflineIndicator } from './components/PWAInstallButton.tsx';
 import type { User as FirebaseUser } from 'firebase/auth';
@@ -551,6 +552,7 @@ export default function App() {
               { id: 'captains', label: isAr ? 'الكباتن وتوثيق المركبات' : 'Captains & KYC', icon: Truck },
               { id: 'market', label: isAr ? 'إدارة السوق (C2C)' : 'Otlobha Market', icon: ShoppingBag },
               { id: 'support', label: isAr ? 'التواصل مع العملاء والدعم' : 'Customer Support', icon: MessageSquare },
+              { id: 'auto_chat', label: isAr ? 'رسائل الشات التلقائية' : 'Auto Chat Messages', icon: MessageSquare },
               { id: 'notifications', label: isAr ? 'الإشعارات والحملات' : 'Push Notifications', icon: Bell },
             ],
           },
@@ -1193,6 +1195,9 @@ export default function App() {
               )}
               {activeTab === 'recipes' && portalMode === 'admin' && (
                 <AdminRecipesSection lang={lang} onNotify={notify} />
+              )}
+              {activeTab === 'auto_chat' && portalMode === 'admin' && (
+                <AdminAutoChatConfigSection isAr={isAr} onNotify={notify} />
               )}
               {activeTab === 'merchant_excel' && portalMode === 'merchant' && merchantSession && (
                 <MerchantMasterLinkPanel

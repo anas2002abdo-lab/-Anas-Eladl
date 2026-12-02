@@ -1,4 +1,4 @@
-import { Request, Response, Express } from 'express';
+import type { Request, Response, Express } from 'express';
 import { db, uid } from './db.ts';
 import { requireAuth, requireRole, isAdminAuth, ALL_ADMIN_ROLES } from './auth.ts';
 

@@ -4,9 +4,12 @@ import path from 'path';
 import crypto from 'crypto';
 import { hydrateSqliteFromPersistDirIfNeeded } from './sqlitePersist.ts';
 
+const defaultDbPath = process.env.K_SERVICE
+  ? '/tmp/otlobha-local/otlobha.db'
+  : path.resolve(process.cwd(), 'otlobha.db');
 export const dbPath = process.env.OTLOBHA_DB_PATH
   ? path.resolve(process.env.OTLOBHA_DB_PATH)
-  : path.resolve(process.cwd(), 'otlobha.db');
+  : defaultDbPath;
 fs.mkdirSync(path.dirname(dbPath), { recursive: true });
 hydrateSqliteFromPersistDirIfNeeded(dbPath);
 export const db = new Database(dbPath);
