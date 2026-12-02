@@ -11,4 +11,5 @@ otlobha.db*
 *.db-wal
 *.db-shm
 *.db-journal
+*.sqlite*
 .backups/
