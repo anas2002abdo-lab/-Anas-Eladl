@@ -1,7 +1,7 @@
 import crypto from 'crypto';
 import type { Request, Response, Express } from 'express';
 import { db, uid, recordAuditLog, postDoubleEntryLedger } from './db.ts';
-import { requireAuth, optionalAuth, requireRole, ALL_ADMIN_ROLES } from './auth.ts';
+import { requireAuth, optionalAuth, requireRole, ALL_ADMIN_ROLES, validateAuthConfiguration } from './auth.ts';
 
 const MAX_SEATS_PER_CUSTOMER_PER_TRIP = 3;
 const MIN_CANCEL_BEFORE_DEPARTURE_HOURS = 3;
@@ -31,6 +31,36 @@ function getPaymentMethodLabelAr(method: unknown): string {
   if (m === 'vodafone_cash') return 'فودافون كاش';
   if (m === 'instapay') return 'إنستا باي (InstaPay)';
   return 'الدفع عند الوصول (كاش)';
+}
+
+function escapeHtml(val: unknown): string {
+  return String(val ?? '')
+    .replace(/&/g, '&amp;')
+    .replace(/</g, '&lt;')
+    .replace(/>/g, '&gt;')
+    .replace(/"/g, '&quot;')
+    .replace(/'/g, '&#39;');
+}
+
+function signTravelTicketDownload(bookingId: string, expSec: number): string {
+  const { accessSecret } = validateAuthConfiguration();
+  return crypto
+    .createHmac('sha256', accessSecret)
+    .update(`travel_ticket:${bookingId}:${expSec}`)
+    .digest('base64url');
+}
+
+function verifyTravelTicketDownload(bookingId: string, expRaw: unknown, sigRaw: unknown): boolean {
+  const expSec = Number(expRaw);
+  const sig = String(sigRaw || '').trim();
+  if (!Number.isFinite(expSec) || !sig || Math.floor(Date.now() / 1000) > expSec) {
+    return false;
+  }
+  const expected = signTravelTicketDownload(bookingId, expSec);
+  const a = Buffer.from(sig);
+  const b = Buffer.from(expected);
+  if (a.length !== b.length) return false;
+  return crypto.timingSafeEqual(a, b);
 }
 
 function parseDepartureIso(input: unknown, durationMinutesRaw?: unknown): string | null {
@@ -1239,6 +1269,283 @@ export function registerTravelRoutes(app: Express): void {
     requireRole('customer', ...ALL_ADMIN_ROLES),
     handleCustomerCancelBooking
   );
+
+  // 6c. Issue signed travel ticket download link for customer mobile/web
+  app.get(
+    '/api/customer/travel-bookings/:id/ticket-link',
+    requireAuth,
+    requireRole('customer', ...ALL_ADMIN_ROLES),
+    (req: Request, res: Response) => {
+      try {
+        const bookingId = String(req.params.id || '').trim();
+        const row = db
+          .prepare('SELECT id, customer_id, ticket_number FROM travel_bookings WHERE id = ?')
+          .get(bookingId) as { id: string; customer_id: string; ticket_number?: string } | undefined;
+
+        if (!row) {
+          return res.status(404).json({ error: 'تذكرة الحجز غير موجودة' });
+        }
+        if (req.auth!.role === 'customer' && String(row.customer_id) !== req.auth!.id) {
+          return res.status(403).json({ error: 'لا تملك صلاحية تحميل هذه التذكرة' });
+        }
+
+        const expSec = Math.floor(Date.now() / 1000) + 30 * 60;
+        const sig = signTravelTicketDownload(bookingId, expSec);
+        const encId = encodeURIComponent(bookingId);
+        const basePath = `/api/travel-tickets/${encId}/download?exp=${expSec}&sig=${encodeURIComponent(sig)}`;
+
+        res.json({
+          ok: true,
+          ticket_number: row.ticket_number || `OTL-TRV-${bookingId.slice(-6).toUpperCase()}`,
+          download_url: `${basePath}&auto=1`,
+          view_url: basePath,
+          html_attachment_url: `${basePath}&attachment=1`,
+          expires_at: new Date(expSec * 1000).toISOString(),
+        });
+      } catch (err) {
+        res.status(500).json({ error: err instanceof Error ? err.message : 'تعذر إنشاء رابط تنزيل التذكرة' });
+      }
+    }
+  );
+
+  // 6d. Downloadable & Printable Official E-Ticket endpoint (with auto PNG download for mobile/web)
+  app.get('/api/travel-tickets/:id/download', (req: Request, res: Response) => {
+    try {
+      const bookingId = String(req.params.id || '').trim();
+      const auth = optionalAuth(req);
+      const sigValid = verifyTravelTicketDownload(bookingId, req.query.exp, req.query.sig);
+
+      if (!sigValid && !auth) {
+        return res.status(403).send('رابط التذكرة منتهي الصلاحية أو غير مصرح به');
+      }
+
+      const row = db
+        .prepare(`
+          SELECT b.*,
+                 COALESCE(NULLIF(b.customer_name, ''), cu.full_name, 'عميل اطلبها') as resolved_customer_name,
+                 COALESCE(NULLIF(b.customer_phone, ''), cu.phone, '') as resolved_customer_phone,
+                 t.captain_id, t.travel_type, t.from_city, t.to_city, t.pickup_location,
+                 t.departure_time, t.departure_at, t.price as unit_price, t.car_model,
+                 c.full_name as captain_name, c.phone as captain_phone,
+                 c.vehicle_type, c.plate_number
+          FROM travel_bookings b
+          JOIN travel_trips t ON t.id = b.travel_trip_id
+          JOIN captains c ON c.id = t.captain_id
+          LEFT JOIN customers cu ON cu.id = b.customer_id
+          WHERE b.id = ?
+        `)
+        .get(bookingId) as Record<string, any> | undefined;
+
+      if (!row) {
+        return res.status(404).send('التذكرة غير موجودة');
+      }
+
+      const authAllowed =
+        Boolean(auth) &&
+        ((ALL_ADMIN_ROLES as readonly string[]).includes(auth!.role) ||
+          (auth!.role === 'customer' && String(row.customer_id) === auth!.id) ||
+          (auth!.role === 'captain' && String(row.captain_id) === auth!.id));
+
+      if (!sigValid && !authAllowed) {
+        return res.status(403).send('رابط التذكرة منتهي الصلاحية أو غير مصرح به');
+      }
+
+      const ticketNo = String(row.ticket_number || `OTL-TRV-${bookingId.slice(-6).toUpperCase()}`);
+      const isPrivate = String(row.travel_type) === 'private';
+      const statusStr = String(row.status || 'confirmed');
+      const statusLabel =
+        statusStr === 'confirmed'
+          ? 'حجز مؤكد ✓'
+          : statusStr === 'cancelled_by_captain'
+            ? 'ملغاة من السائق'
+            : 'ملغاة من العميل';
+      const statusColor = statusStr === 'confirmed' ? '#10b981' : '#dc2626';
+      const autoDownload = String(req.query.auto || '') === '1';
+      const attachmentMode = String(req.query.attachment || '') === '1';
+
+      const ticketData = {
+        ticket_number: ticketNo,
+        travel_type_label: isPrivate ? 'تذكرة سفر خاصة' : 'تذكرة سفر عامة',
+        status_label: statusLabel,
+        is_confirmed: statusStr === 'confirmed',
+        from_city: String(row.from_city || ''),
+        to_city: String(row.to_city || ''),
+        pickup_location: String(row.pickup_location || row.from_city || ''),
+        departure_time: String(row.departure_time || ''),
+        customer_name: String(row.resolved_customer_name || 'عميل اطلبها'),
+        customer_phone: String(row.resolved_customer_phone || ''),
+        seats_booked: Number(row.seats_booked || 1),
+        payment_method_label: getPaymentMethodLabelAr(row.payment_method),
+        total_price: Number(row.total_price || 0),
+        captain_name: String(row.captain_name || 'سائق اطلبها'),
+        captain_phone: String(row.captain_phone || ''),
+        vehicle_label: `${String(row.car_model || row.vehicle_type || 'سيارة مجهزة')}${
+          row.plate_number ? ` (${String(row.plate_number)})` : ''
+        }`,
+      };
+
+      const html = `<!doctype html>
+<html lang="ar" dir="rtl">
+<head>
+  <meta charset="utf-8" />
+  <meta name="viewport" content="width=device-width,initial-scale=1" />
+  <title>تذكرة سفر اطلبها — ${escapeHtml(ticketNo)}</title>
+  <style>
+    * { box-sizing: border-box; font-family: Tahoma, 'Segoe UI', Arial, sans-serif; }
+    body { margin: 0; background: #f1f5f9; color: #0f172a; padding: 18px; display: flex; flex-direction: column; align-items: center; min-height: 100vh; }
+    .actions { width: 100%; max-width: 440px; display: flex; gap: 8px; margin-bottom: 14px; }
+    .btn { flex: 1; border: 0; border-radius: 12px; padding: 12px 14px; font-weight: 800; font-size: 13px; cursor: pointer; text-align: center; }
+    .btn-primary { background: #4f46e5; color: #fff; }
+    .btn-secondary { background: #059669; color: #fff; }
+    .card { width: 100%; max-width: 440px; background: #fff; border-radius: 24px; overflow: hidden; box-shadow: 0 18px 40px rgba(15,23,42,.12); border: 1px solid #e2e8f0; }
+    .hdr { background: linear-gradient(135deg, #4338ca, #312e81); color: #fff; padding: 20px; text-align: center; }
+    .badges { display: flex; justify-content: space-between; gap: 8px; margin-bottom: 12px; }
+    .badge { padding: 4px 10px; border-radius: 999px; font-size: 11px; font-weight: 800; background: rgba(255,255,255,.16); }
+    .badge-status { background: ${statusColor}; color: #fff; }
+    .ticket-no { font-size: 22px; font-weight: 900; letter-spacing: 1px; margin: 6px 0 12px; }
+    .route { background: rgba(255,255,255,.14); border-radius: 14px; padding: 10px 14px; font-size: 17px; font-weight: 800; }
+    .body { padding: 18px 20px; font-size: 13px; }
+    .sec-title { font-weight: 800; color: #4338ca; margin: 12px 0 6px; font-size: 13px; }
+    .row { display: flex; justify-content: space-between; gap: 12px; padding: 4px 0; }
+    .lbl { color: #64748b; }
+    .val { font-weight: 700; color: #0f172a; text-align: left; }
+    .price { font-size: 16px; font-weight: 900; color: #4338ca; }
+    .sep { border-top: 1px dashed #cbd5e1; margin: 12px 0; }
+    .ftr { background: #f8fafc; text-align: center; padding: 12px; font-size: 11px; color: #64748b; border-top: 1px solid #e2e8f0; }
+    @media print { body { background: #fff; padding: 0; } .actions { display: none; } .card { box-shadow: none; } }
+  </style>
+</head>
+<body>
+  <div class="actions">
+    <button type="button" class="btn btn-primary" onclick="downloadTicketPng()">⬇ تنزيل التذكرة كصورة (PNG)</button>
+    <button type="button" class="btn btn-secondary" onclick="window.print()">طباعة / PDF</button>
+  </div>
+  <div class="card">
+    <div class="hdr">
+      <div class="badges">
+        <span class="badge">${escapeHtml(ticketData.travel_type_label)}</span>
+        <span class="badge badge-status">${escapeHtml(ticketData.status_label)}</span>
+      </div>
+      <div style="font-size:12px;opacity:.85">تذكرة رحلة سفر رسمية — منصة اطلبها</div>
+      <div class="ticket-no">${escapeHtml(ticketData.ticket_number)}</div>
+      <div class="route">${escapeHtml(ticketData.from_city)} ← ${escapeHtml(ticketData.to_city)}</div>
+    </div>
+    <div class="body">
+      <div class="sec-title">بيانات الراكب (الحاجز)</div>
+      <div class="row"><span class="lbl">الاسم:</span><span class="val">${escapeHtml(ticketData.customer_name)}</span></div>
+      ${ticketData.customer_phone ? `<div class="row"><span class="lbl">الهاتف:</span><span class="val">${escapeHtml(ticketData.customer_phone)}</span></div>` : ''}
+      <div class="row"><span class="lbl">عدد الأفراد:</span><span class="val">${escapeHtml(ticketData.seats_booked)} فرد</span></div>
+      <div class="row"><span class="lbl">طريقة الدفع:</span><span class="val">${escapeHtml(ticketData.payment_method_label)}</span></div>
+      <div class="row"><span class="lbl">إجمالي الأجرة:</span><span class="val price">${escapeHtml(ticketData.total_price)} ج.م</span></div>
+      <div class="sep"></div>
+      <div class="sec-title">تفاصيل الرحلة المحجوزة</div>
+      <div class="row"><span class="lbl">مكان التواجد:</span><span class="val">${escapeHtml(ticketData.pickup_location)}</span></div>
+      <div class="row"><span class="lbl">موعد الانطلاق:</span><span class="val">${escapeHtml(ticketData.departure_time)}</span></div>
+      <div class="sep"></div>
+      <div class="sec-title">بيانات السائق والمركبة</div>
+      <div class="row"><span class="lbl">السائق:</span><span class="val">${escapeHtml(ticketData.captain_name)}</span></div>
+      ${ticketData.captain_phone ? `<div class="row"><span class="lbl">هاتف السائق:</span><span class="val">${escapeHtml(ticketData.captain_phone)}</span></div>` : ''}
+      <div class="row"><span class="lbl">المركبة:</span><span class="val">${escapeHtml(ticketData.vehicle_label)}</span></div>
+    </div>
+    <div class="ftr">تذكرة صادرة إلكترونيًا من منصة اطلبها · يرجى إبرازها للسائق عند التجمع</div>
+  </div>
+  <script>
+    const TICKET = ${JSON.stringify(ticketData).replace(/</g, '\\u003c')};
+    function drawTicketPng() {
+      const c = document.createElement('canvas');
+      c.width = 900; c.height = 1220;
+      const ctx = c.getContext('2d');
+      ctx.direction = 'rtl';
+      ctx.fillStyle = '#f8fafc';
+      ctx.fillRect(0, 0, c.width, c.height);
+      const grad = ctx.createLinearGradient(0, 0, 900, 320);
+      grad.addColorStop(0, '#4338ca'); grad.addColorStop(1, '#312e81');
+      ctx.fillStyle = grad;
+      ctx.fillRect(0, 0, 900, 330);
+      ctx.fillStyle = '#ffffff'; ctx.textAlign = 'center';
+      ctx.font = 'bold 24px Tahoma, Arial, sans-serif';
+      ctx.fillText('تذكرة رحلة سفر رسمية — منصة اطلبها', 450, 72);
+      ctx.font = '900 44px Tahoma, Arial, sans-serif';
+      ctx.fillText(TICKET.ticket_number, 450, 145);
+      ctx.fillStyle = 'rgba(255,255,255,0.16)';
+      ctx.fillRect(90, 185, 720, 74);
+      ctx.fillStyle = '#ffffff';
+      ctx.font = 'bold 30px Tahoma, Arial, sans-serif';
+      ctx.fillText(TICKET.from_city + '  ←  ' + TICKET.to_city, 450, 233);
+      ctx.fillStyle = TICKET.is_confirmed ? '#10b981' : '#dc2626';
+      ctx.fillRect(310, 275, 280, 38);
+      ctx.fillStyle = '#ffffff';
+      ctx.font = 'bold 20px Tahoma, Arial, sans-serif';
+      ctx.fillText(TICKET.travel_type_label + ' · ' + TICKET.status_label, 450, 301);
+
+      let y = 395;
+      function drawSection(title, rows) {
+        ctx.fillStyle = '#4338ca'; ctx.textAlign = 'right';
+        ctx.font = 'bold 24px Tahoma, Arial, sans-serif';
+        ctx.fillText(title, 840, y); y += 44;
+        for (const [k, v] of rows) {
+          ctx.fillStyle = '#64748b'; ctx.textAlign = 'right';
+          ctx.font = '22px Tahoma, Arial, sans-serif';
+          ctx.fillText(k + ':', 840, y);
+          ctx.fillStyle = '#0f172a'; ctx.textAlign = 'left';
+          ctx.font = 'bold 22px Tahoma, Arial, sans-serif';
+          ctx.fillText(String(v || ''), 60, y);
+          y += 42;
+        }
+        ctx.strokeStyle = '#cbd5e1'; ctx.setLineDash([8, 6]);
+        ctx.beginPath(); ctx.moveTo(60, y); ctx.lineTo(840, y); ctx.stroke();
+        ctx.setLineDash([]); y += 44;
+      }
+      drawSection('بيانات الراكب (الحاجز)', [
+        ['الاسم', TICKET.customer_name],
+        ...(TICKET.customer_phone ? [['رقم الهاتف', TICKET.customer_phone]] : []),
+        ['عدد الأفراد', TICKET.seats_booked + ' فرد'],
+        ['طريقة الدفع', TICKET.payment_method_label],
+        ['إجمالي الأجرة', TICKET.total_price + ' ج.م'],
+      ]);
+      drawSection('تفاصيل الرحلة المحجوزة', [
+        ['مكان التواجد', TICKET.pickup_location],
+        ['موعد الانطلاق', TICKET.departure_time],
+      ]);
+      drawSection('بيانات السائق والمركبة', [
+        ['السائق', TICKET.captain_name],
+        ...(TICKET.captain_phone ? [['هاتف السائق', TICKET.captain_phone]] : []),
+        ['المركبة', TICKET.vehicle_label],
+      ]);
+      ctx.fillStyle = '#64748b'; ctx.textAlign = 'center';
+      ctx.font = '18px Tahoma, Arial, sans-serif';
+      ctx.fillText('تذكرة إلكترونية صادرة من منصة اطلبها — يرجى إبرازها للسائق', 450, 1175);
+      return c;
+    }
+    function downloadTicketPng() {
+      const c = drawTicketPng();
+      c.toBlob(function(blob) {
+        if (!blob) return;
+        const url = URL.createObjectURL(blob);
+        const a = document.createElement('a');
+        a.href = url;
+        a.download = 'Otlobha-Ticket-' + TICKET.ticket_number.replace(/[^A-Za-z0-9_-]/g, '') + '.png';
+        document.body.appendChild(a);
+        a.click();
+        a.remove();
+        setTimeout(function() { URL.revokeObjectURL(url); }, 2000);
+      }, 'image/png');
+    }
+    ${autoDownload ? 'window.addEventListener("load", function(){ setTimeout(downloadTicketPng, 250); });' : ''}
+  </script>
+</body>
+</html>`;
+
+      res.setHeader('Content-Type', 'text/html; charset=utf-8');
+      if (attachmentMode) {
+        const safeName = ticketNo.replace(/[^A-Za-z0-9_-]/g, '') || bookingId;
+        res.setHeader('Content-Disposition', `attachment; filename="Otlobha-Ticket-${safeName}.html"`);
+      }
+      res.send(html);
+    } catch (err) {
+      res.status(500).send(err instanceof Error ? err.message : 'تعذر تحميل التذكرة');
+    }
+  });
 
   // 7. Admin updates captain travel publishing permissions
   app.patch('/api/admin/captains/:id/travel-permissions', requireAuth, requireRole(...ALL_ADMIN_ROLES), (req: Request, res: Response) => {

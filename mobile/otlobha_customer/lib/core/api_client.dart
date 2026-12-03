@@ -132,6 +132,15 @@ class OtlobhaCustomerApi {
     return uri.replace(queryParameters: queryParameters);
   }
 
+  Uri resolveApiUri(String pathOrUrl) {
+    final trimmed = pathOrUrl.trim();
+    if (trimmed.startsWith('http://') || trimmed.startsWith('https://')) {
+      return Uri.parse(trimmed);
+    }
+    final normalizedPath = trimmed.startsWith('/') ? trimmed : '/$trimmed';
+    return Uri.parse('$_resolvedBaseUrl$normalizedPath');
+  }
+
   static String get _wsBaseUrl {
     final clean = _resolvedBaseUrl;
     if (clean.startsWith('https://')) {
@@ -2474,6 +2483,17 @@ class OtlobhaCustomerApi {
       json: true,
     );
     return _decode(res, endpointHint: '/api/customer/travel-bookings/$bookingId/cancel');
+  }
+
+  Future<Map<String, dynamic>> getCustomerTravelTicketLink(String bookingId) async {
+    final encId = Uri.encodeComponent(bookingId);
+    final res = await _sendWithAuth(
+      (h) => http.get(
+        _apiUri('/api/customer/travel-bookings/$encId/ticket-link'),
+        headers: h,
+      ),
+    );
+    return _decode(res, endpointHint: '/api/customer/travel-bookings/$bookingId/ticket-link');
   }
 }
 

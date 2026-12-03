@@ -8,6 +8,7 @@ import {
   CheckCircle2,
   Clock,
   Copy,
+  Download,
   MapPin,
   Phone,
   QrCode,
@@ -55,6 +56,129 @@ function getBookingStatusBadge(status: string | undefined) {
     return { label: 'ملغاة من السائق', cls: 'bg-rose-100 text-rose-800' };
   }
   return { label: 'حجز مؤكد', cls: 'bg-emerald-500 text-white' };
+}
+
+function downloadTravelTicketPng(ticket: any, notify: (msg: string) => void): void {
+  try {
+    const ticketNo = String(ticket?.ticket_number || `OTL-TRV-${String(ticket?.id || '').slice(-6).toUpperCase()}`);
+    const isPrivate = String(ticket?.travel_type || '') === 'private';
+    const badge = getBookingStatusBadge(ticket?.status);
+
+    const canvas = document.createElement('canvas');
+    canvas.width = 900;
+    canvas.height = 1220;
+    const ctx = canvas.getContext('2d');
+    if (!ctx) {
+      notify('تعذر إنشاء صورة التذكرة في المتصفح');
+      return;
+    }
+
+    ctx.direction = 'rtl';
+    ctx.fillStyle = '#f8fafc';
+    ctx.fillRect(0, 0, canvas.width, canvas.height);
+
+    const grad = ctx.createLinearGradient(0, 0, 900, 330);
+    grad.addColorStop(0, '#4338ca');
+    grad.addColorStop(1, '#312e81');
+    ctx.fillStyle = grad;
+    ctx.fillRect(0, 0, 900, 330);
+
+    ctx.fillStyle = '#ffffff';
+    ctx.textAlign = 'center';
+    ctx.font = 'bold 24px Tahoma, Arial, sans-serif';
+    ctx.fillText('تذكرة رحلة سفر رسمية — منصة اطلبها', 450, 72);
+
+    ctx.font = '900 44px Tahoma, Arial, sans-serif';
+    ctx.fillText(ticketNo, 450, 145);
+
+    ctx.fillStyle = 'rgba(255,255,255,0.16)';
+    ctx.fillRect(90, 185, 720, 74);
+    ctx.fillStyle = '#ffffff';
+    ctx.font = 'bold 30px Tahoma, Arial, sans-serif';
+    ctx.fillText(`${ticket?.from_city || ''}  ←  ${ticket?.to_city || ''}`, 450, 233);
+
+    const isConfirmed = String(ticket?.status || 'confirmed') === 'confirmed';
+    ctx.fillStyle = isConfirmed ? '#10b981' : '#dc2626';
+    ctx.fillRect(280, 275, 340, 38);
+    ctx.fillStyle = '#ffffff';
+    ctx.font = 'bold 20px Tahoma, Arial, sans-serif';
+    ctx.fillText(`${isPrivate ? 'تذكرة سفر خاصة' : 'تذكرة سفر عامة'} · ${badge.label}`, 450, 301);
+
+    let y = 395;
+    const drawSection = (title: string, rows: Array<[string, string]>) => {
+      ctx.fillStyle = '#4338ca';
+      ctx.textAlign = 'right';
+      ctx.font = 'bold 24px Tahoma, Arial, sans-serif';
+      ctx.fillText(title, 840, y);
+      y += 44;
+      for (const [k, v] of rows) {
+        ctx.fillStyle = '#64748b';
+        ctx.textAlign = 'right';
+        ctx.font = '22px Tahoma, Arial, sans-serif';
+        ctx.fillText(`${k}:`, 840, y);
+
+        ctx.fillStyle = '#0f172a';
+        ctx.textAlign = 'left';
+        ctx.font = 'bold 22px Tahoma, Arial, sans-serif';
+        ctx.fillText(v, 60, y);
+        y += 42;
+      }
+      ctx.strokeStyle = '#cbd5e1';
+      ctx.setLineDash([8, 6]);
+      ctx.beginPath();
+      ctx.moveTo(60, y);
+      ctx.lineTo(840, y);
+      ctx.stroke();
+      ctx.setLineDash([]);
+      y += 44;
+    };
+
+    drawSection('بيانات الراكب (الحاجز)', [
+      ['الاسم', String(ticket?.customer_name || 'عميل اطلبها')],
+      ...(ticket?.customer_phone ? [['رقم الهاتف', String(ticket.customer_phone)] as [string, string]] : []),
+      ['عدد الأفراد', `${ticket?.seats_booked || 1} فرد`],
+      ['طريقة الدفع', String(ticket?.payment_method_label_ar || 'الدفع عند الوصول (كاش)')],
+      ['إجمالي الأجرة', `${ticket?.total_price || 0} ج.م`],
+    ]);
+
+    drawSection('تفاصيل الرحلة المحجوزة', [
+      ['مكان التواجد', String(ticket?.pickup_location || ticket?.from_city || '')],
+      ['موعد الانطلاق', String(ticket?.departure_time || '')],
+    ]);
+
+    const vehicleStr = `${String(ticket?.car_model || ticket?.vehicle_type || 'سيارة مجهزة')}${
+      ticket?.plate_number ? ` (${String(ticket.plate_number)})` : ''
+    }`;
+    drawSection('بيانات السائق والمركبة', [
+      ['السائق', String(ticket?.captain_name || 'سائق اطلبها')],
+      ...(ticket?.captain_phone ? [['هاتف السائق', String(ticket.captain_phone)] as [string, string]] : []),
+      ['المركبة', vehicleStr],
+    ]);
+
+    ctx.fillStyle = '#64748b';
+    ctx.textAlign = 'center';
+    ctx.font = '18px Tahoma, Arial, sans-serif';
+    ctx.fillText('تذكرة إلكترونية صادرة من منصة اطلبها — يرجى إبرازها للسائق عند التجمع', 450, 1175);
+
+    canvas.toBlob((blob) => {
+      if (!blob) {
+        notify('تعذر تصدير صورة التذكرة');
+        return;
+      }
+      const url = URL.createObjectURL(blob);
+      const a = document.createElement('a');
+      a.href = url;
+      const safeNo = ticketNo.replace(/[^A-Za-z0-9_-]/g, '') || 'ticket';
+      a.download = `Otlobha-Ticket-${safeNo}.png`;
+      document.body.appendChild(a);
+      a.click();
+      a.remove();
+      window.setTimeout(() => URL.revokeObjectURL(url), 2000);
+      notify(`تم تنزيل التذكرة (${ticketNo}) كصورة على جهازك بنجاح`);
+    }, 'image/png');
+  } catch (err) {
+    notify((err as Error).message || 'تعذر تنزيل التذكرة');
+  }
 }
 
 export function CustomerTravelBookingView({ notify }: Props) {
@@ -474,6 +598,14 @@ export function CustomerTravelBookingView({ notify }: Props) {
                             <Ticket className="w-3.5 h-3.5" />
                             عرض التذكرة
                           </button>
+                          <button
+                            type="button"
+                            onClick={() => downloadTravelTicketPng(b, notify)}
+                            className="px-3.5 py-2 rounded-xl bg-emerald-600 hover:bg-emerald-700 text-white text-xs font-bold flex items-center gap-1.5"
+                          >
+                            <Download className="w-3.5 h-3.5" />
+                            تنزيل التذكرة
+                          </button>
                           {isConfirmed && (
                             canCancel ? (
                               confirmCancelId === b.id ? (
@@ -871,6 +1003,14 @@ export function CustomerTravelBookingView({ notify }: Props) {
               )}
 
               <div className="flex flex-wrap items-center gap-2 pt-2">
+                <button
+                  type="button"
+                  onClick={() => downloadTravelTicketPng(activeTicket, notify)}
+                  className="flex-1 py-2.5 px-3 rounded-xl bg-indigo-600 hover:bg-indigo-700 text-white font-bold flex items-center justify-center gap-1.5"
+                >
+                  <Download className="w-3.5 h-3.5" />
+                  تنزيل التذكرة
+                </button>
                 {activeTicket.captain_phone && (
                   <a
                     href={`tel:${activeTicket.captain_phone}`}

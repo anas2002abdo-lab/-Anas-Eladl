@@ -41,6 +41,7 @@ class _TravelBookingScreenState extends State<TravelBookingScreen> {
   Map<String, dynamic> _paymentSettings = const {};
   bool _loadingTrips = true;
   bool _loadingBookings = false;
+  String? _downloadingBookingId;
   String? _errorMsg;
   DateTime _now = DateTime.now();
   Timer? _tickTimer;
@@ -131,6 +132,51 @@ class _TravelBookingScreenState extends State<TravelBookingScreen> {
     try {
       await launchUrl(uri, mode: LaunchMode.externalApplication);
     } catch (_) {}
+  }
+
+  Future<void> _downloadTicket(Map<String, dynamic> ticket) async {
+    final bookingId = (ticket['id'] ?? '').toString().trim();
+    if (bookingId.isEmpty) return;
+    if (!widget.api.hasTokens) {
+      if (mounted) {
+        ScaffoldMessenger.of(context).showSnackBar(
+          const SnackBar(content: Text('يرجى تسجيل الدخول أولاً لتنزيل التذكرة')),
+        );
+      }
+      return;
+    }
+    if (mounted) setState(() => _downloadingBookingId = bookingId);
+    try {
+      final res = await widget.api.getCustomerTravelTicketLink(bookingId);
+      final rawPath = (res['download_url'] ?? res['view_url'] ?? '').toString().trim();
+      if (rawPath.isEmpty) {
+        throw Exception('تعذر تجهيز رابط تنزيل التذكرة');
+      }
+      final uri = widget.api.resolveApiUri(rawPath);
+      final launched = await launchUrl(uri, mode: LaunchMode.externalApplication);
+      if (!launched) {
+        throw Exception('تعذر فتح المتصفح لتنزيل التذكرة');
+      }
+      if (!mounted) return;
+      ScaffoldMessenger.of(context).showSnackBar(
+        const SnackBar(
+          backgroundColor: Color(0xFF059669),
+          content: Text('جاري فتح وتنزيل تذكرة السفر...'),
+        ),
+      );
+    } catch (e) {
+      if (!mounted) return;
+      ScaffoldMessenger.of(context).showSnackBar(
+        SnackBar(
+          backgroundColor: _primaryRed,
+          content: Text(e.toString().replaceFirst('Exception: ', '')),
+        ),
+      );
+    } finally {
+      if (mounted && _downloadingBookingId == bookingId) {
+        setState(() => _downloadingBookingId = null);
+      }
+    }
   }
 
   String _formatCountdown(String? iso) {
@@ -401,6 +447,26 @@ class _TravelBookingScreenState extends State<TravelBookingScreen> {
                       ],
 
                       const SizedBox(height: 16),
+                      ElevatedButton.icon(
+                        onPressed: _downloadingBookingId == (ticket['id'] ?? '').toString()
+                            ? null
+                            : () => _downloadTicket(ticket),
+                        style: ElevatedButton.styleFrom(
+                          backgroundColor: _indigo,
+                          foregroundColor: Colors.white,
+                          padding: const EdgeInsets.symmetric(vertical: 12),
+                          shape: RoundedRectangleBorder(borderRadius: BorderRadius.circular(12)),
+                        ),
+                        icon: _downloadingBookingId == (ticket['id'] ?? '').toString()
+                            ? const SizedBox(
+                                width: 16,
+                                height: 16,
+                                child: CircularProgressIndicator(strokeWidth: 2, color: Colors.white),
+                              )
+                            : const Icon(Icons.download_rounded, size: 18),
+                        label: const Text('تنزيل التذكرة', style: TextStyle(fontWeight: FontWeight.bold)),
+                      ),
+                      const SizedBox(height: 8),
                       if (captainPhone.isNotEmpty) ...[
                         ElevatedButton.icon(
                           onPressed: () => _callCaptain(captainPhone),
@@ -1334,36 +1400,66 @@ class _TravelBookingScreenState extends State<TravelBookingScreen> {
                     label: const Text('عرض التذكرة', style: TextStyle(fontSize: 12, fontWeight: FontWeight.bold)),
                   ),
                 ),
-                if (canCancel) ...[
-                  const SizedBox(width: 8),
-                  OutlinedButton.icon(
-                    onPressed: () => _confirmCancelBooking(b),
+                const SizedBox(width: 8),
+                Expanded(
+                  child: OutlinedButton.icon(
+                    onPressed: _downloadingBookingId == (b['id'] ?? '').toString()
+                        ? null
+                        : () => _downloadTicket(b),
                     style: OutlinedButton.styleFrom(
-                      foregroundColor: _primaryRed,
-                      side: const BorderSide(color: _primaryRed),
-                      padding: const EdgeInsets.symmetric(horizontal: 10, vertical: 10),
+                      foregroundColor: _indigo,
+                      side: const BorderSide(color: _indigo),
+                      padding: const EdgeInsets.symmetric(vertical: 10),
                       shape: RoundedRectangleBorder(borderRadius: BorderRadius.circular(10)),
                     ),
-                    icon: const Icon(Icons.cancel_outlined, size: 16),
-                    label: const Text('إلغاء', style: TextStyle(fontSize: 12, fontWeight: FontWeight.bold)),
+                    icon: _downloadingBookingId == (b['id'] ?? '').toString()
+                        ? const SizedBox(
+                            width: 14,
+                            height: 14,
+                            child: CircularProgressIndicator(strokeWidth: 2, color: _indigo),
+                          )
+                        : const Icon(Icons.download_rounded, size: 16),
+                    label: const Text('تنزيل التذكرة', style: TextStyle(fontSize: 12, fontWeight: FontWeight.bold)),
                   ),
-                ],
-                if (captainPhone.isNotEmpty) ...[
-                  const SizedBox(width: 8),
-                  OutlinedButton.icon(
-                    onPressed: () => _callCaptain(captainPhone),
-                    style: OutlinedButton.styleFrom(
-                      foregroundColor: const Color(0xFF059669),
-                      side: const BorderSide(color: Color(0xFF059669)),
-                      padding: const EdgeInsets.symmetric(horizontal: 10, vertical: 10),
-                      shape: RoundedRectangleBorder(borderRadius: BorderRadius.circular(10)),
-                    ),
-                    icon: const Icon(Icons.call, size: 16),
-                    label: const Text('اتصال', style: TextStyle(fontSize: 12, fontWeight: FontWeight.bold)),
-                  ),
-                ],
+                ),
               ],
             ),
+            if (canCancel || captainPhone.isNotEmpty) ...[
+              const SizedBox(height: 8),
+              Row(
+                children: [
+                  if (canCancel)
+                    Expanded(
+                      child: OutlinedButton.icon(
+                        onPressed: () => _confirmCancelBooking(b),
+                        style: OutlinedButton.styleFrom(
+                          foregroundColor: _primaryRed,
+                          side: const BorderSide(color: _primaryRed),
+                          padding: const EdgeInsets.symmetric(vertical: 10),
+                          shape: RoundedRectangleBorder(borderRadius: BorderRadius.circular(10)),
+                        ),
+                        icon: const Icon(Icons.cancel_outlined, size: 16),
+                        label: const Text('إلغاء التذكرة', style: TextStyle(fontSize: 12, fontWeight: FontWeight.bold)),
+                      ),
+                    ),
+                  if (canCancel && captainPhone.isNotEmpty) const SizedBox(width: 8),
+                  if (captainPhone.isNotEmpty)
+                    Expanded(
+                      child: OutlinedButton.icon(
+                        onPressed: () => _callCaptain(captainPhone),
+                        style: OutlinedButton.styleFrom(
+                          foregroundColor: const Color(0xFF059669),
+                          side: const BorderSide(color: Color(0xFF059669)),
+                          padding: const EdgeInsets.symmetric(vertical: 10),
+                          shape: RoundedRectangleBorder(borderRadius: BorderRadius.circular(10)),
+                        ),
+                        icon: const Icon(Icons.call, size: 16),
+                        label: const Text('اتصال بالسائق', style: TextStyle(fontSize: 12, fontWeight: FontWeight.bold)),
+                      ),
+                    ),
+                ],
+              ),
+            ],
           ],
         ),
       ),

@@ -2338,6 +2338,17 @@ export const api = {
         body: JSON.stringify({ reason }),
       }
     ),
+  getCustomerTravelTicketLink: (bookingId: string) =>
+    request<{
+      ok: boolean;
+      ticket_number: string;
+      download_url: string;
+      view_url: string;
+      html_attachment_url: string;
+      expires_at: string;
+    }>(`/api/customer/travel-bookings/${encodeURIComponent(bookingId)}/ticket-link`, {
+      cache: 'no-store',
+    }),
   updateCaptainTravelPermissions: (
     captainId: string,
     body: { can_publish_private_travel: boolean; can_publish_public_travel: boolean }
