@@ -1770,6 +1770,23 @@ app.put('/api/pricing/:id', requireAuth, requirePermission('pricing.manage'), (r
     id
   );
 
+  if (String(existing.service_type) === 'travel' || id === 'pr_travel') {
+    try {
+      const fmRow = db
+        .prepare("SELECT config_json FROM financial_model_settings WHERE id = 'default'")
+        .get() as { config_json?: string } | undefined;
+      if (fmRow?.config_json) {
+        const parsed = JSON.parse(fmRow.config_json);
+        parsed.travel_commission_pct = values.commission_rate;
+        db.prepare("UPDATE financial_model_settings SET config_json = ?, updated_at = datetime('now') WHERE id = 'default'").run(
+          JSON.stringify(parsed)
+        );
+      }
+    } catch {
+      // ignore if financial_model_settings not initialized
+    }
+  }
+
   recordAuditLog({
     action: 'PRICING_RULE_UPDATED',
     entity_type: 'pricing_rules',
@@ -7565,6 +7582,14 @@ app.put('/api/financial-model', requireAuth, requireRole('super_admin', 'finance
   const input = req.body as FinancialModelInput;
   const output = calculateFinancialModel(input);
   db.prepare("UPDATE financial_model_settings SET config_json = ?, updated_at = datetime('now') WHERE id = 'default'").run(JSON.stringify(input));
+  if (typeof input.travel_commission_pct === 'number' && Number.isFinite(input.travel_commission_pct)) {
+    const rate = Math.max(0, Math.min(100, Number(input.travel_commission_pct)));
+    db.prepare(`
+      UPDATE pricing_rules
+      SET commission_rate = ?, captain_delivery_share_pct = ?, updated_at = datetime('now')
+      WHERE id = 'pr_travel' OR service_type = 'travel'
+    `).run(rate, Math.max(0, 100 - rate));
+  }
   recordAuditLog({
     action: 'FINANCIAL_MODEL_UPDATED',
     entity_type: 'financial_model_settings',

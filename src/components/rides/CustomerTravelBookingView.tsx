@@ -1,20 +1,29 @@
 import React, { useEffect, useState } from 'react';
 import {
+  AlertTriangle,
+  Ban,
+  Banknote,
   Calendar,
   Car,
   CheckCircle2,
   Clock,
+  Copy,
   MapPin,
   Phone,
+  QrCode,
   Search,
   ShieldCheck,
+  Smartphone,
   Star,
   Ticket,
   Timer,
+  Trash2,
+  Upload,
   Users,
   X,
 } from 'lucide-react';
 import { api } from '../../lib/api.ts';
+import type { PaymentSettings } from '../../shared/types.ts';
 
 interface Props {
   notify: (msg: string) => void;
@@ -37,6 +46,17 @@ function formatCountdown(iso: string | null | undefined, nowMs: number): string 
   return `ينطلق خلال ${pad(hours)}:${pad(mins)}:${pad(secs)}`;
 }
 
+function getBookingStatusBadge(status: string | undefined) {
+  const s = String(status || 'confirmed');
+  if (s === 'cancelled_by_customer') {
+    return { label: 'ملغاة من العميل', cls: 'bg-rose-100 text-rose-800' };
+  }
+  if (s === 'cancelled_by_captain') {
+    return { label: 'ملغاة من السائق', cls: 'bg-rose-100 text-rose-800' };
+  }
+  return { label: 'حجز مؤكد', cls: 'bg-emerald-500 text-white' };
+}
+
 export function CustomerTravelBookingView({ notify }: Props) {
   const [travelType, setTravelType] = useState<'private' | 'public'>('public');
   const [fromCity, setFromCity] = useState('');
@@ -47,9 +67,14 @@ export function CustomerTravelBookingView({ notify }: Props) {
   const [viewMode, setViewMode] = useState<'browse' | 'my_bookings'>('browse');
   const [selectedTrip, setSelectedTrip] = useState<any | null>(null);
   const [seatsBooked, setSeatsBooked] = useState<number>(1);
+  const [paymentMethod, setPaymentMethod] = useState<'cash' | 'vodafone_cash' | 'instapay'>('cash');
+  const [paymentProofUrl, setPaymentProofUrl] = useState('');
+  const [paymentSettings, setPaymentSettings] = useState<PaymentSettings | null>(null);
   const [bookingModal, setBookingModal] = useState(false);
   const [submittingBooking, setSubmittingBooking] = useState(false);
   const [activeTicket, setActiveTicket] = useState<any | null>(null);
+  const [confirmCancelId, setConfirmCancelId] = useState<string | null>(null);
+  const [cancellingId, setCancellingId] = useState<string | null>(null);
   const [nowMs, setNowMs] = useState(() => Date.now());
 
   const loadTrips = async () => {
@@ -77,12 +102,22 @@ export function CustomerTravelBookingView({ notify }: Props) {
     }
   };
 
+  const loadPaymentSettings = async () => {
+    try {
+      const cfg = await api.getPaymentSettings();
+      setPaymentSettings(cfg);
+    } catch {
+      // fallback silently
+    }
+  };
+
   useEffect(() => {
     void loadTrips();
     void loadBookings();
   }, [travelType]);
 
   useEffect(() => {
+    void loadPaymentSettings();
     const timer = window.setInterval(() => setNowMs(Date.now()), 1000);
     return () => window.clearInterval(timer);
   }, []);
@@ -92,15 +127,32 @@ export function CustomerTravelBookingView({ notify }: Props) {
     void loadTrips();
   };
 
+  const requiresProof = paymentMethod === 'vodafone_cash' || paymentMethod === 'instapay';
+  const missingProof = requiresProof && !paymentProofUrl.trim();
+
   const handleBookSubmit = async () => {
     if (!selectedTrip) return;
+    if (missingProof) {
+      notify(
+        paymentMethod === 'vodafone_cash'
+          ? 'يجب إرفاق صورة إيصال تحويل فودافون كاش أولاً قبل تأكيد التذكرة'
+          : 'يجب إرفاق صورة إيصال تحويل إنستا باي أولاً قبل تأكيد التذكرة'
+      );
+      return;
+    }
     setSubmittingBooking(true);
     try {
-      const res = await api.bookTravelTrip(selectedTrip.id, seatsBooked);
+      const res = await api.bookTravelTrip(selectedTrip.id, {
+        seats_booked: seatsBooked,
+        payment_method: paymentMethod,
+        payment_proof_image_url: paymentProofUrl,
+      });
       notify('تم تأكيد حجز رحلة السفر وإصدار التذكرة بنجاح!');
       setBookingModal(false);
       setSelectedTrip(null);
       setSeatsBooked(1);
+      setPaymentMethod('cash');
+      setPaymentProofUrl('');
       await loadTrips();
       await loadBookings();
       setViewMode('my_bookings');
@@ -114,6 +166,29 @@ export function CustomerTravelBookingView({ notify }: Props) {
     }
   };
 
+  const handleCancelBooking = async (bookingId: string) => {
+    setCancellingId(bookingId);
+    try {
+      const res = await api.cancelCustomerTravelBooking(bookingId);
+      notify(res.message || 'تم إلغاء التذكرة وإعادة المقاعد للرحلة بنجاح');
+      setConfirmCancelId(null);
+      if (activeTicket?.id === bookingId) {
+        setActiveTicket(null);
+      }
+      await loadTrips();
+      await loadBookings();
+    } catch (err) {
+      notify((err as Error).message || 'تعذر إلغاء التذكرة');
+    } finally {
+      setCancellingId(null);
+    }
+  };
+
+  const copyText = (val: string, label: string) => {
+    navigator.clipboard?.writeText(val);
+    notify(`تم نسخ ${label}: ${val}`);
+  };
+
   return (
     <div className="space-y-6">
       {/* Sub-Header & Navigation */}
@@ -124,7 +199,7 @@ export function CustomerTravelBookingView({ notify }: Props) {
             حجز للسفر بين المحافظات والمدن (Intercity Travel)
           </h2>
           <p className="text-xs text-slate-500 mt-0.5">
-            احجز لـ 1 حتى 3 أفراد كحد أقصى في الرحلات العامة أو الخاصة واحصل على تذكرتك الرسمية فورًا
+            احجز لـ 1 حتى 3 أفراد (كاش أو فودافون كاش أو إنستا باي) مع إمكانية الإلغاء قبل الانطلاق بـ 3 ساعات
           </p>
         </div>
 
@@ -140,7 +215,10 @@ export function CustomerTravelBookingView({ notify }: Props) {
           </button>
           <button
             type="button"
-            onClick={() => setViewMode('my_bookings')}
+            onClick={() => {
+              setViewMode('my_bookings');
+              void loadBookings();
+            }}
             className={`px-4 py-2 rounded-lg text-xs font-bold transition ${
               viewMode === 'my_bookings' ? 'bg-white text-indigo-600 shadow-sm' : 'text-slate-600 hover:text-slate-900'
             }`}
@@ -316,6 +394,8 @@ export function CustomerTravelBookingView({ notify }: Props) {
                         onClick={() => {
                           setSelectedTrip(trip);
                           setSeatsBooked(1);
+                          setPaymentMethod('cash');
+                          setPaymentProofUrl('');
                           setBookingModal(true);
                         }}
                         className="py-2 px-4 bg-indigo-600 hover:bg-indigo-700 disabled:opacity-50 text-white rounded-xl text-xs font-bold transition shadow-sm"
@@ -340,45 +420,102 @@ export function CustomerTravelBookingView({ notify }: Props) {
             </div>
           ) : (
             <div className="space-y-3">
-              {bookings.map((b) => (
-                <div key={b.id} className="bg-white rounded-2xl p-4 border border-slate-200 shadow-sm flex flex-col sm:flex-row items-start sm:items-center justify-between gap-4">
-                  <div className="space-y-1">
-                    <div className="flex flex-wrap items-center gap-2">
-                      <span className={`px-2 py-0.5 rounded-md text-[10px] font-bold ${
-                        b.travel_type === 'private' ? 'bg-amber-100 text-amber-800' : 'bg-indigo-100 text-indigo-800'
-                      }`}>
-                        {b.travel_type === 'private' ? 'رحلة خاصة' : 'رحلة عامة'}
-                      </span>
-                      {b.ticket_number && (
-                        <span className="px-2 py-0.5 rounded-md text-[10px] font-bold bg-slate-100 text-slate-700">
-                          {b.ticket_number}
-                        </span>
-                      )}
-                      <span className="text-xs font-bold text-slate-900">{b.from_city} ← {b.to_city}</span>
-                    </div>
-                    <div className="text-xs text-slate-700 font-medium">
-                      مكان التواجد: {b.pickup_location || b.from_city}
-                    </div>
-                    <div className="text-xs text-slate-500">
-                      موعد الانطلاق: {b.departure_time} • الأفراد: {b.seats_booked}
-                    </div>
-                    <div className="text-xs text-slate-600">
-                      السائق: <strong>{b.captain_name}</strong> ({b.captain_phone}) • المركبة: {b.car_model || b.vehicle_type}
+              {bookings.map((b) => {
+                const badge = getBookingStatusBadge(b.status);
+                const isConfirmed = String(b.status || 'confirmed') === 'confirmed';
+                const canCancel = isConfirmed && Boolean(b.can_customer_cancel);
+                return (
+                  <div key={b.id} className="bg-white rounded-2xl p-4 border border-slate-200 shadow-sm space-y-3">
+                    <div className="flex flex-col sm:flex-row items-start sm:items-center justify-between gap-4">
+                      <div className="space-y-1">
+                        <div className="flex flex-wrap items-center gap-2">
+                          <span className={`px-2 py-0.5 rounded-md text-[10px] font-bold ${
+                            b.travel_type === 'private' ? 'bg-amber-100 text-amber-800' : 'bg-indigo-100 text-indigo-800'
+                          }`}>
+                            {b.travel_type === 'private' ? 'رحلة خاصة' : 'رحلة عامة'}
+                          </span>
+                          <span className={`px-2 py-0.5 rounded-md text-[10px] font-bold ${badge.cls}`}>
+                            {badge.label}
+                          </span>
+                          {b.ticket_number && (
+                            <span className="px-2 py-0.5 rounded-md text-[10px] font-bold bg-slate-100 text-slate-700">
+                              {b.ticket_number}
+                            </span>
+                          )}
+                          <span className="px-2 py-0.5 rounded-md text-[10px] font-bold bg-emerald-50 text-emerald-700">
+                            {b.payment_method_label_ar || 'كاش عند الوصول'}
+                          </span>
+                        </div>
+                        <div className="text-sm font-bold text-slate-900">{b.from_city} ← {b.to_city}</div>
+                        <div className="text-xs text-slate-700 font-medium">
+                          مكان التواجد: {b.pickup_location || b.from_city}
+                        </div>
+                        <div className="text-xs text-slate-500">
+                          موعد الانطلاق: {b.departure_time} • الأفراد: {b.seats_booked}
+                        </div>
+                        <div className="text-xs text-slate-600">
+                          السائق: <strong>{b.captain_name}</strong> ({b.captain_phone}) • المركبة: {b.car_model || b.vehicle_type}
+                        </div>
+                        {!isConfirmed && b.cancel_reason && (
+                          <div className="text-[11px] text-rose-700 bg-rose-50 px-2.5 py-1 rounded-lg border border-rose-100">
+                            سبب الإلغاء: {b.cancel_reason}
+                          </div>
+                        )}
+                      </div>
+
+                      <div className="flex sm:flex-col items-center sm:items-end gap-2 w-full sm:w-auto justify-between shrink-0">
+                        <div className="text-sm font-black text-indigo-600">{b.total_price} ج.م</div>
+                        <div className="flex flex-wrap items-center gap-2">
+                          <button
+                            type="button"
+                            onClick={() => setActiveTicket(b)}
+                            className="px-3.5 py-2 rounded-xl bg-indigo-600 hover:bg-indigo-700 text-white text-xs font-bold flex items-center gap-1.5"
+                          >
+                            <Ticket className="w-3.5 h-3.5" />
+                            عرض التذكرة
+                          </button>
+                          {isConfirmed && (
+                            canCancel ? (
+                              confirmCancelId === b.id ? (
+                                <div className="flex items-center gap-1.5">
+                                  <button
+                                    type="button"
+                                    disabled={cancellingId === b.id}
+                                    onClick={() => void handleCancelBooking(b.id)}
+                                    className="px-3 py-2 rounded-xl bg-rose-600 hover:bg-rose-700 text-white text-xs font-bold"
+                                  >
+                                    {cancellingId === b.id ? 'جاري الإلغاء...' : 'تأكيد إلغاء التذكرة'}
+                                  </button>
+                                  <button
+                                    type="button"
+                                    onClick={() => setConfirmCancelId(null)}
+                                    className="px-2.5 py-2 rounded-xl bg-slate-100 text-slate-700 text-xs font-bold"
+                                  >
+                                    تراجع
+                                  </button>
+                                </div>
+                              ) : (
+                                <button
+                                  type="button"
+                                  onClick={() => setConfirmCancelId(b.id)}
+                                  className="px-3 py-2 rounded-xl border border-rose-300 text-rose-700 hover:bg-rose-50 text-xs font-bold flex items-center gap-1"
+                                >
+                                  <Ban className="w-3.5 h-3.5" />
+                                  إلغاء التذكرة
+                                </button>
+                              )
+                            ) : (
+                              <span className="px-2.5 py-1.5 rounded-xl bg-slate-100 text-slate-500 text-[11px] font-semibold">
+                                انتهت مهلة الإلغاء (أقل من 3 ساعات)
+                              </span>
+                            )
+                          )}
+                        </div>
+                      </div>
                     </div>
                   </div>
-                  <div className="flex sm:flex-col items-center sm:items-end gap-2 w-full sm:w-auto justify-between">
-                    <div className="text-sm font-black text-indigo-600">{b.total_price} ج.م</div>
-                    <button
-                      type="button"
-                      onClick={() => setActiveTicket(b)}
-                      className="px-3.5 py-2 rounded-xl bg-indigo-600 hover:bg-indigo-700 text-white text-xs font-bold flex items-center gap-1.5"
-                    >
-                      <Ticket className="w-3.5 h-3.5" />
-                      عرض التذكرة
-                    </button>
-                  </div>
-                </div>
-              ))}
+                );
+              })}
             </div>
           )}
         </div>
@@ -386,8 +523,8 @@ export function CustomerTravelBookingView({ notify }: Props) {
 
       {/* Booking Modal */}
       {bookingModal && selectedTrip && (
-        <div className="fixed inset-0 z-50 bg-black/50 backdrop-blur-xs flex items-center justify-center p-4">
-          <div className="bg-white rounded-3xl max-w-md w-full p-6 shadow-2xl space-y-4 animate-in fade-in zoom-in duration-200">
+        <div className="fixed inset-0 z-50 bg-black/50 backdrop-blur-xs flex items-center justify-center p-4 overflow-y-auto">
+          <div className="bg-white rounded-3xl max-w-md w-full p-6 shadow-2xl space-y-4 my-auto max-h-[92vh] overflow-y-auto">
             <div className="flex items-center justify-between border-b border-slate-100 pb-3">
               <h3 className="text-base font-bold text-slate-900">تأكيد حجز مقعد السفر</h3>
               <button
@@ -436,13 +573,192 @@ export function CustomerTravelBookingView({ notify }: Props) {
                 </div>
               </div>
 
+              {/* Payment Method Selector */}
+              <div className="space-y-2 pt-1">
+                <label className="block font-bold text-slate-700">طريقة الدفع لحجز التذكرة:</label>
+
+                <label
+                  className={`flex items-center gap-2.5 p-3 rounded-xl border cursor-pointer ${
+                    paymentMethod === 'cash' ? 'border-emerald-500 bg-emerald-50/70' : 'border-slate-200 hover:bg-slate-50'
+                  }`}
+                >
+                  <input
+                    type="radio"
+                    name="travel_payment"
+                    checked={paymentMethod === 'cash'}
+                    onChange={() => {
+                      setPaymentMethod('cash');
+                      setPaymentProofUrl('');
+                    }}
+                  />
+                  <Banknote className="w-4 h-4 text-emerald-600 shrink-0" />
+                  <div className="flex-1">
+                    <div className="font-bold text-slate-900">الدفع عند الوصول (كاش للسائق)</div>
+                    <div className="text-[11px] text-slate-500">ادفع قيمة التذكرة نقدًا للسائق عند التجمع</div>
+                  </div>
+                </label>
+
+                {paymentSettings?.vodafone_cash_enabled !== false && (
+                  <div
+                    className={`rounded-xl border transition ${
+                      paymentMethod === 'vodafone_cash' ? 'border-rose-500 bg-rose-50/60' : 'border-slate-200'
+                    }`}
+                  >
+                    <label className="flex items-center gap-2.5 p-3 cursor-pointer">
+                      <input
+                        type="radio"
+                        name="travel_payment"
+                        checked={paymentMethod === 'vodafone_cash'}
+                        onChange={() => setPaymentMethod('vodafone_cash')}
+                      />
+                      <Smartphone className="w-4 h-4 text-rose-600 shrink-0" />
+                      <div className="flex-1">
+                        <div className="font-bold text-slate-900">فودافون كاش (Vodafone Cash)</div>
+                        <div className="text-[11px] text-slate-500">
+                          {paymentSettings?.vodafone_cash_instructions_ar || 'حوّل المبلغ على رقم فودافون كاش وأرفق صورة الإيصال'}
+                        </div>
+                      </div>
+                    </label>
+                    {paymentMethod === 'vodafone_cash' && (
+                      <div className="px-3 pb-3 space-y-2 border-t border-rose-200/70 pt-2">
+                        <div className="flex items-center justify-between gap-2 bg-white border border-rose-200 rounded-xl p-2.5">
+                          <div>
+                            <div className="text-[10px] text-slate-500">رقم التحويل:</div>
+                            <div dir="ltr" className="font-mono font-bold text-sm text-rose-900">
+                              {paymentSettings?.vodafone_cash_number || 'لم يتم إضافة الرقم بعد'}
+                            </div>
+                          </div>
+                          {paymentSettings?.vodafone_cash_number && (
+                            <button
+                              type="button"
+                              onClick={() => copyText(paymentSettings.vodafone_cash_number, 'رقم فودافون كاش')}
+                              className="px-2.5 py-1.5 rounded-lg bg-rose-600 text-white text-[11px] font-bold flex items-center gap-1"
+                            >
+                              <Copy className="w-3.5 h-3.5" />
+                              نسخ
+                            </button>
+                          )}
+                        </div>
+                      </div>
+                    )}
+                  </div>
+                )}
+
+                {paymentSettings?.instapay_enabled !== false && (
+                  <div
+                    className={`rounded-xl border transition ${
+                      paymentMethod === 'instapay' ? 'border-purple-500 bg-purple-50/60' : 'border-slate-200'
+                    }`}
+                  >
+                    <label className="flex items-center gap-2.5 p-3 cursor-pointer">
+                      <input
+                        type="radio"
+                        name="travel_payment"
+                        checked={paymentMethod === 'instapay'}
+                        onChange={() => setPaymentMethod('instapay')}
+                      />
+                      <QrCode className="w-4 h-4 text-purple-600 shrink-0" />
+                      <div className="flex-1">
+                        <div className="font-bold text-slate-900">إنستا باي (InstaPay)</div>
+                        <div className="text-[11px] text-slate-500">
+                          {paymentSettings?.instapay_instructions_ar || 'حوّل عبر InstaPay وأرفق صورة التحويل'}
+                        </div>
+                      </div>
+                    </label>
+                    {paymentMethod === 'instapay' && (
+                      <div className="px-3 pb-3 space-y-2 border-t border-purple-200/70 pt-2">
+                        {paymentSettings?.instapay_qr_image_url && (
+                          <div className="flex justify-center">
+                            <img
+                              src={paymentSettings.instapay_qr_image_url}
+                              alt="InstaPay QR"
+                              className="w-32 h-32 object-contain bg-white rounded-xl p-1.5 border border-purple-200"
+                              referrerPolicy="no-referrer"
+                            />
+                          </div>
+                        )}
+                        <div className="flex items-center justify-between gap-2 bg-white border border-purple-200 rounded-xl p-2.5">
+                          <div className="min-w-0 flex-1">
+                            <div className="text-[10px] text-slate-500">رابط / عنوان InstaPay:</div>
+                            <div dir="ltr" className="font-mono font-bold text-xs text-purple-900 break-all text-left">
+                              {paymentSettings?.instapay_link || 'لم يتم إضافة الرابط بعد'}
+                            </div>
+                          </div>
+                          {paymentSettings?.instapay_link && (
+                            <button
+                              type="button"
+                              onClick={() => copyText(paymentSettings.instapay_link, 'رابط إنستا باي')}
+                              className="px-2.5 py-1.5 rounded-lg bg-purple-600 text-white text-[11px] font-bold flex items-center gap-1 shrink-0"
+                            >
+                              <Copy className="w-3.5 h-3.5" />
+                              نسخ
+                            </button>
+                          )}
+                        </div>
+                      </div>
+                    )}
+                  </div>
+                )}
+
+                {requiresProof && (
+                  <div className="bg-white border border-slate-200 rounded-xl p-2.5 space-y-2">
+                    {paymentProofUrl ? (
+                      <div className="space-y-2">
+                        <img
+                          src={paymentProofUrl}
+                          alt="إيصال التحويل"
+                          className="w-full max-h-36 object-cover rounded-lg border border-slate-200"
+                        />
+                        <div className="flex items-center justify-between">
+                          <span className="text-[11px] font-bold text-emerald-700">تم إرفاق صورة التحويل ✓</span>
+                          <button
+                            type="button"
+                            onClick={() => setPaymentProofUrl('')}
+                            className="text-[11px] font-bold text-rose-600 flex items-center gap-1"
+                          >
+                            <Trash2 className="w-3.5 h-3.5" />
+                            حذف
+                          </button>
+                        </div>
+                      </div>
+                    ) : (
+                      <label className="w-full inline-flex items-center justify-center gap-1.5 px-3 py-2.5 bg-indigo-600 hover:bg-indigo-700 text-white rounded-lg text-xs font-bold cursor-pointer">
+                        <Upload className="w-4 h-4" />
+                        <span>إرفاق صورة إيصال التحويل (إلزامي)</span>
+                        <input
+                          type="file"
+                          accept="image/*"
+                          className="hidden"
+                          onChange={(e) => {
+                            const file = e.target.files?.[0];
+                            e.target.value = '';
+                            if (!file) return;
+                            const reader = new FileReader();
+                            reader.onload = () => {
+                              setPaymentProofUrl(String(reader.result || ''));
+                              notify('تم إرفاق صورة إيصال التحويل بنجاح');
+                            };
+                            reader.readAsDataURL(file);
+                          }}
+                        />
+                      </label>
+                    )}
+                  </div>
+                )}
+              </div>
+
+              <div className="p-2.5 rounded-xl bg-amber-50 border border-amber-200 text-[11px] text-amber-900 flex items-start gap-2">
+                <AlertTriangle className="w-4 h-4 text-amber-600 shrink-0 mt-0.5" />
+                <span>سياسة الإلغاء: يمكن إلغاء التذكرة مجانًا قبل موعد الانطلاق بـ 3 ساعات على الأقل.</span>
+              </div>
+
               <div className="flex items-center justify-between pt-2 border-t border-slate-100 text-sm font-bold text-slate-900">
                 <span>إجمالي التكلفة:</span>
                 <span className="text-indigo-600 text-base">{Number(selectedTrip.price) * seatsBooked} ج.م</span>
               </div>
             </div>
 
-            <div className="flex items-center gap-3 pt-3">
+            <div className="flex items-center gap-3 pt-2">
               <button
                 type="button"
                 onClick={() => setBookingModal(false)}
@@ -452,7 +768,7 @@ export function CustomerTravelBookingView({ notify }: Props) {
               </button>
               <button
                 type="button"
-                disabled={submittingBooking}
+                disabled={submittingBooking || missingProof}
                 onClick={() => void handleBookSubmit()}
                 className="flex-1 py-2.5 px-4 bg-indigo-600 hover:bg-indigo-700 disabled:opacity-50 text-white rounded-xl text-xs font-bold transition shadow-sm"
               >
@@ -465,16 +781,16 @@ export function CustomerTravelBookingView({ notify }: Props) {
 
       {/* Official Travel Ticket Modal */}
       {activeTicket && (
-        <div className="fixed inset-0 z-50 bg-black/60 backdrop-blur-xs flex items-center justify-center p-4">
-          <div className="bg-white rounded-3xl max-w-md w-full overflow-hidden shadow-2xl animate-in fade-in zoom-in duration-200">
+        <div className="fixed inset-0 z-50 bg-black/60 backdrop-blur-xs flex items-center justify-center p-4 overflow-y-auto">
+          <div className="bg-white rounded-3xl max-w-md w-full overflow-hidden shadow-2xl my-auto">
             <div className="bg-gradient-to-l from-indigo-700 to-indigo-900 text-white p-5 space-y-3">
               <div className="flex items-center justify-between">
                 <span className="px-2.5 py-1 rounded-full bg-white/15 text-[11px] font-bold">
                   {activeTicket.travel_type === 'private' ? 'تذكرة سفر خاصة' : 'تذكرة سفر عامة'}
                 </span>
-                <span className="px-2.5 py-1 rounded-full bg-emerald-500 text-white text-[11px] font-bold flex items-center gap-1">
+                <span className={`px-2.5 py-1 rounded-full text-[11px] font-bold flex items-center gap-1 ${getBookingStatusBadge(activeTicket.status).cls}`}>
                   <CheckCircle2 className="w-3.5 h-3.5" />
-                  حجز مؤكد
+                  {getBookingStatusBadge(activeTicket.status).label}
                 </span>
               </div>
               <div className="text-center">
@@ -502,6 +818,10 @@ export function CustomerTravelBookingView({ notify }: Props) {
                 <div className="flex justify-between">
                   <span className="text-slate-500">عدد الأفراد:</span>
                   <span className="font-bold text-slate-900">{activeTicket.seats_booked} فرد</span>
+                </div>
+                <div className="flex justify-between">
+                  <span className="text-slate-500">طريقة الدفع:</span>
+                  <span className="font-bold text-emerald-700">{activeTicket.payment_method_label_ar || 'كاش عند الوصول'}</span>
                 </div>
                 <div className="flex justify-between text-sm pt-1">
                   <span className="text-slate-600 font-bold">إجمالي الأجرة:</span>
@@ -544,7 +864,13 @@ export function CustomerTravelBookingView({ notify }: Props) {
                 )}
               </div>
 
-              <div className="flex items-center gap-2 pt-2">
+              {activeTicket.cancel_eligibility_reason_ar && (
+                <div className="p-2.5 rounded-xl bg-slate-50 border border-slate-200 text-[11px] text-slate-600">
+                  {activeTicket.cancel_eligibility_reason_ar}
+                </div>
+              )}
+
+              <div className="flex flex-wrap items-center gap-2 pt-2">
                 {activeTicket.captain_phone && (
                   <a
                     href={`tel:${activeTicket.captain_phone}`}
@@ -553,6 +879,17 @@ export function CustomerTravelBookingView({ notify }: Props) {
                     <Phone className="w-3.5 h-3.5" />
                     اتصال بالسائق
                   </a>
+                )}
+                {String(activeTicket.status || 'confirmed') === 'confirmed' && activeTicket.can_customer_cancel && (
+                  <button
+                    type="button"
+                    disabled={cancellingId === activeTicket.id}
+                    onClick={() => void handleCancelBooking(activeTicket.id)}
+                    className="flex-1 py-2.5 px-3 rounded-xl bg-rose-600 hover:bg-rose-700 text-white font-bold flex items-center justify-center gap-1.5"
+                  >
+                    <Ban className="w-3.5 h-3.5" />
+                    {cancellingId === activeTicket.id ? 'جاري الإلغاء...' : 'إلغاء التذكرة'}
+                  </button>
                 )}
                 <button
                   type="button"

@@ -1180,6 +1180,26 @@ class OtlobhaCaptainApi {
     );
     return _decode(res, endpointHint: '/api/captain/travel-trips/$tripId/status');
   }
+
+  Future<Map<String, dynamic>> removeTravelBooking(
+    String tripId,
+    String bookingId, {
+    String? reason,
+  }) async {
+    final encTrip = Uri.encodeComponent(tripId);
+    final encBooking = Uri.encodeComponent(bookingId);
+    final res = await _sendWithAuth(
+      (h) => http.post(
+        _apiUri('/api/captain/travel-trips/$encTrip/bookings/$encBooking/remove'),
+        headers: h,
+        body: jsonEncode({
+          if (reason != null && reason.trim().isNotEmpty) 'reason': reason.trim(),
+        }),
+      ),
+      json: true,
+    );
+    return _decode(res, endpointHint: '/api/captain/travel-trips/$tripId/bookings/$bookingId/remove');
+  }
 }
 
 

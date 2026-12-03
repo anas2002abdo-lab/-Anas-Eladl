@@ -38,9 +38,11 @@ class _CaptainTravelScreenState extends State<CaptainTravelScreen> {
   final TextEditingController _notesCtrl = TextEditingController();
 
   List<Map<String, dynamic>> _trips = [];
+  double _platformCommissionRate = 10;
   bool _loading = true;
   bool _publishing = false;
   String? _endingTripId;
+  String? _removingBookingId;
   DateTime _now = DateTime.now();
   Timer? _tickTimer;
 
@@ -102,8 +104,12 @@ class _CaptainTravelScreenState extends State<CaptainTravelScreen> {
           _selectedType = 'public';
         }
       }
+      final commRate = double.tryParse('${res['platform_commission_rate'] ?? ''}');
       final raw = (res['travel_trips'] as List?) ?? [];
       setState(() {
+        if (commRate != null && commRate >= 0) {
+          _platformCommissionRate = commRate;
+        }
         _trips = raw.whereType<Map>().map((e) => Map<String, dynamic>.from(e)).toList();
         _loading = false;
       });
@@ -294,6 +300,52 @@ class _CaptainTravelScreenState extends State<CaptainTravelScreen> {
     }
   }
 
+  Future<void> _confirmRemovePassenger(Map<String, dynamic> trip, Map<String, dynamic> booking) async {
+    final ok = await showDialog<bool>(
+      context: context,
+      builder: (ctx) => Directionality(
+        textDirection: TextDirection.rtl,
+        child: AlertDialog(
+          title: const Text('مسح / إلغاء حجز الراكب'),
+          content: Text(
+            'هل تريد مسح الراكب (${booking['customer_name'] ?? 'عميل'}) وإعادة مقاعده (${booking['seats_booked'] ?? 1}) للحجز مرة أخرى؟',
+          ),
+          actions: [
+            TextButton(onPressed: () => Navigator.pop(ctx, false), child: const Text('تراجع')),
+            ElevatedButton(
+              style: ElevatedButton.styleFrom(backgroundColor: _primaryRed, foregroundColor: Colors.white),
+              onPressed: () => Navigator.pop(ctx, true),
+              child: const Text('تأكيد المسح'),
+            ),
+          ],
+        ),
+      ),
+    );
+    if (ok != true || !mounted) return;
+
+    final bookingId = booking['id'].toString();
+    setState(() => _removingBookingId = bookingId);
+    try {
+      final res = await widget.api.removeTravelBooking(trip['id'].toString(), bookingId);
+      if (!mounted) return;
+      ScaffoldMessenger.of(context).showSnackBar(
+        SnackBar(
+          content: Text((res['message'] ?? 'تم مسح الراكب من الرحلة بنجاح').toString()),
+          backgroundColor: const Color(0xFF059669),
+        ),
+      );
+      await _loadTrips();
+      await widget.onRefresh();
+    } catch (e) {
+      if (!mounted) return;
+      ScaffoldMessenger.of(context).showSnackBar(
+        SnackBar(content: Text(e.toString().replaceFirst('Exception: ', '')), backgroundColor: _primaryRed),
+      );
+    } finally {
+      if (mounted) setState(() => _removingBookingId = null);
+    }
+  }
+
   (String, Color, Color) _statusBadge(String status) {
     switch (status) {
       case 'active':
@@ -346,7 +398,7 @@ class _CaptainTravelScreenState extends State<CaptainTravelScreen> {
                       const SizedBox(height: 3),
                       Text(
                         canAny
-                            ? 'انشر إعلان رحلتك بمدة زمنية محددة، وينتهي تلقائيًا عند الانطلاق أو اكتمال العدد'
+                            ? 'انشر إعلان رحلتك بمدة زمنية محددة (عمولة المنصة الحالية: ${_platformCommissionRate.toStringAsFixed(0)}%)'
                             : 'حسابك غير مصرح له بنشر رحلات السفر حاليًا',
                         style: const TextStyle(color: Colors.white70, fontSize: 11.5),
                       ),
@@ -867,6 +919,36 @@ class _CaptainTravelScreenState extends State<CaptainTravelScreen> {
                 ),
               ),
             ],
+            if (double.tryParse('${trip['total_gross_revenue'] ?? 0}') != null &&
+                (double.tryParse('${trip['total_gross_revenue'] ?? 0}') ?? 0) > 0) ...[
+              const SizedBox(height: 8),
+              Container(
+                padding: const EdgeInsets.symmetric(horizontal: 10, vertical: 7),
+                decoration: BoxDecoration(
+                  color: const Color(0xFFECFDF5),
+                  borderRadius: BorderRadius.circular(10),
+                  border: Border.all(color: const Color(0xFFA7F3D0)),
+                ),
+                child: Wrap(
+                  spacing: 10,
+                  runSpacing: 4,
+                  children: [
+                    Text(
+                      'إجمالي التذاكر: ${trip['total_gross_revenue']} ج.م',
+                      style: const TextStyle(fontSize: 11.5, fontWeight: FontWeight.bold, color: Color(0xFF1E293B)),
+                    ),
+                    Text(
+                      'عمولة المنصة: ${trip['total_platform_commission']} ج.م',
+                      style: const TextStyle(fontSize: 11.5, fontWeight: FontWeight.w600, color: _primaryRed),
+                    ),
+                    Text(
+                      'صافي السائق: ${trip['total_captain_net']} ج.م',
+                      style: const TextStyle(fontSize: 11.5, fontWeight: FontWeight.w900, color: Color(0xFF047857)),
+                    ),
+                  ],
+                ),
+              ),
+            ],
             const SizedBox(height: 10),
             Row(
               mainAxisAlignment: MainAxisAlignment.spaceBetween,
@@ -898,13 +980,17 @@ class _CaptainTravelScreenState extends State<CaptainTravelScreen> {
               const SizedBox(height: 6),
               ...bookings.map((b) {
                 final phone = (b['customer_phone'] ?? '').toString().trim();
+                final bStatus = (b['status'] ?? 'confirmed').toString();
+                final isConfirmed = bStatus == 'confirmed';
+                final payLabel = (b['payment_method_label_ar'] ?? 'كاش').toString();
+                final captainNet = b['captain_net_amount'] ?? b['total_price'] ?? 0;
                 return Container(
                   margin: const EdgeInsets.only(bottom: 6),
                   padding: const EdgeInsets.symmetric(horizontal: 10, vertical: 8),
                   decoration: BoxDecoration(
-                    color: const Color(0xFFF8FAFC),
+                    color: isConfirmed ? const Color(0xFFF8FAFC) : const Color(0xFFFEF2F2),
                     borderRadius: BorderRadius.circular(10),
-                    border: Border.all(color: const Color(0xFFE2E8F0)),
+                    border: Border.all(color: isConfirmed ? const Color(0xFFE2E8F0) : const Color(0xFFFECACA)),
                   ),
                   child: Row(
                     children: [
@@ -912,12 +998,34 @@ class _CaptainTravelScreenState extends State<CaptainTravelScreen> {
                         child: Column(
                           crossAxisAlignment: CrossAxisAlignment.start,
                           children: [
-                            Text(
-                              '${b['customer_name'] ?? 'عميل'}  •  ${b['seats_booked'] ?? 1} فرد',
-                              style: const TextStyle(fontWeight: FontWeight.bold, fontSize: 12.5),
+                            Wrap(
+                              spacing: 6,
+                              children: [
+                                Text(
+                                  '${b['customer_name'] ?? 'عميل'}  •  ${b['seats_booked'] ?? 1} فرد',
+                                  style: const TextStyle(fontWeight: FontWeight.bold, fontSize: 12.5),
+                                ),
+                                Container(
+                                  padding: const EdgeInsets.symmetric(horizontal: 6, vertical: 1),
+                                  decoration: BoxDecoration(
+                                    color: isConfirmed ? const Color(0xFFECFDF5) : const Color(0xFFFEE2E2),
+                                    borderRadius: BorderRadius.circular(6),
+                                  ),
+                                  child: Text(
+                                    isConfirmed
+                                        ? 'مؤكد'
+                                        : (bStatus == 'cancelled_by_customer' ? 'ألغاه العميل' : 'تم مسحه'),
+                                    style: TextStyle(
+                                      fontSize: 10,
+                                      fontWeight: FontWeight.bold,
+                                      color: isConfirmed ? const Color(0xFF047857) : _primaryRed,
+                                    ),
+                                  ),
+                                ),
+                              ],
                             ),
                             Text(
-                              'تذكرة: ${b['ticket_number'] ?? ''}  •  ${b['total_price'] ?? 0} ج.م${phone.isNotEmpty ? '  •  $phone' : ''}',
+                              'تذكرة: ${b['ticket_number'] ?? ''}  •  $payLabel  •  صافي: $captainNet ج.م${phone.isNotEmpty ? '  •  $phone' : ''}',
                               style: const TextStyle(fontSize: 11, color: Color(0xFF64748B)),
                             ),
                           ],
@@ -933,6 +1041,20 @@ class _CaptainTravelScreenState extends State<CaptainTravelScreen> {
                               SnackBar(content: Text('تم نسخ رقم الراكب: $phone')),
                             );
                           },
+                        ),
+                      if (isConfirmed)
+                        IconButton(
+                          tooltip: 'مسح الراكب من الرحلة',
+                          icon: _removingBookingId == b['id'].toString()
+                              ? const SizedBox(
+                                  width: 16,
+                                  height: 16,
+                                  child: CircularProgressIndicator(strokeWidth: 2),
+                                )
+                              : const Icon(Icons.person_remove_outlined, size: 18, color: _primaryRed),
+                          onPressed: _removingBookingId == b['id'].toString()
+                              ? null
+                              : () => _confirmRemovePassenger(trip, b),
                         ),
                     ],
                   ),

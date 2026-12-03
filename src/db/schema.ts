@@ -3,6 +3,7 @@ import {
   index,
   integer,
   pgTable,
+  primaryKey,
   serial,
   text,
   timestamp,
@@ -263,6 +264,8 @@ export const captains = pgTable(
     insurance_number: text('insurance_number').notNull().default(''),
     license_number: text('license_number').notNull().default(''),
     registration_number: text('registration_number').notNull().default(''),
+    can_publish_private_travel: integer('can_publish_private_travel').notNull().default(0),
+    can_publish_public_travel: integer('can_publish_public_travel').notNull().default(0),
   },
   (table) => [index('pg_idx_captains_verif').on(table.verification_status, table.availability_status)]
 );
@@ -1348,3 +1351,76 @@ export const accountDeletionRequests = pgTable(
   (table) => [index('pg_idx_account_deletion_ref').on(table.reference_code)]
 );
 
+// 12. API Idempotency Keys (prevent duplicate orders/bookings/financial mutations)
+export const apiIdempotencyKeys = pgTable(
+  'api_idempotency_keys',
+  {
+    idempotency_key: text('idempotency_key').notNull(),
+    scope: text('scope').notNull(),
+    actor_id: text('actor_id'),
+    status_code: integer('status_code').notNull().default(201),
+    response_json: text('response_json').notNull(),
+    created_at: text('created_at').notNull().default(''),
+    expires_at: text('expires_at').notNull().default(''),
+  },
+  (table) => [
+    primaryKey({ columns: [table.idempotency_key, table.scope] }),
+    index('pg_idx_api_idempotency_expires').on(table.expires_at),
+  ]
+);
+
+// 13. Intercity Travel Trips & Seat Bookings («حجز للسفر»)
+export const travelTrips = pgTable(
+  'travel_trips',
+  {
+    id: text('id').primaryKey(),
+    captain_id: text('captain_id').notNull(),
+    travel_type: text('travel_type').notNull().default('public'),
+    from_city: text('from_city').notNull(),
+    to_city: text('to_city').notNull(),
+    pickup_location: text('pickup_location').notNull().default(''),
+    departure_time: text('departure_time').notNull(),
+    departure_at: text('departure_at'),
+    price: doublePrecision('price').notNull(),
+    available_seats: integer('available_seats').notNull().default(4),
+    total_seats: integer('total_seats').notNull().default(4),
+    car_model: text('car_model').notNull().default(''),
+    notes: text('notes').notNull().default(''),
+    status: text('status').notNull().default('active'),
+    ended_reason: text('ended_reason').notNull().default(''),
+    created_at: text('created_at').notNull().default(''),
+  },
+  (table) => [
+    index('pg_idx_travel_trips_type_status').on(table.travel_type, table.status),
+    index('pg_idx_travel_trips_departure_at').on(table.departure_at),
+  ]
+);
+
+export const travelBookings = pgTable(
+  'travel_bookings',
+  {
+    id: text('id').primaryKey(),
+    ticket_number: text('ticket_number').notNull().default(''),
+    travel_trip_id: text('travel_trip_id').notNull(),
+    customer_id: text('customer_id').notNull(),
+    customer_name: text('customer_name').notNull().default(''),
+    customer_phone: text('customer_phone').notNull().default(''),
+    seats_booked: integer('seats_booked').notNull().default(1),
+    total_price: doublePrecision('total_price').notNull(),
+    commission_rate: doublePrecision('commission_rate').notNull().default(10),
+    commission_amount: doublePrecision('commission_amount').notNull().default(0),
+    captain_net_amount: doublePrecision('captain_net_amount').notNull().default(0),
+    payment_method: text('payment_method').notNull().default('cash'),
+    payment_status: text('payment_status').notNull().default('pending'),
+    payment_proof_image_url: text('payment_proof_image_url').notNull().default(''),
+    status: text('status').notNull().default('confirmed'),
+    cancelled_by: text('cancelled_by').notNull().default(''),
+    cancel_reason: text('cancel_reason').notNull().default(''),
+    cancelled_at: text('cancelled_at'),
+    created_at: text('created_at').notNull().default(''),
+  },
+  (table) => [
+    index('pg_idx_travel_bookings_customer').on(table.customer_id),
+    index('pg_idx_travel_bookings_trip').on(table.travel_trip_id),
+  ]
+);

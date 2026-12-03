@@ -43,7 +43,7 @@ export interface PricingRule {
   rule_code: string;
   title_ar: string;
   title_en: string;
-  service_type: 'stores' | 'pharmacy' | 'parcels' | 'rides' | 'market';
+  service_type: 'stores' | 'pharmacy' | 'parcels' | 'rides' | 'market' | 'travel';
   vehicle_type: VehicleType | 'all';
   base_fee: number;
   base_distance_km: number;
@@ -682,6 +682,7 @@ export interface FinancialModelInput {
   platform_delivery_share_pct: number;
   parcel_commission_pct: number;
   ride_commission_pct: number;
+  travel_commission_pct?: number;
   market_commission_pct: number;
   variable_cost_per_tx: number;
   fixed_cost_conservative: number;

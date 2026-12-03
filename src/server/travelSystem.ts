@@ -1,13 +1,36 @@
 import crypto from 'crypto';
 import type { Request, Response, Express } from 'express';
-import { db, uid } from './db.ts';
+import { db, uid, recordAuditLog, postDoubleEntryLedger } from './db.ts';
 import { requireAuth, optionalAuth, requireRole, ALL_ADMIN_ROLES } from './auth.ts';
 
 const MAX_SEATS_PER_CUSTOMER_PER_TRIP = 3;
+const MIN_CANCEL_BEFORE_DEPARTURE_HOURS = 3;
+const MIN_CANCEL_BEFORE_DEPARTURE_MS = MIN_CANCEL_BEFORE_DEPARTURE_HOURS * 60 * 60 * 1000;
 
 function generateTicketNumber(): string {
   const token = crypto.randomBytes(3).toString('hex').toUpperCase();
   return `OTL-TRV-${token}`;
+}
+
+function sanitizePaymentProofImage(raw: unknown, maxLen = 6_000_000): string {
+  if (typeof raw !== 'string') return '';
+  const trimmed = raw.trim();
+  if (!trimmed || trimmed.length > maxLen) return '';
+  if (
+    /^data:image\/(png|jpeg|jpg|webp|gif);base64,[A-Za-z0-9+/=\s]+$/i.test(trimmed) ||
+    /^https?:\/\/[^\s<>"']+$/i.test(trimmed) ||
+    /^\/(uploads|assets)\/[^\s<>"']+$/i.test(trimmed)
+  ) {
+    return trimmed;
+  }
+  return '';
+}
+
+function getPaymentMethodLabelAr(method: unknown): string {
+  const m = String(method || 'cash').trim().toLowerCase();
+  if (m === 'vodafone_cash') return 'فودافون كاش';
+  if (m === 'instapay') return 'إنستا باي (InstaPay)';
+  return 'الدفع عند الوصول (كاش)';
 }
 
 function parseDepartureIso(input: unknown, durationMinutesRaw?: unknown): string | null {
@@ -47,6 +70,143 @@ function computeRemainingSeconds(departureAt: unknown): number | null {
   const ts = Date.parse(raw);
   if (!Number.isFinite(ts)) return null;
   return Math.max(0, Math.floor((ts - Date.now()) / 1000));
+}
+
+function evaluateCustomerCancelEligibility(departureAt: unknown, bookingStatus: unknown): {
+  can_cancel: boolean;
+  cancel_deadline_at: string | null;
+  remaining_seconds_to_cancel: number | null;
+  reason_ar: string;
+} {
+  const status = String(bookingStatus || 'confirmed').trim().toLowerCase();
+  if (status !== 'confirmed') {
+    return {
+      can_cancel: false,
+      cancel_deadline_at: null,
+      remaining_seconds_to_cancel: 0,
+      reason_ar: status === 'cancelled_by_captain' ? 'تم إلغاء الحجز من قِبل السائق' : 'التذكرة ملغاة بالفعل',
+    };
+  }
+  const raw = String(departureAt ?? '').trim();
+  if (!raw) {
+    return {
+      can_cancel: true,
+      cancel_deadline_at: null,
+      remaining_seconds_to_cancel: null,
+      reason_ar: 'متاح الإلغاء قبل موعد الانطلاق بـ 3 ساعات',
+    };
+  }
+  const depMs = Date.parse(raw);
+  if (!Number.isFinite(depMs)) {
+    return {
+      can_cancel: true,
+      cancel_deadline_at: null,
+      remaining_seconds_to_cancel: null,
+      reason_ar: 'متاح الإلغاء قبل موعد الانطلاق بـ 3 ساعات',
+    };
+  }
+  const deadlineMs = depMs - MIN_CANCEL_BEFORE_DEPARTURE_MS;
+  const cancelDeadlineIso = new Date(deadlineMs).toISOString();
+  const diffMs = deadlineMs - Date.now();
+  if (diffMs <= 0) {
+    return {
+      can_cancel: false,
+      cancel_deadline_at: cancelDeadlineIso,
+      remaining_seconds_to_cancel: 0,
+      reason_ar: 'لا يمكن إلغاء التذكرة لأن المتبقي على موعد الانطلاق أقل من 3 ساعات',
+    };
+  }
+  return {
+    can_cancel: true,
+    cancel_deadline_at: cancelDeadlineIso,
+    remaining_seconds_to_cancel: Math.floor(diffMs / 1000),
+    reason_ar: 'متاح إلغاء التذكرة (قبل موعد الانطلاق بـ 3 ساعات على الأقل)',
+  };
+}
+
+export function getTravelCommissionRate(): number {
+  try {
+    const rule = db
+      .prepare("SELECT commission_rate FROM pricing_rules WHERE id = 'pr_travel' OR service_type = 'travel' ORDER BY updated_at DESC LIMIT 1")
+      .get() as { commission_rate?: number } | undefined;
+    if (rule && Number.isFinite(Number(rule.commission_rate))) {
+      return Math.max(0, Math.min(100, Number(rule.commission_rate)));
+    }
+    const fmRow = db
+      .prepare("SELECT config_json FROM financial_model_settings WHERE id = 'default'")
+      .get() as { config_json?: string } | undefined;
+    if (fmRow?.config_json) {
+      const parsed = JSON.parse(fmRow.config_json) as { travel_commission_pct?: number };
+      if (Number.isFinite(Number(parsed.travel_commission_pct))) {
+        return Math.max(0, Math.min(100, Number(parsed.travel_commission_pct)));
+      }
+    }
+  } catch {
+    // ignore if tables not initialized yet
+  }
+  return 10;
+}
+
+export function setTravelCommissionRate(
+  rawRate: number,
+  actor?: { name?: string; role?: string; reason?: string }
+): number {
+  const rate = Math.max(0, Math.min(100, Number(Number(rawRate).toFixed(2))));
+  const captainShare = Math.max(0, Number((100 - rate).toFixed(2)));
+
+  const existingRule = db
+    .prepare("SELECT id FROM pricing_rules WHERE id = 'pr_travel' OR service_type = 'travel' LIMIT 1")
+    .get() as { id?: string } | undefined;
+
+  if (existingRule?.id) {
+    db.prepare(`
+      UPDATE pricing_rules
+      SET commission_rate = ?, captain_delivery_share_pct = ?, updated_at = datetime('now')
+      WHERE id = ?
+    `).run(rate, captainShare, existingRule.id);
+  } else {
+    db.prepare(`
+      INSERT OR REPLACE INTO pricing_rules (
+        id, rule_code, title_ar, title_en, service_type, vehicle_type, base_fee, base_distance_km,
+        per_km_rate, per_min_waiting_rate, waiting_grace_min, min_fare, express_fee, peak_multiplier,
+        cancellation_fee, commission_rate, captain_delivery_share_pct, min_commission, max_commission, is_active
+      ) VALUES (
+        'pr_travel', 'travel_intercity', 'عمولة حجز السفر بين المحافظات (خاص وعام)',
+        'Intercity Travel Booking Commission', 'travel', 'car', 0, 0, 0, 0, 0, 0, 0, 1.0, 0, ?, ?, 0, 1000, 1
+      )
+    `).run(rate, captainShare);
+  }
+
+  try {
+    const fmRow = db
+      .prepare("SELECT config_json FROM financial_model_settings WHERE id = 'default'")
+      .get() as { config_json?: string } | undefined;
+    if (fmRow?.config_json) {
+      const parsed = JSON.parse(fmRow.config_json);
+      parsed.travel_commission_pct = rate;
+      db.prepare("UPDATE financial_model_settings SET config_json = ?, updated_at = datetime('now') WHERE id = 'default'").run(
+        JSON.stringify(parsed)
+      );
+    }
+  } catch {
+    // ignore if financial_model_settings not ready
+  }
+
+  try {
+    recordAuditLog({
+      actor_name: actor?.name || 'مسؤول المنصة',
+      actor_role: actor?.role || 'super_admin',
+      action: 'TRAVEL_COMMISSION_UPDATED',
+      entity_type: 'pricing_rules',
+      entity_id: 'pr_travel',
+      reason: actor?.reason || 'تعديل نسبة عمولة المنصة على حجز السفر من لوحة التحكم',
+      details: `تحديث نسبة عمولة المنصة لخدمة حجز السفر إلى ${rate}% (صافي حصة الكابتن ${captainShare}%)`,
+    });
+  } catch {
+    // ignore audit log errors
+  }
+
+  return rate;
 }
 
 export function expireElapsedTravelTrips(): void {
@@ -113,7 +273,16 @@ export function initTravelSchema(): void {
       customer_phone TEXT NOT NULL DEFAULT '',
       seats_booked INTEGER NOT NULL DEFAULT 1,
       total_price REAL NOT NULL,
+      commission_rate REAL NOT NULL DEFAULT 10,
+      commission_amount REAL NOT NULL DEFAULT 0,
+      captain_net_amount REAL NOT NULL DEFAULT 0,
+      payment_method TEXT NOT NULL DEFAULT 'cash',
+      payment_status TEXT NOT NULL DEFAULT 'pending',
+      payment_proof_image_url TEXT NOT NULL DEFAULT '',
       status TEXT NOT NULL DEFAULT 'confirmed',
+      cancelled_by TEXT NOT NULL DEFAULT '',
+      cancel_reason TEXT NOT NULL DEFAULT '',
+      cancelled_at TEXT,
       created_at TEXT NOT NULL DEFAULT (datetime('now'))
     );
 
@@ -136,19 +305,86 @@ export function initTravelSchema(): void {
   db.exec('CREATE INDEX IF NOT EXISTS idx_travel_trips_departure_at ON travel_trips(departure_at)');
 
   const bookingCols = db.prepare("PRAGMA table_info('travel_bookings')").all() as Array<{ name: string }>;
-  if (!bookingCols.some((c) => c.name === 'ticket_number')) {
-    db.exec("ALTER TABLE travel_bookings ADD COLUMN ticket_number TEXT NOT NULL DEFAULT ''");
-  }
-  if (!bookingCols.some((c) => c.name === 'customer_name')) {
-    db.exec("ALTER TABLE travel_bookings ADD COLUMN customer_name TEXT NOT NULL DEFAULT ''");
-  }
-  if (!bookingCols.some((c) => c.name === 'customer_phone')) {
-    db.exec("ALTER TABLE travel_bookings ADD COLUMN customer_phone TEXT NOT NULL DEFAULT ''");
+  const ensureBookingCol = (colName: string, ddl: string) => {
+    if (!bookingCols.some((c) => c.name === colName)) {
+      db.exec(`ALTER TABLE travel_bookings ADD COLUMN ${ddl}`);
+    }
+  };
+  ensureBookingCol('ticket_number', "ticket_number TEXT NOT NULL DEFAULT ''");
+  ensureBookingCol('customer_name', "customer_name TEXT NOT NULL DEFAULT ''");
+  ensureBookingCol('customer_phone', "customer_phone TEXT NOT NULL DEFAULT ''");
+  ensureBookingCol('commission_rate', 'commission_rate REAL NOT NULL DEFAULT 10');
+  ensureBookingCol('commission_amount', 'commission_amount REAL NOT NULL DEFAULT 0');
+  ensureBookingCol('captain_net_amount', 'captain_net_amount REAL NOT NULL DEFAULT 0');
+  ensureBookingCol('payment_method', "payment_method TEXT NOT NULL DEFAULT 'cash'");
+  ensureBookingCol('payment_status', "payment_status TEXT NOT NULL DEFAULT 'pending'");
+  ensureBookingCol('payment_proof_image_url', "payment_proof_image_url TEXT NOT NULL DEFAULT ''");
+  ensureBookingCol('cancelled_by', "cancelled_by TEXT NOT NULL DEFAULT ''");
+  ensureBookingCol('cancel_reason', "cancel_reason TEXT NOT NULL DEFAULT ''");
+  ensureBookingCol('cancelled_at', 'cancelled_at TEXT');
+
+  // Ensure pr_travel rule exists in pricing_rules so it is always editable in the dashboard
+  try {
+    db.prepare(`
+      INSERT OR IGNORE INTO pricing_rules (
+        id, rule_code, title_ar, title_en, service_type, vehicle_type, base_fee, base_distance_km,
+        per_km_rate, per_min_waiting_rate, waiting_grace_min, min_fare, express_fee, peak_multiplier,
+        cancellation_fee, commission_rate, captain_delivery_share_pct, min_commission, max_commission, is_active
+      ) VALUES (
+        'pr_travel', 'travel_intercity', 'عمولة حجز السفر بين المحافظات (خاص وعام)',
+        'Intercity Travel Booking Commission', 'travel', 'car', 0, 0, 0, 0, 0, 0, 0, 1.0, 0, 10, 90, 0, 1000, 1
+      )
+    `).run();
+  } catch {
+    // ignore if pricing_rules table not initialized yet
   }
 }
 
 export function registerTravelRoutes(app: Express): void {
   initTravelSchema();
+
+  // 0. Public & Admin Travel Commission & Cancellation Policy Settings
+  app.get('/api/travel-settings', (_req: Request, res: Response) => {
+    try {
+      const rate = getTravelCommissionRate();
+      res.json({
+        ok: true,
+        commission_rate: rate,
+        captain_share_pct: Math.max(0, Number((100 - rate).toFixed(2))),
+        cancel_before_departure_hours: MIN_CANCEL_BEFORE_DEPARTURE_HOURS,
+        max_seats_per_booking: MAX_SEATS_PER_CUSTOMER_PER_TRIP,
+      });
+    } catch (err) {
+      res.status(500).json({ error: err instanceof Error ? err.message : 'تعذر جلب إعدادات حجز السفر' });
+    }
+  });
+
+  const handleUpdateTravelSettings = (req: Request, res: Response) => {
+    try {
+      const rawRate = Number(req.body?.commission_rate ?? req.body?.travel_commission_pct);
+      if (!Number.isFinite(rawRate) || rawRate < 0 || rawRate > 100) {
+        return res.status(400).json({ error: 'يرجى إدخال نسبة عمولة صحيحة بين 0% و 100%' });
+      }
+      const updatedRate = setTravelCommissionRate(rawRate, {
+        name: req.auth?.fullName,
+        role: req.auth?.role,
+        reason: typeof req.body?.reason === 'string' ? req.body.reason : undefined,
+      });
+      res.json({
+        ok: true,
+        commission_rate: updatedRate,
+        captain_share_pct: Math.max(0, Number((100 - updatedRate).toFixed(2))),
+        cancel_before_departure_hours: MIN_CANCEL_BEFORE_DEPARTURE_HOURS,
+        max_seats_per_booking: MAX_SEATS_PER_CUSTOMER_PER_TRIP,
+        message: `تم تحديث نسبة عمولة المنصة على حجز السفر إلى ${updatedRate}% بنجاح`,
+      });
+    } catch (err) {
+      res.status(500).json({ error: err instanceof Error ? err.message : 'تعذر تحديث نسبة عمولة السفر' });
+    }
+  };
+
+  app.put('/api/admin/travel-settings', requireAuth, requireRole(...ALL_ADMIN_ROLES), handleUpdateTravelSettings);
+  app.patch('/api/admin/travel-settings', requireAuth, requireRole(...ALL_ADMIN_ROLES), handleUpdateTravelSettings);
 
   // 1. List active, unexpired, available travel trips (for customers & guests)
   app.get('/api/travel-trips', (req: Request, res: Response) => {
@@ -159,6 +395,7 @@ export function registerTravelRoutes(app: Express): void {
       const fromCity = String(req.query.from || '').trim();
       const toCity = String(req.query.to || '').trim();
       const nowIso = new Date().toISOString();
+      const commissionRate = getTravelCommissionRate();
 
       const clauses = [
         "t.status = 'active'",
@@ -195,6 +432,8 @@ export function registerTravelRoutes(app: Express): void {
       res.json({
         ok: true,
         max_seats_per_booking: MAX_SEATS_PER_CUSTOMER_PER_TRIP,
+        cancel_before_departure_hours: MIN_CANCEL_BEFORE_DEPARTURE_HOURS,
+        platform_commission_rate: commissionRate,
         travel_trips: rows.map((r) => {
           const safePhone = auth ? r.captain_phone : null;
           const totalSeats = Number(r.total_seats || 0);
@@ -324,11 +563,12 @@ export function registerTravelRoutes(app: Express): void {
     }
   });
 
-  // 3. Captain lists own travel trips + booked passengers + permissions
+  // 3. Captain lists own travel trips + booked passengers + permissions + commission summary
   app.get('/api/captain/travel-trips', requireAuth, requireRole('captain'), (req: Request, res: Response) => {
     try {
       expireElapsedTravelTrips();
       const captainId = req.auth!.id;
+      const commissionRate = getTravelCommissionRate();
       const captain = db
         .prepare('SELECT id, full_name, vehicle_model, plate_number, can_publish_private_travel, can_publish_public_travel FROM captains WHERE id = ?')
         .get(captainId) as Record<string, any> | undefined;
@@ -349,22 +589,37 @@ export function registerTravelRoutes(app: Express): void {
             FROM travel_bookings b
             LEFT JOIN customers cu ON cu.id = b.customer_id
             WHERE b.travel_trip_id IN (${placeholders})
-            ORDER BY b.created_at DESC
+            ORDER BY CASE WHEN b.status = 'confirmed' THEN 0 ELSE 1 END, b.created_at DESC
           `)
           .all(...tripIds) as Array<Record<string, any>>;
 
         for (const row of bookingRows) {
           const tid = String(row.travel_trip_id);
           const list = bookingsByTrip.get(tid) || [];
+          const totalPrice = Number(row.total_price || 0);
+          const commRate = Number(row.commission_rate ?? commissionRate);
+          const commAmt = Number(row.commission_amount ?? ((totalPrice * commRate) / 100).toFixed(2));
+          const netAmt = Number(row.captain_net_amount ?? Math.max(0, totalPrice - commAmt).toFixed(2));
           list.push({
             id: row.id,
             ticket_number: row.ticket_number || `OTL-TRV-${String(row.id).slice(-6).toUpperCase()}`,
+            travel_trip_id: tid,
             customer_id: row.customer_id,
             customer_name: row.passenger_name,
             customer_phone: row.passenger_phone,
             seats_booked: Number(row.seats_booked || 1),
-            total_price: Number(row.total_price || 0),
+            total_price: totalPrice,
+            commission_rate: commRate,
+            commission_amount: commAmt,
+            captain_net_amount: netAmt,
+            payment_method: String(row.payment_method || 'cash'),
+            payment_method_label_ar: getPaymentMethodLabelAr(row.payment_method),
+            payment_status: String(row.payment_status || 'pending'),
+            payment_proof_image_url: String(row.payment_proof_image_url || ''),
             status: row.status,
+            cancelled_by: row.cancelled_by || '',
+            cancel_reason: row.cancel_reason || '',
+            cancelled_at: row.cancelled_at || null,
             created_at: row.created_at,
           });
           bookingsByTrip.set(tid, list);
@@ -373,6 +628,7 @@ export function registerTravelRoutes(app: Express): void {
 
       res.json({
         ok: true,
+        platform_commission_rate: commissionRate,
         permissions: {
           can_publish_private_travel: Boolean(Number(captain?.can_publish_private_travel || 0)),
           can_publish_public_travel: Boolean(Number(captain?.can_publish_public_travel || 0)),
@@ -380,6 +636,11 @@ export function registerTravelRoutes(app: Express): void {
         travel_trips: trips.map((t) => {
           const totalSeats = Number(t.total_seats || 0);
           const availSeats = Number(t.available_seats || 0);
+          const allBookings = bookingsByTrip.get(String(t.id)) || [];
+          const confirmedBookings = allBookings.filter((b) => b.status === 'confirmed');
+          const grossRev = confirmedBookings.reduce((acc, b) => acc + Number(b.total_price || 0), 0);
+          const commTotal = confirmedBookings.reduce((acc, b) => acc + Number(b.commission_amount || 0), 0);
+          const captainNetTotal = confirmedBookings.reduce((acc, b) => acc + Number(b.captain_net_amount || 0), 0);
           return {
             ...t,
             pickup_location: String(t.pickup_location || t.from_city || ''),
@@ -388,7 +649,11 @@ export function registerTravelRoutes(app: Express): void {
             available_seats: availSeats,
             booked_seats: Math.max(0, totalSeats - availSeats),
             remaining_seconds: t.status === 'active' ? computeRemainingSeconds(t.departure_at) : 0,
-            bookings: bookingsByTrip.get(String(t.id)) || [],
+            platform_commission_rate: commissionRate,
+            total_gross_revenue: Number(grossRev.toFixed(2)),
+            total_platform_commission: Number(commTotal.toFixed(2)),
+            total_captain_net: Number(captainNetTotal.toFixed(2)),
+            bookings: allBookings,
           };
         }),
       });
@@ -442,7 +707,136 @@ export function registerTravelRoutes(app: Express): void {
     }
   });
 
-  // 5. Customer books seats on a travel trip (max 3 seats per customer per trip) and receives official ticket
+  // 4b. Captain removes / cancels a passenger booking from the bus / trip
+  const handleCaptainRemoveBooking = (req: Request, res: Response) => {
+    try {
+      expireElapsedTravelTrips();
+      const actorId = req.auth!.id;
+      const actorRole = req.auth!.role;
+      const bookingId = String(req.params.bookingId || req.params.id || '').trim();
+      const cancelReason = String(req.body?.reason || 'تم إلغاء الحجز ومسح الراكب من الرحلة بواسطة السائق').trim();
+
+      if (!bookingId) {
+        return res.status(400).json({ error: 'معرف الحجز مطلوب' });
+      }
+
+      const row = db
+        .prepare(`
+          SELECT b.*, t.captain_id, t.from_city, t.to_city, t.departure_time, t.departure_at, t.total_seats, t.status as trip_status
+          FROM travel_bookings b
+          JOIN travel_trips t ON t.id = b.travel_trip_id
+          WHERE b.id = ?
+        `)
+        .get(bookingId) as Record<string, any> | undefined;
+
+      if (!row) {
+        return res.status(404).json({ error: 'حجز الراكب غير موجود' });
+      }
+
+      if (actorRole === 'captain' && String(row.captain_id) !== actorId) {
+        return res.status(403).json({ error: 'لا تملك صلاحية إلغاء حجز راكب في رحلة لا تخصك' });
+      }
+
+      if (String(row.status) !== 'confirmed') {
+        return res.status(400).json({ error: 'هذا الحجز ملغي أو تم مسحه بالفعل' });
+      }
+
+      const seatsToRestore = Math.max(1, Number(row.seats_booked || 1));
+      const nowIso = new Date().toISOString();
+      const tripId = String(row.travel_trip_id);
+      const commAmt = Number(row.commission_amount || 0);
+
+      db.transaction(() => {
+        db.prepare(`
+          UPDATE travel_bookings
+          SET status = 'cancelled_by_captain',
+              cancelled_by = 'captain',
+              cancel_reason = ?,
+              cancelled_at = ?
+          WHERE id = ?
+        `).run(cancelReason, nowIso, bookingId);
+
+        db.prepare(`
+          UPDATE travel_trips
+          SET available_seats = MIN(total_seats, available_seats + ?),
+              status = CASE
+                WHEN status = 'full' AND (departure_at IS NULL OR departure_at = '' OR departure_at > ?) THEN 'active'
+                ELSE status
+              END,
+              ended_reason = CASE
+                WHEN status = 'full' AND (departure_at IS NULL OR departure_at = '' OR departure_at > ?) THEN ''
+                ELSE ended_reason
+              END
+          WHERE id = ?
+        `).run(seatsToRestore, nowIso, nowIso, tripId);
+
+        if (commAmt > 0) {
+          try {
+            postDoubleEntryLedger({
+              idempotency_base: `travel_booking_comm_rev_${bookingId}`,
+              reference_type: 'travel_booking_reversal',
+              reference_id: bookingId,
+              description_ar: `عكس عمولة تذكرة سفر ملغاة من السائق #${String(row.ticket_number || bookingId)}`,
+              debit_account_code: 'PLATFORM_REVENUE_TRAVEL',
+              debit_account_type: 'platform_revenue',
+              credit_account_code: `CASH_CAPTAIN_${String(row.captain_id)}`,
+              credit_account_type: 'cash_clearing',
+              amount: commAmt,
+            });
+          } catch {
+            // ignore duplicate or zero ledger reversal
+          }
+        }
+
+        try {
+          db.prepare(`
+            INSERT INTO notifications (
+              id, target_app, target_zone, recipient_id, category,
+              title_ar, body_ar, deep_link, fcm_topic, audience_count, is_read, sent_by
+            ) VALUES (?, 'customer', 'all', ?, 'operational', ?, ?, '/rides/travel', 'customer_all', 1, 0, ?)
+          `).run(
+            uid('ntf'),
+            String(row.customer_id),
+            'تم إلغاء حجز رحلة السفر من قِبل السائق',
+            `قام السائق بإلغاء حجزك (${row.ticket_number || ''}) على رحلة ${row.from_city} ← ${row.to_city}. السبب: ${cancelReason}`,
+            req.auth?.fullName || 'سائق اطلبها'
+          );
+        } catch {
+          // ignore notification table error
+        }
+      })();
+
+      res.json({
+        ok: true,
+        booking_id: bookingId,
+        restored_seats: seatsToRestore,
+        message: 'تم إلغاء حجز الراكب ومسحه من الباص/الرحلة وإعادة المقاعد المتاحة بنجاح',
+      });
+    } catch (err) {
+      res.status(500).json({ error: err instanceof Error ? err.message : 'تعذر إلغاء حجز الراكب' });
+    }
+  };
+
+  app.post(
+    '/api/captain/travel-trips/:tripId/bookings/:bookingId/remove',
+    requireAuth,
+    requireRole('captain', ...ALL_ADMIN_ROLES),
+    handleCaptainRemoveBooking
+  );
+  app.post(
+    '/api/captain/travel-bookings/:bookingId/cancel',
+    requireAuth,
+    requireRole('captain', ...ALL_ADMIN_ROLES),
+    handleCaptainRemoveBooking
+  );
+  app.delete(
+    '/api/captain/travel-bookings/:bookingId',
+    requireAuth,
+    requireRole('captain', ...ALL_ADMIN_ROLES),
+    handleCaptainRemoveBooking
+  );
+
+  // 5. Customer books seats on a travel trip (max 3 seats per customer per trip) with payment methods (cash, instapay, vodafone_cash)
   app.post('/api/travel-trips/:id/book', requireAuth, requireRole('customer', ...ALL_ADMIN_ROLES), (req: Request, res: Response) => {
     try {
       expireElapsedTravelTrips();
@@ -455,6 +849,27 @@ export function registerTravelRoutes(app: Express): void {
         });
       }
       const seatsRequested = rawSeats;
+
+      const rawPaymentMethod = String(req.body?.payment_method || 'cash').trim().toLowerCase();
+      const paymentMethod =
+        rawPaymentMethod === 'vodafone_cash'
+          ? 'vodafone_cash'
+          : rawPaymentMethod === 'instapay'
+            ? 'instapay'
+            : 'cash';
+      const paymentProofUrl = sanitizePaymentProofImage(req.body?.payment_proof_image_url);
+
+      if ((paymentMethod === 'vodafone_cash' || paymentMethod === 'instapay') && !paymentProofUrl) {
+        return res.status(400).json({
+          error:
+            paymentMethod === 'vodafone_cash'
+              ? 'يجب إرفاق صورة إيصال تحويل فودافون كاش أولاً قبل تأكيد حجز التذكرة'
+              : 'يجب إرفاق صورة إيصال تحويل إنستا باي أولاً قبل تأكيد حجز التذكرة',
+        });
+      }
+
+      const paymentStatus =
+        paymentMethod === 'vodafone_cash' || paymentMethod === 'instapay' ? 'paid_review' : 'pending';
 
       const trip = db
         .prepare(`
@@ -482,7 +897,7 @@ export function registerTravelRoutes(app: Express): void {
         return res.status(409).json({ error: 'انتهى موعد انطلاق هذه الرحلة ولم يعد الحجز متاحًا' });
       }
 
-      // Enforce total cap of 3 seats per customer on the same trip
+      // Enforce total cap of 3 confirmed seats per customer on the same trip
       const existingSeatsRow = db
         .prepare(`
           SELECT COALESCE(SUM(seats_booked), 0) as total
@@ -507,7 +922,10 @@ export function registerTravelRoutes(app: Express): void {
       const customerName = String(customerRow?.full_name || req.auth!.fullName || 'عميل اطلبها');
       const customerPhone = String(customerRow?.phone || '');
 
-      const totalPrice = Number(trip.price) * seatsRequested;
+      const totalPrice = Number((Number(trip.price) * seatsRequested).toFixed(2));
+      const commissionRate = getTravelCommissionRate();
+      const commissionAmount = Number(((totalPrice * commissionRate) / 100).toFixed(2));
+      const captainNetAmount = Number(Math.max(0, totalPrice - commissionAmount).toFixed(2));
       const bookingId = uid('tbk');
       const ticketNumber = generateTicketNumber();
 
@@ -527,10 +945,61 @@ export function registerTravelRoutes(app: Express): void {
         db.prepare(`
           INSERT INTO travel_bookings (
             id, ticket_number, travel_trip_id, customer_id, customer_name, customer_phone,
-            seats_booked, total_price, status
+            seats_booked, total_price, commission_rate, commission_amount, captain_net_amount,
+            payment_method, payment_status, payment_proof_image_url, status
           )
-          VALUES (?, ?, ?, ?, ?, ?, ?, ?, 'confirmed')
-        `).run(bookingId, ticketNumber, tripId, customerId, customerName, customerPhone, seatsRequested, totalPrice);
+          VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, 'confirmed')
+        `).run(
+          bookingId,
+          ticketNumber,
+          tripId,
+          customerId,
+          customerName,
+          customerPhone,
+          seatsRequested,
+          totalPrice,
+          commissionRate,
+          commissionAmount,
+          captainNetAmount,
+          paymentMethod,
+          paymentStatus,
+          paymentProofUrl
+        );
+
+        if (commissionAmount > 0) {
+          try {
+            postDoubleEntryLedger({
+              idempotency_base: `travel_booking_comm_${bookingId}`,
+              reference_type: 'travel_booking',
+              reference_id: bookingId,
+              description_ar: `عمولة حجز تذكرة سفر #${ticketNumber} (${trip.from_city} ← ${trip.to_city} · ${commissionRate}%)`,
+              debit_account_code: `CASH_CAPTAIN_${String(trip.captain_id)}`,
+              debit_account_type: 'cash_clearing',
+              credit_account_code: 'PLATFORM_REVENUE_TRAVEL',
+              credit_account_type: 'platform_revenue',
+              amount: commissionAmount,
+            });
+          } catch {
+            // ignore duplicate ledger entry
+          }
+        }
+
+        try {
+          db.prepare(`
+            INSERT INTO notifications (
+              id, target_app, target_zone, recipient_id, category,
+              title_ar, body_ar, deep_link, fcm_topic, audience_count, is_read, sent_by
+            ) VALUES (?, 'captain', 'all', ?, 'operational', ?, ?, '/captain/travel', 'captain_all', 1, 0, ?)
+          `).run(
+            uid('ntf'),
+            String(trip.captain_id),
+            'حجز مقعد سفر جديد في رحلتك',
+            `قام ${customerName} بحجز ${seatsRequested} فرد على رحلة ${trip.from_city} ← ${trip.to_city} (${getPaymentMethodLabelAr(paymentMethod)}) — رقم التذكرة: ${ticketNumber}`,
+            customerName
+          );
+        } catch {
+          // ignore notification error
+        }
 
         return true;
       })();
@@ -540,6 +1009,7 @@ export function registerTravelRoutes(app: Express): void {
       }
 
       const booking = db.prepare('SELECT * FROM travel_bookings WHERE id = ?').get(bookingId) as Record<string, any>;
+      const cancelEligibility = evaluateCustomerCancelEligibility(trip.departure_at, 'confirmed');
       const ticket = {
         ...booking,
         ticket_number: booking.ticket_number || ticketNumber,
@@ -552,12 +1022,23 @@ export function registerTravelRoutes(app: Express): void {
         departure_time: trip.departure_time,
         departure_at: trip.departure_at || null,
         unit_price: Number(trip.price || 0),
+        commission_rate: commissionRate,
+        commission_amount: commissionAmount,
+        captain_net_amount: captainNetAmount,
+        payment_method: paymentMethod,
+        payment_method_label_ar: getPaymentMethodLabelAr(paymentMethod),
+        payment_status: paymentStatus,
+        payment_proof_image_url: paymentProofUrl,
         car_model: trip.car_model || trip.vehicle_model || '',
         vehicle_type: trip.vehicle_type || '',
         plate_number: trip.plate_number || '',
         notes: trip.notes || '',
         captain_name: trip.captain_name || '',
         captain_phone: trip.captain_phone || '',
+        can_customer_cancel: cancelEligibility.can_cancel,
+        cancel_deadline_at: cancelEligibility.cancel_deadline_at,
+        remaining_seconds_to_cancel: cancelEligibility.remaining_seconds_to_cancel,
+        cancel_eligibility_reason_ar: cancelEligibility.reason_ar,
       };
 
       res.status(201).json({
@@ -576,6 +1057,7 @@ export function registerTravelRoutes(app: Express): void {
     try {
       expireElapsedTravelTrips();
       const customerId = req.auth!.id;
+      const defaultCommRate = getTravelCommissionRate();
       const bookings = db
         .prepare(`
           SELECT b.*,
@@ -595,22 +1077,168 @@ export function registerTravelRoutes(app: Express): void {
 
       res.json({
         ok: true,
-        bookings: bookings.map((b) => ({
-          ...b,
-          ticket_number: b.ticket_number || `OTL-TRV-${String(b.id).slice(-6).toUpperCase()}`,
-          customer_name: b.resolved_customer_name,
-          customer_phone: b.resolved_customer_phone,
-          pickup_location: b.pickup_location || b.from_city,
-          car_model: b.car_model || b.vehicle_model || '',
-          unit_price: Number(b.unit_price || 0),
-          seats_booked: Number(b.seats_booked || 1),
-          total_price: Number(b.total_price || 0),
-        })),
+        cancel_before_departure_hours: MIN_CANCEL_BEFORE_DEPARTURE_HOURS,
+        bookings: bookings.map((b) => {
+          const totalPrice = Number(b.total_price || 0);
+          const commRate = Number(b.commission_rate ?? defaultCommRate);
+          const commAmt = Number(b.commission_amount ?? ((totalPrice * commRate) / 100).toFixed(2));
+          const netAmt = Number(b.captain_net_amount ?? Math.max(0, totalPrice - commAmt).toFixed(2));
+          const cancelInfo = evaluateCustomerCancelEligibility(b.departure_at, b.status);
+          return {
+            ...b,
+            ticket_number: b.ticket_number || `OTL-TRV-${String(b.id).slice(-6).toUpperCase()}`,
+            customer_name: b.resolved_customer_name,
+            customer_phone: b.resolved_customer_phone,
+            pickup_location: b.pickup_location || b.from_city,
+            car_model: b.car_model || b.vehicle_model || '',
+            unit_price: Number(b.unit_price || 0),
+            seats_booked: Number(b.seats_booked || 1),
+            total_price: totalPrice,
+            commission_rate: commRate,
+            commission_amount: commAmt,
+            captain_net_amount: netAmt,
+            payment_method: String(b.payment_method || 'cash'),
+            payment_method_label_ar: getPaymentMethodLabelAr(b.payment_method),
+            payment_status: String(b.payment_status || 'pending'),
+            payment_proof_image_url: String(b.payment_proof_image_url || ''),
+            can_customer_cancel: cancelInfo.can_cancel,
+            cancel_deadline_at: cancelInfo.cancel_deadline_at,
+            remaining_seconds_to_cancel: cancelInfo.remaining_seconds_to_cancel,
+            cancel_eligibility_reason_ar: cancelInfo.reason_ar,
+          };
+        }),
       });
     } catch (err) {
       res.status(500).json({ error: err instanceof Error ? err.message : 'تعذر جلب حجوزات السفر' });
     }
   });
+
+  // 6b. Customer cancels their own travel booking (allowed up to 3 hours before departure_at)
+  const handleCustomerCancelBooking = (req: Request, res: Response) => {
+    try {
+      expireElapsedTravelTrips();
+      const actorId = req.auth!.id;
+      const actorRole = req.auth!.role;
+      const bookingId = String(req.params.id || '').trim();
+      const cancelReason = String(req.body?.reason || 'إلغاء الحجز من قِبل العميل قبل الموعد بـ 3 ساعات').trim();
+
+      const row = db
+        .prepare(`
+          SELECT b.*, t.captain_id, t.from_city, t.to_city, t.departure_time, t.departure_at, t.total_seats, t.status as trip_status
+          FROM travel_bookings b
+          JOIN travel_trips t ON t.id = b.travel_trip_id
+          WHERE b.id = ?
+        `)
+        .get(bookingId) as Record<string, any> | undefined;
+
+      if (!row) {
+        return res.status(404).json({ error: 'تذكرة الحجز غير موجودة' });
+      }
+
+      if (actorRole === 'customer' && String(row.customer_id) !== actorId) {
+        return res.status(403).json({ error: 'لا تملك صلاحية إلغاء هذه التذكرة' });
+      }
+
+      if (String(row.status) !== 'confirmed') {
+        return res.status(400).json({ error: 'هذه التذكرة ملغاة بالفعل' });
+      }
+
+      // Enforce 3-hour pre-departure cancellation window for customers
+      const eligibility = evaluateCustomerCancelEligibility(row.departure_at, row.status);
+      if (!eligibility.can_cancel && actorRole === 'customer') {
+        return res.status(400).json({
+          error: 'عذراً، لا يمكن إلغاء التذكرة إلا قبل موعد انطلاق الرحلة بـ 3 ساعات على الأقل',
+        });
+      }
+
+      const seatsToRestore = Math.max(1, Number(row.seats_booked || 1));
+      const nowIso = new Date().toISOString();
+      const tripId = String(row.travel_trip_id);
+      const commAmt = Number(row.commission_amount || 0);
+
+      db.transaction(() => {
+        db.prepare(`
+          UPDATE travel_bookings
+          SET status = 'cancelled_by_customer',
+              cancelled_by = 'customer',
+              cancel_reason = ?,
+              cancelled_at = ?
+          WHERE id = ?
+        `).run(cancelReason, nowIso, bookingId);
+
+        db.prepare(`
+          UPDATE travel_trips
+          SET available_seats = MIN(total_seats, available_seats + ?),
+              status = CASE
+                WHEN status = 'full' AND (departure_at IS NULL OR departure_at = '' OR departure_at > ?) THEN 'active'
+                ELSE status
+              END,
+              ended_reason = CASE
+                WHEN status = 'full' AND (departure_at IS NULL OR departure_at = '' OR departure_at > ?) THEN ''
+                ELSE ended_reason
+              END
+          WHERE id = ?
+        `).run(seatsToRestore, nowIso, nowIso, tripId);
+
+        if (commAmt > 0) {
+          try {
+            postDoubleEntryLedger({
+              idempotency_base: `travel_booking_comm_rev_${bookingId}`,
+              reference_type: 'travel_booking_reversal',
+              reference_id: bookingId,
+              description_ar: `عكس عمولة تذكرة سفر ملغاة من العميل #${String(row.ticket_number || bookingId)}`,
+              debit_account_code: 'PLATFORM_REVENUE_TRAVEL',
+              debit_account_type: 'platform_revenue',
+              credit_account_code: `CASH_CAPTAIN_${String(row.captain_id)}`,
+              credit_account_type: 'cash_clearing',
+              amount: commAmt,
+            });
+          } catch {
+            // ignore duplicate ledger reversal
+          }
+        }
+
+        try {
+          db.prepare(`
+            INSERT INTO notifications (
+              id, target_app, target_zone, recipient_id, category,
+              title_ar, body_ar, deep_link, fcm_topic, audience_count, is_read, sent_by
+            ) VALUES (?, 'captain', 'all', ?, 'operational', ?, ?, '/captain/travel', 'captain_all', 1, 0, ?)
+          `).run(
+            uid('ntf'),
+            String(row.captain_id),
+            'إلغاء حجز مقعد سفر من العميل',
+            `قام العميل ${row.customer_name || ''} بإلغاء حجزه (${seatsToRestore} فرد — تذكرة ${row.ticket_number || ''}) على رحلة ${row.from_city} ← ${row.to_city} قبل الموعد بـ 3 ساعات، وعادت المقاعد متاحة للحجز.`,
+            row.customer_name || 'عميل اطلبها'
+          );
+        } catch {
+          // ignore notification error
+        }
+      })();
+
+      res.json({
+        ok: true,
+        booking_id: bookingId,
+        restored_seats: seatsToRestore,
+        message: 'تم إلغاء حجز التذكرة بنجاح وإعادة المقاعد المتاحة للرحلة',
+      });
+    } catch (err) {
+      res.status(500).json({ error: err instanceof Error ? err.message : 'تعذر إلغاء التذكرة' });
+    }
+  };
+
+  app.post(
+    '/api/customer/travel-bookings/:id/cancel',
+    requireAuth,
+    requireRole('customer', ...ALL_ADMIN_ROLES),
+    handleCustomerCancelBooking
+  );
+  app.patch(
+    '/api/customer/travel-bookings/:id/cancel',
+    requireAuth,
+    requireRole('customer', ...ALL_ADMIN_ROLES),
+    handleCustomerCancelBooking
+  );
 
   // 7. Admin updates captain travel publishing permissions
   app.patch('/api/admin/captains/:id/travel-permissions', requireAuth, requireRole(...ALL_ADMIN_ROLES), (req: Request, res: Response) => {

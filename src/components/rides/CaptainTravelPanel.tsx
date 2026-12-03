@@ -4,6 +4,7 @@ import {
   Car,
   CheckCircle2,
   Clock,
+  Coins,
   MapPin,
   Phone,
   PlusCircle,
@@ -11,6 +12,7 @@ import {
   ShieldCheck,
   StopCircle,
   Ticket,
+  UserMinus,
   Users,
 } from 'lucide-react';
 import { api } from '../../lib/api.ts';
@@ -63,6 +65,7 @@ function formatCountdown(iso: string | null | undefined, nowMs: number): string 
 export const CaptainTravelPanel: React.FC<Props> = ({ captain, notify }) => {
   const [canPrivate, setCanPrivate] = useState(Boolean(captain.can_publish_private_travel));
   const [canPublic, setCanPublic] = useState(Boolean(captain.can_publish_public_travel));
+  const [platformCommissionRate, setPlatformCommissionRate] = useState<number>(10);
   const [travelType, setTravelType] = useState<'private' | 'public'>(
     captain.can_publish_public_travel ? 'public' : 'private'
   );
@@ -81,12 +84,17 @@ export const CaptainTravelPanel: React.FC<Props> = ({ captain, notify }) => {
   const [loading, setLoading] = useState(true);
   const [publishing, setPublishing] = useState(false);
   const [endingId, setEndingId] = useState<string | null>(null);
+  const [confirmRemoveId, setConfirmRemoveId] = useState<string | null>(null);
+  const [removingBookingId, setRemovingBookingId] = useState<string | null>(null);
   const [nowMs, setNowMs] = useState(() => Date.now());
 
   const loadTrips = async () => {
     setLoading(true);
     try {
       const res = await api.getCaptainTravelTrips();
+      if (typeof res.platform_commission_rate === 'number') {
+        setPlatformCommissionRate(res.platform_commission_rate);
+      }
       if (res.permissions) {
         const p = Boolean(res.permissions.can_publish_private_travel);
         const pub = Boolean(res.permissions.can_publish_public_travel);
@@ -178,7 +186,26 @@ export const CaptainTravelPanel: React.FC<Props> = ({ captain, notify }) => {
     }
   };
 
+  const handleRemovePassenger = async (tripId: string, bookingId: string) => {
+    setRemovingBookingId(bookingId);
+    try {
+      const res = await api.removeCaptainTravelBooking(tripId, bookingId);
+      notify(res.message || 'تم مسح الراكب من الرحلة وإعادة المقعد للحجز بنجاح');
+      setConfirmRemoveId(null);
+      await loadTrips();
+    } catch (err) {
+      notify((err as Error).message || 'تعذر مسح حجز الراكب');
+    } finally {
+      setRemovingBookingId(null);
+    }
+  };
+
   const canAny = canPrivate || canPublic;
+  const numericPricePreview = Number(price || 0);
+  const netSeatPreview =
+    numericPricePreview > 0
+      ? Number((numericPricePreview * (1 - platformCommissionRate / 100)).toFixed(2))
+      : 0;
 
   return (
     <div className="space-y-5">
@@ -189,7 +216,7 @@ export const CaptainTravelPanel: React.FC<Props> = ({ captain, notify }) => {
             إعلانات رحلات السفر بين المحافظات
           </h3>
           <p className="text-xs text-indigo-100 mt-1">
-            انشر إعلان رحلة بمدة زمنية محددة (موعد الانطلاق هو موعد انتهاء الإعلان)، وينتهي أيضًا فور اكتمال عدد الركاب أو إنهائك له مبكرًا.
+            انشر إعلان رحلة بمدة زمنية محددة (عمولة المنصة الحالية: {platformCommissionRate}% — صافي السائق {Math.max(0, 100 - platformCommissionRate)}%).
           </p>
         </div>
         <button
@@ -304,6 +331,11 @@ export const CaptainTravelPanel: React.FC<Props> = ({ captain, notify }) => {
                 className="w-full px-3 py-2 border border-slate-200 rounded-xl text-sm"
                 required
               />
+              {numericPricePreview > 0 && (
+                <div className="text-[11px] text-emerald-700 font-semibold mt-1">
+                  صافي نصيبك بعد خصم {platformCommissionRate}% عمولة: {netSeatPreview} ج.م / فرد
+                </div>
+              )}
             </div>
             <div>
               <label className="block text-xs font-semibold text-slate-700 mb-1">متاح الحجز لكم فرد؟ *</label>
@@ -458,6 +490,19 @@ export const CaptainTravelPanel: React.FC<Props> = ({ captain, notify }) => {
                   )}
                 </div>
 
+                {Number(trip.total_gross_revenue || 0) > 0 && (
+                  <div className="p-2.5 rounded-xl bg-emerald-50/70 border border-emerald-200 flex flex-wrap items-center justify-between gap-2 text-[11px]">
+                    <span className="font-bold text-slate-700 flex items-center gap-1">
+                      <Coins className="w-3.5 h-3.5 text-emerald-600" />
+                      إجمالي التذاكر المؤكدة: {trip.total_gross_revenue} ج.م
+                    </span>
+                    <span className="text-rose-700 font-semibold">
+                      عمولة المنصة ({trip.platform_commission_rate ?? platformCommissionRate}%): {trip.total_platform_commission} ج.م
+                    </span>
+                    <span className="text-emerald-800 font-black">صافي السائق: {trip.total_captain_net} ج.م</span>
+                  </div>
+                )}
+
                 <div className="flex flex-wrap items-center justify-between gap-2 pt-1">
                   <div className="text-xs font-bold text-slate-700">
                     المحجوز: <span className="text-indigo-700">{trip.booked_seats ?? 0}</span> من {trip.total_seats} · المتبقي:{' '}
@@ -480,34 +525,88 @@ export const CaptainTravelPanel: React.FC<Props> = ({ captain, notify }) => {
                   <div className="border-t border-slate-100 pt-3 space-y-2">
                     <div className="text-xs font-bold text-indigo-900 flex items-center gap-1.5">
                       <Ticket className="w-3.5 h-3.5" />
-                      الركاب الحاجزون ({trip.bookings.length})
+                      قائمة الركاب ({trip.bookings.length})
                     </div>
                     <div className="space-y-1.5">
-                      {trip.bookings.map((b: any) => (
-                        <div
-                          key={b.id}
-                          className="p-2.5 rounded-xl bg-slate-50 border border-slate-200 flex items-center justify-between gap-2 text-xs"
-                        >
-                          <div>
-                            <div className="font-bold text-slate-900 flex items-center gap-1.5">
-                              <CheckCircle2 className="w-3.5 h-3.5 text-emerald-600" />
-                              {b.customer_name} · {b.seats_booked} فرد
+                      {trip.bookings.map((b: any) => {
+                        const isConfirmed = String(b.status || 'confirmed') === 'confirmed';
+                        return (
+                          <div
+                            key={b.id}
+                            className={`p-2.5 rounded-xl border flex flex-wrap items-center justify-between gap-2 text-xs ${
+                              isConfirmed ? 'bg-slate-50 border-slate-200' : 'bg-rose-50/50 border-rose-200 opacity-80'
+                            }`}
+                          >
+                            <div className="space-y-0.5">
+                              <div className="font-bold text-slate-900 flex flex-wrap items-center gap-1.5">
+                                <CheckCircle2 className={`w-3.5 h-3.5 ${isConfirmed ? 'text-emerald-600' : 'text-rose-500'}`} />
+                                <span>{b.customer_name} · {b.seats_booked} فرد</span>
+                                <span
+                                  className={`px-1.5 py-0.5 rounded text-[10px] font-bold ${
+                                    isConfirmed
+                                      ? 'bg-emerald-100 text-emerald-800'
+                                      : 'bg-rose-100 text-rose-800'
+                                  }`}
+                                >
+                                  {isConfirmed
+                                    ? 'مؤكد'
+                                    : b.status === 'cancelled_by_customer'
+                                      ? 'ألغاه العميل'
+                                      : 'تم مسحه من السائق'}
+                                </span>
+                                <span className="px-1.5 py-0.5 rounded text-[10px] font-bold bg-indigo-50 text-indigo-700">
+                                  {b.payment_method_label_ar || 'كاش'}
+                                </span>
+                              </div>
+                              <div className="text-[11px] text-slate-500">
+                                تذكرة: {b.ticket_number} · الإجمالي: {b.total_price} ج.م · صافي لك: {b.captain_net_amount ?? b.total_price} ج.م
+                              </div>
                             </div>
-                            <div className="text-[11px] text-slate-500">
-                              تذكرة: {b.ticket_number} · الإجمالي: {b.total_price} ج.م
+
+                            <div className="flex items-center gap-1.5">
+                              {b.customer_phone && (
+                                <a
+                                  href={`tel:${b.customer_phone}`}
+                                  className="px-2.5 py-1 rounded-lg bg-emerald-600 text-white text-[11px] font-bold flex items-center gap-1"
+                                >
+                                  <Phone className="w-3 h-3" />
+                                  {b.customer_phone}
+                                </a>
+                              )}
+                              {isConfirmed && (
+                                confirmRemoveId === b.id ? (
+                                  <div className="flex items-center gap-1">
+                                    <button
+                                      type="button"
+                                      disabled={removingBookingId === b.id}
+                                      onClick={() => void handleRemovePassenger(trip.id, b.id)}
+                                      className="px-2.5 py-1 rounded-lg bg-rose-600 text-white text-[11px] font-bold"
+                                    >
+                                      {removingBookingId === b.id ? 'جاري...' : 'تأكيد المسح'}
+                                    </button>
+                                    <button
+                                      type="button"
+                                      onClick={() => setConfirmRemoveId(null)}
+                                      className="px-2 py-1 rounded-lg bg-slate-200 text-slate-700 text-[11px] font-bold"
+                                    >
+                                      تراجع
+                                    </button>
+                                  </div>
+                                ) : (
+                                  <button
+                                    type="button"
+                                    onClick={() => setConfirmRemoveId(b.id)}
+                                    className="px-2.5 py-1 rounded-lg border border-rose-300 text-rose-700 hover:bg-rose-50 text-[11px] font-bold flex items-center gap-1"
+                                  >
+                                    <UserMinus className="w-3 h-3" />
+                                    مسح الراكب
+                                  </button>
+                                )
+                              )}
                             </div>
                           </div>
-                          {b.customer_phone && (
-                            <a
-                              href={`tel:${b.customer_phone}`}
-                              className="px-2.5 py-1 rounded-lg bg-emerald-600 text-white text-[11px] font-bold flex items-center gap-1"
-                            >
-                              <Phone className="w-3 h-3" />
-                              {b.customer_phone}
-                            </a>
-                          )}
-                        </div>
-                      ))}
+                        );
+                      })}
                     </div>
                   </div>
                 )}

@@ -474,6 +474,7 @@ export const PricingDispatchSection: React.FC<Props> = ({ lang, zones, onNotify 
                 ['store_commission_pct', isAr ? 'عمولة المتاجر (%)' : 'Store Comm %'],
                 ['parcel_commission_pct', isAr ? 'عمولة الطرود (%)' : 'Parcel Comm %'],
                 ['ride_commission_pct', isAr ? 'عمولة المشاوير (%)' : 'Ride Comm %'],
+                ['travel_commission_pct', isAr ? 'عمولة حجز السفر (%)' : 'Travel Comm %'],
                 ['market_commission_pct', isAr ? 'عمولة السوق (%)' : 'Market Comm %'],
                 ['variable_cost_per_tx', isAr ? 'تكلفة متغيرة/عملية' : 'Variable Cost/Tx'],
                 ['fixed_cost_conservative', isAr ? 'تكلفة ثابتة (متحفظ)' : 'Fixed Cost (Cons.)'],

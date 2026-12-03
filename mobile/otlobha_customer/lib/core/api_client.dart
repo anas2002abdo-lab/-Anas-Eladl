@@ -2425,13 +2425,20 @@ class OtlobhaCustomerApi {
   Future<Map<String, dynamic>> bookTravelTrip(
     String tripId, {
     int seatsBooked = 1,
+    String paymentMethod = 'cash',
+    String paymentProofImageUrl = '',
   }) async {
     final encId = Uri.encodeComponent(tripId);
     final res = await _sendWithAuth(
       (h) => http.post(
         _apiUri('/api/travel-trips/$encId/book'),
         headers: h,
-        body: jsonEncode({'seats_booked': seatsBooked < 1 ? 1 : seatsBooked}),
+        body: jsonEncode({
+          'seats_booked': seatsBooked < 1 ? 1 : seatsBooked,
+          'payment_method': paymentMethod,
+          if (paymentProofImageUrl.trim().isNotEmpty)
+            'payment_proof_image_url': paymentProofImageUrl.trim(),
+        }),
       ),
       json: true,
     );
@@ -2449,6 +2456,24 @@ class OtlobhaCustomerApi {
         .whereType<Map>()
         .map((e) => Map<String, dynamic>.from(e))
         .toList();
+  }
+
+  Future<Map<String, dynamic>> cancelCustomerTravelBooking(
+    String bookingId, {
+    String? reason,
+  }) async {
+    final encId = Uri.encodeComponent(bookingId);
+    final res = await _sendWithAuth(
+      (h) => http.post(
+        _apiUri('/api/customer/travel-bookings/$encId/cancel'),
+        headers: h,
+        body: jsonEncode({
+          if (reason != null && reason.trim().isNotEmpty) 'reason': reason.trim(),
+        }),
+      ),
+      json: true,
+    );
+    return _decode(res, endpointHint: '/api/customer/travel-bookings/$bookingId/cancel');
   }
 }
 

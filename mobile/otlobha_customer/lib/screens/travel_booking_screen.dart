@@ -1,5 +1,9 @@
 import 'dart:async';
+import 'dart:convert';
+import 'dart:typed_data';
 import 'package:flutter/material.dart';
+import 'package:flutter/services.dart';
+import 'package:image_picker/image_picker.dart';
 import 'package:url_launcher/url_launcher.dart';
 import '../core/api_client.dart';
 
@@ -30,9 +34,11 @@ class _TravelBookingScreenState extends State<TravelBookingScreen> {
 
   final TextEditingController _fromCtrl = TextEditingController();
   final TextEditingController _toCtrl = TextEditingController();
+  final ImagePicker _imagePicker = ImagePicker();
 
   List<Map<String, dynamic>> _trips = [];
   List<Map<String, dynamic>> _bookings = [];
+  Map<String, dynamic> _paymentSettings = const {};
   bool _loadingTrips = true;
   bool _loadingBookings = false;
   String? _errorMsg;
@@ -60,7 +66,16 @@ class _TravelBookingScreenState extends State<TravelBookingScreen> {
     await Future.wait([
       _loadTrips(),
       _loadBookings(),
+      _loadPaymentSettings(),
     ]);
+  }
+
+  Future<void> _loadPaymentSettings() async {
+    try {
+      final cfg = await widget.api.getPaymentSettings();
+      if (!mounted) return;
+      setState(() => _paymentSettings = cfg);
+    } catch (_) {}
   }
 
   Future<void> _loadTrips() async {
@@ -142,6 +157,85 @@ class _TravelBookingScreenState extends State<TravelBookingScreen> {
     return !target.isAfter(_now);
   }
 
+  Future<void> _copyValue(String value, String label) async {
+    final clean = value.trim();
+    if (clean.isEmpty) return;
+    await Clipboard.setData(ClipboardData(text: clean));
+    if (!mounted) return;
+    ScaffoldMessenger.of(context).showSnackBar(
+      SnackBar(content: Text('تم نسخ $label: $clean')),
+    );
+  }
+
+  Future<void> _confirmCancelBooking(Map<String, dynamic> b, {VoidCallback? onCancelled}) async {
+    final canCancel = b['can_customer_cancel'] == true;
+    if (!canCancel) {
+      ScaffoldMessenger.of(context).showSnackBar(
+        const SnackBar(
+          backgroundColor: _primaryRed,
+          content: Text('عذراً، لا يمكن إلغاء التذكرة إلا قبل موعد الانطلاق بـ 3 ساعات على الأقل'),
+        ),
+      );
+      return;
+    }
+
+    final ok = await showDialog<bool>(
+      context: context,
+      builder: (ctx) => Directionality(
+        textDirection: TextDirection.rtl,
+        child: AlertDialog(
+          title: const Text('تأكيد إلغاء تذكرة السفر'),
+          content: Text(
+            'هل تريد إلغاء التذكرة (${b['ticket_number'] ?? ''}) على رحلة ${b['from_city'] ?? ''} ← ${b['to_city'] ?? ''}؟ ستعود المقاعد متاحة للحجز مرة أخرى.',
+          ),
+          actions: [
+            TextButton(onPressed: () => Navigator.pop(ctx, false), child: const Text('تراجع')),
+            ElevatedButton(
+              style: ElevatedButton.styleFrom(backgroundColor: _primaryRed, foregroundColor: Colors.white),
+              onPressed: () => Navigator.pop(ctx, true),
+              child: const Text('تأكيد الإلغاء'),
+            ),
+          ],
+        ),
+      ),
+    );
+    if (ok != true || !mounted) return;
+
+    try {
+      final res = await widget.api.cancelCustomerTravelBooking(b['id'].toString());
+      if (!mounted) return;
+      onCancelled?.call();
+      ScaffoldMessenger.of(context).showSnackBar(
+        SnackBar(
+          backgroundColor: const Color(0xFF059669),
+          content: Text((res['message'] ?? 'تم إلغاء التذكرة بنجاح').toString()),
+        ),
+      );
+      await _loadAll();
+      await widget.onRefresh?.call();
+    } catch (e) {
+      if (!mounted) return;
+      ScaffoldMessenger.of(context).showSnackBar(
+        SnackBar(
+          backgroundColor: _primaryRed,
+          content: Text(e.toString().replaceFirst('Exception: ', '')),
+        ),
+      );
+    }
+  }
+
+  Uint8List? _tryDecodeDataUrl(String raw) {
+    final trimmed = raw.trim();
+    if (!trimmed.startsWith('data:image/')) return null;
+    final comma = trimmed.indexOf(',');
+    if (comma < 0 || comma + 1 >= trimmed.length) return null;
+    try {
+      return base64Decode(trimmed.substring(comma + 1).replaceAll(RegExp(r'\s+'), ''));
+    } catch (_) {
+      return null;
+    }
+  }
+
   Future<void> _showTicketDialog(Map<String, dynamic> ticket) async {
     final isPrivate = ticket['travel_type']?.toString() == 'private';
     final ticketNo = (ticket['ticket_number'] ?? '').toString().trim();
@@ -157,6 +251,11 @@ class _TravelBookingScreenState extends State<TravelBookingScreen> {
     final captainPhone = (ticket['captain_phone'] ?? '').toString().trim();
     final carModel = (ticket['car_model'] ?? ticket['vehicle_type'] ?? '').toString();
     final plate = (ticket['plate_number'] ?? '').toString();
+    final paymentLabel = (ticket['payment_method_label_ar'] ?? 'الدفع عند الوصول (كاش)').toString();
+    final status = (ticket['status'] ?? 'confirmed').toString();
+    final isConfirmed = status == 'confirmed';
+    final canCancel = isConfirmed && ticket['can_customer_cancel'] == true;
+    final cancelReasonText = (ticket['cancel_eligibility_reason_ar'] ?? '').toString().trim();
 
     await showDialog<void>(
       context: context,
@@ -196,12 +295,14 @@ class _TravelBookingScreenState extends State<TravelBookingScreen> {
                           Container(
                             padding: const EdgeInsets.symmetric(horizontal: 10, vertical: 4),
                             decoration: BoxDecoration(
-                              color: const Color(0xFF10B981),
+                              color: isConfirmed ? const Color(0xFF10B981) : _primaryRed,
                               borderRadius: BorderRadius.circular(20),
                             ),
-                            child: const Text(
-                              'حجز مؤكد ✓',
-                              style: TextStyle(color: Colors.white, fontSize: 11.5, fontWeight: FontWeight.bold),
+                            child: Text(
+                              isConfirmed
+                                  ? 'حجز مؤكد ✓'
+                                  : (status == 'cancelled_by_captain' ? 'ملغاة من السائق' : 'ملغاة من العميل'),
+                              style: const TextStyle(color: Colors.white, fontSize: 11.5, fontWeight: FontWeight.bold),
                             ),
                           ),
                         ],
@@ -243,7 +344,6 @@ class _TravelBookingScreenState extends State<TravelBookingScreen> {
                   child: Column(
                     crossAxisAlignment: CrossAxisAlignment.stretch,
                     children: [
-                      // Passenger Info Section
                       const Text(
                         'بيانات الراكب (الحاجز)',
                         style: TextStyle(fontSize: 12.5, fontWeight: FontWeight.bold, color: _indigo),
@@ -252,6 +352,7 @@ class _TravelBookingScreenState extends State<TravelBookingScreen> {
                       _ticketRow('الاسم', customerName),
                       if (customerPhone.isNotEmpty) _ticketRow('رقم الهاتف', customerPhone),
                       _ticketRow('عدد الأفراد المحجوزين', '$seatsBooked ${seatsBooked == 1 ? 'فرد' : 'أفراد'}'),
+                      _ticketRow('طريقة الدفع', paymentLabel),
                       _ticketRow('إجمالي الأجرة', '${totalPrice.toStringAsFixed(0)} ج.م', highlight: true),
 
                       const Padding(
@@ -259,7 +360,6 @@ class _TravelBookingScreenState extends State<TravelBookingScreen> {
                         child: Divider(thickness: 1),
                       ),
 
-                      // Trip Info Section
                       const Text(
                         'تفاصيل الرحلة المحجوزة',
                         style: TextStyle(fontSize: 12.5, fontWeight: FontWeight.bold, color: _indigo),
@@ -274,7 +374,6 @@ class _TravelBookingScreenState extends State<TravelBookingScreen> {
                         child: Divider(thickness: 1),
                       ),
 
-                      // Captain & Vehicle Info Section
                       const Text(
                         'بيانات السائق والمركبة',
                         style: TextStyle(fontSize: 12.5, fontWeight: FontWeight.bold, color: _indigo),
@@ -284,6 +383,22 @@ class _TravelBookingScreenState extends State<TravelBookingScreen> {
                       if (captainPhone.isNotEmpty) _ticketRow('هاتف السائق', captainPhone),
                       if (carModel.isNotEmpty) _ticketRow('المركبة', carModel),
                       if (plate.isNotEmpty) _ticketRow('رقم اللوحة', plate),
+
+                      if (cancelReasonText.isNotEmpty) ...[
+                        const SizedBox(height: 10),
+                        Container(
+                          padding: const EdgeInsets.all(10),
+                          decoration: BoxDecoration(
+                            color: const Color(0xFFF8FAFC),
+                            borderRadius: BorderRadius.circular(10),
+                            border: Border.all(color: const Color(0xFFE2E8F0)),
+                          ),
+                          child: Text(
+                            cancelReasonText,
+                            style: const TextStyle(fontSize: 11.5, color: Color(0xFF475569)),
+                          ),
+                        ),
+                      ],
 
                       const SizedBox(height: 16),
                       if (captainPhone.isNotEmpty) ...[
@@ -297,6 +412,25 @@ class _TravelBookingScreenState extends State<TravelBookingScreen> {
                           ),
                           icon: const Icon(Icons.call, size: 18),
                           label: Text('اتصال بالسائق ($captainPhone)', style: const TextStyle(fontWeight: FontWeight.bold)),
+                        ),
+                        const SizedBox(height: 8),
+                      ],
+                      if (canCancel) ...[
+                        OutlinedButton.icon(
+                          onPressed: () => _confirmCancelBooking(
+                            ticket,
+                            onCancelled: () {
+                              if (ctx.mounted) Navigator.pop(ctx);
+                            },
+                          ),
+                          style: OutlinedButton.styleFrom(
+                            foregroundColor: _primaryRed,
+                            side: const BorderSide(color: _primaryRed),
+                            padding: const EdgeInsets.symmetric(vertical: 12),
+                            shape: RoundedRectangleBorder(borderRadius: BorderRadius.circular(12)),
+                          ),
+                          icon: const Icon(Icons.cancel_outlined, size: 18),
+                          label: const Text('إلغاء التذكرة (قبل الموعد بـ 3 ساعات)', style: TextStyle(fontWeight: FontWeight.bold)),
                         ),
                         const SizedBox(height: 8),
                       ],
@@ -365,12 +499,21 @@ class _TravelBookingScreenState extends State<TravelBookingScreen> {
 
     final maxSelectable = availableSeats > _maxSeatsPerBooking ? _maxSeatsPerBooking : availableSeats;
     int selectedSeats = 1;
+    String paymentMethod = 'cash'; // cash | vodafone_cash | instapay
+    String? proofDataUrl;
+    Uint8List? proofBytes;
     bool submitting = false;
     final unitPrice = double.tryParse('${trip['price'] ?? 0}') ?? 0;
     final pickup = (trip['pickup_location'] ?? trip['from_city'] ?? '').toString();
     final captain = (trip['captain'] is Map)
         ? Map<String, dynamic>.from(trip['captain'] as Map)
         : <String, dynamic>{};
+
+    final vfEnabled = _paymentSettings['vodafone_cash_enabled'] != false;
+    final vfNumber = (_paymentSettings['vodafone_cash_number'] ?? '').toString().trim();
+    final ipEnabled = _paymentSettings['instapay_enabled'] != false;
+    final ipLink = (_paymentSettings['instapay_link'] ?? '').toString().trim();
+    final ipQr = (_paymentSettings['instapay_qr_image_url'] ?? '').toString().trim();
 
     final createdTicket = await showModalBottomSheet<Map<String, dynamic>>(
       context: context,
@@ -380,171 +523,382 @@ class _TravelBookingScreenState extends State<TravelBookingScreen> {
         borderRadius: BorderRadius.vertical(top: Radius.circular(24)),
       ),
       builder: (ctx) => StatefulBuilder(
-        builder: (ctx, setSheetState) => Directionality(
-          textDirection: TextDirection.rtl,
-          child: Padding(
-            padding: EdgeInsets.fromLTRB(
-              18,
-              18,
-              18,
-              MediaQuery.of(ctx).viewInsets.bottom + 20,
-            ),
-            child: Column(
-              mainAxisSize: MainAxisSize.min,
-              crossAxisAlignment: CrossAxisAlignment.stretch,
-              children: [
-                Row(
-                  children: [
-                    const Icon(Icons.confirmation_number_rounded, color: _indigo),
-                    const SizedBox(width: 8),
-                    const Expanded(
-                      child: Text(
-                        'تأكيد حجز مقعد السفر',
-                        style: TextStyle(fontSize: 16, fontWeight: FontWeight.bold),
-                      ),
-                    ),
-                    IconButton(
-                      onPressed: submitting ? null : () => Navigator.pop(ctx),
-                      icon: const Icon(Icons.close),
-                    ),
-                  ],
-                ),
-                const Divider(),
-                Container(
-                  padding: const EdgeInsets.all(12),
-                  decoration: BoxDecoration(
-                    color: const Color(0xFFEEF2FF),
-                    borderRadius: BorderRadius.circular(14),
-                    border: Border.all(color: const Color(0xFFC7D2FE)),
-                  ),
-                  child: Column(
-                    crossAxisAlignment: CrossAxisAlignment.start,
+        builder: (ctx, setSheetState) {
+          final requiresProof = paymentMethod == 'vodafone_cash' || paymentMethod == 'instapay';
+          final missingProof = requiresProof && (proofDataUrl == null || proofDataUrl!.trim().isEmpty);
+
+          Future<void> pickProof(ImageSource source) async {
+            try {
+              final picked = await _imagePicker.pickImage(source: source, maxWidth: 1200, imageQuality: 78);
+              if (picked == null) return;
+              final bytes = await picked.readAsBytes();
+              final url = 'data:image/jpeg;base64,${base64Encode(bytes)}';
+              setSheetState(() {
+                proofBytes = bytes;
+                proofDataUrl = url;
+              });
+            } catch (_) {}
+          }
+
+          return Directionality(
+            textDirection: TextDirection.rtl,
+            child: SingleChildScrollView(
+              padding: EdgeInsets.fromLTRB(
+                18,
+                18,
+                18,
+                MediaQuery.of(ctx).viewInsets.bottom + 20,
+              ),
+              child: Column(
+                mainAxisSize: MainAxisSize.min,
+                crossAxisAlignment: CrossAxisAlignment.stretch,
+                children: [
+                  Row(
                     children: [
-                      Text(
-                        '${trip['from_city'] ?? ''} ← ${trip['to_city'] ?? ''}',
-                        style: const TextStyle(fontSize: 15, fontWeight: FontWeight.bold, color: Color(0xFF1E1B4B)),
+                      const Icon(Icons.confirmation_number_rounded, color: _indigo),
+                      const SizedBox(width: 8),
+                      const Expanded(
+                        child: Text(
+                          'تأكيد حجز مقعد السفر',
+                          style: TextStyle(fontSize: 16, fontWeight: FontWeight.bold),
+                        ),
                       ),
-                      const SizedBox(height: 4),
-                      Text(
-                        'مكان التواجد: $pickup',
-                        style: const TextStyle(fontSize: 12.5, fontWeight: FontWeight.w600, color: Color(0xFF334155)),
-                      ),
-                      const SizedBox(height: 2),
-                      Text(
-                        'موعد الانطلاق: ${trip['departure_time'] ?? ''}',
-                        style: const TextStyle(fontSize: 12.5, color: Color(0xFF475569)),
-                      ),
-                      const SizedBox(height: 2),
-                      Text(
-                        'السائق: ${captain['name'] ?? trip['captain_name'] ?? 'سائق معتمد'}',
-                        style: const TextStyle(fontSize: 12.5, color: Color(0xFF475569)),
+                      IconButton(
+                        onPressed: submitting ? null : () => Navigator.pop(ctx),
+                        icon: const Icon(Icons.close),
                       ),
                     ],
                   ),
-                ),
-                const SizedBox(height: 14),
-                const Text(
-                  'عدد الأفراد المطلوب حجزهم (بحد أقصى 3 أفراد):',
-                  style: TextStyle(fontWeight: FontWeight.bold, fontSize: 13),
-                ),
-                const SizedBox(height: 8),
-                Wrap(
-                  spacing: 8,
-                  runSpacing: 8,
-                  children: List.generate(maxSelectable, (idx) {
-                    final n = idx + 1;
-                    final isSel = selectedSeats == n;
-                    return ChoiceChip(
-                      label: Text('$n ${n == 1 ? 'فرد' : 'أفراد'}'),
-                      selected: isSel,
-                      selectedColor: _indigo,
-                      labelStyle: TextStyle(
-                        color: isSel ? Colors.white : const Color(0xFF1E293B),
-                        fontWeight: FontWeight.bold,
-                      ),
-                      onSelected: submitting ? null : (_) => setSheetState(() => selectedSeats = n),
-                    );
-                  }),
-                ),
-                const SizedBox(height: 16),
-                Row(
-                  mainAxisAlignment: MainAxisAlignment.spaceBetween,
-                  children: [
-                    const Text('إجمالي التكلفة:', style: TextStyle(fontSize: 14, fontWeight: FontWeight.bold)),
-                    Text(
-                      '${(unitPrice * selectedSeats).toStringAsFixed(0)} ج.م',
-                      style: const TextStyle(fontSize: 18, fontWeight: FontWeight.w900, color: _indigo),
+                  const Divider(),
+                  Container(
+                    padding: const EdgeInsets.all(12),
+                    decoration: BoxDecoration(
+                      color: const Color(0xFFEEF2FF),
+                      borderRadius: BorderRadius.circular(14),
+                      border: Border.all(color: const Color(0xFFC7D2FE)),
                     ),
-                  ],
-                ),
-                const SizedBox(height: 16),
-                Row(
-                  children: [
-                    Expanded(
-                      child: OutlinedButton(
-                        onPressed: submitting ? null : () => Navigator.pop(ctx),
-                        style: OutlinedButton.styleFrom(
-                          padding: const EdgeInsets.symmetric(vertical: 13),
-                          shape: RoundedRectangleBorder(borderRadius: BorderRadius.circular(12)),
+                    child: Column(
+                      crossAxisAlignment: CrossAxisAlignment.start,
+                      children: [
+                        Text(
+                          '${trip['from_city'] ?? ''} ← ${trip['to_city'] ?? ''}',
+                          style: const TextStyle(fontSize: 15, fontWeight: FontWeight.bold, color: Color(0xFF1E1B4B)),
                         ),
-                        child: const Text('إلغاء'),
-                      ),
+                        const SizedBox(height: 4),
+                        Text(
+                          'مكان التواجد: $pickup',
+                          style: const TextStyle(fontSize: 12.5, fontWeight: FontWeight.w600, color: Color(0xFF334155)),
+                        ),
+                        const SizedBox(height: 2),
+                        Text(
+                          'موعد الانطلاق: ${trip['departure_time'] ?? ''}',
+                          style: const TextStyle(fontSize: 12.5, color: Color(0xFF475569)),
+                        ),
+                        const SizedBox(height: 2),
+                        Text(
+                          'السائق: ${captain['name'] ?? trip['captain_name'] ?? 'سائق معتمد'}',
+                          style: const TextStyle(fontSize: 12.5, color: Color(0xFF475569)),
+                        ),
+                      ],
                     ),
-                    const SizedBox(width: 10),
-                    Expanded(
-                      flex: 2,
-                      child: ElevatedButton.icon(
-                        onPressed: submitting
+                  ),
+                  const SizedBox(height: 12),
+                  const Text(
+                    'عدد الأفراد المطلوب حجزهم (بحد أقصى 3 أفراد):',
+                    style: TextStyle(fontWeight: FontWeight.bold, fontSize: 13),
+                  ),
+                  const SizedBox(height: 8),
+                  Wrap(
+                    spacing: 8,
+                    runSpacing: 8,
+                    children: List.generate(maxSelectable, (idx) {
+                      final n = idx + 1;
+                      final isSel = selectedSeats == n;
+                      return ChoiceChip(
+                        label: Text('$n ${n == 1 ? 'فرد' : 'أفراد'}'),
+                        selected: isSel,
+                        selectedColor: _indigo,
+                        labelStyle: TextStyle(
+                          color: isSel ? Colors.white : const Color(0xFF1E293B),
+                          fontWeight: FontWeight.bold,
+                        ),
+                        onSelected: submitting ? null : (_) => setSheetState(() => selectedSeats = n),
+                      );
+                    }),
+                  ),
+                  const SizedBox(height: 14),
+                  const Text(
+                    'طريقة الدفع:',
+                    style: TextStyle(fontWeight: FontWeight.bold, fontSize: 13),
+                  ),
+                  const SizedBox(height: 6),
+                  Wrap(
+                    spacing: 8,
+                    runSpacing: 8,
+                    children: [
+                      ChoiceChip(
+                        label: const Text('كاش عند الوصول'),
+                        selected: paymentMethod == 'cash',
+                        selectedColor: const Color(0xFF059669),
+                        labelStyle: TextStyle(
+                          color: paymentMethod == 'cash' ? Colors.white : const Color(0xFF1E293B),
+                          fontWeight: FontWeight.bold,
+                          fontSize: 12,
+                        ),
+                        onSelected: submitting
                             ? null
-                            : () async {
-                                setSheetState(() => submitting = true);
-                                try {
-                                  final res = await widget.api.bookTravelTrip(
-                                    trip['id'].toString(),
-                                    seatsBooked: selectedSeats,
-                                  );
-                                  final rawTicket = res['ticket'] ?? res['booking'];
-                                  final ticketMap = rawTicket is Map
-                                      ? Map<String, dynamic>.from(rawTicket)
-                                      : <String, dynamic>{};
-                                  if (ctx.mounted) Navigator.pop(ctx, ticketMap);
-                                } catch (e) {
-                                  setSheetState(() => submitting = false);
-                                  if (mounted) {
-                                    ScaffoldMessenger.of(context).showSnackBar(
-                                      SnackBar(
-                                        content: Text(e.toString().replaceFirst('Exception: ', '')),
-                                        backgroundColor: _primaryRed,
-                                      ),
-                                    );
-                                  }
-                                }
-                              },
-                        style: ElevatedButton.styleFrom(
-                          backgroundColor: _indigo,
-                          foregroundColor: Colors.white,
-                          padding: const EdgeInsets.symmetric(vertical: 13),
-                          shape: RoundedRectangleBorder(borderRadius: BorderRadius.circular(12)),
+                            : (_) => setSheetState(() {
+                                  paymentMethod = 'cash';
+                                  proofBytes = null;
+                                  proofDataUrl = null;
+                                }),
+                      ),
+                      if (vfEnabled)
+                        ChoiceChip(
+                          label: const Text('فودافون كاش'),
+                          selected: paymentMethod == 'vodafone_cash',
+                          selectedColor: const Color(0xFFDC2626),
+                          labelStyle: TextStyle(
+                            color: paymentMethod == 'vodafone_cash' ? Colors.white : const Color(0xFF1E293B),
+                            fontWeight: FontWeight.bold,
+                            fontSize: 12,
+                          ),
+                          onSelected: submitting ? null : (_) => setSheetState(() => paymentMethod = 'vodafone_cash'),
                         ),
-                        icon: submitting
-                            ? const SizedBox(
-                                width: 16,
-                                height: 16,
-                                child: CircularProgressIndicator(strokeWidth: 2, color: Colors.white),
-                              )
-                            : const Icon(Icons.confirmation_number_outlined, size: 18),
-                        label: Text(
-                          submitting ? 'جاري إصدار التذكرة...' : 'تأكيد وإصدار التذكرة',
-                          style: const TextStyle(fontWeight: FontWeight.bold),
+                      if (ipEnabled)
+                        ChoiceChip(
+                          label: const Text('إنستا باي InstaPay'),
+                          selected: paymentMethod == 'instapay',
+                          selectedColor: const Color(0xFF7C3AED),
+                          labelStyle: TextStyle(
+                            color: paymentMethod == 'instapay' ? Colors.white : const Color(0xFF1E293B),
+                            fontWeight: FontWeight.bold,
+                            fontSize: 12,
+                          ),
+                          onSelected: submitting ? null : (_) => setSheetState(() => paymentMethod = 'instapay'),
                         ),
+                    ],
+                  ),
+                  if (paymentMethod == 'vodafone_cash') ...[
+                    const SizedBox(height: 10),
+                    Container(
+                      padding: const EdgeInsets.all(10),
+                      decoration: BoxDecoration(
+                        color: const Color(0xFFFEF2F2),
+                        borderRadius: BorderRadius.circular(12),
+                        border: Border.all(color: const Color(0xFFFECACA)),
+                      ),
+                      child: Row(
+                        children: [
+                          Expanded(
+                            child: Column(
+                              crossAxisAlignment: CrossAxisAlignment.start,
+                              children: [
+                                const Text('رقم فودافون كاش:', style: TextStyle(fontSize: 11, color: Color(0xFF64748B))),
+                                SelectableText(
+                                  vfNumber.isNotEmpty ? vfNumber : 'لم يتم إضافة الرقم بعد',
+                                  textDirection: TextDirection.ltr,
+                                  style: const TextStyle(fontWeight: FontWeight.w900, fontSize: 15),
+                                ),
+                              ],
+                            ),
+                          ),
+                          if (vfNumber.isNotEmpty)
+                            TextButton.icon(
+                              onPressed: () => _copyValue(vfNumber, 'رقم فودافون كاش'),
+                              icon: const Icon(Icons.copy, size: 16),
+                              label: const Text('نسخ'),
+                            ),
+                        ],
                       ),
                     ),
                   ],
-                ),
-              ],
+                  if (paymentMethod == 'instapay') ...[
+                    const SizedBox(height: 10),
+                    Container(
+                      padding: const EdgeInsets.all(10),
+                      decoration: BoxDecoration(
+                        color: const Color(0xFFF5F3FF),
+                        borderRadius: BorderRadius.circular(12),
+                        border: Border.all(color: const Color(0xFFDDD6FE)),
+                      ),
+                      child: Column(
+                        children: [
+                          if (ipQr.isNotEmpty) ...[
+                            Builder(builder: (_) {
+                              final qrBytes = _tryDecodeDataUrl(ipQr);
+                              if (qrBytes != null) {
+                                return Image.memory(qrBytes, width: 120, height: 120, fit: BoxFit.contain);
+                              }
+                              return Image.network(ipQr, width: 120, height: 120, fit: BoxFit.contain);
+                            }),
+                            const SizedBox(height: 6),
+                          ],
+                          Row(
+                            children: [
+                              Expanded(
+                                child: SelectableText(
+                                  ipLink.isNotEmpty ? ipLink : 'لم يتم إضافة رابط إنستا باي بعد',
+                                  textDirection: TextDirection.ltr,
+                                  style: const TextStyle(fontWeight: FontWeight.bold, fontSize: 12),
+                                ),
+                              ),
+                              if (ipLink.isNotEmpty)
+                                TextButton.icon(
+                                  onPressed: () => _copyValue(ipLink, 'رابط إنستا باي'),
+                                  icon: const Icon(Icons.copy, size: 16),
+                                  label: const Text('نسخ'),
+                                ),
+                            ],
+                          ),
+                        ],
+                      ),
+                    ),
+                  ],
+                  if (requiresProof) ...[
+                    const SizedBox(height: 10),
+                    if (proofBytes != null)
+                      Column(
+                        children: [
+                          ClipRRect(
+                            borderRadius: BorderRadius.circular(10),
+                            child: Image.memory(proofBytes!, height: 120, width: double.infinity, fit: BoxFit.cover),
+                          ),
+                          Row(
+                            mainAxisAlignment: MainAxisAlignment.spaceBetween,
+                            children: [
+                              const Text('تم إرفاق صورة التحويل ✓',
+                                  style: TextStyle(fontSize: 11.5, fontWeight: FontWeight.bold, color: Color(0xFF047857))),
+                              TextButton.icon(
+                                onPressed: () => setSheetState(() {
+                                  proofBytes = null;
+                                  proofDataUrl = null;
+                                }),
+                                icon: const Icon(Icons.delete_outline, color: _primaryRed, size: 16),
+                                label: const Text('حذف', style: TextStyle(color: _primaryRed)),
+                              ),
+                            ],
+                          ),
+                        ],
+                      )
+                    else
+                      Row(
+                        children: [
+                          Expanded(
+                            child: OutlinedButton.icon(
+                              onPressed: () => pickProof(ImageSource.gallery),
+                              icon: const Icon(Icons.photo_library_outlined, size: 17),
+                              label: const Text('صورة الإيصال (معرض)', style: TextStyle(fontSize: 11.5)),
+                            ),
+                          ),
+                          const SizedBox(width: 8),
+                          Expanded(
+                            child: OutlinedButton.icon(
+                              onPressed: () => pickProof(ImageSource.camera),
+                              icon: const Icon(Icons.camera_alt_outlined, size: 17),
+                              label: const Text('تصوير الإيصال', style: TextStyle(fontSize: 11.5)),
+                            ),
+                          ),
+                        ],
+                      ),
+                  ],
+                  const SizedBox(height: 10),
+                  Container(
+                    padding: const EdgeInsets.all(9),
+                    decoration: BoxDecoration(
+                      color: const Color(0xFFFFFBEB),
+                      borderRadius: BorderRadius.circular(10),
+                      border: Border.all(color: const Color(0xFFFDE68A)),
+                    ),
+                    child: const Text(
+                      'سياسة الإلغاء: يمكن إلغاء التذكرة قبل موعد الانطلاق بـ 3 ساعات على الأقل.',
+                      style: TextStyle(fontSize: 11, color: Color(0xFF92400E), fontWeight: FontWeight.w600),
+                    ),
+                  ),
+                  const SizedBox(height: 12),
+                  Row(
+                    mainAxisAlignment: MainAxisAlignment.spaceBetween,
+                    children: [
+                      const Text('إجمالي التكلفة:', style: TextStyle(fontSize: 14, fontWeight: FontWeight.bold)),
+                      Text(
+                        '${(unitPrice * selectedSeats).toStringAsFixed(0)} ج.م',
+                        style: const TextStyle(fontSize: 18, fontWeight: FontWeight.w900, color: _indigo),
+                      ),
+                    ],
+                  ),
+                  const SizedBox(height: 14),
+                  Row(
+                    children: [
+                      Expanded(
+                        child: OutlinedButton(
+                          onPressed: submitting ? null : () => Navigator.pop(ctx),
+                          style: OutlinedButton.styleFrom(
+                            padding: const EdgeInsets.symmetric(vertical: 13),
+                            shape: RoundedRectangleBorder(borderRadius: BorderRadius.circular(12)),
+                          ),
+                          child: const Text('إلغاء'),
+                        ),
+                      ),
+                      const SizedBox(width: 10),
+                      Expanded(
+                        flex: 2,
+                        child: ElevatedButton.icon(
+                          onPressed: (submitting || missingProof)
+                              ? null
+                              : () async {
+                                  setSheetState(() => submitting = true);
+                                  try {
+                                    final res = await widget.api.bookTravelTrip(
+                                      trip['id'].toString(),
+                                      seatsBooked: selectedSeats,
+                                      paymentMethod: paymentMethod,
+                                      paymentProofImageUrl: proofDataUrl ?? '',
+                                    );
+                                    final rawTicket = res['ticket'] ?? res['booking'];
+                                    final ticketMap = rawTicket is Map
+                                        ? Map<String, dynamic>.from(rawTicket)
+                                        : <String, dynamic>{};
+                                    if (ctx.mounted) Navigator.pop(ctx, ticketMap);
+                                  } catch (e) {
+                                    setSheetState(() => submitting = false);
+                                    if (mounted) {
+                                      ScaffoldMessenger.of(context).showSnackBar(
+                                        SnackBar(
+                                          content: Text(e.toString().replaceFirst('Exception: ', '')),
+                                          backgroundColor: _primaryRed,
+                                        ),
+                                      );
+                                    }
+                                  }
+                                },
+                          style: ElevatedButton.styleFrom(
+                            backgroundColor: _indigo,
+                            foregroundColor: Colors.white,
+                            padding: const EdgeInsets.symmetric(vertical: 13),
+                            shape: RoundedRectangleBorder(borderRadius: BorderRadius.circular(12)),
+                          ),
+                          icon: submitting
+                              ? const SizedBox(
+                                  width: 16,
+                                  height: 16,
+                                  child: CircularProgressIndicator(strokeWidth: 2, color: Colors.white),
+                                )
+                              : const Icon(Icons.confirmation_number_outlined, size: 18),
+                          label: Text(
+                            submitting
+                                ? 'جاري إصدار التذكرة...'
+                                : (missingProof ? 'أرفق إيصال التحويل أولاً' : 'تأكيد وإصدار التذكرة'),
+                            style: const TextStyle(fontWeight: FontWeight.bold),
+                          ),
+                        ),
+                      ),
+                    ],
+                  ),
+                ],
+              ),
             ),
-          ),
-        ),
+          );
+        },
       ),
     );
 
@@ -844,12 +1198,16 @@ class _TravelBookingScreenState extends State<TravelBookingScreen> {
     final totalPrice = double.tryParse('${b['total_price'] ?? 0}') ?? 0;
     final ticketNo = (b['ticket_number'] ?? '').toString();
     final pickup = (b['pickup_location'] ?? b['from_city'] ?? '').toString();
+    final paymentLabel = (b['payment_method_label_ar'] ?? 'كاش عند الوصول').toString();
+    final status = (b['status'] ?? 'confirmed').toString();
+    final isConfirmed = status == 'confirmed';
+    final canCancel = isConfirmed && b['can_customer_cancel'] == true;
 
     return Card(
       margin: const EdgeInsets.only(bottom: 10),
       shape: RoundedRectangleBorder(
         borderRadius: BorderRadius.circular(14),
-        side: const BorderSide(color: Color(0xFFE2E8F0)),
+        side: BorderSide(color: isConfirmed ? const Color(0xFFE2E8F0) : const Color(0xFFFECACA)),
       ),
       child: Padding(
         padding: const EdgeInsets.all(14),
@@ -861,6 +1219,7 @@ class _TravelBookingScreenState extends State<TravelBookingScreen> {
               children: [
                 Wrap(
                   spacing: 6,
+                  runSpacing: 4,
                   children: [
                     Container(
                       padding: const EdgeInsets.symmetric(horizontal: 8, vertical: 3),
@@ -889,17 +1248,34 @@ class _TravelBookingScreenState extends State<TravelBookingScreen> {
                           style: const TextStyle(fontSize: 11, fontWeight: FontWeight.bold, color: Color(0xFF334155)),
                         ),
                       ),
+                    Container(
+                      padding: const EdgeInsets.symmetric(horizontal: 8, vertical: 3),
+                      decoration: BoxDecoration(
+                        color: const Color(0xFFECFDF5),
+                        borderRadius: BorderRadius.circular(8),
+                      ),
+                      child: Text(
+                        paymentLabel,
+                        style: const TextStyle(fontSize: 10.5, fontWeight: FontWeight.bold, color: Color(0xFF047857)),
+                      ),
+                    ),
                   ],
                 ),
                 Container(
                   padding: const EdgeInsets.symmetric(horizontal: 10, vertical: 3),
                   decoration: BoxDecoration(
-                    color: const Color(0xFFECFDF5),
+                    color: isConfirmed ? const Color(0xFFECFDF5) : const Color(0xFFFEF2F2),
                     borderRadius: BorderRadius.circular(20),
                   ),
-                  child: const Text(
-                    'مؤكد ✓',
-                    style: TextStyle(fontSize: 11, fontWeight: FontWeight.bold, color: Color(0xFF047857)),
+                  child: Text(
+                    isConfirmed
+                        ? 'مؤكد ✓'
+                        : (status == 'cancelled_by_captain' ? 'ملغاة من السائق' : 'ملغاة من العميل'),
+                    style: TextStyle(
+                      fontSize: 11,
+                      fontWeight: FontWeight.bold,
+                      color: isConfirmed ? const Color(0xFF047857) : _primaryRed,
+                    ),
                   ),
                 ),
               ],
@@ -935,6 +1311,13 @@ class _TravelBookingScreenState extends State<TravelBookingScreen> {
                 ),
               ],
             ),
+            if (!isConfirmed && (b['cancel_reason'] ?? '').toString().trim().isNotEmpty) ...[
+              const SizedBox(height: 6),
+              Text(
+                'سبب الإلغاء: ${b['cancel_reason']}',
+                style: const TextStyle(fontSize: 11, color: _primaryRed, fontWeight: FontWeight.w600),
+              ),
+            ],
             const SizedBox(height: 10),
             Row(
               children: [
@@ -951,6 +1334,20 @@ class _TravelBookingScreenState extends State<TravelBookingScreen> {
                     label: const Text('عرض التذكرة', style: TextStyle(fontSize: 12, fontWeight: FontWeight.bold)),
                   ),
                 ),
+                if (canCancel) ...[
+                  const SizedBox(width: 8),
+                  OutlinedButton.icon(
+                    onPressed: () => _confirmCancelBooking(b),
+                    style: OutlinedButton.styleFrom(
+                      foregroundColor: _primaryRed,
+                      side: const BorderSide(color: _primaryRed),
+                      padding: const EdgeInsets.symmetric(horizontal: 10, vertical: 10),
+                      shape: RoundedRectangleBorder(borderRadius: BorderRadius.circular(10)),
+                    ),
+                    icon: const Icon(Icons.cancel_outlined, size: 16),
+                    label: const Text('إلغاء', style: TextStyle(fontSize: 12, fontWeight: FontWeight.bold)),
+                  ),
+                ],
                 if (captainPhone.isNotEmpty) ...[
                   const SizedBox(width: 8),
                   OutlinedButton.icon(
@@ -958,7 +1355,7 @@ class _TravelBookingScreenState extends State<TravelBookingScreen> {
                     style: OutlinedButton.styleFrom(
                       foregroundColor: const Color(0xFF059669),
                       side: const BorderSide(color: Color(0xFF059669)),
-                      padding: const EdgeInsets.symmetric(horizontal: 12, vertical: 10),
+                      padding: const EdgeInsets.symmetric(horizontal: 10, vertical: 10),
                       shape: RoundedRectangleBorder(borderRadius: BorderRadius.circular(10)),
                     ),
                     icon: const Icon(Icons.call, size: 16),

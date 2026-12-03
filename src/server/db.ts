@@ -1734,6 +1734,7 @@ function seedInitialData(): void {
       ['pr_ride_moto', 'ride_moto', 'مشوار – موتوسيكل (Moto)', 'Ride - Motorcycle', 'rides', 'moto', 10, 1.5, 3.5, 1.0, 3, 15, 0, 1.0, 10, 10, 85, 3, 100, 1],
       ['pr_ride_tuktuk', 'ride_tuktuk', 'مشوار – توكتوك مرخص (TukTuk)', 'Ride - TukTuk', 'rides', 'tuktuk', 12, 1.5, 4.5, 1.25, 3, 20, 0, 1.0, 12, 10, 85, 3, 120, 1],
       ['pr_ride_car', 'ride_car', 'مشوار – سيارة (Car)', 'Ride - Car', 'rides', 'car', 20, 2.0, 7.0, 2.0, 3, 35, 0, 1.0, 20, 10, 85, 5, 300, 1],
+      ['pr_travel', 'travel_intercity', 'عمولة حجز السفر بين المحافظات (خاص وعام)', 'Intercity Travel Booking Commission', 'travel', 'car', 0, 0, 0, 0, 0, 0, 0, 1.0, 0, 10, 90, 0, 1000, 1],
       ['pr_market', 'market_c2c', 'عمولة السوق (Otlobha Market)', 'Market C2C Commission', 'market', 'all', 0, 0, 0, 0, 0, 0, 0, 1.0, 0, 5, 0, 10, 500, 1],
     ];
     const insertRule = db.prepare(`
@@ -1789,6 +1790,7 @@ function seedInitialData(): void {
       platform_delivery_share_pct: 15,
       parcel_commission_pct: 20,
       ride_commission_pct: 15,
+      travel_commission_pct: 10,
       market_commission_pct: 5,
       variable_cost_per_tx: 4,
       fixed_cost_conservative: 3500,

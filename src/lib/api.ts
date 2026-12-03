@@ -2231,13 +2231,37 @@ export const api = {
     }),
 
   // Intercity Travel Bookings («حجز للسفر» - Private & Public)
+  getTravelSettings: () =>
+    request<{
+      ok: boolean;
+      commission_rate: number;
+      captain_share_pct: number;
+      cancel_before_departure_hours: number;
+      max_seats_per_booking: number;
+    }>('/api/travel-settings', { cache: 'no-store' }),
+  updateAdminTravelSettings: (commission_rate: number, reason?: string) =>
+    request<{
+      ok: boolean;
+      commission_rate: number;
+      captain_share_pct: number;
+      message?: string;
+    }>('/api/admin/travel-settings', {
+      method: 'PUT',
+      body: JSON.stringify({ commission_rate, reason }),
+    }),
   getTravelTrips: (params?: { travel_type?: 'private' | 'public'; from?: string; to?: string }) => {
     const qs = new URLSearchParams();
     if (params?.travel_type) qs.set('travel_type', params.travel_type);
     if (params?.from) qs.set('from', params.from);
     if (params?.to) qs.set('to', params.to);
     const suffix = qs.toString() ? `?${qs.toString()}` : '';
-    return request<{ ok: boolean; travel_trips: any[] }>(`/api/travel-trips${suffix}`, { cache: 'no-store' });
+    return request<{
+      ok: boolean;
+      max_seats_per_booking?: number;
+      cancel_before_departure_hours?: number;
+      platform_commission_rate?: number;
+      travel_trips: any[];
+    }>(`/api/travel-trips${suffix}`, { cache: 'no-store' });
   },
   publishTravelTrip: (body: {
     travel_type: 'private' | 'public';
@@ -2259,6 +2283,7 @@ export const api = {
   getCaptainTravelTrips: () =>
     request<{
       ok: boolean;
+      platform_commission_rate?: number;
       permissions?: {
         can_publish_private_travel: boolean;
         can_publish_public_travel: boolean;
@@ -2270,13 +2295,49 @@ export const api = {
       method: 'PATCH',
       body: JSON.stringify({ status }),
     }),
-  bookTravelTrip: (id: string, seats_booked: number) =>
-    request<any>(`/api/travel-trips/${encodeURIComponent(id)}/book`, {
+  removeCaptainTravelBooking: (tripId: string, bookingId: string, reason?: string) =>
+    request<{ ok: boolean; booking_id: string; restored_seats: number; message?: string }>(
+      `/api/captain/travel-trips/${encodeURIComponent(tripId)}/bookings/${encodeURIComponent(bookingId)}/remove`,
+      {
+        method: 'POST',
+        body: JSON.stringify({ reason }),
+      }
+    ),
+  bookTravelTrip: (
+    id: string,
+    payload:
+      | number
+      | {
+          seats_booked: number;
+          payment_method?: 'cash' | 'instapay' | 'vodafone_cash';
+          payment_proof_image_url?: string;
+        }
+  ) => {
+    const body =
+      typeof payload === 'number'
+        ? { seats_booked: payload, payment_method: 'cash' }
+        : {
+            seats_booked: payload.seats_booked,
+            payment_method: payload.payment_method || 'cash',
+            payment_proof_image_url: payload.payment_proof_image_url || '',
+          };
+    return request<any>(`/api/travel-trips/${encodeURIComponent(id)}/book`, {
       method: 'POST',
-      body: JSON.stringify({ seats_booked }),
-    }),
+      body: JSON.stringify(body),
+    });
+  },
   getCustomerTravelBookings: () =>
-    request<{ ok: boolean; bookings: any[] }>('/api/customer/travel-bookings', { cache: 'no-store' }),
+    request<{ ok: boolean; cancel_before_departure_hours?: number; bookings: any[] }>('/api/customer/travel-bookings', {
+      cache: 'no-store',
+    }),
+  cancelCustomerTravelBooking: (bookingId: string, reason?: string) =>
+    request<{ ok: boolean; booking_id: string; restored_seats: number; message?: string }>(
+      `/api/customer/travel-bookings/${encodeURIComponent(bookingId)}/cancel`,
+      {
+        method: 'POST',
+        body: JSON.stringify({ reason }),
+      }
+    ),
   updateCaptainTravelPermissions: (
     captainId: string,
     body: { can_publish_private_travel: boolean; can_publish_public_travel: boolean }
