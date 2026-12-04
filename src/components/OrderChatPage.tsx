@@ -15,6 +15,7 @@ import {
   Truck,
 } from 'lucide-react';
 import { api } from '../lib/api.ts';
+import { createManagedWebSocket } from '../lib/wsReconnect.ts';
 import {
   DEFAULT_INVOICE_DESIGN,
   getConnectedPrinterName,
@@ -89,12 +90,17 @@ export const OrderChatPage: React.FC<Props> = ({
   const [previewImg, setPreviewImg] = useState<string | null>(null);
   const [showGpsMap, setShowGpsMap] = useState(true);
   const [captainGps, setCaptainGps] = useState<{
-    lat: number;
-    lng: number;
+    lat?: number;
+    lng?: number;
     distance_km?: number | null;
     eta_min?: number | null;
+    eta_to_store_min?: number | null;
+    eta_to_customer_min?: number | null;
+    is_approximate?: boolean;
+    note_ar?: string | null;
     vehicle_model?: string | null;
     plate_number?: string | null;
+    phone?: string | null;
   } | null>(null);
   const listEndRef = useRef<HTMLDivElement | null>(null);
 
@@ -106,8 +112,15 @@ export const OrderChatPage: React.FC<Props> = ({
       ]);
       setOrder(data.order);
       setMessages(data.messages || []);
-      if (track?.captain_gps) {
-        setCaptainGps(track.captain_gps);
+      if (track?.captain_gps || track?.eta_summary) {
+        setCaptainGps({
+          ...(track?.captain_gps || {}),
+          eta_to_store_min: track?.eta_summary?.eta_to_store_min ?? track?.captain_gps?.eta_to_store_min ?? null,
+          eta_to_customer_min: track?.eta_summary?.eta_to_customer_min ?? track?.captain_gps?.eta_to_customer_min ?? null,
+          eta_min: track?.eta_summary?.eta_min ?? track?.captain_gps?.eta_min ?? null,
+          is_approximate: true,
+          note_ar: track?.eta_summary?.note_ar ?? track?.captain_gps?.note_ar ?? null,
+        });
       }
     } catch (err) {
       onNotify?.((err as Error).message);
@@ -121,25 +134,23 @@ export const OrderChatPage: React.FC<Props> = ({
     setPreviewImg(null);
     loadChat();
 
-    let closedByUser = false;
-    let wsOpen = false;
     let lastFallbackPollAt = Date.now();
-    let ws: WebSocket | null = null;
-    let reconnectTimer: ReturnType<typeof setTimeout> | null = null;
-
-    const connectWs = () => {
-      if (closedByUser) return;
-      const proto = window.location.protocol === 'https:' ? 'wss:' : 'ws:';
-      const wsUrl = `${proto}//${window.location.host}/ws/order-chat?orderId=${encodeURIComponent(orderId)}`;
-      const token = localStorage.getItem('otlobha_access_token');
-      ws = new WebSocket(wsUrl, token ? [`bearer.${token}`] : undefined);
-
-      ws.onopen = () => {
-        wsOpen = true;
-        if (!closedByUser) setWsConnected(true);
-      };
-
-      ws.onmessage = (evt) => {
+    const wsCtrl = createManagedWebSocket({
+      buildUrl: () => {
+        const proto = window.location.protocol === 'https:' ? 'wss:' : 'ws:';
+        return `${proto}//${window.location.host}/ws/order-chat?orderId=${encodeURIComponent(orderId)}`;
+      },
+      getProtocols: () => {
+        const token = localStorage.getItem('otlobha_access_token');
+        return token ? [`bearer.${token}`] : undefined;
+      },
+      onOpen: () => {
+        setWsConnected(true);
+      },
+      onClose: () => {
+        setWsConnected(false);
+      },
+      onMessage: (evt) => {
         try {
           const payload = JSON.parse(String(evt.data || '{}'));
           if (payload.order_id && payload.order_id !== orderId) return;
@@ -154,49 +165,27 @@ export const OrderChatPage: React.FC<Props> = ({
             }
           } else if (payload.type === 'order:status' && payload.status) {
             setOrder((prev) => (prev ? { ...prev, status: String(payload.status) } : prev));
-          } else if (payload.type === 'captain:location' && Number.isFinite(Number(payload.lat))) {
-            setCaptainGps((prev) => ({
-              ...(prev || {}),
-              lat: Number(payload.lat),
-              lng: Number(payload.lng),
-            }));
+            loadChat().catch(() => {});
           }
         } catch {
           // ignore malformed WS frames
         }
-      };
+      },
+    });
 
-      ws.onclose = () => {
-        wsOpen = false;
-        setWsConnected(false);
-        if (!closedByUser) {
-          reconnectTimer = setTimeout(connectWs, 2500);
-        }
-      };
-
-      ws.onerror = () => {
-        wsOpen = false;
-        setWsConnected(false);
-      };
-    };
-
-    connectWs();
+    wsCtrl.connect();
 
     const pollTimer = setInterval(() => {
       const now = Date.now();
-      const minIntervalMs = wsOpen ? 25000 : 4000;
+      const minIntervalMs = wsCtrl.isOpen() ? 30_000 : 8_000;
       if (now - lastFallbackPollAt < minIntervalMs) return;
       lastFallbackPollAt = now;
       loadChat().catch(() => {});
-    }, 4000);
+    }, 5000);
 
     return () => {
-      closedByUser = true;
       clearInterval(pollTimer);
-      if (reconnectTimer) clearTimeout(reconnectTimer);
-      if (ws && (ws.readyState === WebSocket.OPEN || ws.readyState === WebSocket.CONNECTING)) {
-        ws.close();
-      }
+      wsCtrl.dispose();
     };
   }, [orderId]);
 
@@ -471,27 +460,54 @@ export const OrderChatPage: React.FC<Props> = ({
         </div>
       </div>
 
-      {/* Live Captain GPS Tracking Bar */}
+      {/* Captain Assignment & Approximate ETA Bar (No continuous live pin tracking for customers) */}
       {order?.captain_id && captainGps && (
         <div className="bg-slate-50 border-b border-slate-200 px-4 sm:px-5 py-3 space-y-2.5">
           <div className="flex flex-wrap items-center justify-between gap-2 text-xs">
-            <div className="flex items-center gap-2 text-slate-800 font-bold">
+            <div className="flex flex-wrap items-center gap-2 text-slate-800 font-bold">
               <Navigation className="w-4 h-4 text-teal-600 shrink-0" />
               <span>
-                {isAr ? `تتبع GPS للطيار (${order.captain_name})` : `Live Captain GPS (${order.captain_name})`}
-                {typeof captainGps.distance_km === 'number' && ` · على بُعد ${captainGps.distance_km} كم`}
-                {typeof captainGps.eta_min === 'number' && ` (${captainGps.eta_min} د)`}
+                {isAr ? `تم تعيين الكابتن: ${order.captain_name}` : `Assigned Captain: ${order.captain_name}`}
+                {captainGps.vehicle_model ? ` · ${captainGps.vehicle_model}` : ''}
+                {captainGps.plate_number ? ` (${captainGps.plate_number})` : ''}
               </span>
             </div>
-            <button
-              type="button"
-              onClick={() => setShowGpsMap((v) => !v)}
-              className="px-2.5 py-1 bg-white border border-slate-200 hover:bg-slate-100 rounded-lg text-[11px] font-semibold"
-            >
-              {showGpsMap ? 'إخفاء الخريطة' : 'عرض خريطة GPS'}
-            </button>
+            {senderRole === 'admin' && Number.isFinite(Number(captainGps.lat)) && Number.isFinite(Number(captainGps.lng)) && (
+              <button
+                type="button"
+                onClick={() => setShowGpsMap((v) => !v)}
+                className="px-2.5 py-1 bg-white border border-slate-200 hover:bg-slate-100 rounded-lg text-[11px] font-semibold"
+              >
+                {showGpsMap ? 'إخفاء الخريطة الإدارية' : 'عرض موقع إداري'}
+              </button>
+            )}
           </div>
-          {showGpsMap && (
+          <div className="flex flex-wrap items-center gap-2 text-xs">
+            {typeof captainGps.eta_to_store_min === 'number' && (
+              <span className="px-2.5 py-1 rounded-lg bg-amber-50 border border-amber-200 text-amber-900 font-semibold">
+                {isAr ? `الوصول للمتجر (تقريبي): ~${captainGps.eta_to_store_min} دقيقة` : `Approx. ETA to store: ~${captainGps.eta_to_store_min} min`}
+              </span>
+            )}
+            {typeof captainGps.eta_to_customer_min === 'number' && (
+              <span className="px-2.5 py-1 rounded-lg bg-teal-50 border border-teal-200 text-teal-900 font-semibold">
+                {isAr ? `الوصول إليك (تقريبي): ~${captainGps.eta_to_customer_min} دقيقة` : `Approx. delivery ETA: ~${captainGps.eta_to_customer_min} min`}
+              </span>
+            )}
+            {typeof captainGps.eta_to_store_min !== 'number' &&
+              typeof captainGps.eta_to_customer_min !== 'number' &&
+              typeof captainGps.eta_min === 'number' && (
+                <span className="px-2.5 py-1 rounded-lg bg-teal-50 border border-teal-200 text-teal-900 font-semibold">
+                  {isAr ? `الوقت التقديري للوصول: ~${captainGps.eta_min} دقيقة` : `Approx. ETA: ~${captainGps.eta_min} min`}
+                </span>
+              )}
+          </div>
+          <p className="text-[11px] text-slate-500">
+            {captainGps.note_ar ||
+              (isAr
+                ? 'الوقت المعروض تقديري وقد يتغير حسب ظروف الطريق والتجهيز.'
+                : 'Displayed ETA is approximate and may vary with traffic and preparation.')}
+          </p>
+          {senderRole === 'admin' && showGpsMap && Number.isFinite(Number(captainGps.lat)) && Number.isFinite(Number(captainGps.lng)) && (
             <GpsMapPicker
               heightClass="h-52"
               pickup={
@@ -513,8 +529,8 @@ export const OrderChatPage: React.FC<Props> = ({
                 full_name: order.captain_name || 'الطيار',
                 vehicle_type: 'moto',
                 vehicle_model: captainGps.vehicle_model || '',
-                lat: captainGps.lat,
-                lng: captainGps.lng,
+                lat: Number(captainGps.lat),
+                lng: Number(captainGps.lng),
                 distance_km: captainGps.distance_km ?? undefined,
                 eta_min: captainGps.eta_min ?? undefined,
               }}

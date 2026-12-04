@@ -1,13 +1,12 @@
 import 'dart:async';
 import 'dart:convert';
 import 'package:flutter/material.dart';
-import 'package:flutter_map/flutter_map.dart';
 import 'package:image_picker/image_picker.dart';
-import 'package:latlong2/latlong.dart';
 import 'package:web_socket_channel/io.dart';
 import 'package:web_socket_channel/web_socket_channel.dart';
 import '../core/api_client.dart';
 import '../core/safe_camera_picker.dart';
+import '../core/ws_backoff.dart';
 
 class OrderChatScreen extends StatefulWidget {
   final OtlobhaCustomerApi api;
@@ -31,18 +30,18 @@ class _OrderChatScreenState extends State<OrderChatScreen> {
 
   Map<String, dynamic>? _order;
   List<Map<String, dynamic>> _messages = [];
-  LatLng? _captainCoords;
-  LatLng? _customerCoords;
-  double? _distanceKm;
+  Map<String, dynamic>? _captainInfo;
+  int? _etaToStoreMin;
+  int? _etaToCustomerMin;
   int? _etaMin;
-  bool _showMap = false;
+  String _etaNoteAr = 'الوقت المعروض تقديري وقد يتغير حسب ظروف الطريق والتجهيز.';
   bool _loading = true;
   bool _sending = false;
   bool _wsConnected = false;
   bool _disposed = false;
   WebSocketChannel? _channel;
   StreamSubscription? _wsSub;
-  Timer? _reconnectTimer;
+  final WsBackoffController _wsBackoff = WsBackoffController();
 
   @override
   void initState() {
@@ -54,7 +53,7 @@ class _OrderChatScreenState extends State<OrderChatScreen> {
   @override
   void dispose() {
     _disposed = true;
-    _reconnectTimer?.cancel();
+    _wsBackoff.dispose();
     _wsSub?.cancel();
     _channel?.sink.close();
     _msgCtrl.dispose();
@@ -75,17 +74,21 @@ class _OrderChatScreenState extends State<OrderChatScreen> {
           .map((e) => Map<String, dynamic>.from(e as Map))
           .toList();
       final capGps = track['captain_gps'] as Map?;
-      final custGps = track['customer_gps'] as Map?;
+      final etaSummary = track['eta_summary'] as Map?;
+      final capInfo = track['captain_info'] as Map?;
       setState(() {
         _order = Map<String, dynamic>.from(data['order'] as Map);
         _messages = list;
-        if (capGps != null && capGps['lat'] != null && capGps['lng'] != null) {
-          _captainCoords = LatLng((capGps['lat'] as num).toDouble(), (capGps['lng'] as num).toDouble());
-          _distanceKm = (capGps['distance_km'] as num?)?.toDouble();
-          _etaMin = (capGps['eta_min'] as num?)?.toInt();
-        }
-        if (custGps != null && custGps['lat'] != null && custGps['lng'] != null) {
-          _customerCoords = LatLng((custGps['lat'] as num).toDouble(), (custGps['lng'] as num).toDouble());
+        _captainInfo = capInfo != null ? Map<String, dynamic>.from(capInfo) : null;
+        _etaToStoreMin = (etaSummary?['eta_to_store_min'] as num?)?.toInt() ??
+            (capGps?['eta_to_store_min'] as num?)?.toInt();
+        _etaToCustomerMin = (etaSummary?['eta_to_customer_min'] as num?)?.toInt() ??
+            (capGps?['eta_to_customer_min'] as num?)?.toInt();
+        _etaMin = (etaSummary?['eta_min'] as num?)?.toInt() ??
+            (capGps?['eta_min'] as num?)?.toInt();
+        final note = (etaSummary?['note_ar'] ?? capGps?['note_ar'])?.toString().trim();
+        if (note != null && note.isNotEmpty) {
+          _etaNoteAr = note;
         }
         _loading = false;
       });
@@ -100,8 +103,12 @@ class _OrderChatScreenState extends State<OrderChatScreen> {
 
   void _connectWs() {
     if (_disposed || !widget.api.hasTokens) return;
+    if (!_wsBackoff.beginConnect()) return;
     try {
+      _wsSub?.cancel();
+      _channel?.sink.close();
       _channel = IOWebSocketChannel.connect(widget.api.orderChatWsUri(widget.orderId), headers: widget.api.wsHeaders);
+      _wsBackoff.onConnected();
       if (mounted) setState(() => _wsConnected = true);
 
       _wsSub = _channel!.stream.listen(
@@ -124,19 +131,7 @@ class _OrderChatScreenState extends State<OrderChatScreen> {
             } else if (payload['type'] == 'order:status' && payload['status'] != null) {
               if (mounted && _order != null) {
                 setState(() => _order!['status'] = payload['status']);
-              }
-            } else if (payload['type'] == 'captain:location' &&
-                _order != null &&
-                payload['captain_id'] == _order!['captain_id'] &&
-                payload['lat'] != null &&
-                payload['lng'] != null) {
-              if (mounted) {
-                setState(() {
-                  _captainCoords = LatLng(
-                    (payload['lat'] as num).toDouble(),
-                    (payload['lng'] as num).toDouble(),
-                  );
-                });
+                _loadChat();
               }
             }
           } catch (_) {}
@@ -152,8 +147,7 @@ class _OrderChatScreenState extends State<OrderChatScreen> {
   void _scheduleReconnect() {
     if (_disposed) return;
     if (mounted) setState(() => _wsConnected = false);
-    _reconnectTimer?.cancel();
-    _reconnectTimer = Timer(const Duration(seconds: 3), _connectWs);
+    _wsBackoff.scheduleReconnect(_connectWs);
   }
 
   void _scrollToBottom() {
@@ -271,16 +265,95 @@ class _OrderChatScreenState extends State<OrderChatScreen> {
             ],
           ),
           actions: [
-            if (_captainCoords != null)
-              IconButton(
-                onPressed: () => setState(() => _showMap = !_showMap),
-                icon: Icon(_showMap ? Icons.map : Icons.location_on_outlined),
-                tooltip: 'تتبع الطيار GPS',
-              ),
+            IconButton(
+              onPressed: _loadChat,
+              icon: const Icon(Icons.refresh),
+              tooltip: 'تحديث الحالة والوقت التقديري',
+            ),
           ],
         ),
         body: Column(
           children: [
+            if (_order?['captain_id'] != null)
+              Container(
+                width: double.infinity,
+                padding: const EdgeInsets.symmetric(horizontal: 14, vertical: 10),
+                decoration: const BoxDecoration(
+                  color: Color(0xFFF0FDFA),
+                  border: Border(bottom: BorderSide(color: Color(0xFFCCFBF1))),
+                ),
+                child: Column(
+                  crossAxisAlignment: CrossAxisAlignment.start,
+                  children: [
+                    Row(
+                      children: [
+                        const Icon(Icons.delivery_dining, size: 18, color: Color(0xFF0F766E)),
+                        const SizedBox(width: 8),
+                        Expanded(
+                          child: Text(
+                            'تم تعيين الكابتن: ${_captainInfo?['full_name'] ?? _order?['captain_name'] ?? 'الطيار'}'
+                            '${(_captainInfo?['vehicle_model']?.toString().isNotEmpty ?? false) ? ' · ${_captainInfo!['vehicle_model']}' : ''}'
+                            '${(_captainInfo?['plate_number']?.toString().isNotEmpty ?? false) ? ' (${_captainInfo!['plate_number']})' : ''}',
+                            style: const TextStyle(
+                              fontSize: 12.5,
+                              fontWeight: FontWeight.bold,
+                              color: Color(0xFF0F172A),
+                            ),
+                          ),
+                        ),
+                      ],
+                    ),
+                    const SizedBox(height: 6),
+                    Wrap(
+                      spacing: 8,
+                      runSpacing: 4,
+                      children: [
+                        if (_etaToStoreMin != null)
+                          Container(
+                            padding: const EdgeInsets.symmetric(horizontal: 8, vertical: 4),
+                            decoration: BoxDecoration(
+                              color: const Color(0xFFFEF3C7),
+                              borderRadius: BorderRadius.circular(8),
+                            ),
+                            child: Text(
+                              'الوصول للمتجر (تقريبي): ~$_etaToStoreMin دقيقة',
+                              style: const TextStyle(fontSize: 11, fontWeight: FontWeight.w700, color: Color(0xFF92400E)),
+                            ),
+                          ),
+                        if (_etaToCustomerMin != null)
+                          Container(
+                            padding: const EdgeInsets.symmetric(horizontal: 8, vertical: 4),
+                            decoration: BoxDecoration(
+                              color: const Color(0xFFCCFBF1),
+                              borderRadius: BorderRadius.circular(8),
+                            ),
+                            child: Text(
+                              'الوصول إليك (تقريبي): ~$_etaToCustomerMin دقيقة',
+                              style: const TextStyle(fontSize: 11, fontWeight: FontWeight.w700, color: Color(0xFF115E59)),
+                            ),
+                          ),
+                        if (_etaToStoreMin == null && _etaToCustomerMin == null && _etaMin != null)
+                          Container(
+                            padding: const EdgeInsets.symmetric(horizontal: 8, vertical: 4),
+                            decoration: BoxDecoration(
+                              color: const Color(0xFFCCFBF1),
+                              borderRadius: BorderRadius.circular(8),
+                            ),
+                            child: Text(
+                              'الوقت التقديري للوصول: ~$_etaMin دقيقة',
+                              style: const TextStyle(fontSize: 11, fontWeight: FontWeight.w700, color: Color(0xFF115E59)),
+                            ),
+                          ),
+                      ],
+                    ),
+                    const SizedBox(height: 4),
+                    Text(
+                      _etaNoteAr,
+                      style: const TextStyle(fontSize: 10.5, color: Color(0xFF64748B)),
+                    ),
+                  ],
+                ),
+              ),
             Container(
               width: double.infinity,
               padding: const EdgeInsets.symmetric(horizontal: 14, vertical: 10),
@@ -297,8 +370,7 @@ class _OrderChatScreenState extends State<OrderChatScreen> {
                     child: Text(
                       hasProof
                           ? 'قام الطيار بتصوير الأوردر عند منزلك وإرسال الصورة في الشات ✓'
-                          : 'سيتواصل الطيار معك هنا وسيصوّر الأوردر عند منزلك قبل تأكيد التسليم.'
-                            '${_distanceKm != null ? ' (الطيار يبعد ${_distanceKm!.toStringAsFixed(2)} كم · ${_etaMin ?? 3} د)' : ''}',
+                          : 'سيتواصل الطيار معك هنا وسيصوّر الأوردر عند منزلك قبل تأكيد التسليم.',
                       style: TextStyle(
                         fontSize: 12,
                         fontWeight: FontWeight.w600,
@@ -306,67 +378,9 @@ class _OrderChatScreenState extends State<OrderChatScreen> {
                       ),
                     ),
                   ),
-                  if (_captainCoords != null)
-                    TextButton(
-                      onPressed: () => setState(() => _showMap = !_showMap),
-                      child: Text(_showMap ? 'إخفاء الخريطة' : 'تتبع GPS', style: const TextStyle(fontSize: 11, fontWeight: FontWeight.bold)),
-                    ),
                 ],
               ),
             ),
-            if (_showMap && _captainCoords != null)
-              SizedBox(
-                height: 185,
-                child: FlutterMap(
-                  options: MapOptions(initialCenter: _captainCoords!, initialZoom: 14),
-                  children: [
-                    TileLayer(
-                      urlTemplate: 'https://tile.openstreetmap.org/{z}/{x}/{y}.png',
-                      userAgentPackageName: 'com.otlobha.customer',
-                    ),
-                    MarkerLayer(
-                      markers: [
-                        Marker(
-                          point: _captainCoords!,
-                          width: 100,
-                          height: 38,
-                          child: Container(
-                            padding: const EdgeInsets.symmetric(horizontal: 6, vertical: 3),
-                            decoration: BoxDecoration(
-                              color: const Color(0xFF4F46E5),
-                              borderRadius: BorderRadius.circular(14),
-                              border: Border.all(color: Colors.white, width: 2),
-                            ),
-                            child: Center(
-                              child: Text('🛵 ${_order?['captain_name'] ?? 'الطيار'}',
-                                  overflow: TextOverflow.ellipsis,
-                                  style: const TextStyle(color: Colors.white, fontSize: 10, fontWeight: FontWeight.bold)),
-                            ),
-                          ),
-                        ),
-                        if (_customerCoords != null)
-                          Marker(
-                            point: _customerCoords!,
-                            width: 85,
-                            height: 36,
-                            child: Container(
-                              padding: const EdgeInsets.symmetric(horizontal: 6, vertical: 3),
-                              decoration: BoxDecoration(
-                                color: const Color(0xFF0D9488),
-                                borderRadius: BorderRadius.circular(14),
-                                border: Border.all(color: Colors.white, width: 2),
-                              ),
-                              child: const Center(
-                                child: Text('موقعك GPS',
-                                    style: TextStyle(color: Colors.white, fontSize: 10, fontWeight: FontWeight.bold)),
-                              ),
-                            ),
-                          ),
-                      ],
-                    ),
-                  ],
-                ),
-              ),
             Expanded(
               child: _loading
                   ? const Center(child: CircularProgressIndicator())

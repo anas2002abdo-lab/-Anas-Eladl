@@ -19,6 +19,7 @@ import {
   XCircle,
 } from 'lucide-react';
 import { api } from '../lib/api.ts';
+import { createManagedWebSocket } from '../lib/wsReconnect.ts';
 import {
   DEFAULT_INVOICE_DESIGN,
   getConnectedPrinterName,
@@ -146,13 +147,21 @@ export const TripChatPage: React.FC<Props> = ({
         setFareInput(String(curFare));
       }
       if (trackData?.captain_gps) {
-        setCaptainCoords({
-          lat: trackData.captain_gps.lat,
-          lng: trackData.captain_gps.lng,
-          updated_at: trackData.captain_gps.updated_at,
-        });
+        if (
+          senderRole === 'admin' &&
+          Number.isFinite(Number(trackData.captain_gps.lat)) &&
+          Number.isFinite(Number(trackData.captain_gps.lng))
+        ) {
+          setCaptainCoords({
+            lat: Number(trackData.captain_gps.lat),
+            lng: Number(trackData.captain_gps.lng),
+            updated_at: trackData.captain_gps.updated_at,
+          });
+        } else {
+          setCaptainCoords(null);
+        }
         setDistanceToPickupKm(trackData.captain_gps.distance_to_pickup_km ?? null);
-        setEtaMin(trackData.captain_gps.eta_min ?? null);
+        setEtaMin(trackData.eta_summary?.eta_min ?? trackData.captain_gps.eta_min ?? null);
       }
       if (senderRole === 'customer' && chatData.trip?.status === 'searching') {
         api
@@ -174,9 +183,6 @@ export const TripChatPage: React.FC<Props> = ({
     setLoading(true);
     loadTripAndChat();
 
-    let closedByUser = false;
-    let ws: WebSocket | null = null;
-    let reconnectTimer: ReturnType<typeof setTimeout> | null = null;
     let pollId: ReturnType<typeof setInterval> | null = null;
 
     const stopPolling = () => {
@@ -187,21 +193,22 @@ export const TripChatPage: React.FC<Props> = ({
       }
     };
 
-    const connectWs = () => {
-      if (closedByUser || tripClosedRef.current) return;
-      const proto = window.location.protocol === 'https:' ? 'wss:' : 'ws:';
-      const wsUrl = `${proto}//${window.location.host}/ws/order-chat?tripId=${encodeURIComponent(tripId)}`;
-      const token = localStorage.getItem('otlobha_access_token');
-      ws = new WebSocket(wsUrl, token ? [`bearer.${token}`] : undefined);
-
-      ws.onopen = () => {
-        if (!closedByUser) setWsConnected(true);
-      };
-
-      ws.onmessage = (evt) => {
+    const wsCtrl = createManagedWebSocket({
+      buildUrl: () => {
+        const proto = window.location.protocol === 'https:' ? 'wss:' : 'ws:';
+        return `${proto}//${window.location.host}/ws/order-chat?tripId=${encodeURIComponent(tripId)}`;
+      },
+      getProtocols: () => {
+        const token = localStorage.getItem('otlobha_access_token');
+        return token ? [`bearer.${token}`] : undefined;
+      },
+      shouldReconnect: () => !tripClosedRef.current,
+      onOpen: () => setWsConnected(true),
+      onClose: () => setWsConnected(false),
+      onMessage: (evt) => {
         try {
           const payload = JSON.parse(String(evt.data || '{}'));
-          if (payload.trip_id && payload.trip_id !== tripId && payload.type !== 'captain:location') return;
+          if (payload.trip_id && payload.trip_id !== tripId) return;
 
           if ((payload.type === 'trip_chat:message' || payload.type === 'trip:chat:message') && payload.message) {
             const incoming = payload.message as TripChatMessage;
@@ -215,6 +222,14 @@ export const TripChatPage: React.FC<Props> = ({
             }
           } else if ((payload.type === 'trip:accepted' || payload.type === 'trip:status') && payload.trip) {
             setTrip(payload.trip as TripRecord);
+          } else if (payload.type === 'ride:eta_updated') {
+            if (tripClosedRef.current) return;
+            if (typeof payload.remaining_distance_km === 'number') {
+              setDistanceToPickupKm(payload.remaining_distance_km);
+            }
+            if (typeof payload.remaining_eta_min === 'number') {
+              setEtaMin(payload.remaining_eta_min);
+            }
           } else if (payload.type === 'trip:completed') {
             stopPolling();
             onTripUpdated?.().catch(() => {});
@@ -256,53 +271,35 @@ export const TripChatPage: React.FC<Props> = ({
                 : 'Ride cancelled and archived'
             );
             onBack();
-          } else if (payload.type === 'captain:location') {
-            if (tripClosedRef.current) return;
-            setCaptainCoords({
-              lat: Number(payload.lat),
-              lng: Number(payload.lng),
-              updated_at: payload.updated_at ? String(payload.updated_at) : null,
-            });
-            api.getRideTracking(tripId).then((t) => {
-              if (t?.captain_gps) {
-                setDistanceToPickupKm(t.captain_gps.distance_to_pickup_km ?? null);
-                setEtaMin(t.captain_gps.eta_min ?? null);
-              }
-            }).catch(() => {});
           }
         } catch {
           // ignore malformed WS frames
         }
-      };
+      },
+    });
 
-      ws.onclose = () => {
-        setWsConnected(false);
-        if (!closedByUser && !tripClosedRef.current) reconnectTimer = setTimeout(connectWs, 2500);
-      };
-
-      ws.onerror = () => setWsConnected(false);
-    };
-
-    connectWs();
+    wsCtrl.connect();
     pollId = setInterval(() => {
       if (tripClosedRef.current) return;
       api.getRideTracking(tripId).then((t) => {
         if (t?.trip) setTrip(t.trip);
         if (t?.captain_gps) {
-          setCaptainCoords({ lat: t.captain_gps.lat, lng: t.captain_gps.lng, updated_at: t.captain_gps.updated_at });
+          if (
+            senderRole === 'admin' &&
+            Number.isFinite(Number(t.captain_gps.lat)) &&
+            Number.isFinite(Number(t.captain_gps.lng))
+          ) {
+            setCaptainCoords({ lat: Number(t.captain_gps.lat), lng: Number(t.captain_gps.lng), updated_at: t.captain_gps.updated_at });
+          }
           setDistanceToPickupKm(t.captain_gps.distance_to_pickup_km ?? null);
-          setEtaMin(t.captain_gps.eta_min ?? null);
+          setEtaMin(t.eta_summary?.eta_min ?? t.captain_gps.eta_min ?? null);
         }
       }).catch(() => {});
-    }, 10000);
+    }, 25000);
 
     return () => {
-      closedByUser = true;
       stopPolling();
-      if (reconnectTimer) clearTimeout(reconnectTimer);
-      if (ws && (ws.readyState === WebSocket.OPEN || ws.readyState === WebSocket.CONNECTING)) {
-        ws.close();
-      }
+      wsCtrl.dispose();
     };
   }, [tripId]);
 
@@ -761,20 +758,20 @@ export const TripChatPage: React.FC<Props> = ({
               wsConnected ? 'bg-teal-900/70 text-teal-200 border border-teal-700' : 'bg-slate-800 text-slate-300'
             }`}
           >
-            {wsConnected ? 'متصل لحظيًا GPS' : 'إعادة الاتصال...'}
+            {wsConnected ? 'متصل' : 'إعادة الاتصال...'}
           </span>
           <button
             type="button"
             onClick={loadTripAndChat}
             className="p-2 bg-slate-800 hover:bg-slate-700 rounded-lg text-slate-200"
-            title="تحديث الموقع والشات"
+            title="تحديث الحالة والشات"
           >
             <RefreshCw className="w-4 h-4" />
           </button>
         </div>
       </header>
 
-      {/* Live GPS Map + Negotiated Fare + Equal End/Cancel Controls */}
+      {/* Captain Status + Approximate ETA Card (No live moving pin for customers) */}
       {trip && (
         <div className="bg-white border-b border-slate-200 p-4 space-y-3">
           <div className="flex flex-wrap items-center justify-between gap-3">
@@ -804,44 +801,51 @@ export const TripChatPage: React.FC<Props> = ({
               )}
             </div>
 
-            {captainCoords && (
-              <div className="flex items-center gap-2 px-3 py-2 bg-teal-50 border border-teal-200 rounded-xl text-xs text-teal-900 font-semibold tabular-nums">
-                <Navigation className="w-4 h-4 text-teal-700 shrink-0" />
-                <span>
-                  {distanceToPickupKm !== null
-                    ? `الطيار على بُعد ${distanceToPickupKm} كم (${etaMin} د)`
-                    : `GPS الطيار نشط (${captainCoords.lat.toFixed(4)}, ${captainCoords.lng.toFixed(4)})`}
+            {trip.captain_id && (
+              <div className="flex flex-col items-end gap-1 px-3 py-2 bg-teal-50 border border-teal-200 rounded-xl text-xs text-teal-900 font-semibold tabular-nums">
+                <div className="flex items-center gap-1.5">
+                  <Navigation className="w-4 h-4 text-teal-700 shrink-0" />
+                  <span>
+                    {etaMin !== null
+                      ? `الوقت التقديري للوصول: ~${etaMin} دقيقة${distanceToPickupKm !== null ? ` (${distanceToPickupKm} كم)` : ''}`
+                      : 'تم تعيين الكابتن وجاري التحديث'}
+                  </span>
+                </div>
+                <span className="text-[10px] font-normal text-teal-700">
+                  الوقت تقريبي وقد يختلف حسب ظروف الطريق
                 </span>
               </div>
             )}
           </div>
 
-          <GpsMapPicker
-            heightClass="h-48 sm:h-56"
-            pickup={
-              trip.pickup_lat && trip.pickup_lng
-                ? { lat: trip.pickup_lat, lng: trip.pickup_lng, label: 'نقطة الركوب' }
-                : { lat: 31.1583, lng: 31.9369, label: 'نقطة الركوب' }
-            }
-            dropoff={
-              trip.dropoff_lat && trip.dropoff_lng
-                ? { lat: trip.dropoff_lat, lng: trip.dropoff_lng, label: 'الوجهة' }
-                : null
-            }
-            captainPin={
-              captainCoords && trip.captain_id
-                ? {
-                    id: trip.captain_id,
-                    full_name: trip.captain_name || 'الطيار',
-                    vehicle_type: trip.vehicle_type,
-                    vehicle_model: trip.captain_vehicle_model || '',
-                    lat: captainCoords.lat,
-                    lng: captainCoords.lng,
-                    distance_km: distanceToPickupKm ?? undefined,
-                  }
-                : null
-            }
-          />
+          {senderRole === 'admin' && (
+            <GpsMapPicker
+              heightClass="h-48 sm:h-56"
+              pickup={
+                trip.pickup_lat && trip.pickup_lng
+                  ? { lat: trip.pickup_lat, lng: trip.pickup_lng, label: 'نقطة الركوب' }
+                  : { lat: 31.1583, lng: 31.9369, label: 'نقطة الركوب' }
+              }
+              dropoff={
+                trip.dropoff_lat && trip.dropoff_lng
+                  ? { lat: trip.dropoff_lat, lng: trip.dropoff_lng, label: 'الوجهة' }
+                  : null
+              }
+              captainPin={
+                captainCoords && trip.captain_id
+                  ? {
+                      id: trip.captain_id,
+                      full_name: trip.captain_name || 'الطيار',
+                      vehicle_type: trip.vehicle_type,
+                      vehicle_model: trip.captain_vehicle_model || '',
+                      lat: captainCoords.lat,
+                      lng: captainCoords.lng,
+                      distance_km: distanceToPickupKm ?? undefined,
+                    }
+                  : null
+              }
+            />
+          )}
 
           {/* Agreed Fare: editable by Admin only, read-only summary for Customer & Captain */}
           {senderRole === 'admin' ? (

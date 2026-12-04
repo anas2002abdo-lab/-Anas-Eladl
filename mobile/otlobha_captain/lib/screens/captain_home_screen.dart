@@ -8,6 +8,7 @@ import 'package:latlong2/latlong.dart';
 import 'package:web_socket_channel/io.dart';
 import 'package:web_socket_channel/web_socket_channel.dart';
 import '../core/api_client.dart';
+import '../core/ws_backoff.dart';
 import 'captain_order_chat_screen.dart';
 import 'captain_trip_chat_screen.dart';
 
@@ -59,10 +60,9 @@ class _CaptainHomeScreenState extends State<CaptainHomeScreen> {
 
   WebSocketChannel? _wsChannel;
   StreamSubscription? _wsSub;
-  StreamSubscription<Position>? _gpsSub;
+  final WsBackoffController _wsBackoff = WsBackoffController();
   Timer? _tickTimer;
   Timer? _pollTimer;
-  Timer? _reconnectTimer;
   bool _disposed = false;
 
   @override
@@ -75,11 +75,12 @@ class _CaptainHomeScreenState extends State<CaptainHomeScreen> {
     }
     _loadRideState();
     _connectCaptainWs();
-    _startGpsStream();
+    // Single on-demand location check on open (no continuous high-frequency GPS stream).
+    unawaited(_sendFreshLocationFix());
     _tickTimer = Timer.periodic(const Duration(seconds: 1), (_) {
       if (mounted) setState(() => _now = DateTime.now());
     });
-    _pollTimer = Timer.periodic(const Duration(seconds: 8), (_) => _loadRideState());
+    _pollTimer = Timer.periodic(const Duration(seconds: 25), (_) => _loadRideState());
   }
 
   @override
@@ -87,10 +88,9 @@ class _CaptainHomeScreenState extends State<CaptainHomeScreen> {
     _disposed = true;
     _tickTimer?.cancel();
     _pollTimer?.cancel();
-    _reconnectTimer?.cancel();
+    _wsBackoff.dispose();
     _wsSub?.cancel();
     _wsChannel?.sink.close();
-    _gpsSub?.cancel();
     _rideOtpCtrl.dispose();
     for (final c in _otpCtrls.values) {
       c.dispose();
@@ -127,6 +127,13 @@ class _CaptainHomeScreenState extends State<CaptainHomeScreen> {
 
   void _connectCaptainWs() {
     if (_disposed || !widget.api.hasTokens) return;
+    if (!_wsBackoff.beginConnect()) return;
+    _wsSub?.cancel();
+    _wsSub = null;
+    try {
+      _wsChannel?.sink.close();
+    } catch (_) {}
+    _wsChannel = null;
     final capId = widget.captain['id'].toString();
     try {
       _wsChannel = IOWebSocketChannel.connect(
@@ -135,9 +142,14 @@ class _CaptainHomeScreenState extends State<CaptainHomeScreen> {
       );
       _wsSub = _wsChannel!.stream.listen(
         (raw) {
+          _wsBackoff.onConnected();
           try {
             final msg = jsonDecode(raw.toString()) as Map<String, dynamic>;
             final type = msg['type']?.toString() ?? '';
+            if (type == 'captain:location_refresh_requested') {
+              unawaited(_sendFreshLocationFix(force: true));
+              return;
+            }
             if (type == 'ride:offer' ||
                 type == 'ride:offer_expired' ||
                 type == 'ride:offer_cancelled' ||
@@ -158,49 +170,54 @@ class _CaptainHomeScreenState extends State<CaptainHomeScreen> {
 
   void _scheduleReconnect() {
     if (_disposed) return;
-    _reconnectTimer?.cancel();
-    _reconnectTimer = Timer(const Duration(seconds: 3), _connectCaptainWs);
+    _wsBackoff.scheduleReconnect(_connectCaptainWs);
   }
 
-  Future<void> _startGpsStream() async {
+  Future<void> _sendFreshLocationFix({bool force = false}) async {
+    if (_disposed || !widget.api.hasTokens) return;
+    final active = _activeRide;
+    final hasActiveRide = active != null &&
+        const ['accepted', 'arrived', 'in_progress'].contains(active['status']?.toString());
+    final hasActiveCargo = _cargoMoves.any((m) {
+      final st = m['status']?.toString() ?? '';
+      return st == 'captain_assigned' || st == 'driver_on_the_way' || st == 'loading' || st == 'in_transit';
+    });
+    final isAvailable = widget.captain['availability_status'] == 'available';
+    if (!force && !isAvailable && !hasActiveRide && !hasActiveCargo) return;
+
     try {
       final perm = await Geolocator.checkPermission();
       if (perm == LocationPermission.denied || perm == LocationPermission.deniedForever) return;
-      DateTime lastSent = DateTime.fromMillisecondsSinceEpoch(0);
-      _gpsSub = Geolocator.getPositionStream(
-        locationSettings: const LocationSettings(accuracy: LocationAccuracy.high, distanceFilter: 15),
-      ).listen((pos) {
-        if (!mounted) return;
-        setState(() => _driverPoint = LatLng(pos.latitude, pos.longitude));
-        final now = DateTime.now();
-        if (now.difference(lastSent).inSeconds < 6) return;
-        lastSent = now;
-        final active = _activeRide;
-        if (active != null &&
-            const ['accepted', 'arrived', 'in_progress'].contains(active['status']?.toString())) {
-          widget.api
-              .updateRideLocation(
-                active['id'].toString(),
-                lat: pos.latitude,
-                lng: pos.longitude,
-                heading: pos.heading,
-                speedKmh: (pos.speed * 3.6).clamp(0.0, 220.0).toDouble(),
-              )
-              .catchError((_) => <String, dynamic>{});
-        } else if (widget.captain['availability_status'] == 'available') {
-          widget.api
-              .updateCaptainLocation(widget.captain['id'].toString(), pos.latitude, pos.longitude)
-              .catchError((_) => <String, dynamic>{});
+      final pos = await Geolocator.getCurrentPosition(
+        locationSettings: const LocationSettings(accuracy: LocationAccuracy.medium),
+      ).timeout(const Duration(seconds: 10));
+      if (!mounted) return;
+      setState(() => _driverPoint = LatLng(pos.latitude, pos.longitude));
+      final capId = widget.captain['id'].toString();
+      if (hasActiveRide) {
+        await widget.api
+            .updateRideLocation(
+              active['id'].toString(),
+              lat: pos.latitude,
+              lng: pos.longitude,
+              heading: pos.heading,
+              speedKmh: (pos.speed * 3.6).clamp(0.0, 220.0).toDouble(),
+              force: force,
+            )
+            .catchError((_) => <String, dynamic>{});
+      } else {
+        await widget.api
+            .updateCaptainLocation(capId, pos.latitude, pos.longitude, force: force)
+            .catchError((_) => <String, dynamic>{});
+      }
+      for (final m in _cargoMoves) {
+        final st = m['status']?.toString() ?? '';
+        if (st == 'captain_assigned' || st == 'driver_on_the_way' || st == 'loading' || st == 'in_transit') {
+          await widget.api
+              .updateCargoMoveLocation(m['id'].toString(), pos.latitude, pos.longitude)
+              .catchError((_) {});
         }
-        for (final m in _cargoMoves) {
-          final st = m['status']?.toString() ?? '';
-          if (st == 'captain_assigned' || st == 'driver_on_the_way' || st == 'loading' || st == 'in_transit') {
-            widget.api
-                .updateCargoMoveLocation(m['id'].toString(), pos.latitude, pos.longitude)
-                .catchError((_) {});
-          }
-        }
-      });
+      }
     } catch (_) {}
   }
 
@@ -252,18 +269,23 @@ class _CaptainHomeScreenState extends State<CaptainHomeScreen> {
         return;
       }
       final pos = await Geolocator.getCurrentPosition(
-        locationSettings: const LocationSettings(accuracy: LocationAccuracy.high),
-      );
+        locationSettings: const LocationSettings(accuracy: LocationAccuracy.medium),
+      ).timeout(const Duration(seconds: 12));
       setState(() => _driverPoint = LatLng(pos.latitude, pos.longitude));
-      await widget.api.updateCaptainLocation(capId, pos.latitude, pos.longitude);
+      await widget.api.updateCaptainLocation(capId, pos.latitude, pos.longitude, force: true);
       if (_activeRide != null &&
           const ['accepted', 'arrived', 'in_progress'].contains(_activeRide!['status']?.toString())) {
-        await widget.api.updateRideLocation(_activeRide!['id'].toString(), lat: pos.latitude, lng: pos.longitude);
+        await widget.api.updateRideLocation(
+          _activeRide!['id'].toString(),
+          lat: pos.latitude,
+          lng: pos.longitude,
+          force: true,
+        );
       }
       await widget.onRefresh();
       if (mounted) {
         ScaffoldMessenger.of(context).showSnackBar(
-          const SnackBar(content: Text('تم إرسال موقعك GPS المباشر ✓')),
+          const SnackBar(content: Text('تم تحديث موقعك التشغيلي ✓')),
         );
       }
     } catch (e) {
@@ -650,6 +672,7 @@ class _CaptainHomeScreenState extends State<CaptainHomeScreen> {
                                     setState(() => _busyRideAction = true);
                                     try {
                                       await widget.api.acceptRideOffer(offerId);
+                                      unawaited(_sendFreshLocationFix(force: true));
                                       await _loadRideState();
                                       await widget.onRefresh();
                                     } catch (e) {
@@ -811,6 +834,7 @@ class _CaptainHomeScreenState extends State<CaptainHomeScreen> {
                             onPressed: () async {
                               try {
                                 await widget.api.updateOrderStatus(capId, o['id'].toString(), 'on_the_way');
+                                unawaited(_sendFreshLocationFix(force: true));
                                 await widget.onRefresh();
                                 if (mounted) await _openOrderChat(o);
                               } catch (e) {

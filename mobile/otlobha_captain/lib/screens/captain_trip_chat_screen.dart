@@ -6,6 +6,7 @@ import 'package:latlong2/latlong.dart';
 import 'package:web_socket_channel/io.dart';
 import 'package:web_socket_channel/web_socket_channel.dart';
 import '../core/api_client.dart';
+import '../core/ws_backoff.dart';
 
 class CaptainTripChatScreen extends StatefulWidget {
   final OtlobhaCaptainApi api;
@@ -53,7 +54,7 @@ class _CaptainTripChatScreenState extends State<CaptainTripChatScreen> {
 
   WebSocketChannel? _channel;
   StreamSubscription? _wsSub;
-  Timer? _reconnectTimer;
+  final WsBackoffController _wsBackoff = WsBackoffController();
 
   @override
   void initState() {
@@ -66,7 +67,7 @@ class _CaptainTripChatScreenState extends State<CaptainTripChatScreen> {
   void dispose() {
     _disposed = true;
     _tripClosed = true;
-    _reconnectTimer?.cancel();
+    _wsBackoff.dispose();
     _wsSub?.cancel();
     _channel?.sink.close();
     _msgCtrl.dispose();
@@ -116,12 +117,20 @@ class _CaptainTripChatScreenState extends State<CaptainTripChatScreen> {
 
   void _connectWs() {
     if (_disposed || _tripClosed || !widget.api.hasTokens) return;
+    if (!_wsBackoff.beginConnect()) return;
+    _wsSub?.cancel();
+    _wsSub = null;
+    try {
+      _channel?.sink.close();
+    } catch (_) {}
+    _channel = null;
     try {
       _channel = IOWebSocketChannel.connect(widget.api.tripChatWsUri(widget.tripId), headers: widget.api.wsHeaders);
       if (mounted) setState(() => _wsConnected = true);
 
       _wsSub = _channel!.stream.listen(
         (raw) {
+          _wsBackoff.onConnected();
           try {
             final payload = jsonDecode(raw.toString()) as Map<String, dynamic>;
             final type = payload['type']?.toString();
@@ -161,7 +170,7 @@ class _CaptainTripChatScreenState extends State<CaptainTripChatScreen> {
             } else if (type == 'trip:completed' && payload['trip_id'] == widget.tripId) {
               if (_tripClosed || _hasPopped) return;
               _tripClosed = true;
-              _reconnectTimer?.cancel();
+              _wsBackoff.cancelPending();
               if (!mounted) return;
               ScaffoldMessenger.of(context).showSnackBar(
                 SnackBar(
@@ -172,7 +181,7 @@ class _CaptainTripChatScreenState extends State<CaptainTripChatScreen> {
             } else if (type == 'trip:cancelled' && payload['trip_id'] == widget.tripId) {
               if (_tripClosed || _hasPopped) return;
               _tripClosed = true;
-              _reconnectTimer?.cancel();
+              _wsBackoff.cancelPending();
               if (!mounted) return;
               final pen = (payload['penalty_10pct'] as num?)?.toDouble() ?? 0;
               ScaffoldMessenger.of(context).showSnackBar(
@@ -185,19 +194,6 @@ class _CaptainTripChatScreenState extends State<CaptainTripChatScreen> {
                 ),
               );
               _safeCloseScreen();
-            } else if (type == 'captain:location' &&
-                !_tripClosed &&
-                payload['captain_id'] == widget.captainId &&
-                payload['lat'] != null &&
-                payload['lng'] != null) {
-              if (mounted) {
-                setState(() {
-                  _captainCoords = LatLng(
-                    (payload['lat'] as num).toDouble(),
-                    (payload['lng'] as num).toDouble(),
-                  );
-                });
-              }
             }
           } catch (_) {}
         },
@@ -212,8 +208,7 @@ class _CaptainTripChatScreenState extends State<CaptainTripChatScreen> {
   void _scheduleReconnect() {
     if (_disposed || _tripClosed) return;
     if (mounted) setState(() => _wsConnected = false);
-    _reconnectTimer?.cancel();
-    _reconnectTimer = Timer(const Duration(seconds: 3), _connectWs);
+    _wsBackoff.scheduleReconnect(_connectWs);
   }
 
   void _scrollToBottom() {
@@ -278,7 +273,7 @@ class _CaptainTripChatScreenState extends State<CaptainTripChatScreen> {
     if (_updatingStatus || _tripClosed || _hasPopped) return;
     setState(() => _updatingStatus = true);
     _tripClosed = true;
-    _reconnectTimer?.cancel();
+    _wsBackoff.cancelPending();
     try {
       final res = await widget.api.finishTrip(
         widget.tripId,
@@ -326,7 +321,7 @@ class _CaptainTripChatScreenState extends State<CaptainTripChatScreen> {
     if (confirmed != true || _tripClosed || _hasPopped) return;
     setState(() => _updatingStatus = true);
     _tripClosed = true;
-    _reconnectTimer?.cancel();
+    _wsBackoff.cancelPending();
     try {
       final res = await widget.api.cancelTrip(
         widget.tripId,

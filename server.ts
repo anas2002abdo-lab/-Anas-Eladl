@@ -32,7 +32,7 @@ import {
   syncChangesToCloudSql,
   syncIfSqliteMutated,
 } from './src/server/cloudSqlPersistence.ts';
-import { isCloudSqlConfigured } from './src/db/index.ts';
+import { isCloudSqlConfigured, pool } from './src/db/index.ts';
 import { getOrCreateUser } from './src/db/users.ts';
 import {
   registerMasterCatalogRoutes,
@@ -109,7 +109,24 @@ import {
   validateAuthConfiguration,
   type AuthContext,
 } from './src/server/auth.ts';
-import { calculateFinancialModel, calculateServicePrice, haversineKm, runSmartDispatch } from './src/server/engines.ts';
+import {
+  calculateFinancialModel,
+  calculateServicePrice,
+  computeOrderEtaSummary,
+  estimateEtaMinutes,
+  getCaptainLocationFreshness,
+  haversineKm,
+  isValidGpsCoord,
+  recordCaptainLocationInMemory,
+  resolveCaptainEffectiveLocation,
+  runSmartDispatch,
+} from './src/server/engines.ts';
+import {
+  extractIdempotencyKey,
+  readIdempotentReplay,
+  saveIdempotentResponse,
+  sendIdempotentReplayIfExists,
+} from './src/server/idempotency.ts';
 import {
   awaitPendingPushNotifications,
   createAndSendNotification,
@@ -188,8 +205,15 @@ app.use('/api', async (req, res, next) => {
   }
 
   // 1. Cloud SQL hydration & cross-instance freshness gate (fail-safe 503 if unreachable)
-  // High-frequency GPS pings skip forceCheck to avoid full-DB sync stalls every 3 seconds.
-  if (req.path !== '/health' && isCloudSqlConfigured()) {
+  // Health/liveness/readiness probes bypass this gate so they report exact readiness status cleanly.
+  // High-frequency GPS pings skip forceCheck to avoid full-DB sync stalls.
+  const isHealthProbePath =
+    req.path === '/health' ||
+    req.path === '/health/live' ||
+    req.path === '/health/ready' ||
+    req.path === '/live' ||
+    req.path === '/ready';
+  if (!isHealthProbePath && isCloudSqlConfigured()) {
     try {
       await ensureFreshFromCloudSql(db, rebuildProductsFtsIndex, {
         forceCheck: isMutating && !isHighFreqGpsPing,
@@ -1105,6 +1129,9 @@ function reconcileAndDispatchSingleOrder(orderId: string): {
       pickup_lng: pickupLng,
       prefer_nearest: true,
     });
+    if (dispatch.stale_captain_ids.length > 0) {
+      requestFreshLocationFromCaptains(dispatch.stale_captain_ids, `order_dispatch:${orderId}`);
+    }
 
     if (dispatch.winner) {
       const winner = dispatch.winner;
@@ -1224,7 +1251,7 @@ function ensureTripChatStarter(tripId: string, captainName: string) {
   const existing = db.prepare('SELECT COUNT(*) as c FROM trip_chat_messages WHERE trip_id = ?').get(tripId) as { c: number };
   if (existing.c > 0) return;
   const msgId = uid('tmsg');
-  const text = `وافق الكابتن ${captainName} على المشوار وهو متجه إليك الآن. يمكنك التواصل هنا ومتابعة موقع الطيار لحظيًا عبر الـ GPS.`;
+  const text = `وافق الكابتن ${captainName} على المشوار وهو متجه إليك الآن. يمكنك التواصل هنا ومتابعة حالة المشوار والوقت التقديري للوصول.`;
   db.prepare(`
     INSERT INTO trip_chat_messages (id, trip_id, sender_role, sender_name, message_text, image_url)
     VALUES (?, ?, 'system', 'النظام', ?, NULL)
@@ -1237,16 +1264,127 @@ function ensureTripChatStarter(tripId: string, captainName: string) {
   });
 }
 
-// 1. Health, Auth Foundation & Overview KPIs
-app.get('/api/health', (_req, res) => {
-  const smtpCfg = resolveSmtpConfig();
-  res.json({
+// On-demand targeted location refresh (sent ONLY to specific stale captains, zero broadcast fanout)
+const captainRefreshCooldownMs = new Map<string, number>();
+function requestFreshLocationFromCaptains(captainIds: string[], reason: string): number {
+  const now = Date.now();
+  const minCooldownMs = 30_000;
+  let notified = 0;
+  for (const rawId of captainIds) {
+    const capId = String(rawId || '').trim();
+    if (!capId) continue;
+    const prev = captainRefreshCooldownMs.get(capId) || 0;
+    if (now - prev < minCooldownMs) continue;
+    captainRefreshCooldownMs.set(capId, now);
+    broadcastToRooms([`captain:${capId}`], {
+      type: 'captain:location_refresh_requested',
+      captain_id: capId,
+      reason,
+      requested_at: new Date(now).toISOString(),
+    });
+    notified += 1;
+  }
+  if (captainRefreshCooldownMs.size > 5000) {
+    captainRefreshCooldownMs.clear();
+  }
+  return notified;
+}
+
+// 1. Health (Liveness vs Readiness), Auth Foundation & Overview KPIs
+const serverStartedAtIso = new Date().toISOString();
+
+async function evaluateReadinessReport() {
+  let sqliteOk = false;
+  let sqliteError: string | null = null;
+  try {
+    const probe = db.prepare('SELECT 1 as ok').get() as { ok?: number } | undefined;
+    sqliteOk = Number(probe?.ok) === 1;
+  } catch (err) {
+    sqliteOk = false;
+    sqliteError = err instanceof Error ? err.message : String(err);
+  }
+
+  const persistence = getCloudSqlPersistenceStatus();
+  let postgresOk = !persistence.configured;
+  let postgresError: string | null = persistence.last_sync_error;
+
+  if (persistence.configured) {
+    if (!persistence.hydrated) {
+      postgresOk = false;
+      postgresError = postgresError || 'PostgreSQL initial hydration has not completed yet';
+    } else {
+      try {
+        await Promise.race([
+          pool.query('SELECT 1'),
+          new Promise((_, reject) => setTimeout(() => reject(new Error('PostgreSQL readiness probe timed out')), 2500)),
+        ]);
+        postgresOk = true;
+      } catch (err) {
+        postgresOk = false;
+        postgresError = err instanceof Error ? err.message : String(err);
+      }
+    }
+  }
+
+  const ready = sqliteOk && (!persistence.configured || (persistence.hydrated && postgresOk));
+  return {
+    ready,
+    checks: {
+      sqlite: { ok: sqliteOk, error: sqliteError },
+      postgres: {
+        configured: persistence.configured,
+        hydrated: persistence.hydrated,
+        reachable: postgresOk,
+        last_sync_at: persistence.last_sync_at,
+        last_sync_error: persistence.last_sync_error,
+        error: postgresError,
+      },
+      fts_search: { ready: isProductsFtsReady() },
+    },
+    persistence,
+  };
+}
+
+// Liveness probe: confirms process & event loop are alive (never triggers container restart on DB hiccup)
+const handleLiveness = (_req: express.Request, res: express.Response) => {
+  res.status(200).json({
     ok: true,
+    status: 'alive',
     service: 'Otlobha Unified Backend',
+    started_at: serverStartedAtIso,
+    uptime_sec: Math.floor(process.uptime()),
+  });
+};
+app.get('/api/health/live', handleLiveness);
+app.get('/api/live', handleLiveness);
+
+// Readiness probe: confirms DB, hydration, and sync state are ready to serve traffic (HTTP 503 if not ready)
+const handleReadiness = async (_req: express.Request, res: express.Response) => {
+  const report = await evaluateReadinessReport();
+  res.status(report.ready ? 200 : 503).json({
+    ok: report.ready,
+    status: report.ready ? 'ready' : 'not_ready',
+    service: 'Otlobha Unified Backend',
+    ...report,
+  });
+};
+app.get('/api/health/ready', handleReadiness);
+app.get('/api/ready', handleReadiness);
+
+// Unified health summary (reports real readiness HTTP status 200/503)
+app.get('/api/health', async (_req, res) => {
+  const smtpCfg = resolveSmtpConfig();
+  const report = await evaluateReadinessReport();
+  res.status(report.ready ? 200 : 503).json({
+    ok: report.ready,
+    status: report.ready ? 'healthy' : 'degraded',
+    service: 'Otlobha Unified Backend',
+    uptime_sec: Math.floor(process.uptime()),
     email_otp_mode: smtpCfg ? 'smtp' : 'sandbox',
     smtp_host: smtpCfg ? smtpCfg.host : null,
     smtp_port: smtpCfg ? smtpCfg.port : null,
-    persistence: getCloudSqlPersistenceStatus(),
+    checks: report.checks,
+    persistence: report.persistence,
     capabilities: {
       guest_bootstrap: true,
       customer_register_otp: true,
@@ -1255,6 +1393,8 @@ app.get('/api/health', (_req, res) => {
       customer_password_reset_link: true,
       customer_google_auth: true,
       fcm_push: true,
+      eta_tracking_mode: true,
+      idempotency_keys: true,
     },
   });
 });
@@ -2918,11 +3058,32 @@ app.get('/api/orders/:id/tracking', allowAnyUserOrGuest, (req, res) => {
   if (!row) return res.status(404).json({ error: 'الطلب غير موجود' });
   const targetLat = Number(row.customer_lat || 31.1583);
   const targetLng = Number(row.customer_lng || 31.9369);
-  const capLat = row.captain_lat !== null && row.captain_lat !== undefined ? Number(row.captain_lat) : null;
-  const capLng = row.captain_lng !== null && row.captain_lng !== undefined ? Number(row.captain_lng) : null;
-  const distanceKm = capLat !== null && capLng !== null ? haversineKm(capLat, capLng, targetLat, targetLng) : null;
-  const etaMin = distanceKm !== null ? Math.max(2, Math.round(distanceKm * 3.5)) : null;
+  const captainId = row.captain_id ? String(row.captain_id) : null;
+  const effLoc = captainId
+    ? resolveCaptainEffectiveLocation({
+        id: captainId,
+        lat: row.captain_lat,
+        lng: row.captain_lng,
+        location_updated_at: row.captain_location_updated_at,
+      })
+    : { lat: null, lng: null, updated_at: null };
+  const capLat = effLoc.lat;
+  const capLng = effLoc.lng;
+  const etaSummary = computeOrderEtaSummary({
+    orderStatus: String(row.status || 'pending'),
+    captainId,
+    captainLat: capLat,
+    captainLng: capLng,
+    captainLocationUpdatedAt: effLoc.updated_at,
+    captainVehicleType: row.captain_vehicle_model ? String(row.captain_vehicle_model) : 'moto',
+    merchantLat: row.merchant_lat,
+    merchantLng: row.merchant_lng,
+    customerLat: targetLat,
+    customerLng: targetLng,
+  });
+  const etaMin = etaSummary.eta_min;
   const etaArrivalTime = etaMin !== null ? new Date(Date.now() + etaMin * 60000).toISOString() : null;
+  const isAdminCaller = req.auth ? isAdminAuth(req.auth) : false;
 
   const sections = getOrderStoreSections(id);
   const isMerchantCaller = req.auth?.role === 'merchant';
@@ -2950,20 +3111,45 @@ app.get('/api/orders/:id/tracking', allowAnyUserOrGuest, (req, res) => {
         }
       : null;
 
+  const captainInfo = captainId
+    ? {
+        id: captainId,
+        full_name: row.captain_name ?? null,
+        phone: row.captain_phone ?? null,
+        vehicle_model: row.captain_vehicle_model ?? null,
+        plate_number: row.captain_plate_number ?? null,
+        availability_status: row.captain_availability ?? null,
+      }
+    : null;
+
   res.json({
     order: mapOrderRowWithSections(row, sections, req.auth),
     store_summary: storeSummary,
-    captain_gps: capLat !== null && capLng !== null ? {
-      lat: capLat,
-      lng: capLng,
-      updated_at: row.captain_location_updated_at ?? null,
-      distance_km: distanceKm,
-      eta_min: etaMin,
+    tracking_mode: 'eta_only',
+    captain_assigned: Boolean(captainId),
+    captain_info: captainInfo,
+    eta_summary: {
+      ...etaSummary,
       eta_arrival_time: etaArrivalTime,
-      vehicle_model: row.captain_vehicle_model ?? null,
-      plate_number: row.captain_plate_number ?? null,
-      phone: row.captain_phone ?? null,
-    } : null,
+    },
+    // Customer/merchant callers receive approximate ETA & captain info only (no live moving pin coordinates)
+    captain_gps: captainId
+      ? {
+          ...(isAdminCaller && capLat !== null && capLng !== null ? { lat: capLat, lng: capLng } : {}),
+          tracking_mode: 'eta_only',
+          is_approximate: true,
+          updated_at: effLoc.updated_at,
+          distance_km: etaSummary.distance_to_customer_km ?? etaSummary.distance_to_store_km,
+          eta_min: etaMin,
+          eta_to_store_min: etaSummary.eta_to_store_min,
+          eta_to_customer_min: etaSummary.eta_to_customer_min,
+          eta_arrival_time: etaArrivalTime,
+          note_ar: etaSummary.note_ar,
+          vehicle_model: row.captain_vehicle_model ?? null,
+          plate_number: row.captain_plate_number ?? null,
+          phone: row.captain_phone ?? null,
+        }
+      : null,
   });
 });
 
@@ -3156,36 +3342,7 @@ function generateUniqueOrderNumber(): string {
   return `OTL-${crypto.randomBytes(5).toString('hex').toUpperCase()}`;
 }
 
-function extractIdempotencyKey(req: express.Request): string | null {
-  const raw =
-    req.headers['idempotency-key'] ??
-    req.headers['x-idempotency-key'] ??
-    (req.body && typeof req.body === 'object' ? (req.body as Record<string, unknown>).idempotency_key : undefined);
-  const str = Array.isArray(raw) ? String(raw[0] || '') : String(raw || '');
-  const clean = str.trim();
-  if (!clean || clean.length > 128) return null;
-  return clean;
-}
-
-function readIdempotentReplay(
-  idempotencyKey: string,
-  scope: string,
-  actorId: string
-): { statusCode: number; body: Record<string, unknown> } | null {
-  const row = db
-    .prepare(
-      "SELECT actor_id, status_code, response_json FROM api_idempotency_keys WHERE idempotency_key = ? AND scope = ? AND expires_at > datetime('now') LIMIT 1"
-    )
-    .get(idempotencyKey, scope) as { actor_id: string; status_code: number; response_json: string } | undefined;
-  if (!row) return null;
-  if (row.actor_id && actorId && row.actor_id !== actorId) return null;
-  try {
-    const parsed = JSON.parse(row.response_json) as Record<string, unknown>;
-    return { statusCode: Number(row.status_code || 201), body: parsed };
-  } catch {
-    return null;
-  }
-}
+// Idempotency helpers are imported from ./src/server/idempotency.ts (using api_idempotency_keys).
 
 app.post('/api/orders', allowAnyUserOrGuest, (req, res) => {
   // If multi-store payload is provided, process as a unified bundle order
@@ -4757,6 +4914,9 @@ app.patch(
         pickup_lng: Number(merchantRow?.lng || order.customer_lng || 31.9369),
         prefer_nearest: true,
       });
+      if (dispatch.stale_captain_ids.length > 0) {
+        requestFreshLocationFromCaptains(dispatch.stale_captain_ids, `order_ready_dispatch:${id}`);
+      }
       if (dispatch.winner) {
         captainId = dispatch.winner.captain_id;
         captainName = dispatch.winner.full_name;
@@ -4934,6 +5094,9 @@ app.patch('/api/admin/orders/:id', requireAuth, requireRole(...ALL_ADMIN_ROLES),
       pickup_lat: Number(anchor?.merchant_lat || order.customer_lat || 31.1583),
       pickup_lng: Number(anchor?.merchant_lng || order.customer_lng || 31.9369),
     });
+    if (dispatch.stale_captain_ids.length > 0) {
+      requestFreshLocationFromCaptains(dispatch.stale_captain_ids, `order_admin_dispatch:${id}`);
+    }
     if (dispatch.winner) {
       nextCaptainId = dispatch.winner.captain_id;
       nextCaptainName = dispatch.winner.full_name;
@@ -9578,6 +9741,9 @@ app.get('/api/mobile/captains/nearby', requireAuth, requireRole('customer', ...A
 
 app.post('/api/mobile/rides', requireAuth, requireRole('customer', ...ALL_ADMIN_ROLES), (req, res) => {
   const auth = req.auth!;
+  const idempotencyKey = extractIdempotencyKey(req);
+  const idempotencyScope = 'POST:/api/mobile/rides';
+  if (sendIdempotentReplayIfExists(req, res, idempotencyScope, auth.id)) return;
   // Always keep rides service open & enabled
   db.prepare(`
     UPDATE service_configs
@@ -9734,7 +9900,7 @@ app.post('/api/mobile/rides', requireAuth, requireRole('customer', ...ALL_ADMIN_
     });
   }
 
-  res.status(201).json({
+  const rideResponsePayload = {
     id,
     trip_number: tripNumber,
     fare: proposedFare,
@@ -9745,7 +9911,17 @@ app.post('/api/mobile/rides', requireAuth, requireRole('customer', ...ALL_ADMIN_
     distance_km: effectiveDistance,
     status: 'searching',
     trip: createdTrip,
-  });
+  };
+  if (idempotencyKey) {
+    saveIdempotentResponse({
+      idempotencyKey,
+      scope: idempotencyScope,
+      actorId: auth.id,
+      statusCode: 201,
+      body: rideResponsePayload,
+    });
+  }
+  res.status(201).json(rideResponsePayload);
 });
 
 app.patch('/api/trips/:id/fare', requireAuth, requirePermission('pricing.manage', 'dispatch.manage', 'orders.reassign'), (req, res) => {
@@ -10141,7 +10317,7 @@ app.post('/api/ratings', requireAuth, requireRole('customer', ...ALL_ADMIN_ROLES
   db.prepare('UPDATE captains SET rating_avg = ? WHERE id = ?').run(nextAvg, cap.id);
 
   const savedRating = db.prepare('SELECT * FROM captain_ratings WHERE id = ?').get(savedId) as Record<string, unknown>;
-  broadcastToRooms(['admin:all', 'rides:all', `captain:${cap.id}`], {
+  broadcastToRooms(['admin:all', `captain:${cap.id}`], {
     type: 'rating:submitted',
     rating: savedRating,
     captain_id: cap.id,
@@ -10183,22 +10359,74 @@ app.get('/api/mobile/rides/:id/tracking', requireAuth, (req, res) => {
 
   const pLat = Number(row.pickup_lat || 31.1583);
   const pLng = Number(row.pickup_lng || 31.9369);
-  const capLat = row.captain_lat !== null && row.captain_lat !== undefined ? Number(row.captain_lat) : null;
-  const capLng = row.captain_lng !== null && row.captain_lng !== undefined ? Number(row.captain_lng) : null;
-  const distToPickup = capLat !== null && capLng !== null ? haversineKm(capLat, capLng, pLat, pLng) : null;
+  const dLat = row.dropoff_lat !== null && row.dropoff_lat !== undefined ? Number(row.dropoff_lat) : null;
+  const dLng = row.dropoff_lng !== null && row.dropoff_lng !== undefined ? Number(row.dropoff_lng) : null;
+  const captainId = row.captain_id ? String(row.captain_id) : null;
+  const effLoc = captainId
+    ? resolveCaptainEffectiveLocation({
+        id: captainId,
+        lat: row.captain_lat,
+        lng: row.captain_lng,
+        location_updated_at: row.captain_location_updated_at,
+      })
+    : { lat: null, lng: null, updated_at: null };
+  const freshness = getCaptainLocationFreshness(effLoc.updated_at);
+  const hasFreshCap = effLoc.lat !== null && effLoc.lng !== null && freshness.fresh;
+  const vType = String(row.vehicle_type || 'moto');
+  const distToPickup = hasFreshCap ? haversineKm(effLoc.lat!, effLoc.lng!, pLat, pLng) : null;
+  const etaToPickup = distToPickup !== null ? estimateEtaMinutes(distToPickup, vType) : null;
+  const distToDropoff =
+    hasFreshCap && dLat !== null && dLng !== null && isValidGpsCoord(dLat, dLng)
+      ? haversineKm(effLoc.lat!, effLoc.lng!, dLat, dLng)
+      : row.distance_km
+        ? Number(row.distance_km)
+        : null;
+  const etaToDropoff = distToDropoff !== null ? estimateEtaMinutes(distToDropoff, vType) : null;
+  const isInTrip = String(row.status || '') === 'in_progress';
+  const primaryEta = isInTrip ? etaToDropoff : etaToPickup;
+  const isAdminCaller = isAdminAuth(req.auth!);
+  const noteAr = 'الوقت المعروض تقديري وقد يتغير حسب ظروف الطريق.';
 
   res.json({
     trip: row,
-    captain_gps: capLat !== null && capLng !== null ? {
-      lat: capLat,
-      lng: capLng,
-      updated_at: row.captain_location_updated_at ?? null,
+    tracking_mode: 'eta_only',
+    captain_assigned: Boolean(captainId),
+    captain_info: captainId
+      ? {
+          id: captainId,
+          full_name: row.captain_name ?? null,
+          phone: row.captain_phone ?? null,
+          vehicle_model: row.captain_vehicle_model ?? null,
+          plate_number: row.captain_plate_number ?? null,
+        }
+      : null,
+    eta_summary: {
+      tracking_mode: 'eta_only',
+      is_approximate: true,
+      location_fresh: hasFreshCap,
+      eta_to_pickup_min: etaToPickup,
+      eta_to_dropoff_min: etaToDropoff,
+      eta_min: primaryEta,
       distance_to_pickup_km: distToPickup,
-      eta_min: distToPickup !== null ? Math.max(2, Math.round(distToPickup * 3.5)) : null,
-      vehicle_model: row.captain_vehicle_model ?? null,
-      plate_number: row.captain_plate_number ?? null,
-      phone: row.captain_phone ?? null,
-    } : null,
+      note_ar: noteAr,
+      updated_at: effLoc.updated_at,
+    },
+    captain_gps: captainId
+      ? {
+          ...(isAdminCaller && effLoc.lat !== null && effLoc.lng !== null ? { lat: effLoc.lat, lng: effLoc.lng } : {}),
+          tracking_mode: 'eta_only',
+          is_approximate: true,
+          updated_at: effLoc.updated_at,
+          distance_to_pickup_km: distToPickup,
+          eta_min: primaryEta,
+          eta_to_pickup_min: etaToPickup,
+          eta_to_dropoff_min: etaToDropoff,
+          note_ar: noteAr,
+          vehicle_model: row.captain_vehicle_model ?? null,
+          plate_number: row.captain_plate_number ?? null,
+          phone: row.captain_phone ?? null,
+        }
+      : null,
   });
 });
 
@@ -10310,6 +10538,9 @@ app.post('/api/rides/:id/chat', allowAnyUserOrGuest, (req, res) => {
 
 app.post('/api/mobile/parcels', requireAuth, requireRole('customer', ...ALL_ADMIN_ROLES), (req, res) => {
   const auth = req.auth!;
+  const idempotencyKey = extractIdempotencyKey(req);
+  const idempotencyScope = 'POST:/api/mobile/parcels';
+  if (sendIdempotentReplayIfExists(req, res, idempotencyScope, auth.id)) return;
   const {
     sender_name,
     sender_phone,
@@ -10363,9 +10594,12 @@ app.post('/api/mobile/parcels', requireAuth, requireRole('customer', ...ALL_ADMI
     : runSmartDispatch({
         service_type: 'parcels',
         required_vehicle: required_vehicle_type ? String(required_vehicle_type) : undefined,
-        pickup_lat: 31.1583,
-        pickup_lng: 31.9369,
+        pickup_lat: Number(req.body.pickup_lat || 31.1583),
+        pickup_lng: Number(req.body.pickup_lng || 31.9369),
       });
+  if (dispatch && dispatch.stale_captain_ids.length > 0) {
+    requestFreshLocationFromCaptains(dispatch.stale_captain_ids, 'parcel_dispatch');
+  }
   const assignedCapId = chosenCapId ?? dispatch?.winner?.captain_id ?? null;
   const assignedCapName = chosenCapName ?? dispatch?.winner?.full_name ?? null;
 
@@ -10430,7 +10664,23 @@ app.post('/api/mobile/parcels', requireAuth, requireRole('customer', ...ALL_ADMI
     entity_id: id,
     details: `شحنة ${deliveryNumber} (${item_category}) — رسوم ${effectiveFee} ج.م${assignedCapName ? ` · الطيار: ${assignedCapName}` : ''}`,
   });
-  res.status(201).json({ id, delivery_number: deliveryNumber, delivery_fee: effectiveFee, delivery_otp: otp, assigned_captain: assignedCapName });
+  const parcelResponsePayload = {
+    id,
+    delivery_number: deliveryNumber,
+    delivery_fee: effectiveFee,
+    delivery_otp: otp,
+    assigned_captain: assignedCapName,
+  };
+  if (idempotencyKey) {
+    saveIdempotentResponse({
+      idempotencyKey,
+      scope: idempotencyScope,
+      actorId: auth.id,
+      statusCode: 201,
+      body: parcelResponsePayload,
+    });
+  }
+  res.status(201).json(parcelResponsePayload);
 });
 
 const EMAIL_OTP_MAX_PER_WINDOW = 5;
@@ -13053,7 +13303,7 @@ app.post('/api/mobile/captain/register', (req, res) => {
     entity_id: id,
     details: `تسجيل كابتن جديد (@${normalizedUsername}) بمركبة ${vehicle_type} - ${vehicle_model || ''} (${plate_number}) — قيد المراجعة`,
   });
-  broadcastToRooms(['admin:all', 'rides:all'], {
+  broadcastToRooms(['admin:all'], {
     type: 'captains:updated',
     action: 'registered',
     captain_id: id,
@@ -13099,8 +13349,28 @@ app.patch(
     if (cap.verification_status !== 'approved' && normalizedAvail === 'available') {
       return res.status(403).json({ error: 'لا يمكنك استقبال الطلبات قبل اعتماد حسابك ومستنداتك من الإدارة' });
     }
-    db.prepare('UPDATE captains SET availability_status = ? WHERE id = ?').run(normalizedAvail, id);
-    broadcastToRooms(['rides:all', 'admin:all', `captain:${id}`], {
+    const lat = req.body?.lat !== undefined ? Number(req.body.lat) : NaN;
+    const lng = req.body?.lng !== undefined ? Number(req.body.lng) : NaN;
+    if (isValidGpsCoord(lat, lng)) {
+      recordCaptainLocationInMemory({
+        captainId: id,
+        lat,
+        lng,
+        forcePersist: true,
+        dbLat: cap.lat as number | null,
+        dbLng: cap.lng as number | null,
+        dbUpdatedAt: cap.location_updated_at as string | null,
+      });
+      db.prepare("UPDATE captains SET availability_status = ?, lat = ?, lng = ?, location_updated_at = datetime('now') WHERE id = ?").run(
+        normalizedAvail,
+        lat,
+        lng,
+        id
+      );
+    } else {
+      db.prepare('UPDATE captains SET availability_status = ? WHERE id = ?').run(normalizedAvail, id);
+    }
+    broadcastToRooms(['admin:all', `captain:${id}`], {
       type: 'captains:updated',
       captain_id: id,
       availability_status: normalizedAvail,
@@ -13546,49 +13816,53 @@ app.patch(
   requireRole('captain', ...ALL_ADMIN_ROLES),
   requireOwnership((req) => req.params.id, { allowRoles: [...ALL_ADMIN_ROLES] }),
   (req, res) => {
-  const { id } = req.params;
-  const lat = Number(req.body.lat);
-  const lng = Number(req.body.lng);
-  if (!Number.isFinite(lat) || !Number.isFinite(lng) || lat < -90 || lat > 90 || lng < -180 || lng > 180) {
-    return res.status(400).json({ error: 'إحداثيات GPS غير صالحة' });
+    const { id } = req.params;
+    const lat = Number(req.body?.lat);
+    const lng = Number(req.body?.lng);
+    if (!isValidGpsCoord(lat, lng)) {
+      return res.status(400).json({ error: 'إحداثيات GPS غير صالحة' });
+    }
+    const cap = db
+      .prepare('SELECT id, full_name, vehicle_type, lat, lng, location_updated_at FROM captains WHERE id = ?')
+      .get(id) as
+      | {
+          id: string;
+          full_name: string;
+          vehicle_type: string;
+          lat: number | null;
+          lng: number | null;
+          location_updated_at: string | null;
+        }
+      | undefined;
+    if (!cap) return res.status(404).json({ error: 'الكابتن غير موجود' });
+
+    const forcePersist = Boolean(req.body?.force || req.body?.refresh || req.body?.on_demand);
+    const locState = recordCaptainLocationInMemory({
+      captainId: id,
+      lat,
+      lng,
+      forcePersist,
+      dbLat: cap.lat,
+      dbLng: cap.lng,
+      dbUpdatedAt: cap.location_updated_at,
+    });
+
+    if (locState.shouldPersistToDb) {
+      db.prepare("UPDATE captains SET lat = ?, lng = ?, location_updated_at = datetime('now') WHERE id = ?").run(lat, lng, id);
+    }
+
+    // Phase B1: Zero GPS broadcast fanout to rides:all, other captains, or customer rooms.
+    // Location is retained in-memory & throttled in DB purely for nearest-captain dispatch and approximate ETA computation.
+    res.json({
+      ok: true,
+      lat,
+      lng,
+      updated_at: locState.updatedAtIso,
+      persisted_to_db: locState.shouldPersistToDb,
+      tracking_mode: 'eta_only',
+    });
   }
-  const cap = db.prepare('SELECT id, full_name, vehicle_type FROM captains WHERE id = ?').get(id) as
-    | { id: string; full_name: string; vehicle_type: string }
-    | undefined;
-  if (!cap) return res.status(404).json({ error: 'الكابتن غير موجود' });
-
-  db.prepare("UPDATE captains SET lat = ?, lng = ?, location_updated_at = datetime('now') WHERE id = ?").run(lat, lng, id);
-  const updatedAt = new Date().toISOString();
-
-  // Broadcast live captain location to active order/trip rooms and general tracking channels
-  const activeOrders = db
-    .prepare("SELECT id, customer_id FROM orders WHERE captain_id = ? AND status NOT IN ('delivered','cancelled','refunded')")
-    .all(id) as Array<{ id: string; customer_id: string | null }>;
-  const activeTrips = db
-    .prepare("SELECT id, customer_id FROM trips WHERE captain_id = ? AND status NOT IN ('completed','cancelled')")
-    .all(id) as Array<{ id: string; customer_id: string | null }>;
-
-  const roomKeys = [
-    'rides:all',
-    'admin:all',
-    `captain:${id}`,
-    ...activeOrders.map((o) => o.id),
-    ...activeOrders.filter((o) => o.customer_id).map((o) => `customer:${o.customer_id}`),
-    ...activeTrips.map((t) => `trip:${t.id}`),
-    ...activeTrips.filter((t) => t.customer_id).map((t) => `customer:${t.customer_id}`),
-  ];
-  broadcastToRooms(roomKeys, {
-    type: 'captain:location',
-    captain_id: id,
-    full_name: cap.full_name,
-    vehicle_type: cap.vehicle_type,
-    lat,
-    lng,
-    updated_at: updatedAt,
-  });
-
-  res.json({ ok: true, lat, lng, updated_at: updatedAt });
-});
+);
 
 app.patch(
   '/api/mobile/captain/:id/trip-status',

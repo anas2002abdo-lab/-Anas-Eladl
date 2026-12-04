@@ -6,6 +6,7 @@ import 'package:web_socket_channel/io.dart';
 import 'package:web_socket_channel/web_socket_channel.dart';
 import '../core/api_client.dart';
 import '../core/safe_camera_picker.dart';
+import '../core/ws_backoff.dart';
 
 class CaptainOrderChatScreen extends StatefulWidget {
   final OtlobhaCaptainApi api;
@@ -39,7 +40,7 @@ class _CaptainOrderChatScreenState extends State<CaptainOrderChatScreen> {
   bool _disposed = false;
   WebSocketChannel? _channel;
   StreamSubscription? _wsSub;
-  Timer? _reconnectTimer;
+  final WsBackoffController _wsBackoff = WsBackoffController();
 
   @override
   void initState() {
@@ -61,7 +62,7 @@ class _CaptainOrderChatScreenState extends State<CaptainOrderChatScreen> {
   @override
   void dispose() {
     _disposed = true;
-    _reconnectTimer?.cancel();
+    _wsBackoff.dispose();
     _wsSub?.cancel();
     _channel?.sink.close();
     _msgCtrl.dispose();
@@ -92,12 +93,20 @@ class _CaptainOrderChatScreenState extends State<CaptainOrderChatScreen> {
 
   void _connectWs() {
     if (_disposed || !widget.api.hasTokens) return;
+    if (!_wsBackoff.beginConnect()) return;
+    _wsSub?.cancel();
+    _wsSub = null;
+    try {
+      _channel?.sink.close();
+    } catch (_) {}
+    _channel = null;
     try {
       _channel = IOWebSocketChannel.connect(widget.api.orderChatWsUri(widget.orderId), headers: widget.api.wsHeaders);
       if (mounted) setState(() => _wsConnected = true);
 
       _wsSub = _channel!.stream.listen(
         (raw) {
+          _wsBackoff.onConnected();
           try {
             final payload = jsonDecode(raw.toString()) as Map<String, dynamic>;
             if (payload['order_id'] != null && payload['order_id'] != widget.orderId) return;
@@ -131,8 +140,7 @@ class _CaptainOrderChatScreenState extends State<CaptainOrderChatScreen> {
   void _scheduleReconnect() {
     if (_disposed) return;
     if (mounted) setState(() => _wsConnected = false);
-    _reconnectTimer?.cancel();
-    _reconnectTimer = Timer(const Duration(seconds: 3), _connectWs);
+    _wsBackoff.scheduleReconnect(_connectWs);
   }
 
   void _scrollToBottom() {

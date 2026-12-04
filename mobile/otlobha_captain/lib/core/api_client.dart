@@ -1,6 +1,7 @@
 import 'dart:async';
 import 'dart:convert';
 import 'dart:io';
+import 'dart:math';
 import 'package:flutter/foundation.dart';
 import 'package:http/http.dart' as http;
 import 'package:shared_preferences/shared_preferences.dart';
@@ -36,6 +37,17 @@ class OtlobhaCaptainApi {
       _refreshFuture = null;
       _refreshStartedAt = null;
     }
+  }
+
+  static final Random _idempotencyRng = Random.secure();
+
+  static String generateIdempotencyKey() {
+    final bytes = List<int>.generate(16, (_) => _idempotencyRng.nextInt(256));
+    bytes[6] = (bytes[6] & 0x0f) | 0x40;
+    bytes[8] = (bytes[8] & 0x3f) | 0x80;
+    String hex(int n) => n.toRadixString(16).padLeft(2, '0');
+    final h = bytes.map(hex).join();
+    return '${h.substring(0, 8)}-${h.substring(8, 12)}-${h.substring(12, 16)}-${h.substring(16, 20)}-${h.substring(20)}';
   }
 
   bool get hasTokens => (_accessToken ?? '').isNotEmpty || (_refreshToken ?? '').isNotEmpty;
@@ -591,23 +603,40 @@ class OtlobhaCaptainApi {
     }
   }
 
-  Future<void> setAvailability(String captainId, String status) async {
+  Future<void> setAvailability(
+    String captainId,
+    String status, {
+    double? lat,
+    double? lng,
+  }) async {
     final res = await _sendWithAuth(
       (h) => http.patch(
         _apiUri('/api/mobile/captain/${Uri.encodeComponent(captainId)}/availability'),
         headers: h,
-        body: jsonEncode({'availability_status': status}),
+        body: jsonEncode({
+          'availability_status': status,
+          if (lat != null && lng != null) 'lat': lat,
+          if (lat != null && lng != null) 'lng': lng,
+        }),
       ),
       json: true,
     );
     _decode(res, endpointHint: '/api/mobile/captain/$captainId/availability');
   }
 
-  Future<void> updateOrderStatus(String captainId, String orderId, String status) async {
+  Future<void> updateOrderStatus(
+    String captainId,
+    String orderId,
+    String status, {
+    String? idempotencyKey,
+  }) async {
+    final idemKey = (idempotencyKey != null && idempotencyKey.trim().isNotEmpty)
+        ? idempotencyKey.trim()
+        : generateIdempotencyKey();
     final res = await _sendWithAuth(
       (h) => http.patch(
         _apiUri('/api/mobile/captain/${Uri.encodeComponent(captainId)}/order-status'),
-        headers: h,
+        headers: {...h, 'Idempotency-Key': idemKey},
         body: jsonEncode({'order_id': orderId, 'status': status}),
       ),
       json: true,
@@ -615,12 +644,21 @@ class OtlobhaCaptainApi {
     _decode(res, endpointHint: '/api/mobile/captain/$captainId/order-status');
   }
 
-  Future<Map<String, dynamic>> updateCaptainLocation(String captainId, double lat, double lng) async {
+  Future<Map<String, dynamic>> updateCaptainLocation(
+    String captainId,
+    double lat,
+    double lng, {
+    bool force = false,
+  }) async {
     final res = await _sendWithAuth(
       (h) => http.patch(
         _apiUri('/api/mobile/captain/${Uri.encodeComponent(captainId)}/location'),
         headers: h,
-        body: jsonEncode({'lat': lat, 'lng': lng}),
+        body: jsonEncode({
+          'lat': lat,
+          'lng': lng,
+          if (force) 'force': true,
+        }),
       ),
       json: true,
     );
@@ -639,11 +677,19 @@ class OtlobhaCaptainApi {
     return _decode(res, endpointHint: '/api/mobile/captain/$captainId/trip-status');
   }
 
-  Future<Map<String, dynamic>> completeParcelWithOtp(String captainId, String deliveryId, String otp) async {
+  Future<Map<String, dynamic>> completeParcelWithOtp(
+    String captainId,
+    String deliveryId,
+    String otp, {
+    String? idempotencyKey,
+  }) async {
+    final idemKey = (idempotencyKey != null && idempotencyKey.trim().isNotEmpty)
+        ? idempotencyKey.trim()
+        : generateIdempotencyKey();
     final res = await _sendWithAuth(
       (h) => http.post(
         _apiUri('/api/mobile/captain/${Uri.encodeComponent(captainId)}/complete-parcel'),
-        headers: h,
+        headers: {...h, 'Idempotency-Key': idemKey},
         body: jsonEncode({'delivery_id': deliveryId, 'otp': otp}),
       ),
       json: true,
@@ -651,11 +697,19 @@ class OtlobhaCaptainApi {
     return _decode(res, endpointHint: '/api/mobile/captain/$captainId/complete-parcel');
   }
 
-  Future<Map<String, dynamic>> requestSettlement(String captainId, double amount, String method) async {
+  Future<Map<String, dynamic>> requestSettlement(
+    String captainId,
+    double amount,
+    String method, {
+    String? idempotencyKey,
+  }) async {
+    final idemKey = (idempotencyKey != null && idempotencyKey.trim().isNotEmpty)
+        ? idempotencyKey.trim()
+        : generateIdempotencyKey();
     final res = await _sendWithAuth(
       (h) => http.post(
         _apiUri('/api/mobile/captain/${Uri.encodeComponent(captainId)}/settlement-request'),
-        headers: h,
+        headers: {...h, 'Idempotency-Key': idemKey},
         body: jsonEncode({'amount': amount, 'payout_method': method}),
       ),
       json: true,
@@ -991,9 +1045,15 @@ class OtlobhaCaptainApi {
     return _decode(res, endpointHint: '/api/rides/captain/offers');
   }
 
-  Future<Map<String, dynamic>> acceptRideOffer(String offerId) async {
+  Future<Map<String, dynamic>> acceptRideOffer(String offerId, {String? idempotencyKey}) async {
+    final idemKey = (idempotencyKey != null && idempotencyKey.trim().isNotEmpty)
+        ? idempotencyKey.trim()
+        : generateIdempotencyKey();
     final res = await _sendWithAuth(
-      (h) => http.post(_apiUri('/api/rides/offers/${Uri.encodeComponent(offerId)}/accept'), headers: h),
+      (h) => http.post(
+        _apiUri('/api/rides/offers/${Uri.encodeComponent(offerId)}/accept'),
+        headers: {...h, 'Idempotency-Key': idemKey},
+      ),
       json: true,
     );
     return _decode(res, endpointHint: '/api/rides/offers/$offerId/accept');
@@ -1037,6 +1097,7 @@ class OtlobhaCaptainApi {
     required double lng,
     double? heading,
     double? speedKmh,
+    bool force = false,
   }) async {
     final res = await _sendWithAuth(
       (h) => http.post(
@@ -1047,6 +1108,7 @@ class OtlobhaCaptainApi {
           'lng': lng,
           if (heading != null) 'heading': heading,
           if (speedKmh != null) 'speed_kmh': speedKmh,
+          if (force) 'force': true,
         }),
       ),
       json: true,

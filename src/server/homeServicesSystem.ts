@@ -3,6 +3,11 @@ import type { Express, Request, Response } from 'express';
 import { db, hashPassword, uid } from './db.ts';
 import { ALL_ADMIN_ROLES, isAdminAuth, requireAuth, requireRole } from './auth.ts';
 import { isObjectStoragePublicUrl } from './objectStorage.ts';
+import {
+  extractIdempotencyKey,
+  saveIdempotentResponse,
+  sendIdempotentReplayIfExists,
+} from './idempotency.ts';
 
 const ALLOWED_IMAGE_MIME_RE = /^data:(image\/(?:jpeg|jpg|png|webp));base64,([A-Za-z0-9+/=\s]+)$/i;
 const MAX_PHOTO_BYTES = 5 * 1024 * 1024; // 5MB
@@ -742,6 +747,9 @@ export function registerHomeServicesRoutes(app: Express, deps: HomeServicesDeps 
   app.post('/api/home-services/requests', requireAuth, requireRole('customer', ...ALL_ADMIN_ROLES), (req: Request, res: Response) => {
     try {
       const auth = req.auth!;
+      const idempotencyKey = extractIdempotencyKey(req);
+      const idempotencyScope = 'POST:/api/home-services/requests';
+      if (sendIdempotentReplayIfExists(req, res, idempotencyScope, auth.id)) return;
       const body = (req.body || {}) as Record<string, unknown>;
       const categoryId = String(body.category_id || '').trim();
       const providerIdInput = body.provider_id ? String(body.provider_id).trim() : '';
@@ -879,10 +887,20 @@ export function registerHomeServicesRoutes(app: Express, deps: HomeServicesDeps 
       }
 
       const row = db.prepare('SELECT * FROM home_service_requests WHERE id = ?').get(id) as Record<string, any>;
-      return res.status(201).json({
+      const serviceReqPayload = {
         ok: true,
         request: serializeServiceRequestRow(row, { includeOtp: true }),
-      });
+      };
+      if (idempotencyKey) {
+        saveIdempotentResponse({
+          idempotencyKey,
+          scope: idempotencyScope,
+          actorId: auth.id,
+          statusCode: 201,
+          body: serviceReqPayload,
+        });
+      }
+      return res.status(201).json(serviceReqPayload);
     } catch (err) {
       return res.status(400).json({ error: err instanceof Error ? err.message : 'تعذر إنشاء طلب الخدمة' });
     }

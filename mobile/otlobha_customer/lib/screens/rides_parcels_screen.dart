@@ -9,6 +9,7 @@ import 'package:url_launcher/url_launcher.dart';
 import 'package:web_socket_channel/io.dart';
 import 'package:web_socket_channel/web_socket_channel.dart';
 import '../core/api_client.dart';
+import '../core/ws_backoff.dart';
 import 'travel_booking_screen.dart';
 
 class RidesParcelsScreen extends StatefulWidget {
@@ -74,7 +75,7 @@ class _RidesParcelsScreenState extends State<RidesParcelsScreen> {
   final MapController _mapController = MapController();
   WebSocketChannel? _wsChannel;
   StreamSubscription? _wsSub;
-  Timer? _reconnectTimer;
+  final WsBackoffController _wsBackoff = WsBackoffController();
   Timer? _pollTimer;
   bool _disposed = false;
 
@@ -83,14 +84,14 @@ class _RidesParcelsScreenState extends State<RidesParcelsScreen> {
     super.initState();
     _initRidesData();
     _connectRidesWs();
-    _pollTimer = Timer.periodic(const Duration(seconds: 9), (_) => _loadMyRides(silent: true));
+    _pollTimer = Timer.periodic(const Duration(seconds: 25), (_) => _loadMyRides(silent: true));
   }
 
   @override
   void dispose() {
     _disposed = true;
     _searchDebounce?.cancel();
-    _reconnectTimer?.cancel();
+    _wsBackoff.dispose();
     _pollTimer?.cancel();
     _wsSub?.cancel();
     _wsChannel?.sink.close();
@@ -173,20 +174,18 @@ class _RidesParcelsScreenState extends State<RidesParcelsScreen> {
 
   void _connectRidesWs() {
     if (_disposed || !widget.api.hasTokens) return;
+    if (!_wsBackoff.beginConnect()) return;
     try {
+      _wsSub?.cancel();
+      _wsChannel?.sink.close();
       _wsChannel = IOWebSocketChannel.connect(widget.api.customerChannelWsUri(), headers: widget.api.wsHeaders);
+      _wsBackoff.onConnected();
       _wsSub = _wsChannel!.stream.listen(
         (raw) {
           try {
             final payload = jsonDecode(raw.toString()) as Map<String, dynamic>;
             final type = payload['type']?.toString() ?? '';
-            if (type == 'ride:location') {
-              final lat = (payload['lat'] as num?)?.toDouble();
-              final lng = (payload['lng'] as num?)?.toDouble();
-              if (lat != null && lng != null && mounted) {
-                setState(() => _liveDriverPoint = LatLng(lat, lng));
-              }
-            } else if (type.startsWith('trip:') || type.startsWith('ride:')) {
+            if (type == 'ride:eta_updated' || type.startsWith('trip:') || type.startsWith('ride:')) {
               _loadMyRides(silent: true);
               widget.onRefresh();
             }
@@ -202,8 +201,7 @@ class _RidesParcelsScreenState extends State<RidesParcelsScreen> {
 
   void _scheduleReconnect() {
     if (_disposed) return;
-    _reconnectTimer?.cancel();
-    _reconnectTimer = Timer(const Duration(seconds: 3), _connectRidesWs);
+    _wsBackoff.scheduleReconnect(_connectRidesWs);
   }
 
   Future<void> _detectGps({bool silent = false}) async {

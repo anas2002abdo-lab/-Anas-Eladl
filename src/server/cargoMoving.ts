@@ -4,6 +4,12 @@ import { GoogleGenAI, ThinkingLevel, Type } from '@google/genai';
 import { db, uid } from './db.ts';
 import { ALL_ADMIN_ROLES, isOrderDispatchAdmin, requireAuth, requireRole } from './auth.ts';
 import { isCaptainCompatibleWithService } from './vehicleCompatibility.ts';
+import { isValidGpsCoord, recordCaptainLocationInMemory } from './engines.ts';
+import {
+  extractIdempotencyKey,
+  saveIdempotentResponse,
+  sendIdempotentReplayIfExists,
+} from './idempotency.ts';
 
 export type CargoVehicleChoice = 'tricycle' | 'quarter_truck' | 'help_me_choose';
 export type CargoVehicleFinal = 'tricycle' | 'quarter_truck';
@@ -684,6 +690,9 @@ export function registerCargoMovingRoutes(app: Express, deps: CargoMovingDeps = 
     (req: Request, res: Response) => {
       if (!checkLimit(req, res, 'cargo_create', 25, 10 * 60 * 1000)) return;
       const auth = req.auth!;
+      const idempotencyKey = extractIdempotencyKey(req);
+      const idempotencyScope = 'POST:/api/cargo-moves';
+      if (sendIdempotentReplayIfExists(req, res, idempotencyScope, auth.id)) return;
       const body = (req.body || {}) as Record<string, unknown>;
 
       const rawChoice = String(body.vehicle_choice || '').trim();
@@ -851,10 +860,20 @@ export function registerCargoMovingRoutes(app: Express, deps: CargoMovingDeps = 
         cargo_move: serialized,
       });
 
-      res.status(201).json({
+      const cargoResponsePayload = {
         ok: true,
         cargo_move: serialized,
-      });
+      };
+      if (idempotencyKey) {
+        saveIdempotentResponse({
+          idempotencyKey,
+          scope: idempotencyScope,
+          actorId: auth.id,
+          statusCode: 201,
+          body: cargoResponsePayload,
+        });
+      }
+      res.status(201).json(cargoResponsePayload);
     }
   );
 
@@ -1186,12 +1205,21 @@ export function registerCargoMovingRoutes(app: Express, deps: CargoMovingDeps = 
     }
   );
 
-  // 8. Assigned captain pushes live GPS location while tracking
+  // 8. Assigned captain updates throttled GPS location (Phase B1: no continuous pin broadcast to customer)
   app.patch('/api/cargo-moves/:id/location', requireAuth, requireRole('captain'), (req: Request, res: Response) => {
     const auth = req.auth!;
     const id = String(req.params.id || '').trim();
-    const row = db.prepare('SELECT id, customer_id, captain_id FROM cargo_move_requests WHERE id = ?').get(id) as
-      | { id: string; customer_id?: string | null; captain_id?: string | null }
+    const row = db
+      .prepare('SELECT id, customer_id, captain_id, captain_lat, captain_lng, updated_at FROM cargo_move_requests WHERE id = ?')
+      .get(id) as
+      | {
+          id: string;
+          customer_id?: string | null;
+          captain_id?: string | null;
+          captain_lat?: number | null;
+          captain_lng?: number | null;
+          updated_at?: string | null;
+        }
       | undefined;
     if (!row) return res.status(404).json({ error: 'طلب النقل غير موجود' });
     if (String(row.captain_id || '') !== auth.id) {
@@ -1200,26 +1228,39 @@ export function registerCargoMovingRoutes(app: Express, deps: CargoMovingDeps = 
 
     const lat = Number(req.body?.lat);
     const lng = Number(req.body?.lng);
-    if (!Number.isFinite(lat) || !Number.isFinite(lng) || Math.abs(lat) > 90 || Math.abs(lng) > 180) {
+    if (!isValidGpsCoord(lat, lng)) {
       return res.status(400).json({ error: 'إحداثيات الموقع غير صالحة' });
     }
 
-    db.prepare("UPDATE cargo_move_requests SET captain_lat = ?, captain_lng = ?, updated_at = datetime('now') WHERE id = ?").run(
+    const locState = recordCaptainLocationInMemory({
+      captainId: auth.id,
       lat,
       lng,
-      id
-    );
-
-    const rooms = ['admin'];
-    if (row.customer_id) rooms.push(`customer:${row.customer_id}`);
-    deps.broadcastToRooms?.(rooms, {
-      type: 'cargo:location',
-      cargo_move_id: id,
-      lat,
-      lng,
+      forcePersist: Boolean(req.body?.force || req.body?.refresh),
+      dbLat: row.captain_lat,
+      dbLng: row.captain_lng,
+      dbUpdatedAt: row.updated_at,
     });
 
-    res.json({ ok: true });
+    if (locState.shouldPersistToDb) {
+      db.prepare("UPDATE cargo_move_requests SET captain_lat = ?, captain_lng = ?, updated_at = datetime('now') WHERE id = ?").run(
+        lat,
+        lng,
+        id
+      );
+      db.prepare("UPDATE captains SET lat = ?, lng = ?, location_updated_at = datetime('now') WHERE id = ?").run(
+        lat,
+        lng,
+        auth.id
+      );
+    }
+
+    res.json({
+      ok: true,
+      persisted_to_db: locState.shouldPersistToDb,
+      updated_at: locState.updatedAtIso,
+      tracking_mode: 'eta_only',
+    });
   });
 
   // 9. Customer confirms delivery receipt

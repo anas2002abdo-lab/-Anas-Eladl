@@ -22,7 +22,8 @@
     "nodemailer": "^10.6.0",
     "pg": "^8.23.1",
     "sharp": "^0.35.6",
-    "ws": "^8.23.0"
+    "ws": "^8.23.0",
+    "xlsx": "^0.18.5"
   },
   "devDependencies": {
     "@firebase/eslint-plugin-security-rules": "^0.0.2",
@@ -48,7 +49,6 @@
     "tsx": "^4.21.0",
     "typescript": "^7.0.2",
     "vite": "^8.3.0",
-    "vite-plugin-pwa": "^2.0.0",
-    "xlsx": "^0.18.5"
+    "vite-plugin-pwa": "^2.0.0"
   }
 }

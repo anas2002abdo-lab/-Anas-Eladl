@@ -1,6 +1,7 @@
 import 'dart:async';
 import 'dart:convert';
 import 'dart:io';
+import 'dart:math';
 import 'package:flutter/foundation.dart';
 import 'package:http/http.dart' as http;
 import 'package:shared_preferences/shared_preferences.dart';
@@ -38,6 +39,33 @@ class OtlobhaCustomerApi {
   bool _canAdminEditProducts = false;
   Future<bool>? _refreshFuture;
   DateTime? _refreshStartedAt;
+
+  static final Random _idemRng = Random.secure();
+
+  /// Generates a stable RFC-4122 v4 UUID Idempotency-Key for a single user action.
+  static String generateIdempotencyKey({String prefix = 'cust'}) {
+    final bytes = List<int>.generate(16, (_) => _idemRng.nextInt(256));
+    bytes[6] = (bytes[6] & 0x0f) | 0x40;
+    bytes[8] = (bytes[8] & 0x3f) | 0x80;
+    String hex(int b) => b.toRadixString(16).padLeft(2, '0');
+    final uuid = '${hex(bytes[0])}${hex(bytes[1])}${hex(bytes[2])}${hex(bytes[3])}-'
+        '${hex(bytes[4])}${hex(bytes[5])}-${hex(bytes[6])}${hex(bytes[7])}-'
+        '${hex(bytes[8])}${hex(bytes[9])}-${hex(bytes[10])}${hex(bytes[11])}'
+        '${hex(bytes[12])}${hex(bytes[13])}${hex(bytes[14])}${hex(bytes[15])}';
+    return '${prefix}_$uuid';
+  }
+
+  static String _resolveIdempotencyKey(
+    Map<String, dynamic>? payload, {
+    String? explicitKey,
+    String prefix = 'cust',
+  }) {
+    final cleanExplicit = (explicitKey ?? '').trim();
+    if (cleanExplicit.isNotEmpty) return cleanExplicit;
+    final fromPayload = (payload?['idempotency_key'] ?? '').toString().trim();
+    if (fromPayload.isNotEmpty) return fromPayload;
+    return generateIdempotencyKey(prefix: prefix);
+  }
 
   void resetConnectionPool() {
     if (_refreshFuture != null &&
@@ -1119,18 +1147,34 @@ class OtlobhaCustomerApi {
     return _decode(res, endpointHint: '/api/mobile/coupons/validate');
   }
 
-  Future<Map<String, dynamic>> createOrder(Map<String, dynamic> payload) async {
+  Future<Map<String, dynamic>> createOrder(
+    Map<String, dynamic> payload, {
+    String? idempotencyKey,
+  }) async {
+    final key = _resolveIdempotencyKey(payload, explicitKey: idempotencyKey, prefix: 'ord');
     final res = await _sendWithAuth(
-      (h) => http.post(_apiUri('/api/orders'), headers: h, body: jsonEncode(payload)),
+      (h) => http.post(
+        _apiUri('/api/orders'),
+        headers: {...h, 'Idempotency-Key': key},
+        body: jsonEncode(payload),
+      ),
       json: true,
       timeout: _uploadTimeout,
     );
     return _decode(res, endpointHint: '/api/orders');
   }
 
-  Future<Map<String, dynamic>> createBundleOrder(Map<String, dynamic> payload) async {
+  Future<Map<String, dynamic>> createBundleOrder(
+    Map<String, dynamic> payload, {
+    String? idempotencyKey,
+  }) async {
+    final key = _resolveIdempotencyKey(payload, explicitKey: idempotencyKey, prefix: 'bnd');
     final res = await _sendWithAuth(
-      (h) => http.post(_apiUri('/api/orders/bundle'), headers: h, body: jsonEncode(payload)),
+      (h) => http.post(
+        _apiUri('/api/orders/bundle'),
+        headers: {...h, 'Idempotency-Key': key},
+        body: jsonEncode(payload),
+      ),
       json: true,
       timeout: _uploadTimeout,
     );
@@ -1147,17 +1191,33 @@ class OtlobhaCustomerApi {
     return _decode(res, endpointHint: '/api/payment-settings');
   }
 
-  Future<Map<String, dynamic>> requestRide(Map<String, dynamic> payload) async {
+  Future<Map<String, dynamic>> requestRide(
+    Map<String, dynamic> payload, {
+    String? idempotencyKey,
+  }) async {
+    final key = _resolveIdempotencyKey(payload, explicitKey: idempotencyKey, prefix: 'ride');
     final res = await _sendWithAuth(
-      (h) => http.post(_apiUri('/api/mobile/rides'), headers: h, body: jsonEncode(payload)),
+      (h) => http.post(
+        _apiUri('/api/mobile/rides'),
+        headers: {...h, 'Idempotency-Key': key},
+        body: jsonEncode(payload),
+      ),
       json: true,
     );
     return _decode(res, endpointHint: '/api/mobile/rides');
   }
 
-  Future<Map<String, dynamic>> requestParcel(Map<String, dynamic> payload) async {
+  Future<Map<String, dynamic>> requestParcel(
+    Map<String, dynamic> payload, {
+    String? idempotencyKey,
+  }) async {
+    final key = _resolveIdempotencyKey(payload, explicitKey: idempotencyKey, prefix: 'pkg');
     final res = await _sendWithAuth(
-      (h) => http.post(_apiUri('/api/mobile/parcels'), headers: h, body: jsonEncode(payload)),
+      (h) => http.post(
+        _apiUri('/api/mobile/parcels'),
+        headers: {...h, 'Idempotency-Key': key},
+        body: jsonEncode(payload),
+      ),
       json: true,
     );
     return _decode(res, endpointHint: '/api/mobile/parcels');
@@ -1187,9 +1247,17 @@ class OtlobhaCustomerApi {
     return _decode(res, endpointHint: '/api/cargo-moves/recommend-vehicle');
   }
 
-  Future<Map<String, dynamic>> createCargoMove(Map<String, dynamic> payload) async {
+  Future<Map<String, dynamic>> createCargoMove(
+    Map<String, dynamic> payload, {
+    String? idempotencyKey,
+  }) async {
+    final key = _resolveIdempotencyKey(payload, explicitKey: idempotencyKey, prefix: 'crg');
     final res = await _sendWithAuth(
-      (h) => http.post(_apiUri('/api/cargo-moves'), headers: h, body: jsonEncode(payload)),
+      (h) => http.post(
+        _apiUri('/api/cargo-moves'),
+        headers: {...h, 'Idempotency-Key': key},
+        body: jsonEncode(payload),
+      ),
       json: true,
       timeout: _uploadTimeout,
     );
@@ -1264,9 +1332,17 @@ class OtlobhaCustomerApi {
     return list.whereType<Map>().map((e) => Map<String, dynamic>.from(e)).toList();
   }
 
-  Future<Map<String, dynamic>> createHomeServiceRequest(Map<String, dynamic> payload) async {
+  Future<Map<String, dynamic>> createHomeServiceRequest(
+    Map<String, dynamic> payload, {
+    String? idempotencyKey,
+  }) async {
+    final key = _resolveIdempotencyKey(payload, explicitKey: idempotencyKey, prefix: 'hsr');
     final res = await _sendWithAuth(
-      (h) => http.post(_apiUri('/api/home-services/requests'), headers: h, body: jsonEncode(payload)),
+      (h) => http.post(
+        _apiUri('/api/home-services/requests'),
+        headers: {...h, 'Idempotency-Key': key},
+        body: jsonEncode(payload),
+      ),
       json: true,
       timeout: _uploadTimeout,
     );
@@ -1908,9 +1984,17 @@ class OtlobhaCustomerApi {
     return _decode(res, endpointHint: '/api/rides/estimate');
   }
 
-  Future<Map<String, dynamic>> requestRideV2(Map<String, dynamic> payload) async {
+  Future<Map<String, dynamic>> requestRideV2(
+    Map<String, dynamic> payload, {
+    String? idempotencyKey,
+  }) async {
+    final key = _resolveIdempotencyKey(payload, explicitKey: idempotencyKey, prefix: 'ride2');
     final res = await _sendWithAuth(
-      (h) => http.post(_apiUri('/api/rides/request'), headers: h, body: jsonEncode(payload)),
+      (h) => http.post(
+        _apiUri('/api/rides/request'),
+        headers: {...h, 'Idempotency-Key': key},
+        body: jsonEncode(payload),
+      ),
       json: true,
     );
     return _decode(res, endpointHint: '/api/rides/request');
@@ -2436,12 +2520,14 @@ class OtlobhaCustomerApi {
     int seatsBooked = 1,
     String paymentMethod = 'cash',
     String paymentProofImageUrl = '',
+    String? idempotencyKey,
   }) async {
     final encId = Uri.encodeComponent(tripId);
+    final key = _resolveIdempotencyKey(null, explicitKey: idempotencyKey, prefix: 'trv');
     final res = await _sendWithAuth(
       (h) => http.post(
         _apiUri('/api/travel-trips/$encId/book'),
-        headers: h,
+        headers: {...h, 'Idempotency-Key': key},
         body: jsonEncode({
           'seats_booked': seatsBooked < 1 ? 1 : seatsBooked,
           'payment_method': paymentMethod,

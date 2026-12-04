@@ -135,12 +135,258 @@ export function calculateServicePrice(input: PriceSimulationInput) {
   };
 }
 
+export const CAPTAIN_GPS_MAX_AGE_MIN = Math.max(
+  2,
+  Math.min(120, Math.floor(Number(process.env.CAPTAIN_GPS_MAX_AGE_MIN || 15)) || 15)
+);
+
+export const CAPTAIN_GPS_DB_PERSIST_INTERVAL_MS = Math.max(
+  15_000,
+  Math.floor(Number(process.env.CAPTAIN_GPS_DB_PERSIST_INTERVAL_MS || 90_000)) || 90_000
+);
+
+export const CAPTAIN_GPS_DB_PERSIST_MIN_DISTANCE_KM = Math.max(
+  0.02,
+  Number(process.env.CAPTAIN_GPS_DB_PERSIST_MIN_DISTANCE_KM || 0.08) || 0.08
+);
+
+export interface CaptainLocationSnapshot {
+  lat: number;
+  lng: number;
+  updated_at: string; // ISO UTC string
+  updated_at_ms: number;
+  last_db_persisted_at_ms: number;
+  last_db_lat: number;
+  last_db_lng: number;
+}
+
+// In-memory latest valid captain locations to avoid repetitive DB writes while keeping dispatch fresh
+const captainFreshLocationMap = new Map<string, CaptainLocationSnapshot>();
+
+export function isValidGpsCoord(lat: unknown, lng: unknown): boolean {
+  const nLat = Number(lat);
+  const nLng = Number(lng);
+  if (!Number.isFinite(nLat) || !Number.isFinite(nLng)) return false;
+  if (nLat < -90 || nLat > 90 || nLng < -180 || nLng > 180) return false;
+  if (Math.abs(nLat) < 0.0001 && Math.abs(nLng) < 0.0001) return false;
+  return true;
+}
+
+export function parseUtcTimestampMs(raw: unknown): number | null {
+  if (!raw) return null;
+  const s = String(raw).trim();
+  if (!s) return null;
+  const normalized = s.includes('T') ? s : `${s.replace(' ', 'T')}Z`;
+  const ms = Date.parse(normalized);
+  return Number.isFinite(ms) ? ms : null;
+}
+
+export function getCaptainLocationFreshness(
+  updatedAt: unknown,
+  maxAgeMin = CAPTAIN_GPS_MAX_AGE_MIN,
+  nowMs = Date.now()
+): { fresh: boolean; ageSec: number | null; ageMin: number | null } {
+  const ts = parseUtcTimestampMs(updatedAt);
+  if (ts === null) return { fresh: false, ageSec: null, ageMin: null };
+  const ageSec = Math.max(0, Math.round((nowMs - ts) / 1000));
+  const ageMin = Number((ageSec / 60).toFixed(1));
+  return {
+    fresh: ageSec <= maxAgeMin * 60,
+    ageSec,
+    ageMin,
+  };
+}
+
+export function recordCaptainLocationInMemory(params: {
+  captainId: string;
+  lat: number;
+  lng: number;
+  forcePersist?: boolean;
+  dbLat?: number | null;
+  dbLng?: number | null;
+  dbUpdatedAt?: string | null;
+}): {
+  shouldPersistToDb: boolean;
+  updatedAtIso: string;
+  movedKm: number;
+} {
+  const nowMs = Date.now();
+  const updatedAtIso = new Date(nowMs).toISOString();
+  const existing = captainFreshLocationMap.get(params.captainId);
+
+  const refDbLat = existing
+    ? existing.last_db_lat
+    : isValidGpsCoord(params.dbLat, params.dbLng)
+      ? Number(params.dbLat)
+      : NaN;
+  const refDbLng = existing
+    ? existing.last_db_lng
+    : isValidGpsCoord(params.dbLat, params.dbLng)
+      ? Number(params.dbLng)
+      : NaN;
+  const refDbMs = existing
+    ? existing.last_db_persisted_at_ms
+    : parseUtcTimestampMs(params.dbUpdatedAt) ?? 0;
+
+  const movedKm =
+    Number.isFinite(refDbLat) && Number.isFinite(refDbLng)
+      ? haversineKm(refDbLat, refDbLng, params.lat, params.lng)
+      : 999;
+
+  const elapsedMs = nowMs - refDbMs;
+  const shouldPersistToDb =
+    Boolean(params.forcePersist) ||
+    !refDbMs ||
+    movedKm >= CAPTAIN_GPS_DB_PERSIST_MIN_DISTANCE_KM ||
+    elapsedMs >= CAPTAIN_GPS_DB_PERSIST_INTERVAL_MS;
+
+  captainFreshLocationMap.set(params.captainId, {
+    lat: params.lat,
+    lng: params.lng,
+    updated_at: updatedAtIso,
+    updated_at_ms: nowMs,
+    last_db_persisted_at_ms: shouldPersistToDb ? nowMs : refDbMs,
+    last_db_lat: shouldPersistToDb ? params.lat : Number.isFinite(refDbLat) ? refDbLat : params.lat,
+    last_db_lng: shouldPersistToDb ? params.lng : Number.isFinite(refDbLng) ? refDbLng : params.lng,
+  });
+
+  // Cap map size cleanly in case of very large captain fleets
+  if (captainFreshLocationMap.size > 15_000) {
+    const oldestKey = captainFreshLocationMap.keys().next().value;
+    if (oldestKey) captainFreshLocationMap.delete(oldestKey);
+  }
+
+  return { shouldPersistToDb, updatedAtIso, movedKm };
+}
+
+export function resolveCaptainEffectiveLocation(captain: {
+  id: string;
+  lat?: unknown;
+  lng?: unknown;
+  location_updated_at?: unknown;
+}): { lat: number | null; lng: number | null; updated_at: string | null } {
+  const mem = captainFreshLocationMap.get(String(captain.id));
+  const dbTs = parseUtcTimestampMs(captain.location_updated_at) ?? 0;
+  if (mem && mem.updated_at_ms >= dbTs && isValidGpsCoord(mem.lat, mem.lng)) {
+    return { lat: mem.lat, lng: mem.lng, updated_at: mem.updated_at };
+  }
+  if (isValidGpsCoord(captain.lat, captain.lng)) {
+    return {
+      lat: Number(captain.lat),
+      lng: Number(captain.lng),
+      updated_at: captain.location_updated_at ? String(captain.location_updated_at) : null,
+    };
+  }
+  return { lat: null, lng: null, updated_at: null };
+}
+
+export function estimateEtaMinutes(distanceKm: number, vehicleType = 'moto'): number {
+  const vt = String(vehicleType || 'moto').toLowerCase();
+  const avgSpeedKmh = vt === 'car' ? 28 : vt === 'tuktuk' ? 20 : 25;
+  const roadFactor = 1.25;
+  const travelMin = ((Math.max(0, distanceKm) * roadFactor) / avgSpeedKmh) * 60;
+  return Math.max(2, Math.min(120, Math.round(travelMin + 2)));
+}
+
+export function computeOrderEtaSummary(params: {
+  orderStatus: string;
+  captainId?: string | null;
+  captainLat?: unknown;
+  captainLng?: unknown;
+  captainLocationUpdatedAt?: unknown;
+  captainVehicleType?: string | null;
+  merchantLat?: unknown;
+  merchantLng?: unknown;
+  customerLat?: unknown;
+  customerLng?: unknown;
+  maxLocationAgeMin?: number;
+}): {
+  tracking_mode: 'eta_only';
+  is_approximate: true;
+  captain_assigned: boolean;
+  location_fresh: boolean;
+  eta_to_store_min: number | null;
+  eta_to_customer_min: number | null;
+  eta_min: number | null;
+  distance_to_store_km: number | null;
+  distance_to_customer_km: number | null;
+  note_ar: string;
+  updated_at: string | null;
+} {
+  const status = String(params.orderStatus || '').toLowerCase();
+  const captainAssigned = Boolean(params.captainId);
+  const noteAr = 'الوقت المعروض تقديري وقد يتغير حسب ظروف الطريق والتجهيز.';
+
+  const eff = captainAssigned
+    ? resolveCaptainEffectiveLocation({
+        id: String(params.captainId),
+        lat: params.captainLat,
+        lng: params.captainLng,
+        location_updated_at: params.captainLocationUpdatedAt,
+      })
+    : { lat: null, lng: null, updated_at: null };
+
+  const freshness = getCaptainLocationFreshness(eff.updated_at, params.maxLocationAgeMin ?? CAPTAIN_GPS_MAX_AGE_MIN);
+  const hasCap = eff.lat !== null && eff.lng !== null && freshness.fresh;
+  const hasMer = isValidGpsCoord(params.merchantLat, params.merchantLng);
+  const hasCust = isValidGpsCoord(params.customerLat, params.customerLng);
+  const vType = params.captainVehicleType || 'moto';
+
+  let distToStore: number | null = null;
+  let etaToStore: number | null = null;
+  let distToCustomer: number | null = null;
+  let etaToCustomer: number | null = null;
+
+  const isPickedUpOrLater = ['picked_up', 'on_the_way', 'delivering', 'delivered'].includes(status);
+  const isFinished = ['delivered', 'cancelled', 'refunded'].includes(status);
+
+  if (!isFinished) {
+    if (!isPickedUpOrLater && hasCap && hasMer) {
+      distToStore = haversineKm(eff.lat!, eff.lng!, Number(params.merchantLat), Number(params.merchantLng));
+      etaToStore = estimateEtaMinutes(distToStore, vType);
+    }
+    if (isPickedUpOrLater && hasCap && hasCust) {
+      distToCustomer = haversineKm(eff.lat!, eff.lng!, Number(params.customerLat), Number(params.customerLng));
+      etaToCustomer = estimateEtaMinutes(distToCustomer, vType);
+    } else if (!isPickedUpOrLater && hasMer && hasCust) {
+      distToCustomer = haversineKm(
+        Number(params.merchantLat),
+        Number(params.merchantLng),
+        Number(params.customerLat),
+        Number(params.customerLng)
+      );
+      const legToCust = estimateEtaMinutes(distToCustomer, vType);
+      etaToCustomer = etaToStore !== null ? etaToStore + legToCust : legToCust;
+    } else if (hasCap && hasCust) {
+      distToCustomer = haversineKm(eff.lat!, eff.lng!, Number(params.customerLat), Number(params.customerLng));
+      etaToCustomer = estimateEtaMinutes(distToCustomer, vType);
+    }
+  }
+
+  return {
+    tracking_mode: 'eta_only',
+    is_approximate: true,
+    captain_assigned: captainAssigned,
+    location_fresh: hasCap,
+    eta_to_store_min: etaToStore,
+    eta_to_customer_min: etaToCustomer,
+    eta_min: isPickedUpOrLater ? etaToCustomer : etaToStore ?? etaToCustomer,
+    distance_to_store_km: distToStore,
+    distance_to_customer_km: distToCustomer,
+    note_ar: noteAr,
+    updated_at: eff.updated_at,
+  };
+}
+
 export function runSmartDispatch(params: {
   service_type: 'stores' | 'pharmacy' | 'parcels' | 'rides' | 'cargo';
   required_vehicle?: string;
   pickup_lat: number;
   pickup_lng: number;
   prefer_nearest?: boolean;
+  max_location_age_min?: number;
+  require_fresh_location?: boolean;
+  exclude_captain_ids?: string[];
 }) {
   const config = db.prepare('SELECT * FROM dispatch_config WHERE id = ?').get('default') as DispatchConfig & {
     priority_mode?: string;
@@ -149,6 +395,7 @@ export function runSmartDispatch(params: {
     Omit<CaptainRecord, 'allowed_services' | 'documents' | 'is_eligible_for_rides'> & {
       allowed_services_json: string;
       is_eligible_for_rides: number;
+      location_updated_at?: string | null;
     }
   >;
 
@@ -163,14 +410,21 @@ export function runSmartDispatch(params: {
         .all() as Array<{ captain_id: string }>
     ).map((r) => String(r.captain_id))
   );
+  const manualExcludedIds = new Set<string>((params.exclude_captain_ids || []).map((id) => String(id)));
+  const maxAgeMin = params.max_location_age_min ?? CAPTAIN_GPS_MAX_AGE_MIN;
+  const requireFresh = params.require_fresh_location !== false;
 
   const excluded: Array<{ captain_name: string; reason: string }> = [];
+  const staleCaptainIds: string[] = [];
   const candidates: Array<{
     captain_id: string;
     full_name: string;
     vehicle_type: string;
     plate_number: string;
     distance_km: number;
+    eta_to_pickup_min: number;
+    location_age_sec: number | null;
+    location_fresh: boolean;
     acceptance_rate: number;
     rating_avg: number;
     idle_minutes: number;
@@ -180,6 +434,10 @@ export function runSmartDispatch(params: {
   }> = [];
 
   for (const c of rows) {
+    if (manualExcludedIds.has(String(c.id))) {
+      excluded.push({ captain_name: c.full_name, reason: 'تم استبعاده في محاولة ترشيح سابقة' });
+      continue;
+    }
     if (c.verification_status !== 'approved') {
       excluded.push({ captain_name: c.full_name, reason: `الحساب غير معتمد (${c.verification_status})` });
       continue;
@@ -209,7 +467,25 @@ export function runSmartDispatch(params: {
       continue;
     }
 
-    const distanceKm = haversineKm(params.pickup_lat, params.pickup_lng, c.lat, c.lng);
+    const effLoc = resolveCaptainEffectiveLocation(c);
+    if (effLoc.lat === null || effLoc.lng === null) {
+      staleCaptainIds.push(String(c.id));
+      excluded.push({ captain_name: c.full_name, reason: 'إحداثيات موقع الكابتن غير صالحة أو غير متوفرة' });
+      continue;
+    }
+
+    const freshness = getCaptainLocationFreshness(effLoc.updated_at, maxAgeMin);
+    if (requireFresh && !freshness.fresh) {
+      staleCaptainIds.push(String(c.id));
+      const ageLabel = freshness.ageMin !== null ? `منذ ${freshness.ageMin} دقيقة` : 'بدون وقت تحديث';
+      excluded.push({
+        captain_name: c.full_name,
+        reason: `موقع الكابتن قديم (${ageLabel}) وتم استبعاده لحين تحديث موقعه`,
+      });
+      continue;
+    }
+
+    const distanceKm = haversineKm(params.pickup_lat, params.pickup_lng, effLoc.lat, effLoc.lng);
     if (distanceKm > config.max_radius_km) {
       excluded.push({ captain_name: c.full_name, reason: `خارج النطاق الأقصى (${distanceKm} كم)` });
       continue;
@@ -232,6 +508,9 @@ export function runSmartDispatch(params: {
       vehicle_type: c.vehicle_type,
       plate_number: c.plate_number,
       distance_km: distanceKm,
+      eta_to_pickup_min: estimateEtaMinutes(distanceKm, c.vehicle_type),
+      location_age_sec: freshness.ageSec,
+      location_fresh: freshness.fresh,
       acceptance_rate: c.acceptance_rate,
       rating_avg: c.rating_avg,
       idle_minutes: c.idle_minutes,
@@ -254,6 +533,7 @@ export function runSmartDispatch(params: {
     winner: candidates[0] ?? null,
     candidates,
     excluded,
+    stale_captain_ids: staleCaptainIds,
   };
 }
 

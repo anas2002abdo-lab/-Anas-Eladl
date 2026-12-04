@@ -1386,13 +1386,48 @@ export function ensureMasterProductForListing(input: {
   return { master_product_id: created.master.id, master: created.master, is_new: !created.reused };
 }
 
-export function reconcileAllExistingProductsToMasterCatalog(): {
+export function reconcileAllExistingProductsToMasterCatalog(options?: { forceFullScan?: boolean }): {
   total: number;
   reconciled: number;
   linked_existing: number;
   new_masters: number;
   merged_duplicates: number;
 } {
+  const totalCount = (db.prepare('SELECT COUNT(*) as c FROM products').get() as { c: number }).c;
+  if (!options?.forceFullScan && totalCount > 0) {
+    const needsLinkRow = db
+      .prepare(`
+        SELECT COUNT(*) as c
+        FROM products p
+        LEFT JOIN master_products m ON m.id = p.master_product_id
+        WHERE p.master_product_id IS NULL
+           OR TRIM(p.master_product_id) = ''
+           OR m.id IS NULL
+           OR m.merged_into_id IS NOT NULL
+      `)
+      .get() as { c: number };
+    const dupMasterRow = db
+      .prepare(`
+        SELECT 1 as has_dup
+        FROM master_products
+        WHERE merged_into_id IS NULL AND normalized_key != ''
+        GROUP BY normalized_key
+        HAVING COUNT(*) > 1
+        LIMIT 1
+      `)
+      .get() as { has_dup?: number } | undefined;
+
+    if (needsLinkRow.c === 0 && !dupMasterRow) {
+      return {
+        total: totalCount,
+        reconciled: 0,
+        linked_existing: 0,
+        new_masters: 0,
+        merged_duplicates: 0,
+      };
+    }
+  }
+
   const allProducts = db.prepare(`
     SELECT id, product_code, merchant_id, category_id, master_product_id,
            name_ar, name_en, description, image_url, brand, size_label,

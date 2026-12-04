@@ -15,6 +15,7 @@ import 'package:web_socket_channel/io.dart';
 import 'package:web_socket_channel/web_socket_channel.dart';
 import 'core/api_client.dart';
 import 'core/push_notification_service.dart';
+import 'core/ws_backoff.dart';
 import 'screens/home_screen.dart';
 import 'screens/services_hub_screen.dart';
 import 'screens/offers_screen.dart';
@@ -147,6 +148,7 @@ class _CustomerShellState extends State<CustomerShell> with WidgetsBindingObserv
   Timer? _pollTimer;
   WebSocketChannel? _ridesWs;
   StreamSubscription? _ridesSub;
+  final WsBackoffController _wsBackoff = WsBackoffController();
   Map<String, dynamic>? _pendingPushTap;
   String? _pendingDeepLinkUrl;
   int _loadSeq = 0;
@@ -284,6 +286,7 @@ class _CustomerShellState extends State<CustomerShell> with WidgetsBindingObserv
   }
 
   void _closeRidesWs() {
+    _wsBackoff.cancelPending();
     _ridesSub?.cancel();
     _ridesSub = null;
     try {
@@ -857,6 +860,7 @@ class _CustomerShellState extends State<CustomerShell> with WidgetsBindingObserv
   @override
   void dispose() {
     WidgetsBinding.instance.removeObserver(this);
+    _wsBackoff.dispose();
     _stopForegroundTimers();
     _closeRidesWs();
     super.dispose();
@@ -909,10 +913,16 @@ class _CustomerShellState extends State<CustomerShell> with WidgetsBindingObserv
   }
 
   void _connectRidesWs() {
-    _closeRidesWs();
-    if (!api.hasTokens) return;
+    if (!api.hasTokens || !_wsBackoff.beginConnect()) return;
+    _ridesSub?.cancel();
+    _ridesSub = null;
+    try {
+      _ridesWs?.sink.close();
+    } catch (_) {}
+    _ridesWs = null;
     try {
       _ridesWs = IOWebSocketChannel.connect(api.customerChannelWsUri(), headers: api.wsHeaders);
+      _wsBackoff.onConnected();
       _ridesSub = _ridesWs!.stream.listen(
         (raw) {
           try {
@@ -945,6 +955,7 @@ class _CustomerShellState extends State<CustomerShell> with WidgetsBindingObserv
                 type == 'trip:cancelled' ||
                 type == 'trip:fare_updated' ||
                 type == 'trip:status' ||
+                type == 'ride:eta_updated' ||
                 type == 'rating:submitted') {
               _silentSync();
             }
@@ -952,13 +963,22 @@ class _CustomerShellState extends State<CustomerShell> with WidgetsBindingObserv
         },
         onDone: () {
           _ridesWs = null;
+          if (_hasActiveLiveOperations() && api.hasTokens && !_isGuest) {
+            _wsBackoff.scheduleReconnect(_connectRidesWs);
+          }
         },
         onError: (_) {
           _ridesWs = null;
+          if (_hasActiveLiveOperations() && api.hasTokens && !_isGuest) {
+            _wsBackoff.scheduleReconnect(_connectRidesWs);
+          }
         },
       );
     } catch (_) {
       _ridesWs = null;
+      if (_hasActiveLiveOperations() && api.hasTokens && !_isGuest) {
+        _wsBackoff.scheduleReconnect(_connectRidesWs);
+      }
     }
   }
 

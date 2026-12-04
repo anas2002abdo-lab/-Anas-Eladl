@@ -10,6 +10,8 @@
 	<string>يحتاج تطبيق اطلبها إلى الكاميرا لتصوير الروشتة الطبية أو قائمة الطلبات أو منتجات السوق.</string>
 	<key>NSPhotoLibraryUsageDescription</key>
 	<string>يحتاج تطبيق اطلبها إلى معرض الصور لإرفاق صورة الروشتة أو إعلانات سوق اطلبها.</string>
+	<key>NSPhotoLibraryAddUsageDescription</key>
+	<string>يحتاج تطبيق اطلبها إلى حفظ صورة تذكرة السفر الرسمية في معرض الصور على جهازك.</string>
 	<key>NSLocationWhenInUseUsageDescription</key>
 	<string>يحتاج تطبيق اطلبها إلى موقعك لتحديد عنوان التوصيل وحساب المسافة داخل المنزلة وقراها.</string>
 	<key>UIBackgroundModes</key>

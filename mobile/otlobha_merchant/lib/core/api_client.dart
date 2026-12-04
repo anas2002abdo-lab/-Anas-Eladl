@@ -1,6 +1,7 @@
 import 'dart:async';
 import 'dart:convert';
 import 'dart:io';
+import 'dart:math';
 import 'package:http/http.dart' as http;
 import 'package:shared_preferences/shared_preferences.dart';
 import 'config.dart';
@@ -32,15 +33,29 @@ class MerchantApiClient {
     }
   }
 
+  static final Random _idempotencyRng = Random.secure();
+
+  static String generateIdempotencyKey() {
+    final bytes = List<int>.generate(16, (_) => _idempotencyRng.nextInt(256));
+    bytes[6] = (bytes[6] & 0x0f) | 0x40;
+    bytes[8] = (bytes[8] & 0x3f) | 0x80;
+    String hex(int n) => n.toRadixString(16).padLeft(2, '0');
+    final h = bytes.map(hex).join();
+    return '${h.substring(0, 8)}-${h.substring(8, 12)}-${h.substring(12, 16)}-${h.substring(16, 20)}-${h.substring(20)}';
+  }
+
   MerchantApiClient({this.accessToken, this.refreshToken});
 
-  Map<String, String> _headers() {
+  Map<String, String> _headers({String? idempotencyKey}) {
     final map = <String, String>{
       'Content-Type': 'application/json',
       'Accept': 'application/json',
     };
     if (accessToken != null && accessToken!.isNotEmpty) {
       map['Authorization'] = 'Bearer $accessToken';
+    }
+    if (idempotencyKey != null && idempotencyKey.trim().isNotEmpty) {
+      map['Idempotency-Key'] = idempotencyKey.trim();
     }
     return map;
   }
@@ -336,10 +351,14 @@ class MerchantApiClient {
     double? quoteSubtotal,
     String? notes,
     bool isPharmacy = false,
+    String? idempotencyKey,
   }) async {
     final uri = Uri.parse(
       '${MerchantAppConfig.normalizedBaseUrl}/api/orders/${Uri.encodeComponent(orderId)}/merchant-action',
     );
+    final idemKey = (idempotencyKey != null && idempotencyKey.trim().isNotEmpty)
+        ? idempotencyKey.trim()
+        : generateIdempotencyKey();
     final body = <String, dynamic>{
       'action': 'ready',
       'merchant_id': merchantId,
@@ -355,7 +374,7 @@ class MerchantApiClient {
       body['subtotal'] = quoteSubtotal;
     }
     final res = await _authedRequest(() => http
-        .patch(uri, headers: _headers(), body: jsonEncode(body))
+        .patch(uri, headers: _headers(idempotencyKey: idemKey), body: jsonEncode(body))
         .timeout(const Duration(seconds: 20)));
     return Map<String, dynamic>.from(_decode(res) as Map);
   }
@@ -364,14 +383,18 @@ class MerchantApiClient {
     required String orderId,
     required String merchantId,
     required List<Map<String, String>> rejectedItems,
+    String? idempotencyKey,
   }) async {
     final uri = Uri.parse(
       '${MerchantAppConfig.normalizedBaseUrl}/api/orders/${Uri.encodeComponent(orderId)}/merchant-action',
     );
+    final idemKey = (idempotencyKey != null && idempotencyKey.trim().isNotEmpty)
+        ? idempotencyKey.trim()
+        : generateIdempotencyKey();
     final res = await _authedRequest(() => http
         .patch(
           uri,
-          headers: _headers(),
+          headers: _headers(idempotencyKey: idemKey),
           body: jsonEncode({
             'action': 'reject_items',
             'merchant_id': merchantId,
@@ -386,14 +409,18 @@ class MerchantApiClient {
     required String orderId,
     required String merchantId,
     required String reason,
+    String? idempotencyKey,
   }) async {
     final uri = Uri.parse(
       '${MerchantAppConfig.normalizedBaseUrl}/api/orders/${Uri.encodeComponent(orderId)}/merchant-action',
     );
+    final idemKey = (idempotencyKey != null && idempotencyKey.trim().isNotEmpty)
+        ? idempotencyKey.trim()
+        : generateIdempotencyKey();
     final res = await _authedRequest(() => http
         .patch(
           uri,
-          headers: _headers(),
+          headers: _headers(idempotencyKey: idemKey),
           body: jsonEncode({
             'action': 'reject_invoice',
             'merchant_id': merchantId,
@@ -598,10 +625,11 @@ class MerchantApiClient {
     String weightUnit = 'كجم',
   }) async {
     final uri = Uri.parse('${MerchantAppConfig.normalizedBaseUrl}/api/merchant/master-catalog/request-new');
+    final idemKey = generateIdempotencyKey();
     final res = await _authedRequest(() => http
         .post(
           uri,
-          headers: _headers(),
+          headers: _headers(idempotencyKey: idemKey),
           body: jsonEncode({
             'merchant_id': merchantId,
             'product_name_ar': productNameAr.trim(),
@@ -879,10 +907,11 @@ class MerchantApiClient {
     bool isAvailable = true,
   }) async {
     final uri = Uri.parse('${MerchantAppConfig.normalizedBaseUrl}/api/merchant/menu-items');
+    final idemKey = generateIdempotencyKey();
     final res = await _authedRequest(() => http
         .post(
           uri,
-          headers: _headers(),
+          headers: _headers(idempotencyKey: idemKey),
           body: jsonEncode({
             'name_ar': nameAr.trim(),
             if (description != null && description.trim().isNotEmpty) 'description': description.trim(),
@@ -943,10 +972,11 @@ class MerchantApiClient {
     required String role,
   }) async {
     final uri = Uri.parse('${MerchantAppConfig.normalizedBaseUrl}/api/merchant/staff');
+    final idemKey = generateIdempotencyKey();
     final res = await _authedRequest(() => http
         .post(
           uri,
-          headers: _headers(),
+          headers: _headers(idempotencyKey: idemKey),
           body: jsonEncode({
             'full_name': fullName.trim(),
             if (phone != null && phone.trim().isNotEmpty) 'phone': phone.trim(),

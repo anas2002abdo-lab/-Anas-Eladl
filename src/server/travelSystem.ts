@@ -2,6 +2,11 @@ import crypto from 'crypto';
 import type { Request, Response, Express } from 'express';
 import { db, uid, recordAuditLog, postDoubleEntryLedger } from './db.ts';
 import { requireAuth, optionalAuth, requireRole, ALL_ADMIN_ROLES, validateAuthConfiguration } from './auth.ts';
+import {
+  extractIdempotencyKey,
+  saveIdempotentResponse,
+  sendIdempotentReplayIfExists,
+} from './idempotency.ts';
 
 const MAX_SEATS_PER_CUSTOMER_PER_TRIP = 3;
 const MIN_CANCEL_BEFORE_DEPARTURE_HOURS = 3;
@@ -872,6 +877,9 @@ export function registerTravelRoutes(app: Express): void {
       expireElapsedTravelTrips();
       const customerId = req.auth!.id;
       const tripId = req.params.id;
+      const idempotencyKey = extractIdempotencyKey(req);
+      const idempotencyScope = `POST:/api/travel-trips/${tripId}/book`;
+      if (sendIdempotentReplayIfExists(req, res, idempotencyScope, customerId)) return;
       const rawSeats = Number(req.body?.seats_booked ?? 1);
       if (!Number.isInteger(rawSeats) || rawSeats < 1 || rawSeats > MAX_SEATS_PER_CUSTOMER_PER_TRIP) {
         return res.status(400).json({
@@ -1071,12 +1079,22 @@ export function registerTravelRoutes(app: Express): void {
         cancel_eligibility_reason_ar: cancelEligibility.reason_ar,
       };
 
-      res.status(201).json({
+      const bookingResponsePayload = {
         ok: true,
         booking: ticket,
         ticket,
         message: 'تم تأكيد حجز رحلة السفر وإصدار التذكرة بنجاح',
-      });
+      };
+      if (idempotencyKey) {
+        saveIdempotentResponse({
+          idempotencyKey,
+          scope: idempotencyScope,
+          actorId: customerId,
+          statusCode: 201,
+          body: bookingResponsePayload,
+        });
+      }
+      res.status(201).json(bookingResponsePayload);
     } catch (err) {
       res.status(500).json({ error: err instanceof Error ? err.message : 'تعذر إتمام الحجز' });
     }

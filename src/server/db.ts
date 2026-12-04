@@ -36,9 +36,47 @@ export function isProductsFtsReady(): boolean {
   return productsFtsEnabled;
 }
 
-export function rebuildProductsFtsIndex(): void {
-  if (!productsFtsEnabled) return;
+export function checkProductsFtsIntegrity(): {
+  healthy: boolean;
+  productsCount: number;
+  ftsCount: number;
+  reason?: string;
+} {
+  if (!productsFtsEnabled) {
+    return { healthy: false, productsCount: 0, ftsCount: 0, reason: 'fts_disabled' };
+  }
   try {
+    const productsCount = (db.prepare('SELECT COUNT(*) as c FROM products').get() as { c: number }).c;
+    const ftsCount = (db.prepare('SELECT COUNT(*) as c FROM products_fts').get() as { c: number }).c;
+    if (productsCount !== ftsCount) {
+      return { healthy: false, productsCount, ftsCount, reason: 'count_mismatch' };
+    }
+    // Lightweight built-in SQLite FTS5 internal b-tree integrity verification
+    db.exec("INSERT INTO products_fts(products_fts) VALUES('integrity-check')");
+    return { healthy: true, productsCount, ftsCount };
+  } catch (err) {
+    return {
+      healthy: false,
+      productsCount: 0,
+      ftsCount: 0,
+      reason: err instanceof Error ? err.message : 'integrity_check_failed',
+    };
+  }
+}
+
+export function rebuildProductsFtsIndex(options?: { force?: boolean }): {
+  rebuilt: boolean;
+  productsCount: number;
+} {
+  if (!productsFtsEnabled) return { rebuilt: false, productsCount: 0 };
+  try {
+    if (!options?.force) {
+      const check = checkProductsFtsIntegrity();
+      if (check.healthy) {
+        return { rebuilt: false, productsCount: check.productsCount };
+      }
+    }
+    const productsCount = (db.prepare('SELECT COUNT(*) as c FROM products').get() as { c: number }).c;
     const rebuildTx = db.transaction(() => {
       db.exec('DELETE FROM products_fts');
       db.exec(`
@@ -48,8 +86,10 @@ export function rebuildProductsFtsIndex(): void {
       `);
     });
     rebuildTx();
+    return { rebuilt: true, productsCount };
   } catch (err) {
     console.warn('[DB] FTS5 rebuild warning:', err instanceof Error ? err.message : err);
+    return { rebuilt: false, productsCount: 0 };
   }
 }
 
@@ -1219,20 +1259,11 @@ export function initDatabase(): void {
       END;
     `);
 
-    const prodCount = (db.prepare('SELECT COUNT(*) as c FROM products').get() as { c: number }).c;
-    const ftsCount = (db.prepare('SELECT COUNT(*) as c FROM products_fts').get() as { c: number }).c;
-    if (prodCount > 0 && ftsCount !== prodCount) {
-      const rebuildTx = db.transaction(() => {
-        db.exec('DELETE FROM products_fts');
-        db.exec(`
-          INSERT INTO products_fts(product_id, name_ar, name_en, product_code, description)
-          SELECT id, COALESCE(name_ar, ''), COALESCE(name_en, ''), COALESCE(product_code, ''), COALESCE(description, '')
-          FROM products
-        `);
-      });
-      rebuildTx();
-    }
     productsFtsEnabled = true;
+    const ftsStatus = checkProductsFtsIntegrity();
+    if (!ftsStatus.healthy) {
+      rebuildProductsFtsIndex({ force: true });
+    }
   } catch (ftsErr) {
     productsFtsEnabled = false;
     console.warn('[DB] FTS5 not available; falling back to indexed LIKE search:', (ftsErr as Error).message);

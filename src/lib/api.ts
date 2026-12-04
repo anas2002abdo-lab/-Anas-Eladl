@@ -46,9 +46,33 @@ async function parseResponseBody(res: Response): Promise<any> {
   }
 }
 
+export function generateIdempotencyKey(prefix = 'web'): string {
+  try {
+    if (typeof crypto !== 'undefined' && typeof crypto.randomUUID === 'function') {
+      return `${prefix}_${crypto.randomUUID()}`;
+    }
+  } catch {
+    // fallback below
+  }
+  const rnd = Math.random().toString(16).slice(2, 10);
+  const rnd2 = Math.random().toString(16).slice(2, 10);
+  return `${prefix}_${Date.now().toString(36)}_${rnd}${rnd2}`;
+}
+
+function resolveIdempotencyKey(body?: Record<string, unknown>, explicitKey?: string, prefix = 'web'): string {
+  const fromExplicit = String(explicitKey || '').trim();
+  if (fromExplicit) return fromExplicit;
+  const fromBody = body && typeof body.idempotency_key === 'string' ? body.idempotency_key.trim() : '';
+  if (fromBody) return fromBody;
+  return generateIdempotencyKey(prefix);
+}
+
 async function request<T>(url: string, options?: RequestInit, retryOn401 = true): Promise<T> {
   const method = (options?.method || 'GET').toUpperCase();
-  const maxNetworkAttempts = method === 'GET' ? 3 : 1;
+  const extraHeaders = (options?.headers || {}) as Record<string, string>;
+  const hasIdempotencyKey = Boolean(extraHeaders['Idempotency-Key'] || extraHeaders['idempotency-key']);
+  // Safe network retry: GET up to 3 attempts; idempotent POST up to 2 attempts with the exact same key
+  const maxNetworkAttempts = method === 'GET' ? 3 : hasIdempotencyKey ? 2 : 1;
   let res: Response | null = null;
   let lastNetworkErr: unknown = null;
   const isAuthEndpoint = url.startsWith('/api/auth/');
@@ -212,17 +236,29 @@ export const api = {
     request<{ ok: boolean; id: string; message?: string }>('/api/orders/' + encodeURIComponent(id), {
       method: 'DELETE',
     }),
-  createOrder: (body: Record<string, unknown>) =>
-    request<{ id: string; order_number: string }>('/api/orders', { method: 'POST', body: JSON.stringify(body) }),
-  createOrderBundle: (body: Record<string, unknown>) =>
-    request<{
+  createOrder: (body: Record<string, unknown>, idempotencyKey?: string) => {
+    const key = resolveIdempotencyKey(body, idempotencyKey, 'ord');
+    return request<{ id: string; order_number: string }>('/api/orders', {
+      method: 'POST',
+      headers: { 'Idempotency-Key': key },
+      body: JSON.stringify(body),
+    });
+  },
+  createOrderBundle: (body: Record<string, unknown>, idempotencyKey?: string) => {
+    const key = resolveIdempotencyKey(body, idempotencyKey, 'bnd');
+    return request<{
       ok: boolean;
       id: string;
       order_number: string;
       store_count: number;
       order: any;
       orders: any[];
-    }>('/api/orders/bundle', { method: 'POST', body: JSON.stringify(body) }),
+    }>('/api/orders/bundle', {
+      method: 'POST',
+      headers: { 'Idempotency-Key': key },
+      body: JSON.stringify(body),
+    });
+  },
   merchantOrderAction: (id: string, body: Record<string, unknown>) =>
     request<any>('/api/orders/' + id + '/merchant-action', { method: 'PATCH', body: JSON.stringify(body) }),
   getCategories: (scope?: string) => request<any[]>(`/api/categories${scope ? `?scope=${scope}` : ''}`),
@@ -529,11 +565,23 @@ export const api = {
       method: 'PATCH',
       body: JSON.stringify(body),
     }),
-  requestRide: (body: Record<string, unknown>) =>
-    request<any>('/api/mobile/rides', { method: 'POST', body: JSON.stringify(body) }),
+  requestRide: (body: Record<string, unknown>, idempotencyKey?: string) => {
+    const key = resolveIdempotencyKey(body, idempotencyKey, 'ride');
+    return request<any>('/api/mobile/rides', {
+      method: 'POST',
+      headers: { 'Idempotency-Key': key },
+      body: JSON.stringify(body),
+    });
+  },
   getParcels: () => request<any[]>('/api/mobile/parcels'),
-  requestParcel: (body: Record<string, unknown>) =>
-    request<any>('/api/mobile/parcels', { method: 'POST', body: JSON.stringify(body) }),
+  requestParcel: (body: Record<string, unknown>, idempotencyKey?: string) => {
+    const key = resolveIdempotencyKey(body, idempotencyKey, 'pkg');
+    return request<any>('/api/mobile/parcels', {
+      method: 'POST',
+      headers: { 'Idempotency-Key': key },
+      body: JSON.stringify(body),
+    });
+  },
   registerCaptainMobile: (body: Record<string, unknown>) =>
     request<any>('/api/mobile/captain/register', { method: 'POST', body: JSON.stringify(body) }),
   loginCaptainMobile: (username: string, password: string) =>
@@ -709,9 +757,21 @@ export const api = {
       }
     ),
   getOrderTracking: (orderId: string) =>
-    request<{ order: any; captain_gps: any }>('/api/orders/' + orderId + '/tracking'),
+    request<{
+      tracking_mode?: 'eta_only' | 'admin_live';
+      order: any;
+      captain_info?: any;
+      eta_summary?: any;
+      captain_gps?: any;
+    }>('/api/orders/' + orderId + '/tracking'),
   getRideTracking: (tripId: string) =>
-    request<{ trip: any; captain_gps: any }>('/api/mobile/rides/' + tripId + '/tracking'),
+    request<{
+      tracking_mode?: 'eta_only' | 'admin_live';
+      trip: any;
+      captain_info?: any;
+      eta_summary?: any;
+      captain_gps?: any;
+    }>('/api/mobile/rides/' + tripId + '/tracking'),
   getRideChat: (tripId: string) =>
     request<{ trip: any; messages: any[] }>('/api/rides/' + tripId + '/chat'),
   sendRideChatMessage: (tripId: string, body: Record<string, unknown>) =>
@@ -1399,11 +1459,15 @@ export const api = {
     payment_method?: 'cash' | 'online';
     customer_name?: string;
     customer_phone?: string;
-  }) =>
-    request<any>('/api/rides/request', {
+    idempotency_key?: string;
+  }, idempotencyKey?: string) => {
+    const key = resolveIdempotencyKey(body as Record<string, unknown>, idempotencyKey, 'ride2');
+    return request<any>('/api/rides/request', {
       method: 'POST',
+      headers: { 'Idempotency-Key': key },
       body: JSON.stringify(body),
-    }),
+    });
+  },
   getMyRides: () => request<{ active_trip: any | null; trips: any[] }>('/api/rides/my', { cache: 'no-store' }),
   getRideDetails: (tripId: string) =>
     request<{ trip: any }>(`/api/rides/${encodeURIComponent(tripId)}`, { cache: 'no-store' }),
@@ -2323,6 +2387,7 @@ export const api = {
           };
     return request<any>(`/api/travel-trips/${encodeURIComponent(id)}/book`, {
       method: 'POST',
+      headers: { 'Idempotency-Key': resolveIdempotencyKey(body as Record<string, unknown>, undefined, 'trv') },
       body: JSON.stringify(body),
     });
   },

@@ -7,6 +7,7 @@ import 'package:web_socket_channel/web_socket_channel.dart';
 import '../core/api_client.dart';
 import '../core/config.dart';
 import '../core/push_notification_service.dart';
+import '../core/ws_backoff.dart';
 import '../widgets/merchant_terms_dialog.dart';
 import 'merchant_product_tools.dart';
 
@@ -62,8 +63,8 @@ class _MerchantHomeScreenState extends State<MerchantHomeScreen> with WidgetsBin
 
   WebSocketChannel? _wsChannel;
   StreamSubscription? _wsSub;
+  final WsBackoffController _wsBackoff = WsBackoffController();
   Timer? _pollTimer;
-  Timer? _wsReconnectTimer;
   Timer? _bannerTimer;
   bool _disposed = false;
 
@@ -109,7 +110,7 @@ class _MerchantHomeScreenState extends State<MerchantHomeScreen> with WidgetsBin
 
   void _startPollingTimer() {
     _pollTimer?.cancel();
-    _pollTimer = Timer.periodic(const Duration(seconds: 12), (_) {
+    _pollTimer = Timer.periodic(const Duration(seconds: 25), (_) {
       if (!_disposed) {
         _refreshOrders();
         _refreshNotifications();
@@ -123,8 +124,7 @@ class _MerchantHomeScreenState extends State<MerchantHomeScreen> with WidgetsBin
   }
 
   void _closeWs() {
-    _wsReconnectTimer?.cancel();
-    _wsReconnectTimer = null;
+    _wsBackoff.cancelPending();
     _wsSub?.cancel();
     _wsSub = null;
     try {
@@ -242,6 +242,7 @@ class _MerchantHomeScreenState extends State<MerchantHomeScreen> with WidgetsBin
     _stopPollingTimer();
     _bannerTimer?.cancel();
     _productSearchDebounce?.cancel();
+    _wsBackoff.dispose();
     _closeWs();
     for (final c in _quoteControllers.values) {
       c.dispose();
@@ -336,13 +337,20 @@ class _MerchantHomeScreenState extends State<MerchantHomeScreen> with WidgetsBin
 
   void _connectWs() {
     if (_disposed || _merchantId.isEmpty) return;
-    _closeWs();
+    if (!_wsBackoff.beginConnect()) return;
+    _wsSub?.cancel();
+    _wsSub = null;
+    try {
+      _wsChannel?.sink.close();
+    } catch (_) {}
+    _wsChannel = null;
     try {
       final wsUrl = MerchantAppConfig.wsUrlForMerchant(_merchantId, widget.api.accessToken);
       _wsChannel = WebSocketChannel.connect(Uri.parse(wsUrl));
       _wsSub = _wsChannel!.stream.listen(
         (raw) {
           if (_disposed) return;
+          _wsBackoff.onConnected();
           try {
             if (raw is String && raw.trim().startsWith('{')) {
               final data = jsonDecode(raw);
@@ -377,8 +385,7 @@ class _MerchantHomeScreenState extends State<MerchantHomeScreen> with WidgetsBin
 
   void _scheduleWsReconnect() {
     if (_disposed) return;
-    _wsReconnectTimer?.cancel();
-    _wsReconnectTimer = Timer(const Duration(seconds: 5), _connectWs);
+    _wsBackoff.scheduleReconnect(_connectWs);
   }
 
   void _snack(String message, {bool isError = false}) {

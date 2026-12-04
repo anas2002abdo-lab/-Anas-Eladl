@@ -11,6 +11,7 @@ import 'package:web_socket_channel/io.dart';
 import 'package:web_socket_channel/web_socket_channel.dart';
 import '../core/api_client.dart';
 import '../core/num_utils.dart';
+import '../core/ws_backoff.dart';
 
 class _AttachedPhoto {
   final Uint8List bytes;
@@ -111,7 +112,7 @@ class _ParcelsHubScreenState extends State<ParcelsHubScreen> {
 
   WebSocketChannel? _wsChannel;
   StreamSubscription? _wsSub;
-  Timer? _reconnectTimer;
+  final WsBackoffController _wsBackoff = WsBackoffController();
   Timer? _pollTimer;
   bool _disposed = false;
 
@@ -121,7 +122,7 @@ class _ParcelsHubScreenState extends State<ParcelsHubScreen> {
     _activeTab = widget.initialTab == 1 ? 1 : 0;
     _initData();
     _connectWs();
-    _pollTimer = Timer.periodic(const Duration(seconds: 12), (_) {
+    _pollTimer = Timer.periodic(const Duration(seconds: 25), (_) {
       _loadCargoMoves(silent: true);
       _loadParcels(silent: true);
     });
@@ -139,7 +140,7 @@ class _ParcelsHubScreenState extends State<ParcelsHubScreen> {
   void dispose() {
     _disposed = true;
     _searchDebounce?.cancel();
-    _reconnectTimer?.cancel();
+    _wsBackoff.dispose();
     _pollTimer?.cancel();
     _wsSub?.cancel();
     _wsChannel?.sink.close();
@@ -179,21 +180,18 @@ class _ParcelsHubScreenState extends State<ParcelsHubScreen> {
 
   void _connectWs() {
     if (_disposed || !widget.api.hasTokens) return;
+    if (!_wsBackoff.beginConnect()) return;
     try {
+      _wsSub?.cancel();
+      _wsChannel?.sink.close();
       _wsChannel = IOWebSocketChannel.connect(widget.api.customerChannelWsUri(), headers: widget.api.wsHeaders);
+      _wsBackoff.onConnected();
       _wsSub = _wsChannel!.stream.listen(
         (raw) {
           try {
             final payload = jsonDecode(raw.toString()) as Map<String, dynamic>;
             final type = payload['type']?.toString() ?? '';
-            if (type == 'cargo:location') {
-              final id = payload['cargo_move_id']?.toString() ?? '';
-              final lat = (payload['lat'] as num?)?.toDouble();
-              final lng = (payload['lng'] as num?)?.toDouble();
-              if (id.isNotEmpty && lat != null && lng != null && mounted) {
-                setState(() => _liveCaptainCoords[id] = LatLng(lat, lng));
-              }
-            } else if (type.startsWith('cargo:')) {
+            if (type.startsWith('cargo:')) {
               _loadCargoMoves(silent: true);
             } else if (type.startsWith('parcel:') || type.startsWith('delivery:')) {
               _loadParcels(silent: true);
@@ -210,8 +208,7 @@ class _ParcelsHubScreenState extends State<ParcelsHubScreen> {
 
   void _scheduleReconnect() {
     if (_disposed) return;
-    _reconnectTimer?.cancel();
-    _reconnectTimer = Timer(const Duration(seconds: 4), _connectWs);
+    _wsBackoff.scheduleReconnect(_connectWs);
   }
 
   Future<void> _loadParcels({bool silent = false}) async {
@@ -752,17 +749,12 @@ class _ParcelsHubScreenState extends State<ParcelsHubScreen> {
   }
 
   void _openLiveDriverTrackingSheet(Map<String, dynamic> move) {
-    final id = move['id']?.toString() ?? '';
     final pLat = (move['pickup_lat'] as num?)?.toDouble() ?? 31.1583;
     final pLng = (move['pickup_lng'] as num?)?.toDouble() ?? 31.9369;
     final dLat = (move['dropoff_lat'] as num?)?.toDouble();
     final dLng = (move['dropoff_lng'] as num?)?.toDouble();
-    final liveCap = _liveCaptainCoords[id] ??
-        ((move['captain_lat'] as num?) != null && (move['captain_lng'] as num?) != null
-            ? LatLng((move['captain_lat'] as num).toDouble(), (move['captain_lng'] as num).toDouble())
-            : null);
 
-    final center = liveCap ?? LatLng(pLat, pLng);
+    final center = LatLng(pLat, pLng);
     final markers = <Marker>[
       Marker(
         point: LatLng(pLat, pLng),
@@ -776,13 +768,6 @@ class _ParcelsHubScreenState extends State<ParcelsHubScreen> {
           width: 82,
           height: 32,
           child: _mapBadge('الوصول', _primaryRed),
-        ),
-      if (liveCap != null)
-        Marker(
-          point: liveCap,
-          width: 96,
-          height: 36,
-          child: _mapBadge('السائق الآن', _darkSlate, borderColor: const Color(0xFFF5A623)),
         ),
     ];
 
@@ -799,21 +784,26 @@ class _ParcelsHubScreenState extends State<ParcelsHubScreen> {
             Row(
               mainAxisAlignment: MainAxisAlignment.spaceBetween,
               children: [
-                Text('تتبع السائق · ${move['request_number']}', style: const TextStyle(fontSize: 15, fontWeight: FontWeight.bold)),
+                Text('تتبع حالة النقل · ${move['request_number']}', style: const TextStyle(fontSize: 15, fontWeight: FontWeight.bold)),
                 IconButton(onPressed: () => Navigator.pop(ctx), icon: const Icon(Icons.close)),
               ],
             ),
             Text(
-              liveCap != null
-                  ? 'موقع السائق المباشر ظاهر على الخريطة (${move['captain_name'] ?? 'السائق'})'
-                  : 'بانتظار تحديث إشارة GPS من السائق — يظهر موقع التحميل والوصول أدناه',
-              style: const TextStyle(fontSize: 12, color: Colors.black54),
+              move['captain_name'] != null
+                  ? 'السائق المعيّن: ${move['captain_name']} · الحالة: ${move['status'] ?? 'جاري التنفيذ'}'
+                  : 'جاري تنسيق السائق — يظهر مسار التحميل والوصول أدناه',
+              style: const TextStyle(fontSize: 12, color: Colors.black87, fontWeight: FontWeight.w600),
+            ),
+            const SizedBox(height: 4),
+            const Text(
+              'المواعيد المعروضة تقديرية لحماية خصوصية السائق وتقليل استهلاك البطارية.',
+              style: TextStyle(fontSize: 11, color: Colors.black54),
             ),
             const SizedBox(height: 10),
             ClipRRect(
               borderRadius: BorderRadius.circular(14),
               child: SizedBox(
-                height: 300,
+                height: 260,
                 child: FlutterMap(
                   options: MapOptions(initialCenter: center, initialZoom: 13.8),
                   children: [

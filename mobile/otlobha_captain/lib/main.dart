@@ -12,6 +12,7 @@ import 'package:web_socket_channel/io.dart';
 import 'package:web_socket_channel/web_socket_channel.dart';
 import 'core/api_client.dart';
 import 'core/push_notification_service.dart';
+import 'core/ws_backoff.dart';
 import 'screens/captain_home_screen.dart';
 import 'screens/captain_login_screen.dart';
 import 'screens/captain_orders_screen.dart';
@@ -117,6 +118,7 @@ class _CaptainShellState extends State<CaptainShell> with WidgetsBindingObserver
   Timer? _gpsTimer;
   WebSocketChannel? _ridesWs;
   StreamSubscription? _ridesSub;
+  final WsBackoffController _wsBackoff = WsBackoffController();
   Map<String, dynamic>? _pendingPushTap;
   int _loadSeq = 0;
 
@@ -187,7 +189,9 @@ class _CaptainShellState extends State<CaptainShell> with WidgetsBindingObserver
     _pollTimer?.cancel();
     _gpsTimer?.cancel();
     _pollTimer = Timer.periodic(const Duration(seconds: 25), (_) => _silentSync());
-    _gpsTimer = Timer.periodic(const Duration(seconds: 20), (_) => _pushCaptainGps());
+    // Low-frequency standby freshness check (every 120s only while available in foreground);
+    // immediate on-demand refresh is triggered by server dispatch via captain:location_refresh_requested.
+    _gpsTimer = Timer.periodic(const Duration(seconds: 120), (_) => _pushCaptainGps());
   }
 
   void _stopForegroundTimers() {
@@ -198,6 +202,7 @@ class _CaptainShellState extends State<CaptainShell> with WidgetsBindingObserver
   }
 
   void _closeRidesWs() {
+    _wsBackoff.cancelPending();
     _ridesSub?.cancel();
     _ridesSub = null;
     try {
@@ -475,56 +480,74 @@ class _CaptainShellState extends State<CaptainShell> with WidgetsBindingObserver
   void dispose() {
     WidgetsBinding.instance.removeObserver(this);
     _stopForegroundTimers();
+    _wsBackoff.dispose();
     _closeRidesWs();
     super.dispose();
   }
 
   void _connectRidesWs() {
-    _closeRidesWs();
     final capId = _activeCaptainId;
-    if (capId == null || !api.hasTokens) return;
+    if (capId == null || !api.hasTokens || _wsBackoff.isDisposed) return;
+    if (!_wsBackoff.beginConnect()) return;
+    _ridesSub?.cancel();
+    _ridesSub = null;
     try {
-      final isApproved = _activeCaptain?['verification_status'] == 'approved';
-      final wsUri = isApproved ? api.ridesChannelWsUri() : api.captainChannelWsUri(capId);
-      _ridesWs = IOWebSocketChannel.connect(wsUri, headers: api.wsHeaders);
-      _ridesSub = _ridesWs!.stream.listen((raw) {
-        try {
-          final payload = jsonDecode(raw.toString()) as Map<String, dynamic>;
-          final type = payload['type']?.toString();
-          if (type == 'notification:new' && payload['notification'] is Map) {
-            final notifMap = Map<String, dynamic>.from(payload['notification'] as Map);
-            CaptainPushNotificationService.instance.showSystemNotificationFromRecord(notifMap);
-            _silentSync();
-            return;
-          }
-          if (type == 'trip:created' ||
-              type == 'trip:accepted' ||
-              type == 'trip:status' ||
-              type == 'trip:fare_updated' ||
-              type == 'trip:completed' ||
-              type == 'trip:cancelled' ||
-              type == 'order:created' ||
-              type == 'order:status' ||
-              type == 'order:assigned' ||
-              type == 'rating:submitted') {
-            _silentSync();
-          }
-        } catch (_) {}
-      });
+      _ridesWs?.sink.close();
     } catch (_) {}
+    _ridesWs = null;
+    try {
+      // Connect exclusively to this captain's personal room (eliminates rides:all broadcast fanout).
+      final wsUri = api.captainChannelWsUri(capId);
+      _ridesWs = IOWebSocketChannel.connect(wsUri, headers: api.wsHeaders);
+      _ridesSub = _ridesWs!.stream.listen(
+        (raw) {
+          _wsBackoff.onConnected();
+          try {
+            final payload = jsonDecode(raw.toString()) as Map<String, dynamic>;
+            final type = payload['type']?.toString();
+            if (type == 'captain:location_refresh_requested') {
+              unawaited(_pushCaptainGps(force: true));
+              return;
+            }
+            if (type == 'notification:new' && payload['notification'] is Map) {
+              final notifMap = Map<String, dynamic>.from(payload['notification'] as Map);
+              CaptainPushNotificationService.instance.showSystemNotificationFromRecord(notifMap);
+              _silentSync();
+              return;
+            }
+            if (type == 'trip:created' ||
+                type == 'trip:accepted' ||
+                type == 'trip:status' ||
+                type == 'trip:fare_updated' ||
+                type == 'trip:completed' ||
+                type == 'trip:cancelled' ||
+                type == 'order:created' ||
+                type == 'order:status' ||
+                type == 'order:assigned' ||
+                type == 'rating:submitted') {
+              _silentSync();
+            }
+          } catch (_) {}
+        },
+        onDone: () => _wsBackoff.scheduleReconnect(_connectRidesWs),
+        onError: (_) => _wsBackoff.scheduleReconnect(_connectRidesWs),
+      );
+    } catch (_) {
+      _wsBackoff.scheduleReconnect(_connectRidesWs);
+    }
   }
 
-  Future<void> _pushCaptainGps() async {
+  Future<void> _pushCaptainGps({bool force = false}) async {
     final capId = _activeCaptainId;
     if (capId == null || !api.hasTokens) return;
-    if (_activeCaptain == null || _activeCaptain!['availability_status'] != 'available') return;
+    if (!force && (_activeCaptain == null || _activeCaptain!['availability_status'] != 'available')) return;
     try {
       final perm = await Geolocator.checkPermission();
       if (perm == LocationPermission.always || perm == LocationPermission.whileInUse) {
         final pos = await Geolocator.getCurrentPosition(
-          locationSettings: const LocationSettings(accuracy: LocationAccuracy.high),
-        );
-        await api.updateCaptainLocation(capId, pos.latitude, pos.longitude);
+          locationSettings: const LocationSettings(accuracy: LocationAccuracy.medium),
+        ).timeout(const Duration(seconds: 10));
+        await api.updateCaptainLocation(capId, pos.latitude, pos.longitude, force: force);
       }
     } catch (_) {}
   }

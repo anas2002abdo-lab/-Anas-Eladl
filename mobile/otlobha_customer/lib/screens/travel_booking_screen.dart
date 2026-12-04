@@ -1,8 +1,10 @@
 import 'dart:async';
 import 'dart:convert';
 import 'dart:typed_data';
+import 'dart:ui' as ui;
 import 'package:flutter/material.dart';
 import 'package:flutter/services.dart';
+import 'package:gal/gal.dart';
 import 'package:image_picker/image_picker.dart';
 import 'package:url_launcher/url_launcher.dart';
 import '../core/api_client.dart';
@@ -134,19 +136,285 @@ class _TravelBookingScreenState extends State<TravelBookingScreen> {
     } catch (_) {}
   }
 
+  Future<Uint8List> _buildTicketPngBytes(Map<String, dynamic> ticket) async {
+    const double width = 900;
+    const double height = 1280;
+    final recorder = ui.PictureRecorder();
+    final canvas = Canvas(recorder, const Rect.fromLTWH(0, 0, width, height));
+
+    // Light slate background
+    canvas.drawRect(
+      const Rect.fromLTWH(0, 0, width, height),
+      Paint()..color = const Color(0xFFF8FAFC),
+    );
+
+    // Top Indigo Header
+    final headerPaint = Paint()
+      ..shader = const LinearGradient(
+        begin: Alignment.centerRight,
+        end: Alignment.centerLeft,
+        colors: [Color(0xFF4338CA), Color(0xFF312E81)],
+      ).createShader(const Rect.fromLTWH(0, 0, width, 345));
+    canvas.drawRect(const Rect.fromLTWH(0, 0, width, 345), headerPaint);
+
+    void drawText(
+      String text, {
+      required double x,
+      required double y,
+      required double maxWidth,
+      required double fontSize,
+      Color color = const Color(0xFF0F172A),
+      FontWeight fontWeight = FontWeight.normal,
+      TextAlign textAlign = TextAlign.right,
+      int maxLines = 2,
+    }) {
+      final tp = TextPainter(
+        text: TextSpan(
+          text: text,
+          style: TextStyle(
+            fontSize: fontSize,
+            color: color,
+            fontWeight: fontWeight,
+            height: 1.25,
+          ),
+        ),
+        textDirection: TextDirection.rtl,
+        textAlign: textAlign,
+        maxLines: maxLines,
+        ellipsis: '...',
+      );
+      tp.layout(minWidth: maxWidth, maxWidth: maxWidth);
+      tp.paint(canvas, Offset(x, y));
+    }
+
+    final rawId = (ticket['id'] ?? '').toString().trim();
+    final fallbackSuffix = rawId.length >= 6
+        ? rawId.substring(rawId.length - 6).toUpperCase()
+        : rawId.toUpperCase();
+    final ticketNo = (ticket['ticket_number'] ?? '').toString().trim().isNotEmpty
+        ? (ticket['ticket_number'] ?? '').toString().trim()
+        : 'OTL-TRV-$fallbackSuffix';
+    final isPrivate = ticket['travel_type']?.toString() == 'private';
+    final status = (ticket['status'] ?? 'confirmed').toString();
+    final isConfirmed = status == 'confirmed';
+    final statusLabel = isConfirmed
+        ? 'حجز مؤكد ✓'
+        : (status == 'cancelled_by_captain' ? 'ملغاة من السائق' : 'ملغاة من العميل');
+    final fromCity = (ticket['from_city'] ?? '').toString();
+    final toCity = (ticket['to_city'] ?? '').toString();
+    final pickupLocation = (ticket['pickup_location'] ?? fromCity).toString();
+    final departureTime = (ticket['departure_time'] ?? '').toString();
+    final customerName = (ticket['customer_name'] ?? 'عميل اطلبها').toString();
+    final customerPhone = (ticket['customer_phone'] ?? '').toString().trim();
+    final seatsBooked = int.tryParse('${ticket['seats_booked'] ?? 1}') ?? 1;
+    final totalPrice = double.tryParse('${ticket['total_price'] ?? 0}') ?? 0;
+    final paymentLabel = (ticket['payment_method_label_ar'] ?? 'الدفع عند الوصول (كاش)').toString();
+    final captainName = (ticket['captain_name'] ?? 'سائق اطلبها').toString();
+    final captainPhone = (ticket['captain_phone'] ?? '').toString().trim();
+    final carModel = (ticket['car_model'] ?? ticket['vehicle_type'] ?? 'سيارة مجهزة').toString();
+    final plate = (ticket['plate_number'] ?? '').toString().trim();
+    final vehicleLabel = plate.isNotEmpty ? '$carModel ($plate)' : carModel;
+
+    drawText(
+      'تذكرة رحلة سفر رسمية — منصة اطلبها',
+      x: 40,
+      y: 44,
+      maxWidth: 820,
+      fontSize: 24,
+      color: Colors.white70,
+      fontWeight: FontWeight.bold,
+      textAlign: TextAlign.center,
+    );
+
+    drawText(
+      ticketNo,
+      x: 40,
+      y: 96,
+      maxWidth: 820,
+      fontSize: 44,
+      color: Colors.white,
+      fontWeight: FontWeight.w900,
+      textAlign: TextAlign.center,
+      maxLines: 1,
+    );
+
+    canvas.drawRRect(
+      RRect.fromRectAndRadius(
+        const Rect.fromLTWH(80, 174, 740, 76),
+        const Radius.circular(18),
+      ),
+      Paint()..color = const Color.fromRGBO(255, 255, 255, 0.16),
+    );
+    drawText(
+      '$fromCity  ←  $toCity',
+      x: 100,
+      y: 192,
+      maxWidth: 700,
+      fontSize: 28,
+      color: Colors.white,
+      fontWeight: FontWeight.bold,
+      textAlign: TextAlign.center,
+      maxLines: 1,
+    );
+
+    canvas.drawRRect(
+      RRect.fromRectAndRadius(
+        const Rect.fromLTWH(230, 272, 440, 46),
+        const Radius.circular(23),
+      ),
+      Paint()..color = isConfirmed ? const Color(0xFF10B981) : _primaryRed,
+    );
+    drawText(
+      '${isPrivate ? 'تذكرة سفر خاصة' : 'تذكرة سفر عامة'}  ·  $statusLabel',
+      x: 240,
+      y: 280,
+      maxWidth: 420,
+      fontSize: 20,
+      color: Colors.white,
+      fontWeight: FontWeight.bold,
+      textAlign: TextAlign.center,
+      maxLines: 1,
+    );
+
+    // White Card Body
+    canvas.drawRRect(
+      RRect.fromRectAndRadius(
+        const Rect.fromLTWH(36, 372, 828, 820),
+        const Radius.circular(24),
+      ),
+      Paint()..color = Colors.white,
+    );
+
+    double y = 402;
+    void drawSection(String title, List<List<String>> rows, {bool drawDivider = true}) {
+      drawText(
+        title,
+        x: 70,
+        y: y,
+        maxWidth: 760,
+        fontSize: 24,
+        color: const Color(0xFF4338CA),
+        fontWeight: FontWeight.bold,
+      );
+      y += 46;
+      for (final row in rows) {
+        drawText(
+          '${row[0]}:',
+          x: 520,
+          y: y,
+          maxWidth: 310,
+          fontSize: 21,
+          color: const Color(0xFF64748B),
+        );
+        drawText(
+          row[1],
+          x: 70,
+          y: y,
+          maxWidth: 440,
+          fontSize: 21,
+          color: const Color(0xFF0F172A),
+          fontWeight: FontWeight.bold,
+          textAlign: TextAlign.left,
+        );
+        y += 48;
+      }
+      if (drawDivider) {
+        y += 6;
+        final linePaint = Paint()
+          ..color = const Color(0xFFE2E8F0)
+          ..strokeWidth = 2;
+        canvas.drawLine(Offset(70, y), Offset(830, y), linePaint);
+        y += 28;
+      }
+    }
+
+    drawSection('بيانات الراكب (الحاجز)', [
+      ['الاسم', customerName],
+      if (customerPhone.isNotEmpty) ['رقم الهاتف', customerPhone],
+      ['عدد الأفراد', '$seatsBooked ${seatsBooked == 1 ? 'فرد' : 'أفراد'}'],
+      ['طريقة الدفع', paymentLabel],
+      ['إجمالي الأجرة', '${totalPrice.toStringAsFixed(0)} ج.م'],
+    ]);
+
+    drawSection('تفاصيل الرحلة المحجوزة', [
+      ['مكان التواجد', pickupLocation],
+      ['موعد الانطلاق', departureTime],
+    ]);
+
+    drawSection(
+      'بيانات السائق والمركبة',
+      [
+        ['السائق', captainName.isNotEmpty ? captainName : 'سائق اطلبها'],
+        if (captainPhone.isNotEmpty) ['هاتف السائق', captainPhone],
+        ['المركبة', vehicleLabel],
+      ],
+      drawDivider: false,
+    );
+
+    drawText(
+      'تذكرة إلكترونية صادرة من منصة اطلبها — يرجى إبرازها للسائق عند التجمع',
+      x: 40,
+      y: 1218,
+      maxWidth: 820,
+      fontSize: 18,
+      color: const Color(0xFF64748B),
+      textAlign: TextAlign.center,
+    );
+
+    final picture = recorder.endRecording();
+    final image = await picture.toImage(width.toInt(), height.toInt());
+    final byteData = await image.toByteData(format: ui.ImageByteFormat.png);
+    image.dispose();
+    if (byteData == null) {
+      throw Exception('تعذر تجهيز صورة التذكرة');
+    }
+    return byteData.buffer.asUint8List();
+  }
+
   Future<void> _downloadTicket(Map<String, dynamic> ticket) async {
     final bookingId = (ticket['id'] ?? '').toString().trim();
     if (bookingId.isEmpty) return;
-    if (!widget.api.hasTokens) {
-      if (mounted) {
-        ScaffoldMessenger.of(context).showSnackBar(
-          const SnackBar(content: Text('يرجى تسجيل الدخول أولاً لتنزيل التذكرة')),
-        );
-      }
-      return;
-    }
+
     if (mounted) setState(() => _downloadingBookingId = bookingId);
     try {
+      final pngBytes = await _buildTicketPngBytes(ticket);
+      final rawNo = (ticket['ticket_number'] ?? '').toString().trim();
+      final displayNo = rawNo.isNotEmpty ? rawNo : 'OTL-TRV';
+      final safeNo = displayNo.replaceAll(RegExp(r'[^A-Za-z0-9_-]'), '');
+      final fileName = 'Otlobha-Ticket-${safeNo.isEmpty ? 'ticket' : safeNo}';
+
+      bool savedToGallery = false;
+      try {
+        final hasAccess = await Gal.hasAccess(toAlbum: true);
+        if (!hasAccess) {
+          final granted = await Gal.requestAccess(toAlbum: true);
+          if (!granted) {
+            throw Exception('يرجى السماح بصلاحية حفظ الصور لحفظ التذكرة في جهازك');
+          }
+        }
+        await Gal.putImageBytes(pngBytes, album: 'Otlobha', name: fileName);
+        savedToGallery = true;
+      } on MissingPluginException {
+        savedToGallery = false;
+      } on UnsupportedError {
+        savedToGallery = false;
+      }
+
+      if (savedToGallery) {
+        if (!mounted) return;
+        ScaffoldMessenger.of(context).showSnackBar(
+          SnackBar(
+            backgroundColor: const Color(0xFF059669),
+            content: Text('تم تنزيل وحفظ التذكرة ($displayNo) في معرض الصور بنجاح ✓'),
+          ),
+        );
+        return;
+      }
+
+      // Fallback only for unsupported environments (e.g. Flutter Web/Desktop without Gal plugin)
+      if (!widget.api.hasTokens) {
+        throw Exception('تعذر حفظ التذكرة على هذا الجهاز');
+      }
       final res = await widget.api.getCustomerTravelTicketLink(bookingId);
       final rawPath = (res['download_url'] ?? res['view_url'] ?? '').toString().trim();
       if (rawPath.isEmpty) {
@@ -447,24 +715,36 @@ class _TravelBookingScreenState extends State<TravelBookingScreen> {
                       ],
 
                       const SizedBox(height: 16),
-                      ElevatedButton.icon(
-                        onPressed: _downloadingBookingId == (ticket['id'] ?? '').toString()
-                            ? null
-                            : () => _downloadTicket(ticket),
-                        style: ElevatedButton.styleFrom(
-                          backgroundColor: _indigo,
-                          foregroundColor: Colors.white,
-                          padding: const EdgeInsets.symmetric(vertical: 12),
-                          shape: RoundedRectangleBorder(borderRadius: BorderRadius.circular(12)),
-                        ),
-                        icon: _downloadingBookingId == (ticket['id'] ?? '').toString()
-                            ? const SizedBox(
-                                width: 16,
-                                height: 16,
-                                child: CircularProgressIndicator(strokeWidth: 2, color: Colors.white),
-                              )
-                            : const Icon(Icons.download_rounded, size: 18),
-                        label: const Text('تنزيل التذكرة', style: TextStyle(fontWeight: FontWeight.bold)),
+                      StatefulBuilder(
+                        builder: (btnCtx, setBtnState) {
+                          final busy = _downloadingBookingId == (ticket['id'] ?? '').toString();
+                          return ElevatedButton.icon(
+                            onPressed: busy
+                                ? null
+                                : () async {
+                                    setBtnState(() {});
+                                    await _downloadTicket(ticket);
+                                    if (btnCtx.mounted) setBtnState(() {});
+                                  },
+                            style: ElevatedButton.styleFrom(
+                              backgroundColor: _indigo,
+                              foregroundColor: Colors.white,
+                              padding: const EdgeInsets.symmetric(vertical: 12),
+                              shape: RoundedRectangleBorder(borderRadius: BorderRadius.circular(12)),
+                            ),
+                            icon: busy
+                                ? const SizedBox(
+                                    width: 16,
+                                    height: 16,
+                                    child: CircularProgressIndicator(strokeWidth: 2, color: Colors.white),
+                                  )
+                                : const Icon(Icons.download_rounded, size: 18),
+                            label: Text(
+                              busy ? 'جاري حفظ التذكرة...' : 'تنزيل التذكرة',
+                              style: const TextStyle(fontWeight: FontWeight.bold),
+                            ),
+                          );
+                        },
                       ),
                       const SizedBox(height: 8),
                       if (captainPhone.isNotEmpty) ...[

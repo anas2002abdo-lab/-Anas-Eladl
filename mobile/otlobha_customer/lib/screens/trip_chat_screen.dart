@@ -1,12 +1,11 @@
 import 'dart:async';
 import 'dart:convert';
 import 'package:flutter/material.dart';
-import 'package:flutter_map/flutter_map.dart';
-import 'package:latlong2/latlong.dart';
 import 'package:web_socket_channel/io.dart';
 import 'package:web_socket_channel/web_socket_channel.dart';
 import '../core/api_client.dart';
 import '../core/num_utils.dart';
+import '../core/ws_backoff.dart';
 
 class TripChatScreen extends StatefulWidget {
   final OtlobhaCustomerApi api;
@@ -31,16 +30,15 @@ class _TripChatScreenState extends State<TripChatScreen> {
 
   Map<String, dynamic>? _trip;
   List<Map<String, dynamic>> _messages = [];
-  LatLng? _captainCoords;
   double? _distanceToPickupKm;
   int? _etaMin;
+  String _etaNoteAr = 'الوقت المعروض تقديري وقد يتغير حسب ظروف الطريق.';
   bool _loading = true;
   bool _sending = false;
   bool _actingTrip = false;
   bool _tripClosed = false;
   bool _hasPopped = false;
   bool _wsConnected = false;
-  bool _showMap = true;
   bool _disposed = false;
 
   void _safeCloseScreen() {
@@ -54,7 +52,7 @@ class _TripChatScreenState extends State<TripChatScreen> {
 
   WebSocketChannel? _channel;
   StreamSubscription? _wsSub;
-  Timer? _reconnectTimer;
+  final WsBackoffController _wsBackoff = WsBackoffController();
 
   static const Map<String, String> _statusLabels = {
     'searching': 'جاري البحث عن طيار',
@@ -76,7 +74,7 @@ class _TripChatScreenState extends State<TripChatScreen> {
   void dispose() {
     _disposed = true;
     _tripClosed = true;
-    _reconnectTimer?.cancel();
+    _wsBackoff.dispose();
     _wsSub?.cancel();
     _channel?.sink.close();
     _msgCtrl.dispose();
@@ -100,6 +98,7 @@ class _TripChatScreenState extends State<TripChatScreen> {
           .map((e) => Map<String, dynamic>.from(e as Map))
           .toList();
       final capGps = trackData['captain_gps'] as Map?;
+      final etaSummary = trackData['eta_summary'] as Map?;
       setState(() {
         _trip = tripMap;
         if (_fareCtrl.text.trim().isEmpty) {
@@ -107,13 +106,13 @@ class _TripChatScreenState extends State<TripChatScreen> {
           _fareCtrl.text = '$currentFare';
         }
         _messages = list;
-        if (capGps != null && capGps['lat'] != null && capGps['lng'] != null) {
-          _captainCoords = LatLng(
-            (capGps['lat'] as num).toDouble(),
-            (capGps['lng'] as num).toDouble(),
-          );
-          _distanceToPickupKm = (capGps['distance_to_pickup_km'] as num?)?.toDouble();
-          _etaMin = (capGps['eta_min'] as num?)?.toInt();
+        _distanceToPickupKm = (etaSummary?['distance_to_pickup_km'] as num?)?.toDouble() ??
+            (capGps?['distance_to_pickup_km'] as num?)?.toDouble();
+        _etaMin = (etaSummary?['eta_min'] as num?)?.toInt() ??
+            (capGps?['eta_min'] as num?)?.toInt();
+        final note = (etaSummary?['note_ar'] ?? capGps?['note_ar'])?.toString().trim();
+        if (note != null && note.isNotEmpty) {
+          _etaNoteAr = note;
         }
         _loading = false;
       });
@@ -128,8 +127,12 @@ class _TripChatScreenState extends State<TripChatScreen> {
 
   void _connectWs() {
     if (_disposed || _tripClosed || !widget.api.hasTokens) return;
+    if (!_wsBackoff.beginConnect()) return;
     try {
+      _wsSub?.cancel();
+      _channel?.sink.close();
       _channel = IOWebSocketChannel.connect(widget.api.tripChatWsUri(widget.tripId), headers: widget.api.wsHeaders);
+      _wsBackoff.onConnected();
       if (mounted) setState(() => _wsConnected = true);
 
       _wsSub = _channel!.stream.listen(
@@ -172,10 +175,20 @@ class _TripChatScreenState extends State<TripChatScreen> {
               setState(() {
                 _trip = Map<String, dynamic>.from(payload['trip'] as Map);
               });
+            } else if (type == 'ride:eta_updated' && payload['trip_id'] == widget.tripId && !_tripClosed) {
+              if (!mounted) return;
+              setState(() {
+                if (payload['remaining_distance_km'] is num) {
+                  _distanceToPickupKm = (payload['remaining_distance_km'] as num).toDouble();
+                }
+                if (payload['remaining_eta_min'] is num) {
+                  _etaMin = (payload['remaining_eta_min'] as num).toInt();
+                }
+              });
             } else if (type == 'trip:completed' && payload['trip_id'] == widget.tripId) {
               if (_tripClosed || _hasPopped) return;
               _tripClosed = true;
-              _reconnectTimer?.cancel();
+              _wsBackoff.cancelPending();
               if (!mounted) return;
               final prompt = payload['rating_prompt'] is Map
                   ? Map<String, dynamic>.from(payload['rating_prompt'] as Map)
@@ -191,35 +204,12 @@ class _TripChatScreenState extends State<TripChatScreen> {
             } else if (type == 'trip:cancelled' && payload['trip_id'] == widget.tripId) {
               if (_tripClosed || _hasPopped) return;
               _tripClosed = true;
-              _reconnectTimer?.cancel();
+              _wsBackoff.cancelPending();
               if (!mounted) return;
               ScaffoldMessenger.of(context).showSnackBar(
                 const SnackBar(content: Text('تم إلغاء المشوار وحذفه من النظام')),
               );
               _safeCloseScreen();
-            } else if (type == 'captain:location' &&
-                !_tripClosed &&
-                _trip != null &&
-                payload['captain_id'] == _trip!['captain_id'] &&
-                payload['lat'] != null &&
-                payload['lng'] != null) {
-              if (!mounted) return;
-              final nextCoords = LatLng(
-                (payload['lat'] as num).toDouble(),
-                (payload['lng'] as num).toDouble(),
-              );
-              setState(() {
-                _captainCoords = nextCoords;
-              });
-              widget.api.getRideTracking(widget.tripId).then((trackData) {
-                final capGps = trackData['captain_gps'] as Map?;
-                if (mounted && !_tripClosed && capGps != null) {
-                  setState(() {
-                    _distanceToPickupKm = (capGps['distance_to_pickup_km'] as num?)?.toDouble();
-                    _etaMin = (capGps['eta_min'] as num?)?.toInt();
-                  });
-                }
-              }).catchError((_) {});
             }
           } catch (_) {}
         },
@@ -234,8 +224,7 @@ class _TripChatScreenState extends State<TripChatScreen> {
   void _scheduleReconnect() {
     if (_disposed || _tripClosed) return;
     if (mounted) setState(() => _wsConnected = false);
-    _reconnectTimer?.cancel();
-    _reconnectTimer = Timer(const Duration(seconds: 3), _connectWs);
+    _wsBackoff.scheduleReconnect(_connectWs);
   }
 
   void _scrollToBottom() {
@@ -281,7 +270,7 @@ class _TripChatScreenState extends State<TripChatScreen> {
     if (_actingTrip || _tripClosed || _hasPopped) return;
     setState(() => _actingTrip = true);
     _tripClosed = true;
-    _reconnectTimer?.cancel();
+    _wsBackoff.cancelPending();
     try {
       final res = await widget.api.finishTrip(
         widget.tripId,
@@ -331,7 +320,7 @@ class _TripChatScreenState extends State<TripChatScreen> {
     if (confirmed != true || _tripClosed || _hasPopped) return;
     setState(() => _actingTrip = true);
     _tripClosed = true;
-    _reconnectTimer?.cancel();
+    _wsBackoff.cancelPending();
     try {
       await widget.api.cancelTrip(
         widget.tripId,
@@ -446,76 +435,8 @@ class _TripChatScreenState extends State<TripChatScreen> {
   Widget build(BuildContext context) {
     final status = _trip?['status']?.toString() ?? 'searching';
     final statusLabel = _statusLabels[status] ?? status;
-    final pickupLat = (_trip?['pickup_lat'] as num?)?.toDouble() ?? 31.1583;
-    final pickupLng = (_trip?['pickup_lng'] as num?)?.toDouble() ?? 31.9369;
-    final dropoffLat = (_trip?['dropoff_lat'] as num?)?.toDouble();
-    final dropoffLng = (_trip?['dropoff_lng'] as num?)?.toDouble();
-    final pickupPoint = LatLng(pickupLat, pickupLng);
-    final dropoffPoint = (dropoffLat != null && dropoffLng != null) ? LatLng(dropoffLat, dropoffLng) : null;
     final currentFare = ((_trip?['final_fare'] ?? _trip?['estimated_fare'] ?? 0) as num).toDouble();
     final fee10 = (currentFare * 0.10).toStringAsFixed(2);
-
-    final routePoints = <LatLng>[
-      pickupPoint,
-      if (dropoffPoint != null) dropoffPoint,
-    ];
-
-    final markers = <Marker>[
-      Marker(
-        point: pickupPoint,
-        width: 90,
-        height: 40,
-        child: Container(
-          padding: const EdgeInsets.symmetric(horizontal: 6, vertical: 3),
-          decoration: BoxDecoration(
-            color: const Color(0xFF0D9488),
-            borderRadius: BorderRadius.circular(14),
-            border: Border.all(color: Colors.white, width: 2),
-          ),
-          child: const Center(
-            child: Text('انطلاق GPS', style: TextStyle(color: Colors.white, fontSize: 10, fontWeight: FontWeight.bold)),
-          ),
-        ),
-      ),
-      if (dropoffPoint != null)
-        Marker(
-          point: dropoffPoint,
-          width: 90,
-          height: 40,
-          child: Container(
-            padding: const EdgeInsets.symmetric(horizontal: 6, vertical: 3),
-            decoration: BoxDecoration(
-              color: const Color(0xFFEA580C),
-              borderRadius: BorderRadius.circular(14),
-              border: Border.all(color: Colors.white, width: 2),
-            ),
-            child: const Center(
-              child: Text('الوجهة', style: TextStyle(color: Colors.white, fontSize: 10, fontWeight: FontWeight.bold)),
-            ),
-          ),
-        ),
-      if (_captainCoords != null)
-        Marker(
-          point: _captainCoords!,
-          width: 110,
-          height: 40,
-          child: Container(
-            padding: const EdgeInsets.symmetric(horizontal: 7, vertical: 3),
-            decoration: BoxDecoration(
-              color: const Color(0xFF4F46E5),
-              borderRadius: BorderRadius.circular(14),
-              border: Border.all(color: Colors.white, width: 2),
-            ),
-            child: Center(
-              child: Text(
-                '🛵 ${_trip?['captain_name'] ?? 'الطيار'}',
-                overflow: TextOverflow.ellipsis,
-                style: const TextStyle(color: Colors.white, fontSize: 10, fontWeight: FontWeight.bold),
-              ),
-            ),
-          ),
-        ),
-    ];
 
     return Directionality(
       textDirection: TextDirection.rtl,
@@ -526,20 +447,16 @@ class _TripChatScreenState extends State<TripChatScreen> {
             children: [
               Text('مشوار ${_trip?['trip_number'] ?? ''}', style: const TextStyle(fontSize: 15, fontWeight: FontWeight.bold)),
               Text(
-                '${_trip?['captain_name'] ?? 'بانتظار الطيار'} · ${_wsConnected ? 'تتبع لحظي GPS' : 'جاري الاتصال'}',
+                '${_trip?['captain_name'] ?? 'بانتظار الطيار'} · ${_wsConnected ? 'متصل' : 'جاري الاتصال'}',
                 style: const TextStyle(fontSize: 11, color: Colors.white70),
               ),
             ],
           ),
           actions: [
             IconButton(
-              onPressed: () => setState(() => _showMap = !_showMap),
-              icon: Icon(_showMap ? Icons.map : Icons.map_outlined),
-              tooltip: 'خريطة GPS',
-            ),
-            IconButton(
               onPressed: _loadData,
               icon: const Icon(Icons.refresh),
+              tooltip: 'تحديث الحالة والوقت التقديري',
             ),
           ],
         ),
@@ -563,9 +480,14 @@ class _TripChatScreenState extends State<TripChatScreen> {
                             Text(statusLabel, style: const TextStyle(fontSize: 12, fontWeight: FontWeight.bold, color: Color(0xFF0F172A))),
                             Text(
                               'السعر: $currentFare ج.م (حصة التطبيق 10%: $fee10 ج.م) · ${_trip?['distance_km'] ?? '--'} كم'
-                              '${_distanceToPickupKm != null ? ' · يبعد ${_distanceToPickupKm!.toStringAsFixed(2)} كم (${_etaMin ?? 3} د)' : ''}',
+                              '${_etaMin != null ? ' · الوقت التقديري للوصول: ~$_etaMin دقيقة${_distanceToPickupKm != null ? ' (${_distanceToPickupKm!.toStringAsFixed(1)} كم)' : ''}' : ''}',
                               style: const TextStyle(fontSize: 10.5, color: Color(0xFF0F766E)),
                             ),
+                            if (_trip?['captain_id'] != null)
+                              Text(
+                                _etaNoteAr,
+                                style: const TextStyle(fontSize: 10, color: Color(0xFF64748B)),
+                              ),
                           ],
                         ),
                       ),
@@ -618,29 +540,6 @@ class _TripChatScreenState extends State<TripChatScreen> {
                 ],
               ),
             ),
-            if (_showMap)
-              SizedBox(
-                height: 175,
-                child: FlutterMap(
-                  options: MapOptions(
-                    initialCenter: _captainCoords ?? pickupPoint,
-                    initialZoom: 14,
-                  ),
-                  children: [
-                    TileLayer(
-                      urlTemplate: 'https://tile.openstreetmap.org/{z}/{x}/{y}.png',
-                      userAgentPackageName: 'com.otlobha.customer',
-                    ),
-                    if (routePoints.length >= 2)
-                      PolylineLayer(
-                        polylines: [
-                          Polyline(points: routePoints, color: const Color(0xFFEA580C), strokeWidth: 3.5),
-                        ],
-                      ),
-                    MarkerLayer(markers: markers),
-                  ],
-                ),
-              ),
             Expanded(
               child: _loading
                   ? const Center(child: CircularProgressIndicator())

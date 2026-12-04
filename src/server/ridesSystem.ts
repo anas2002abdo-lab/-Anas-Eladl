@@ -10,7 +10,19 @@ import {
   requireRole,
   type AuthContext,
 } from './auth.ts';
-import { haversineKm } from './engines.ts';
+import {
+  estimateEtaMinutes,
+  getCaptainLocationFreshness,
+  haversineKm,
+  isValidGpsCoord,
+  recordCaptainLocationInMemory,
+  resolveCaptainEffectiveLocation,
+} from './engines.ts';
+import {
+  extractIdempotencyKey,
+  saveIdempotentResponse,
+  sendIdempotentReplayIfExists,
+} from './idempotency.ts';
 import {
   calculateRoadRoute,
   findBestLocalPlaceMatch,
@@ -812,7 +824,24 @@ export function registerRidesRoutes(app: Express, deps: RidesSystemDeps) {
       // Enforce BOTH vehicle-type compatibility from Admin matrix AND captain allowed_services
       const compat = isCaptainCompatibleWithService(c, 'rides');
       if (!compat.compatible) continue;
-      const distKm = haversineKm(pickupLat, pickupLng, Number(c.lat || 0), Number(c.lng || 0));
+      const effLoc = resolveCaptainEffectiveLocation({
+        id: String(c.id),
+        lat: c.lat,
+        lng: c.lng,
+        location_updated_at: c.location_updated_at,
+      });
+      if (effLoc.lat === null || effLoc.lng === null) continue;
+      const freshness = getCaptainLocationFreshness(effLoc.updated_at);
+      if (!freshness.fresh) {
+        deps.broadcastToRooms([`captain:${String(c.id)}`], {
+          type: 'captain:location_refresh_requested',
+          captain_id: String(c.id),
+          reason: `ride_dispatch:${tripId}`,
+          requested_at: new Date().toISOString(),
+        });
+        continue;
+      }
+      const distKm = haversineKm(pickupLat, pickupLng, effLoc.lat, effLoc.lng);
       if (distKm > radiusKm) continue;
       const etaMin = Math.max(2, Math.round((distKm * 1.25 / speedKmh) * 60));
 
@@ -1375,6 +1404,9 @@ export function registerRidesRoutes(app: Express, deps: RidesSystemDeps) {
   app.post('/api/rides/request', requireAuth, requireRole('customer', ...ALL_ADMIN_ROLES), async (req: Request, res: Response) => {
     try {
       const auth = req.auth!;
+      const idempotencyKey = extractIdempotencyKey(req);
+      const idempotencyScope = 'POST:/api/rides/request';
+      if (sendIdempotentReplayIfExists(req, res, idempotencyScope, auth.id)) return;
       const {
         vehicle_type,
         pickup_address,
@@ -1656,7 +1688,7 @@ export function registerRidesRoutes(app: Express, deps: RidesSystemDeps) {
         }
       );
 
-      res.status(201).json({
+      const rideRequestPayload = {
         ok: true,
         id: tripId,
         trip_number: tripNumber,
@@ -1673,7 +1705,17 @@ export function registerRidesRoutes(app: Express, deps: RidesSystemDeps) {
         },
         dispatch: dispatchResult,
         trip: hydrated,
-      });
+      };
+      if (idempotencyKey) {
+        saveIdempotentResponse({
+          idempotencyKey,
+          scope: idempotencyScope,
+          actorId: auth.id,
+          statusCode: 201,
+          body: rideRequestPayload,
+        });
+      }
+      res.status(201).json(rideRequestPayload);
     } catch (err) {
       res.status(400).json({ error: err instanceof Error ? err.message : 'تعذر إنشاء طلب الرحلة' });
     }
@@ -2242,7 +2284,9 @@ export function registerRidesRoutes(app: Express, deps: RidesSystemDeps) {
     res.json({ ok: true, trip: updated });
   });
 
-  // Live driver GPS update during trip
+  // Throttled driver GPS update during trip (Phase B1: ETA-only mode, no per-ping log writes or live pin fanout)
+  const lastRideEtaBroadcastMap = new Map<string, { etaMin: number | null; sentAtMs: number }>();
+
   app.post('/api/rides/:id/location', requireAuth, requireRole('captain', ...ALL_ADMIN_ROLES), (req: Request, res: Response) => {
     const auth = req.auth!;
     const tripId = String(req.params.id);
@@ -2253,60 +2297,76 @@ export function registerRidesRoutes(app: Express, deps: RidesSystemDeps) {
     }
     const lat = Number(req.body?.lat);
     const lng = Number(req.body?.lng);
-    const heading = Number(req.body?.heading || 0);
-    const speedKmh = Number(req.body?.speed_kmh || 0);
-    if (!Number.isFinite(lat) || !Number.isFinite(lng) || lat < -90 || lat > 90 || lng < -180 || lng > 180) {
+    if (!isValidGpsCoord(lat, lng)) {
       return res.status(400).json({ error: 'إحداثيات GPS غير صالحة' });
     }
 
     const capId = String(trip.captain_id || auth.id);
-    db.prepare("UPDATE captains SET lat = ?, lng = ?, location_updated_at = datetime('now') WHERE id = ?").run(lat, lng, capId);
-    db.prepare(`
-      INSERT INTO ride_location_logs (id, trip_id, captain_id, lat, lng, heading, speed_kmh, expires_at)
-      VALUES (?, ?, ?, ?, ?, ?, ?, datetime('now', '+30 days'))
-    `).run(uid('rloc'), tripId, capId, lat, lng, heading, speedKmh);
+    const capRow = db.prepare('SELECT lat, lng, location_updated_at FROM captains WHERE id = ?').get(capId) as
+      | { lat: number | null; lng: number | null; location_updated_at: string | null }
+      | undefined;
+    const locState = recordCaptainLocationInMemory({
+      captainId: capId,
+      lat,
+      lng,
+      forcePersist: Boolean(req.body?.force || req.body?.refresh),
+      dbLat: capRow?.lat,
+      dbLng: capRow?.lng,
+      dbUpdatedAt: capRow?.location_updated_at,
+    });
 
-    // Remaining distance & ETA to pickup (if accepted) or dropoff (if in_progress and dropoff coords exist)
+    // Only persist to SQLite captains table when throttled distance/time threshold is reached.
+    // Note: ride_location_logs table and historical rows are preserved untouched; per-ping writes are stopped.
+    if (locState.shouldPersistToDb) {
+      db.prepare("UPDATE captains SET lat = ?, lng = ?, location_updated_at = datetime('now') WHERE id = ?").run(lat, lng, capId);
+    }
+
+    // Approximate remaining distance & ETA to pickup (if accepted) or dropoff (if in_progress)
     const norm = normalizeRideStatus(String(trip.status));
-    const hasDropoffCoords = trip.dropoff_lat !== null && trip.dropoff_lat !== undefined && trip.dropoff_lng !== null && trip.dropoff_lng !== undefined;
+    const hasDropoffCoords = isValidGpsCoord(trip.dropoff_lat, trip.dropoff_lng);
     let remainingKm: number | null = null;
     let remainingMin: number | null = null;
     if (norm === 'in_progress' && hasDropoffCoords) {
       remainingKm = Number((haversineKm(lat, lng, Number(trip.dropoff_lat), Number(trip.dropoff_lng)) * 1.25).toFixed(2));
-    } else if (norm !== 'in_progress' && trip.pickup_lat !== null && trip.pickup_lat !== undefined) {
+    } else if (norm !== 'in_progress' && isValidGpsCoord(trip.pickup_lat, trip.pickup_lng)) {
       remainingKm = Number((haversineKm(lat, lng, Number(trip.pickup_lat), Number(trip.pickup_lng)) * 1.25).toFixed(2));
     }
     if (remainingKm !== null) {
-      const profileSpeed = getVehicleRoutingProfile(String(trip.vehicle_type || 'car')).avgUrbanSpeedKmhFallback;
-      remainingMin = Math.max(1, Math.round((remainingKm / profileSpeed) * 60));
+      remainingMin = estimateEtaMinutes(remainingKm / 1.25, String(trip.vehicle_type || 'car'));
     }
 
-    const updatedAt = new Date().toISOString();
-    const rooms = [`trip:${tripId}`, 'admin:all', `captain:${capId}`, ...(trip.customer_id ? [`customer:${String(trip.customer_id)}`] : [])];
-    deps.broadcastToRooms(rooms, {
-      type: 'ride:location',
-      trip_id: tripId,
-      captain_id: capId,
-      lat,
-      lng,
-      heading,
-      speed_kmh: speedKmh,
-      remaining_distance_km: remainingKm,
-      remaining_eta_min: remainingMin,
-      updated_at: updatedAt,
-    });
-    deps.broadcastToRooms(rooms, {
-      type: 'captain:location',
-      captain_id: capId,
-      lat,
-      lng,
-      updated_at: updatedAt,
-    });
+    const updatedAt = locState.updatedAtIso;
+    const prevBroadcast = lastRideEtaBroadcastMap.get(tripId);
+    const nowMs = Date.now();
+    const etaChanged =
+      remainingMin !== null &&
+      (!prevBroadcast || prevBroadcast.etaMin !== remainingMin || nowMs - prevBroadcast.sentAtMs >= 60_000);
+
+    // Emit lightweight approximate ETA-only update (zero live lat/lng pin streaming, zero rides:all fanout)
+    if (etaChanged) {
+      lastRideEtaBroadcastMap.set(tripId, { etaMin: remainingMin, sentAtMs: nowMs });
+      if (lastRideEtaBroadcastMap.size > 5000) {
+        lastRideEtaBroadcastMap.clear();
+      }
+      const rooms = [`trip:${tripId}`, ...(trip.customer_id ? [`customer:${String(trip.customer_id)}`] : [])];
+      deps.broadcastToRooms(rooms, {
+        type: 'ride:eta_updated',
+        trip_id: tripId,
+        captain_id: capId,
+        tracking_mode: 'eta_only',
+        is_approximate: true,
+        remaining_distance_km: remainingKm,
+        remaining_eta_min: remainingMin,
+        note_ar: 'الوقت المعروض تقديري وقد يتغير حسب ظروف الطريق.',
+        updated_at: updatedAt,
+      });
+    }
 
     res.json({
       ok: true,
-      lat,
-      lng,
+      tracking_mode: 'eta_only',
+      is_approximate: true,
+      persisted_to_db: locState.shouldPersistToDb,
       remaining_distance_km: remainingKm,
       remaining_eta_min: remainingMin,
       updated_at: updatedAt,
@@ -3412,13 +3472,22 @@ export function registerRidesRoutes(app: Express, deps: RidesSystemDeps) {
 
     const lat = req.body?.lat !== undefined ? Number(req.body.lat) : null;
     const lng = req.body?.lng !== undefined ? Number(req.body.lng) : null;
-    if (lat !== null && lng !== null && Number.isFinite(lat) && Number.isFinite(lng)) {
-      db.prepare("UPDATE captains SET availability_status = ?, lat = ?, lng = ?, location_updated_at = datetime('now') WHERE id = ?").run(status, lat, lng, capId);
+    if (isValidGpsCoord(lat, lng)) {
+      recordCaptainLocationInMemory({
+        captainId: capId,
+        lat: Number(lat),
+        lng: Number(lng),
+        forcePersist: true,
+        dbLat: cap.lat,
+        dbLng: cap.lng,
+        dbUpdatedAt: cap.location_updated_at,
+      });
+      db.prepare("UPDATE captains SET availability_status = ?, lat = ?, lng = ?, location_updated_at = datetime('now') WHERE id = ?").run(status, Number(lat), Number(lng), capId);
     } else {
       db.prepare('UPDATE captains SET availability_status = ? WHERE id = ?').run(status, capId);
     }
 
-    deps.broadcastToRooms(['admin:all', 'rides:all', `captain:${capId}`], {
+    deps.broadcastToRooms(['admin:all', `captain:${capId}`], {
       type: 'captains:updated',
       captain_id: capId,
       availability_status: status,
