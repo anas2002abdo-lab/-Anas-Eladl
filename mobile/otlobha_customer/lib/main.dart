@@ -1527,6 +1527,20 @@ class _CustomerShellState extends State<CustomerShell> with WidgetsBindingObserv
         _persistNavState(tabIndex: 3);
       },
       onOpenService: (sub) {
+        if (sub == 'recipes') {
+          _openRecipes();
+          return;
+        }
+        if (sub == 'offers') {
+          setState(() => _index = 5);
+          _persistNavState(tabIndex: 5);
+          return;
+        }
+        if (sub == 'wallet' || sub == 'orders' || sub == 'support') {
+          setState(() => _index = 4);
+          _persistNavState(tabIndex: 4);
+          return;
+        }
         setState(() {
           _serviceSubView = sub;
           _index = 2;

@@ -1911,7 +1911,7 @@ class OtlobhaCustomerApi {
     final res = await _execute(
       () => http.post(
         _apiUri('/api/storefront/assistant'),
-        headers: _headers(json: true, includeAuth: false),
+        headers: _headers(json: true, includeAuth: true),
         body: jsonEncode({
           'message': message,
           'prompt': message,

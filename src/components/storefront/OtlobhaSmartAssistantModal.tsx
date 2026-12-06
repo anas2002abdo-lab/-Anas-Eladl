@@ -2,6 +2,10 @@ import React, { useEffect, useRef, useState } from 'react';
 import {
   AlertCircle,
   Car,
+  ChefHat,
+  ClipboardList,
+  Compass,
+  Headphones,
   Loader2,
   Package,
   Pill,
@@ -10,12 +14,31 @@ import {
   Send,
   ShoppingBag,
   Sparkles,
+  Store,
+  Tag,
+  Truck,
+  Wallet,
+  Wrench,
   X,
 } from 'lucide-react';
 import { api } from '../../lib/api';
 import type { StorefrontProductCard } from '../../shared/types';
 
-type AssistantServiceKey = 'pharmacy' | 'rides' | 'parcels' | 'market' | 'free_order';
+export type AssistantServiceKey =
+  | 'stores'
+  | 'pharmacy'
+  | 'recipes'
+  | 'rides'
+  | 'parcels'
+  | 'cargo_move'
+  | 'home_services'
+  | 'travel'
+  | 'market'
+  | 'free_order'
+  | 'offers'
+  | 'wallet'
+  | 'orders'
+  | 'support';
 
 interface Props {
   open: boolean;
@@ -36,20 +59,29 @@ interface AssistantMessage {
 
 const SERVICE_META: Record<
   AssistantServiceKey,
-  { label: string; cta: string; icon: React.ComponentType<any> }
+  { label: string; cta: string; icon: React.ComponentType<any>; showInBar?: boolean }
 > = {
-  free_order: { label: 'طلب نصي حر', cta: 'افتح الطلب النصي الحر', icon: Sparkles },
-  pharmacy: { label: 'الصيدليات', cta: 'افتح قسم الصيدليات', icon: Pill },
-  rides: { label: 'مشوار', cta: 'احجز مشوار الآن', icon: Car },
-  parcels: { label: 'طرود أي حاجة', cta: 'أرسل طرد الآن', icon: Package },
-  market: { label: 'سوق اطلبها', cta: 'تصفّح سوق اطلبها', icon: ShoppingBag },
+  free_order: { label: 'طلب نصي حر', cta: 'افتح الطلب النصي الحر', icon: Sparkles, showInBar: true },
+  stores: { label: 'المتاجر', cta: 'تصفّح المتاجر والمطاعم', icon: Store, showInBar: true },
+  recipes: { label: 'الوصفات الذكية', cta: 'افتح الوصفات الذكية', icon: ChefHat, showInBar: true },
+  pharmacy: { label: 'الصيدليات', cta: 'افتح قسم الصيدليات', icon: Pill, showInBar: true },
+  rides: { label: 'مشوار', cta: 'احجز مشوار الآن', icon: Car, showInBar: true },
+  parcels: { label: 'طرود أي حاجة', cta: 'أرسل طرد الآن', icon: Package, showInBar: true },
+  cargo_move: { label: 'انقل أشيائك', cta: 'اطلب نقل أثاث وأغراض', icon: Truck, showInBar: true },
+  home_services: { label: 'الصنايعية', cta: 'اطلب فني أو صنايعي', icon: Wrench, showInBar: true },
+  travel: { label: 'حجز السفر', cta: 'تصفّح رحلات السفر', icon: Compass, showInBar: true },
+  market: { label: 'سوق اطلبها', cta: 'تصفّح سوق اطلبها', icon: ShoppingBag, showInBar: true },
+  offers: { label: 'العروض والكوبونات', cta: 'اعرض العروض والكوبونات', icon: Tag, showInBar: true },
+  orders: { label: 'طلباتي', cta: 'متابعة طلباتي', icon: ClipboardList },
+  wallet: { label: 'المحفظة', cta: 'افتح محفظة اطلبها', icon: Wallet },
+  support: { label: 'الدعم الفني', cta: 'تواصل مع الدعم الفني', icon: Headphones },
 };
 
 const DEFAULT_QUICK_PROMPTS = [
-  'أرخص العروض اليوم',
-  'مقاضي الفطار والألبان',
-  'إزاي أطلب دواء من الصيدلية؟',
-  'عايز أطلب طلب نصي حر',
+  'إيه الجديد في المنصة النهاردة؟',
+  'أرخص العروض والكوبونات',
+  'عايز صنايعي أو سباك',
+  'أسعار المشاوير والسفر ونقل العفش',
 ];
 
 export const OtlobhaSmartAssistantModal: React.FC<Props> = ({
@@ -65,7 +97,7 @@ export const OtlobhaSmartAssistantModal: React.FC<Props> = ({
   const [messages, setMessages] = useState<AssistantMessage[]>([
     {
       role: 'assistant',
-      text: 'أهلاً بك في مساعد اطلبها الذكي! اسألني عن أي منتج، مقارنة أسعار، مقاضي طبخة، أو أي خدمة من خدمات اطلبها (صيدلية، مشوار، طرود، طلب نصي حر) وسأساعدك فورًا.',
+      text: 'أهلاً بك في مساعد اطلبها الذكي! أنا مطّلع لحظيًا على كل خدمات وتحديثات اطلبها: المتاجر والعروض والكوبونات، الوصفات الذكية، الصيدلية، المشاوير، الطرود، نقل الأثاث والأغراض، الصنايعية والخدمات المنزلية، السفر بين المحافظات، وسوق اطلبها. اسألني عن أي شيء!',
     },
   ]);
 
@@ -171,24 +203,26 @@ export const OtlobhaSmartAssistantModal: React.FC<Props> = ({
 
         {/* Quick Otlobha Services Launcher */}
         <div className="bg-white border-b border-slate-200 px-4 py-2.5 flex gap-2 overflow-x-auto no-scrollbar">
-          {(Object.keys(SERVICE_META) as AssistantServiceKey[]).map((key) => {
-            const meta = SERVICE_META[key];
-            const Icon = meta.icon;
-            return (
-              <button
-                key={key}
-                type="button"
-                onClick={() => {
-                  onClose();
-                  onOpenService(key);
-                }}
-                className="px-3 py-1.5 rounded-xl bg-[#FEF2F2] text-[#A92224] hover:bg-[#A92224] hover:text-white text-xs font-extrabold flex items-center gap-1.5 shrink-0 transition cursor-pointer whitespace-nowrap"
-              >
-                <Icon className="w-3.5 h-3.5" />
-                {meta.label}
-              </button>
-            );
-          })}
+          {(Object.keys(SERVICE_META) as AssistantServiceKey[])
+            .filter((key) => SERVICE_META[key].showInBar)
+            .map((key) => {
+              const meta = SERVICE_META[key];
+              const Icon = meta.icon;
+              return (
+                <button
+                  key={key}
+                  type="button"
+                  onClick={() => {
+                    onClose();
+                    onOpenService(key);
+                  }}
+                  className="px-3 py-1.5 rounded-xl bg-[#FEF2F2] text-[#A92224] hover:bg-[#A92224] hover:text-white text-xs font-extrabold flex items-center gap-1.5 shrink-0 transition cursor-pointer whitespace-nowrap"
+                >
+                  <Icon className="w-3.5 h-3.5" />
+                  {meta.label}
+                </button>
+              );
+            })}
         </div>
 
         {/* Messages Feed */}

@@ -21,6 +21,10 @@ import {
   runOtlobhaGeminiAssistant,
   type AssistantHistoryTurn,
 } from './geminiAssistant.ts';
+import {
+  buildAssistantEcosystemContext,
+  invalidateAssistantKnowledgeCache,
+} from './assistantKnowledge.ts';
 import { notifyStoreFollowers } from './storesReviewsSystem.ts';
 import { normalizeArabicText } from './geoService.ts';
 import {
@@ -48,6 +52,7 @@ export function invalidateStorefrontReadCache(): void {
   cachedHomePool = null;
   cachedSearchMeta = null;
   cachedSearchResponses.clear();
+  invalidateAssistantKnowledgeCache();
 }
 
 // ============================================================================
@@ -3591,16 +3596,22 @@ export function registerMasterCatalogRoutes(app: Express): void {
     }
   );
 
-  // Otlobha Smart Shopping Assistant (Gemini AI + real DB catalog & price comparison helper)
+  // Otlobha Smart Shopping Assistant (Gemini AI + full live customer ecosystem & real DB catalog)
   app.post('/api/storefront/assistant', async (req: Request, res: Response) => {
     const rawMessage = req.body?.message ?? req.body?.prompt ?? '';
     const message = String(rawMessage).trim();
     if (!message) {
       return res.json({
-        reply_ar: 'أهلاً بك في مساعد اطلبها الذكي! اكتب أي سؤال أو اسم منتج أو خدمة تحتاجها (مثل: أرخص نسكافيه، مقاضي الفطار، عروض اليوم، أو طلب مشوار) وسأساعدك فورًا.',
+        reply_ar:
+          'أهلاً بك في مساعد اطلبها الذكي! أنا على دراية كاملة بكل خدمات اطلبها وتحديثاتها الفورية: المتاجر والعروض، الوصفات الذكية، الصيدليات، المشاوير والطرود، نقل الأثاث والأغراض، الصنايعية والخدمات المنزلية، السفر بين المحافظات، وسوق اطلبها. اسألني عن أي شيء!',
         suggested_products: [],
         suggested_service: '',
-        quick_prompts: ['أرخص العروض اليوم', 'مقاضي الفطار والألبان', 'قهوة وشاي بأقل سعر', 'إزاي أطلب طلب نصي حر؟'],
+        quick_prompts: [
+          'إيه الجديد في المنصة النهاردة؟',
+          'أرخص العروض والكوبونات',
+          'عايز صنايعي أو سباك',
+          'أسعار المشاوير والسفر',
+        ],
       });
     }
 
@@ -3627,6 +3638,8 @@ export function registerMasterCatalogRoutes(app: Express): void {
       const rawNormWords = norm.split(' ').filter((w) => w.length >= 2 && !stopWords.has(w));
       const canonicalTokens = tokenizeCanonical(message).filter((t) => !stopWords.has(t));
       const tokens = Array.from(new Set([...rawNormWords, ...canonicalTokens]));
+
+      const ecosystemContext = buildAssistantEcosystemContext(req, message, tokens);
 
       let candidateRows = queryProductsByTokens(tokens, wantsCheapest, 12);
       if (candidateRows.length < 6) {
@@ -3680,6 +3693,7 @@ export function registerMasterCatalogRoutes(app: Express): void {
         })),
         categoryNames: categoryRows.map((c) => c.name_ar).filter(Boolean),
         merchantNames: merchantRows.map((m) => m.business_name_ar).filter(Boolean),
+        ecosystemContext,
       });
 
       // Resolve real suggested products from Gemini's selected IDs and/or search_keywords

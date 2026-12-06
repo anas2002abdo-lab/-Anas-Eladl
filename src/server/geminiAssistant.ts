@@ -1,4 +1,5 @@
 import { GoogleGenAI, ThinkingLevel, Type } from '@google/genai';
+import type { AssistantEcosystemContext } from './assistantKnowledge.ts';
 
 export const OTLOBHA_ASSISTANT_MODEL = 'gemini-3.1-flash-lite';
 export const OTLOBHA_ASSISTANT_FALLBACK_MODEL = 'gemini-4-hydrogen';
@@ -20,6 +21,23 @@ const ASSISTANT_MODEL_CANDIDATES: ModelCandidate[] = [
 
 // Circuit breaker: deprioritize models returning 503 (45s), 429 (2m), or 404 (10m)
 const modelCooldownUntil = new Map<string, number>();
+
+export type AssistantSuggestedService =
+  | ''
+  | 'stores'
+  | 'pharmacy'
+  | 'recipes'
+  | 'rides'
+  | 'parcels'
+  | 'cargo_move'
+  | 'home_services'
+  | 'travel'
+  | 'market'
+  | 'free_order'
+  | 'offers'
+  | 'wallet'
+  | 'orders'
+  | 'support';
 
 export interface AssistantHistoryTurn {
   role: 'user' | 'assistant';
@@ -46,13 +64,14 @@ export interface AssistantRunInput {
   categoryNames: string[];
   merchantNames: string[];
   zoneName?: string;
+  ecosystemContext?: AssistantEcosystemContext;
 }
 
 export interface AssistantRunOutput {
   reply_ar: string;
   search_keywords: string[];
   suggested_product_ids: string[];
-  suggested_service: '' | 'pharmacy' | 'rides' | 'parcels' | 'market' | 'free_order';
+  suggested_service: AssistantSuggestedService;
   quick_prompts: string[];
   model: string;
 }
@@ -228,7 +247,23 @@ function parseJsonResponseText(raw: string): Record<string, any> | null {
   }
 }
 
-const ALLOWED_SERVICES = new Set(['', 'pharmacy', 'rides', 'parcels', 'market', 'free_order']);
+const ALLOWED_SERVICES = new Set<string>([
+  '',
+  'stores',
+  'pharmacy',
+  'recipes',
+  'rides',
+  'parcels',
+  'cargo_move',
+  'home_services',
+  'travel',
+  'market',
+  'free_order',
+  'offers',
+  'wallet',
+  'orders',
+  'support',
+]);
 
 function withTimeout<T>(promise: Promise<T>, ms: number): Promise<T> {
   return new Promise<T>((resolve, reject) => {
@@ -250,6 +285,13 @@ function delay(ms: number): Promise<void> {
   return new Promise((resolve) => setTimeout(resolve, ms));
 }
 
+function formatListSection(title: string, items: string[], fallback?: string): string {
+  if (items.length > 0) {
+    return `${title}:\n- ${items.join('\n- ')}`;
+  }
+  return fallback ? `${title}: ${fallback}` : '';
+}
+
 export async function runOtlobhaGeminiAssistant(
   input: AssistantRunInput
 ): Promise<AssistantRunOutput> {
@@ -258,39 +300,105 @@ export async function runOtlobhaGeminiAssistant(
   const catalogBlock =
     input.catalogProducts.length > 0
       ? input.catalogProducts
-          .slice(0, 10)
+          .slice(0, 12)
           .map(
             (p) =>
               `- id:${p.id} | ${p.name_ar}${p.size_label ? ` (${p.size_label})` : ''} | ${p.effective_price} ج.م${p.is_offer ? ' (عرض)' : ''} | ${p.merchant_name || 'اطلبها'}`
           )
           .join('\n')
-      : 'لا توجد منتجات مطابقة بالكتالوج حاليًا (متاح «الطلب النصي الحر» لطلب أي شيء فورًا).';
+      : 'لا توجد منتجات مطابقة بالكتالوج حاليًا (متاح «الطلب النصي الحر» لطلب أي منتج من أي محل فورًا).';
+
+  const snap = input.ecosystemContext?.snapshot;
+  const queryMatches = input.ecosystemContext?.queryMatchesSummary || [];
+  const cust = input.ecosystemContext?.customerContext;
 
   const categoriesBlock =
-    input.categoryNames.length > 0
+    snap && snap.storeCategoriesSummary.length > 0
+      ? snap.storeCategoriesSummary.slice(0, 20).join('، ')
+      : input.categoryNames.length > 0
       ? input.categoryNames.slice(0, 14).join('، ')
       : 'المقاضي، الطازج، المشروبات، المنظفات، الصيدلية';
 
   const merchantsBlock =
-    input.merchantNames.length > 0
-      ? input.merchantNames.slice(0, 8).join('، ')
+    snap && snap.merchantsSummary.length > 0
+      ? `الإجمالي ${snap.merchantsTotalCount} متجر معتمد (${snap.merchantsOpenCount} مفتوح الآن): ${snap.merchantsSummary.slice(0, 14).join(' | ')}`
+      : input.merchantNames.length > 0
+      ? input.merchantNames.slice(0, 10).join('، ')
       : 'متاجر وصيدليات المنزلة';
 
-  const systemInstruction = [
-    'أنت «مساعد اطلبها الذكي» لتطبيق «اطلبها» في المنزلة – الدقهلية، مصر.',
-    'أجب بسرعة ووضوح على جميع أسئلة المستخدم (منتجات، أسعار، وصفات طبخ، خدمات اطلبها، أو أسئلة عامة) بعربية/مصرية لطيفة ومختصرة (2-4 جمل).',
-    'الخدمات: المتاجر والمقاضي، الطلب النصي الحر، الصيدليات والروشتة، اطلبها مشوار، طرود أي حاجة، سوق اطلبها.',
-    'قواعد مهمة:',
-    '- لا تذكر أبدًا أسماء برمجية إنجليزية مثل free_order أو pharmacy أو market داخل reply_ar أو quick_prompts؛ اكتبها بالعربية فقط.',
-    '- لا تخترع أسعار منتجات غير موجودة في الكتالوج أدناه. إن وجد منتج مناسب اذكره وضع معرّفه الدقيق في suggested_product_ids.',
-    '- في search_keywords اكتب كلمات مفردة قصيرة لأسماء المنتجات فقط إن كان الطلب للشراء، وإلا [].',
-    '- في suggested_service اختر فقط من: "none" أو "pharmacy" أو "rides" أو "parcels" أو "market" أو "free_order".',
-    '- في quick_prompts قدّم 3 اقتراحات عربية قصيرة ومناسبة للمتابعة.',
-    `الأقسام: ${categoriesBlock}`,
-    `المتاجر: ${merchantsBlock}`,
-    'منتجات الكتالوج المتاحة:',
-    catalogBlock,
-  ].join('\n');
+  const dynamicSections: string[] = [
+    'أنت «مساعد اطلبها الذكي» الشامل لتطبيق ومنظومة «اطلبها» في المنزلة – الدقهلية والقرى المجاورة، مصر.',
+    'أجب بسرعة ودقة ولطف باللهجة المصرية/العربية الواضحة (2-5 جمل مركزة أو نقاط قصيرة عند السؤال عن قائمة/أسعار).',
+    'أنت ملمّ بجميع خدمات ومنظومة العميل وبكل تحديث أو إضافة جديدة في المنصة لحظيًا:',
+    '1) المتاجر والمطاعم والطلب المجمع: تصفح المتاجر والأسماك والبقالة والمطاعم، مقارنة الأسعار، الشراء بالقطعة أو بالوزن، وإمكانية الجمع بين عدة متاجر في طلب واحد (رسوم توصيل أساسية 15 ج.م + رسوم المنطقة البعيدة + 5 ج.م لكل متجر إضافي + 10 ج.م للتوصيل السريع).',
+    '2) الطلب النصي الحر: كتابة أو تسجيل صوت أو رفع صورة قائمة مقاضي من أي محل ليُنفَّذ فورًا.',
+    '3) الصيدليات والروشتة: رفع صورة الروشتة أو اسم الدواء ليراجعه ويسعّره صيدلي مرخص قبل التأكيد.',
+    '4) الوصفات الذكية: تصفح وصفات الطبخ بالخطوات وإضافة مكوناتها من المتاجر للسلة بضغطة واحدة.',
+    '5) اطلبها مشوار: حجز رحلات داخلية بالمنزلة، تتبع لحظي مع الكابتن، رمز أمان OTP لبداية الرحلة، ودردشة.',
+    '6) اطلبها أي حاجة (الطرود): توصيل أي شحنة/أمانة برمز تسليم OTP للمستلم وإمكانية اختيار كابتن محدد.',
+    '7) انقل أشيائك (نقل الأثاث والأغراض): حجز تروسيكل أو ربع نقل مع إمكانية إضافة عمال تحميل وتوصية ذكية بالمركبة.',
+    '8) اطلبها خدمات (الصنايعية والفنيون): طلب سباك، كهربائي، نجار، تكييف، أجهزة، نقاشة، تنظيف بسعر معاينة واضح وOTP لإنهاء الخدمة.',
+    '9) حجز السفر: حجز مقاعد في رحلات سفر خاصة أو جماعية بين المنزلة والمحافظات.',
+    '10) سوق اطلبها: منصة إعلانات بيع وشراء محلية تظهر كمنشورات تواصل اجتماعي (اتصال مباشر + واتساب + مشاركة).',
+    '11) العروض وكوبونات الخصم، محفظة اطلبها وطرق الدفع، تتبع الطلبات والدردشة وإثبات التسليم، وتذاكر الدعم الفني.',
+    '',
+    'قواعد الرد:',
+    '- لا تذكر أبدًا مفاتيح برمجية إنجليزية مثل free_order أو cargo_move أو home_services أو pharmacy أو rides أو market داخل reply_ar أو quick_prompts؛ استخدم الأسماء العربية فقط.',
+    '- اعتمد فقط على البيانات الحية أدناه عند ذكر الأسعار أو الكوبونات أو الرحلات أو المتاجر أو التحديثات الجديدة؛ ولا تخترع أسعارًا أو عروضًا غير موجودة.',
+    '- إذا سأل العميل "إيه الجديد؟" أو "آخر التحديثات" أو "إيه الخدمات المتاحة؟"، لخّص له أحدث الإضافات والتحديثات وحالة الخدمات من قسم «أحدث الإضافات والتحديثات الحية في المنصة».',
+    '- إذا وجدت منتجات مناسبة بالكتالوج اذكرها وضع معرّفاتها الدقيقة في suggested_product_ids.',
+    '- في search_keywords اكتب كلمات مفردة قصيرة لأسماء المنتجات فقط إذا كان السؤال عن شراء منتجات، وإلا [].',
+    '- في suggested_service اختر الأنسب لفتح الشاشة مباشرة للعميل من: "none" أو "stores" أو "pharmacy" أو "recipes" أو "rides" أو "parcels" أو "cargo_move" أو "home_services" أو "travel" أو "market" أو "free_order" أو "offers" أو "wallet" أو "orders" أو "support".',
+    '- في quick_prompts قدّم 3 إلى 4 اقتراحات عربية قصيرة ومفيدة للمتابعة.',
+  ];
+
+  if (snap) {
+    const sections = [
+      formatListSection('حالة الخدمات في المنصة حاليًا', snap.servicesSummary),
+      formatListSection('مناطق ونطاقات التوصيل', snap.zonesSummary),
+      formatListSection('قواعد التسعير النشطة', snap.pricingRulesSummary),
+      formatListSection('التصنيفات الرئيسية بالمنصة', snap.mainCategoriesSummary),
+      `أقسام المتاجر: ${categoriesBlock}`,
+      `المتاجر والصيدليات: ${merchantsBlock}`,
+      formatListSection('العروض والصفقات والبانرات النشطة', snap.dealsAndBannersSummary),
+      formatListSection('كوبونات الخصم الفعالة حاليًا', snap.couponsSummary, 'لا توجد كوبونات خصم نشطة حاليًا.'),
+      formatListSection(
+        `الوصفات الذكية (الإجمالي ${snap.recipesTotalCount} وصفة)`,
+        snap.recipesSummary
+      ),
+      formatListSection('خدمات الصنايعية والفنيين المتاحة', snap.homeServicesSummary),
+      formatListSection('مركبات وأسعار المشاوير', snap.ridesSummary),
+      formatListSection('أسعار نقل الأثاث والأغراض (انقل أشيائك)', snap.cargoSummary),
+      formatListSection('رحلات السفر المتاحة حاليًا', snap.travelSummary, 'لا توجد رحلات سفر منشورة حاليًا.'),
+      formatListSection(
+        `أحدث إعلانات سوق اطلبها (الإجمالي ${snap.marketTotalCount} إعلان)`,
+        snap.marketSummary
+      ),
+      formatListSection('طرق الدفع المفعلة', snap.paymentMethodsSummary),
+      formatListSection('أحدث الإضافات والتحديثات الحية في المنصة', snap.recentUpdatesSummary),
+    ].filter(Boolean);
+    dynamicSections.push('', ...sections);
+  } else {
+    dynamicSections.push(`الأقسام: ${categoriesBlock}`, `المتاجر: ${merchantsBlock}`);
+  }
+
+  if (queryMatches.length > 0) {
+    dynamicSections.push('', formatListSection('مطابقات مباشرة لطلب المستخدم الحالي من قاعدة البيانات', queryMatches));
+  }
+
+  if (cust) {
+    const custLines = [
+      `اسم العميل: ${cust.customerName}`,
+      cust.zoneName ? `المنطقة الافتراضية: ${cust.zoneName}` : '',
+      cust.walletBalance !== undefined ? `رصيد المحفظة: ${cust.walletBalance} ج.م` : '',
+      ...cust.activeItems,
+    ].filter(Boolean);
+    dynamicSections.push('', formatListSection('سياق حساب العميل الحالي', custLines));
+  }
+
+  dynamicSections.push('', 'منتجات الكتالوج المطابقة/المتاحة:', catalogBlock);
+
+  const systemInstruction = dynamicSections.join('\n');
 
   // Sanitize multi-turn conversation history so Gemini receives strictly alternating user/model turns starting with 'user'
   const rawTurns: Array<{ role: 'user' | 'model'; text: string }> = (input.history || [])
@@ -337,7 +445,23 @@ export async function runOtlobhaGeminiAssistant(
       suggested_product_ids: { type: Type.ARRAY, items: { type: Type.STRING } },
       suggested_service: {
         type: Type.STRING,
-        enum: ['none', 'pharmacy', 'rides', 'parcels', 'market', 'free_order'],
+        enum: [
+          'none',
+          'stores',
+          'pharmacy',
+          'recipes',
+          'rides',
+          'parcels',
+          'cargo_move',
+          'home_services',
+          'travel',
+          'market',
+          'free_order',
+          'offers',
+          'wallet',
+          'orders',
+          'support',
+        ],
       },
       quick_prompts: { type: Type.ARRAY, items: { type: Type.STRING } },
     },
@@ -420,7 +544,7 @@ export async function runOtlobhaGeminiAssistant(
         quick_prompts:
           quickPrompts.length > 0
             ? quickPrompts
-            : ['أرخص العروض اليوم', 'مقاضي الفطار والألبان', 'اطلب من الصيدلية', 'طلب نصي حر'],
+            : ['إيه الجديد في المنصة؟', 'أرخص العروض والكوبونات', 'عايز صنايعي أو سباك', 'أسعار المشاوير والسفر'],
         model: candidate.model,
       };
     } catch (err) {

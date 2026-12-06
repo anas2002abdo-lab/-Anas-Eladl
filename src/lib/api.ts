@@ -1079,7 +1079,22 @@ export const api = {
       reply_ar: string;
       suggested_products: any[];
       quick_prompts: string[];
-      suggested_service?: '' | 'pharmacy' | 'rides' | 'parcels' | 'market' | 'free_order';
+      suggested_service?:
+        | ''
+        | 'stores'
+        | 'pharmacy'
+        | 'recipes'
+        | 'rides'
+        | 'parcels'
+        | 'cargo_move'
+        | 'home_services'
+        | 'travel'
+        | 'market'
+        | 'free_order'
+        | 'offers'
+        | 'wallet'
+        | 'orders'
+        | 'support';
     }>('/api/storefront/assistant', {
       method: 'POST',
       body: JSON.stringify({ message, history: history || [] }),

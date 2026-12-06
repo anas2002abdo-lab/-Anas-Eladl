@@ -1116,15 +1116,46 @@ export const CustomerMobilePreview: React.FC<Props> = ({ lang, onNotify, onRefre
   };
 
   const handleOpenOtlobhaService = (
-    srv: 'pharmacy' | 'rides' | 'parcels' | 'market' | 'free_order' | 'stores' | 'recipes' | 'hub'
+    srv:
+      | 'pharmacy'
+      | 'rides'
+      | 'parcels'
+      | 'cargo_move'
+      | 'home_services'
+      | 'travel'
+      | 'market'
+      | 'free_order'
+      | 'stores'
+      | 'recipes'
+      | 'offers'
+      | 'wallet'
+      | 'orders'
+      | 'support'
+      | 'hub'
   ) => {
     if (srv === 'free_order') {
       setOrderChannel('free_text');
       setTab('cart');
       return;
     }
-    if (srv === 'rides' || srv === 'parcels') {
+    if (srv === 'offers') {
+      setTab('offers');
+      return;
+    }
+    if (srv === 'wallet' || srv === 'orders') {
+      setTab('profile');
+      return;
+    }
+    if (srv === 'support') {
+      setShowSupportModal(true);
+      return;
+    }
+    if (srv === 'rides' || srv === 'parcels' || srv === 'cargo_move' || srv === 'travel') {
       openServiceView('rides_parcels');
+      return;
+    }
+    if (srv === 'home_services') {
+      openServiceView('hub');
       return;
     }
     openServiceView(srv);

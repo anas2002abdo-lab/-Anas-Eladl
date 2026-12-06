@@ -90,10 +90,10 @@ class _StorefrontAssistantSheetBody extends StatefulWidget {
 
 class _StorefrontAssistantSheetBodyState extends State<_StorefrontAssistantSheetBody> {
   List<String> _quickPrompts = [
-    'أرخص العروض اليوم',
-    'مقاضي الفطار والألبان',
-    'إزاي أطلب دواء من الصيدلية؟',
-    'عايز أطلب طلب نصي حر',
+    'إيه الجديد في المنصة النهاردة؟',
+    'أرخص العروض والكوبونات',
+    'عايز صنايعي أو سباك',
+    'أسعار المشاوير والسفر ونقل العفش',
   ];
 
   final TextEditingController _inputCtrl = TextEditingController();
@@ -101,7 +101,7 @@ class _StorefrontAssistantSheetBodyState extends State<_StorefrontAssistantSheet
   final List<_AssistantChatMessage> _messages = [
     _AssistantChatMessage(
       isUser: false,
-      text: 'أهلًا بك في مساعد اطلبها الذكي! اسألني عن أي منتج، مقارنة أسعار، مقاضي طبخة، أو أي خدمة من خدمات اطلبها وسأساعدك فورًا.',
+      text: 'أهلًا بك في مساعد اطلبها الذكي! أنا على دراية كاملة بكل منظومة اطلبها وتحديثاتها الفورية: المتاجر والعروض والكوبونات، الوصفات الذكية، الصيدليات، المشاوير، الطرود، نقل الأثاث والأغراض، الصنايعية والخدمات المنزلية، السفر بين المحافظات، وسوق اطلبها. اسألني عن أي شيء!',
     ),
   ];
 
@@ -315,6 +315,20 @@ class _StorefrontAssistantSheetBodyState extends State<_StorefrontAssistantSheet
                       ),
                       const SizedBox(width: 8),
                       _serviceChip(
+                        icon: Icons.storefront_rounded,
+                        label: 'المتاجر',
+                        color: const Color(0xFFEA580C),
+                        onTap: () => widget.onOpenService('stores'),
+                      ),
+                      const SizedBox(width: 8),
+                      _serviceChip(
+                        icon: Icons.restaurant_menu_rounded,
+                        label: 'الوصفات الذكية',
+                        color: const Color(0xFFBE123C),
+                        onTap: () => widget.onOpenService('recipes'),
+                      ),
+                      const SizedBox(width: 8),
+                      _serviceChip(
                         icon: Icons.medication_rounded,
                         label: 'الصيدليات',
                         color: const Color(0xFF0D9488),
@@ -331,8 +345,29 @@ class _StorefrontAssistantSheetBodyState extends State<_StorefrontAssistantSheet
                       _serviceChip(
                         icon: Icons.inventory_2_rounded,
                         label: 'اطلبها طرود',
-                        color: const Color(0xFFEA580C),
+                        color: const Color(0xFF0F172A),
                         onTap: () => widget.onOpenService('parcels'),
+                      ),
+                      const SizedBox(width: 8),
+                      _serviceChip(
+                        icon: Icons.local_shipping_rounded,
+                        label: 'انقل أشيائك',
+                        color: const Color(0xFFB45309),
+                        onTap: () => widget.onOpenService('cargo_move'),
+                      ),
+                      const SizedBox(width: 8),
+                      _serviceChip(
+                        icon: Icons.handyman_rounded,
+                        label: 'الصنايعية',
+                        color: const Color(0xFF0F766E),
+                        onTap: () => widget.onOpenService('home_services'),
+                      ),
+                      const SizedBox(width: 8),
+                      _serviceChip(
+                        icon: Icons.commute_rounded,
+                        label: 'حجز السفر',
+                        color: const Color(0xFF4338CA),
+                        onTap: () => widget.onOpenService('travel'),
                       ),
                       const SizedBox(width: 8),
                       _serviceChip(
@@ -343,10 +378,10 @@ class _StorefrontAssistantSheetBodyState extends State<_StorefrontAssistantSheet
                       ),
                       const SizedBox(width: 8),
                       _serviceChip(
-                        icon: Icons.storefront_rounded,
-                        label: 'كل المتاجر',
-                        color: const Color(0xFF334155),
-                        onTap: () => widget.onOpenService('stores'),
+                        icon: Icons.local_offer_rounded,
+                        label: 'العروض والكوبونات',
+                        color: const Color(0xFF15803D),
+                        onTap: () => widget.onOpenService('offers'),
                       ),
                     ],
                   ),
@@ -574,10 +609,19 @@ class _StorefrontAssistantSheetBodyState extends State<_StorefrontAssistantSheet
   Widget _buildSuggestedServiceAction(String serviceKey) {
     final (label, icon, onTap) = switch (serviceKey) {
       'free_order' => ('افتح الطلب النصي الحر', Icons.edit_note_rounded, widget.onOpenFreeOrder),
+      'stores' => ('تصفّح المتاجر والمطاعم', Icons.storefront_rounded, () => widget.onOpenService('stores')),
+      'recipes' => ('افتح الوصفات الذكية', Icons.restaurant_menu_rounded, () => widget.onOpenService('recipes')),
       'pharmacy' => ('افتح قسم الصيدليات', Icons.medication_rounded, () => widget.onOpenService('pharmacy')),
       'rides' => ('احجز مشوار الآن', Icons.directions_car_rounded, () => widget.onOpenService('rides')),
       'parcels' => ('افتح اطلبها طرود', Icons.inventory_2_rounded, () => widget.onOpenService('parcels')),
+      'cargo_move' => ('اطلب نقل أثاث وأغراض', Icons.local_shipping_rounded, () => widget.onOpenService('cargo_move')),
+      'home_services' => ('اطلب صنايعي أو فني', Icons.handyman_rounded, () => widget.onOpenService('home_services')),
+      'travel' => ('تصفّح رحلات السفر', Icons.commute_rounded, () => widget.onOpenService('travel')),
       'market' => ('تصفّح سوق اطلبها', Icons.shopping_bag_rounded, () => widget.onOpenService('market')),
+      'offers' => ('اعرض العروض والكوبونات', Icons.local_offer_rounded, () => widget.onOpenService('offers')),
+      'orders' => ('متابعة طلباتي', Icons.receipt_long_rounded, () => widget.onOpenService('orders')),
+      'wallet' => ('افتح المحفظة وحسابي', Icons.account_balance_wallet_rounded, () => widget.onOpenService('wallet')),
+      'support' => ('الدعم الفني والمساعدة', Icons.support_agent_rounded, () => widget.onOpenService('support')),
       _ => ('', Icons.auto_awesome_rounded, () {}),
     };
     if (label.isEmpty) return const SizedBox.shrink();

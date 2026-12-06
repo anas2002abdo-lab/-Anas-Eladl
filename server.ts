@@ -174,7 +174,7 @@ const READ_ONLY_POST_PATHS = new Set([
 ]);
 
 const HIGH_FREQ_GPS_PATH_RE = /^\/(?:mobile\/captain\/[^/]+\/location|rides\/[^/]+\/location)$/;
-const CATALOG_CACHE_MUTATION_RE = /^\/(?:products|categories|merchants|banners|storefront|main-categories|master-catalog|merchant\/|stores)/i;
+const CATALOG_CACHE_MUTATION_RE = /^\/(?:products|categories|merchants|banners|storefront|main-categories|master-catalog|merchant\/|stores|services|zones|coupons|recipes|home-services|travel|cargo|deals|market|payment-settings|pricing|rides|notifications)/i;
 const PUBLIC_CACHEABLE_GET_RE = /^\/(?:storefront\/(?:home|search|main-categories|banners|products|merchants)|public\/(?:merchant-media|service-media)\/)/i;
 
 let gpsCloudSyncTimer: ReturnType<typeof setTimeout> | null = null;
