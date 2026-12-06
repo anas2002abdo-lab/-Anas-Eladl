@@ -1,5 +1,6 @@
 import 'package:flutter/material.dart';
 import '../core/api_client.dart';
+import '../widgets/captain_order_details_block.dart';
 import 'captain_order_chat_screen.dart';
 
 class CaptainOrdersScreen extends StatefulWidget {
@@ -147,39 +148,22 @@ class _CaptainOrdersScreenState extends State<CaptainOrdersScreen> {
                         child: Column(
                           crossAxisAlignment: CrossAxisAlignment.start,
                           children: [
-                            Row(
-                              mainAxisAlignment: MainAxisAlignment.spaceBetween,
-                              children: [
-                                Expanded(
-                                  child: Row(
-                                    children: [
-                                      Text(
-                                        '${o['order_number']}',
-                                        style: const TextStyle(fontWeight: FontWeight.bold, fontSize: 13),
-                                      ),
-                                      if (isMulti) ...[
-                                        const SizedBox(width: 6),
-                                        Container(
-                                          padding: const EdgeInsets.symmetric(horizontal: 6, vertical: 2),
-                                          decoration: BoxDecoration(
-                                            color: const Color(0xFFFFFBEB),
-                                            borderRadius: BorderRadius.circular(6),
-                                            border: Border.all(color: const Color(0xFFF59E0B)),
-                                          ),
-                                          child: Text(
-                                            'مهمة مجمعة (${sections.length} متاجر)',
-                                            style: const TextStyle(fontSize: 10, fontWeight: FontWeight.bold, color: Color(0xFFB45309)),
-                                          ),
-                                        ),
-                                      ],
-                                    ],
-                                  ),
+                            if (isMulti) ...[
+                              Container(
+                                margin: const EdgeInsets.only(bottom: 8),
+                                padding: const EdgeInsets.symmetric(horizontal: 8, vertical: 3),
+                                decoration: BoxDecoration(
+                                  color: const Color(0xFFFFFBEB),
+                                  borderRadius: BorderRadius.circular(6),
+                                  border: Border.all(color: const Color(0xFFF59E0B)),
                                 ),
-                                Text('${o['total_amount']} ج.م', style: const TextStyle(fontWeight: FontWeight.bold)),
-                              ],
-                            ),
-                            const SizedBox(height: 4),
-                            Text('${o['customer_name']} - ${o['address_landmark']}', style: const TextStyle(fontSize: 12)),
+                                child: Text(
+                                  'مهمة مجمعة (${sections.length} متاجر)',
+                                  style: const TextStyle(fontSize: 10.5, fontWeight: FontWeight.bold, color: Color(0xFFB45309)),
+                                ),
+                              ),
+                            ],
+                            CaptainOrderDetailsBlock(order: o),
                             const SizedBox(height: 6),
                             if (sections.isNotEmpty) ...[
                               ...sections.map((sec) {

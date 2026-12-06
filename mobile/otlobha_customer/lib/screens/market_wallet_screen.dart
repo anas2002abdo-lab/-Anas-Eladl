@@ -1,7 +1,9 @@
 import 'dart:convert';
 import 'dart:typed_data';
 import 'package:flutter/material.dart';
+import 'package:flutter/services.dart';
 import 'package:image_picker/image_picker.dart';
+import 'package:url_launcher/url_launcher.dart';
 import '../core/api_client.dart';
 import '../core/safe_camera_picker.dart';
 
@@ -74,50 +76,80 @@ class _MarketWalletScreenState extends State<MarketWalletScreen> {
     }
   }
 
-  Widget _buildListingThumbnail(dynamic imageUrlRaw) {
+  String _formatRelativeTime(dynamic createdAtRaw) {
+    final raw = (createdAtRaw ?? '').toString().trim();
+    if (raw.isEmpty) return 'منشور حديث';
+    final normalized = raw.contains('T') ? raw : '${raw.replaceFirst(' ', 'T')}Z';
+    final dt = DateTime.tryParse(normalized);
+    if (dt == null) return 'منشور حديث';
+    final diff = DateTime.now().toUtc().difference(dt.toUtc());
+    if (diff.inMinutes < 2) return 'الآن';
+    if (diff.inMinutes < 60) return 'منذ ${diff.inMinutes} دقيقة';
+    if (diff.inHours < 24) return 'منذ ${diff.inHours} ساعة';
+    if (diff.inDays < 7) return 'منذ ${diff.inDays} يوم';
+    return '${dt.day}/${dt.month}/${dt.year}';
+  }
+
+  Widget _buildSocialPostImage(dynamic imageUrlRaw, String title, String category, dynamic price) {
     final imageUrl = (imageUrlRaw ?? '').toString().trim();
-    if (imageUrl.isEmpty) {
-      return Container(
-        width: 56,
-        height: 56,
-        decoration: BoxDecoration(
-          color: const Color(0xFFFFF7ED),
-          borderRadius: BorderRadius.circular(10),
-        ),
-        child: const Icon(Icons.sell_outlined, color: Color(0xFFEA580C)),
-      );
-    }
     if (imageUrl.startsWith('data:image') && imageUrl.contains(',')) {
       try {
         final b64 = imageUrl.split(',').last;
         final bytes = base64Decode(b64);
-        return ClipRRect(
-          borderRadius: BorderRadius.circular(10),
-          child: Image.memory(bytes, width: 56, height: 56, fit: BoxFit.cover),
-        );
+        return Image.memory(bytes, width: double.infinity, height: 230, fit: BoxFit.cover);
       } catch (_) {}
     }
     if (imageUrl.startsWith('http://') || imageUrl.startsWith('https://')) {
-      return ClipRRect(
-        borderRadius: BorderRadius.circular(10),
-        child: Image.network(
-          imageUrl,
-          width: 56,
-          height: 56,
-          fit: BoxFit.cover,
-          errorBuilder: (_, __, ___) => const Icon(Icons.broken_image_outlined),
-        ),
+      return Image.network(
+        imageUrl,
+        width: double.infinity,
+        height: 230,
+        fit: BoxFit.cover,
+        errorBuilder: (_, __, ___) => const SizedBox.shrink(),
       );
     }
     return Container(
-      width: 56,
-      height: 56,
+      width: double.infinity,
+      margin: const EdgeInsets.symmetric(horizontal: 14),
+      padding: const EdgeInsets.symmetric(horizontal: 14, vertical: 16),
       decoration: BoxDecoration(
-        color: const Color(0xFFFFF7ED),
-        borderRadius: BorderRadius.circular(10),
+        gradient: const LinearGradient(colors: [Color(0xFFFFF7ED), Color(0xFFFFEDD5)]),
+        borderRadius: BorderRadius.circular(12),
+        border: Border.all(color: const Color(0xFFFED7AA)),
       ),
-      child: const Icon(Icons.image_outlined, color: Color(0xFFEA580C)),
+      child: Row(
+        mainAxisAlignment: MainAxisAlignment.spaceBetween,
+        children: [
+          Expanded(
+            child: Column(
+              crossAxisAlignment: CrossAxisAlignment.start,
+              children: [
+                Text(category, style: const TextStyle(fontSize: 11, fontWeight: FontWeight.w700, color: Color(0xFF9A3412))),
+                const SizedBox(height: 2),
+                Text(title, style: const TextStyle(fontSize: 14, fontWeight: FontWeight.w800, color: Color(0xFF0F172A))),
+              ],
+            ),
+          ),
+          const SizedBox(width: 10),
+          Text('$price ج.م', style: const TextStyle(fontSize: 17, fontWeight: FontWeight.w900, color: Color(0xFFEA580C))),
+        ],
+      ),
     );
+  }
+
+  Future<void> _launchExternal(String url) async {
+    final uri = Uri.tryParse(url);
+    if (uri == null) return;
+    try {
+      final ok = await launchUrl(uri, mode: LaunchMode.externalApplication);
+      if (!ok && mounted) {
+        ScaffoldMessenger.of(context).showSnackBar(const SnackBar(content: Text('تعذر فتح الرابط الخارجي على هذا الجهاز')));
+      }
+    } catch (_) {
+      if (mounted) {
+        ScaffoldMessenger.of(context).showSnackBar(const SnackBar(content: Text('تعذر فتح التطبيق المطلوب')));
+      }
+    }
   }
 
   @override
@@ -230,16 +262,151 @@ class _MarketWalletScreenState extends State<MarketWalletScreen> {
           ),
         ),
         const SizedBox(height: 14),
-        const Text('إعلانات سوق اطلبها', style: TextStyle(fontWeight: FontWeight.bold, fontSize: 15)),
+        const Text('منشورات سوق اطلبها', style: TextStyle(fontWeight: FontWeight.bold, fontSize: 16)),
         const SizedBox(height: 8),
-        ...listings.map((m) => Card(
-              child: ListTile(
-                leading: _buildListingThumbnail(m['image_url']),
-                title: Text(m['title'], style: const TextStyle(fontWeight: FontWeight.bold, fontSize: 14)),
-                subtitle: Text('${m['category_ar']} · ${m['zone_name']}'),
-                trailing: Text('${m['price']} ج.م', style: const TextStyle(fontWeight: FontWeight.bold, color: Color(0xFFEA580C))),
+        if (listings.isEmpty)
+          const Card(
+            child: Padding(
+              padding: EdgeInsets.all(20),
+              child: Center(
+                child: Text('لا توجد منشورات في سوق اطلبها حاليًا — كن أول من ينشر إعلانًا!', style: TextStyle(color: Colors.black54)),
               ),
-            )),
+            ),
+          )
+        else
+          ...listings.map((raw) {
+            final m = Map<String, dynamic>.from(raw as Map);
+            final sellerName = (m['seller_name'] ?? 'مستخدم اطلبها').toString().trim();
+            final sellerInitial = sellerName.isNotEmpty ? String.fromCharCode(sellerName.runes.first) : 'ع';
+            final rawPhone = (m['seller_phone'] ?? '').toString().replaceAll(RegExp(r'\D'), '');
+            final waPhone = rawPhone.startsWith('01') ? '2$rawPhone' : rawPhone;
+            final title = (m['title'] ?? '').toString();
+            final desc = (m['description'] ?? '').toString();
+            final price = m['price'] ?? 0;
+            final zoneName = (m['zone_name'] ?? '').toString();
+            final categoryAr = (m['category_ar'] ?? '').toString();
+            final conditionLabel = m['condition'] == 'new' ? 'جديد' : 'مستعمل';
+            final isNegotiable = m['is_negotiable'] == true || m['is_negotiable'] == 1;
+            final timeText = _formatRelativeTime(m['created_at']);
+
+            return Card(
+              margin: const EdgeInsets.only(bottom: 14),
+              clipBehavior: Clip.antiAlias,
+              shape: RoundedRectangleBorder(
+                borderRadius: BorderRadius.circular(16),
+                side: BorderSide(color: Colors.grey.shade200),
+              ),
+              child: Column(
+                crossAxisAlignment: CrossAxisAlignment.start,
+                children: [
+                  // Post Header
+                  Padding(
+                    padding: const EdgeInsets.fromLTRB(14, 14, 14, 10),
+                    child: Row(
+                      crossAxisAlignment: CrossAxisAlignment.start,
+                      children: [
+                        CircleAvatar(
+                          radius: 21,
+                          backgroundColor: const Color(0xFFEA580C),
+                          child: Text(sellerInitial, style: const TextStyle(color: Colors.white, fontWeight: FontWeight.bold, fontSize: 16)),
+                        ),
+                        const SizedBox(width: 10),
+                        Expanded(
+                          child: Column(
+                            crossAxisAlignment: CrossAxisAlignment.start,
+                            children: [
+                              Text(
+                                '$sellerName · $conditionLabel',
+                                style: const TextStyle(fontWeight: FontWeight.w800, fontSize: 14, color: Color(0xFF0F172A)),
+                              ),
+                              const SizedBox(height: 2),
+                              Text(
+                                '$timeText · $zoneName · $categoryAr',
+                                style: TextStyle(fontSize: 11.5, color: Colors.grey.shade600),
+                              ),
+                            ],
+                          ),
+                        ),
+                        const SizedBox(width: 8),
+                        Column(
+                          crossAxisAlignment: CrossAxisAlignment.end,
+                          children: [
+                            Text(
+                              '$price ج.م',
+                              style: const TextStyle(fontWeight: FontWeight.w900, fontSize: 16, color: Color(0xFFEA580C)),
+                            ),
+                            if (isNegotiable)
+                              const Text(
+                                'قابل للتفاوض',
+                                style: TextStyle(fontSize: 10.5, fontWeight: FontWeight.w600, color: Color(0xFF0D9488)),
+                              ),
+                          ],
+                        ),
+                      ],
+                    ),
+                  ),
+
+                  // Post Caption
+                  Padding(
+                    padding: const EdgeInsets.fromLTRB(14, 0, 14, 10),
+                    child: Column(
+                      crossAxisAlignment: CrossAxisAlignment.start,
+                      children: [
+                        Text(title, style: const TextStyle(fontWeight: FontWeight.bold, fontSize: 15, color: Color(0xFF0F172A))),
+                        if (desc.trim().isNotEmpty) ...[
+                          const SizedBox(height: 4),
+                          Text(desc, style: TextStyle(fontSize: 13, height: 1.45, color: Colors.grey.shade800)),
+                        ],
+                      ],
+                    ),
+                  ),
+
+                  // Post Media
+                  _buildSocialPostImage(m['image_url'], title, categoryAr, price),
+                  const SizedBox(height: 8),
+
+                  // Social Action Footer
+                  const Divider(height: 1),
+                  Row(
+                    children: [
+                      Expanded(
+                        child: TextButton.icon(
+                          onPressed: rawPhone.length >= 8 ? () => _launchExternal('tel:${m['seller_phone']}') : null,
+                          icon: const Icon(Icons.phone_outlined, size: 18, color: Color(0xFFEA580C)),
+                          label: const Text('اتصال', style: TextStyle(fontSize: 12.5, fontWeight: FontWeight.bold)),
+                        ),
+                      ),
+                      Expanded(
+                        child: TextButton.icon(
+                          onPressed: waPhone.length >= 10
+                              ? () {
+                                  final msg = Uri.encodeComponent('مرحبًا، استفسار بخصوص إعلانك على سوق اطلبها: $title');
+                                  _launchExternal('https://wa.me/$waPhone?text=$msg');
+                                }
+                              : null,
+                          icon: const Icon(Icons.chat_outlined, size: 18, color: Color(0xFF059669)),
+                          label: const Text('واتساب', style: TextStyle(fontSize: 12.5, fontWeight: FontWeight.bold)),
+                        ),
+                      ),
+                      Expanded(
+                        child: TextButton.icon(
+                          onPressed: () {
+                            final shareText = '$title — $price ج.م\n$desc\nالمنطقة: $zoneName${rawPhone.isNotEmpty ? '\nللتواصل: ${m['seller_phone']}' : ''}';
+                            Clipboard.setData(ClipboardData(text: shareText));
+                            ScaffoldMessenger.of(context).showSnackBar(
+                              const SnackBar(content: Text('تم نسخ تفاصيل المنشور للمشاركة')),
+                            );
+                          },
+                          icon: const Icon(Icons.share_outlined, size: 18, color: Color(0xFF475569)),
+                          label: const Text('مشاركة', style: TextStyle(fontSize: 12.5, fontWeight: FontWeight.bold)),
+                        ),
+                      ),
+                    ],
+                  ),
+                ],
+              ),
+            );
+          }),
         const SizedBox(height: 14),
         const Text('طرودي النشطة', style: TextStyle(fontWeight: FontWeight.bold, fontSize: 15)),
         ...parcels.take(5).map((p) => Card(

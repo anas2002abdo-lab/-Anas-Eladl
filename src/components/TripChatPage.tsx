@@ -6,6 +6,7 @@ import {
   Bluetooth,
   Car,
   CheckCircle2,
+  ExternalLink,
   MapPin,
   MessageSquare,
   Navigation,
@@ -817,6 +818,56 @@ export const TripChatPage: React.FC<Props> = ({
               </div>
             )}
           </div>
+
+          {senderRole === 'captain' && (
+            <div className="grid grid-cols-1 sm:grid-cols-2 gap-2 text-xs">
+              {trip.pickup_lat != null && trip.pickup_lng != null && Number.isFinite(Number(trip.pickup_lat)) && Number.isFinite(Number(trip.pickup_lng)) ? (
+                <a
+                  href={`https://www.google.com/maps/search/?api=1&query=${Number(trip.pickup_lat).toFixed(6)},${Number(trip.pickup_lng).toFixed(6)}`}
+                  target="_blank"
+                  rel="noopener noreferrer"
+                  className="inline-flex items-center justify-between gap-2 px-3 py-2.5 rounded-xl bg-emerald-600 hover:bg-emerald-700 text-white font-bold min-h-[42px]"
+                >
+                  <span className="inline-flex items-center gap-1.5">
+                    <MapPin className="w-4 h-4 shrink-0" />
+                    <span>موقع الانطلاق (جوجل ماب)</span>
+                  </span>
+                  <span className="inline-flex items-center gap-1 text-[10px] font-mono-num bg-black/20 px-2 py-0.5 rounded" dir="ltr">
+                    {Number(trip.pickup_lat).toFixed(5)}, {Number(trip.pickup_lng).toFixed(5)}
+                    <ExternalLink className="w-3 h-3 shrink-0" />
+                  </span>
+                </a>
+              ) : (
+                <div className="inline-flex items-center justify-center gap-1.5 px-3 py-2.5 rounded-xl bg-slate-100 text-slate-500 font-semibold min-h-[42px]">
+                  <MapPin className="w-4 h-4 shrink-0" />
+                  <span>موقع الانطلاق بدون إحداثيات</span>
+                </div>
+              )}
+
+              {trip.dropoff_lat != null && trip.dropoff_lng != null && Number.isFinite(Number(trip.dropoff_lat)) && Number.isFinite(Number(trip.dropoff_lng)) ? (
+                <a
+                  href={`https://www.google.com/maps/search/?api=1&query=${Number(trip.dropoff_lat).toFixed(6)},${Number(trip.dropoff_lng).toFixed(6)}`}
+                  target="_blank"
+                  rel="noopener noreferrer"
+                  className="inline-flex items-center justify-between gap-2 px-3 py-2.5 rounded-xl bg-orange-600 hover:bg-orange-700 text-white font-bold min-h-[42px]"
+                >
+                  <span className="inline-flex items-center gap-1.5">
+                    <Navigation className="w-4 h-4 shrink-0" />
+                    <span>موقع الوجهة (جوجل ماب)</span>
+                  </span>
+                  <span className="inline-flex items-center gap-1 text-[10px] font-mono-num bg-black/20 px-2 py-0.5 rounded" dir="ltr">
+                    {Number(trip.dropoff_lat).toFixed(5)}, {Number(trip.dropoff_lng).toFixed(5)}
+                    <ExternalLink className="w-3 h-3 shrink-0" />
+                  </span>
+                </a>
+              ) : (
+                <div className="inline-flex items-center justify-center gap-1.5 px-3 py-2.5 rounded-xl bg-slate-100 text-slate-500 font-semibold min-h-[42px]">
+                  <Navigation className="w-4 h-4 shrink-0" />
+                  <span>موقع الوجهة بدون إحداثيات</span>
+                </div>
+              )}
+            </div>
+          )}
 
           {senderRole === 'admin' && (
             <GpsMapPicker

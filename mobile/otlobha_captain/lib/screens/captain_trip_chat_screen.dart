@@ -3,6 +3,7 @@ import 'dart:convert';
 import 'package:flutter/material.dart';
 import 'package:flutter_map/flutter_map.dart';
 import 'package:latlong2/latlong.dart';
+import 'package:url_launcher/url_launcher.dart';
 import 'package:web_socket_channel/io.dart';
 import 'package:web_socket_channel/web_socket_channel.dart';
 import '../core/api_client.dart';
@@ -342,6 +343,34 @@ class _CaptainTripChatScreenState extends State<CaptainTripChatScreen> {
     }
   }
 
+  Future<void> _openGoogleMapsCoords(double? lat, double? lng, {required String pointName}) async {
+    if (lat == null || lng == null || !lat.isFinite || !lng.isFinite || (lat == 0 && lng == 0)) {
+      if (mounted) {
+        ScaffoldMessenger.of(context).showSnackBar(
+          SnackBar(content: Text('لا توجد إحداثيات مسجلة لـ$pointName')),
+        );
+      }
+      return;
+    }
+    final latStr = lat.toStringAsFixed(6);
+    final lngStr = lng.toStringAsFixed(6);
+    final webMapsUri = Uri.parse('https://www.google.com/maps/search/?api=1&query=$latStr,$lngStr');
+    final geoUri = Uri.parse('geo:$latStr,$lngStr?q=$latStr,$lngStr');
+    try {
+      if (await launchUrl(webMapsUri, mode: LaunchMode.externalApplication)) return;
+      if (await launchUrl(geoUri, mode: LaunchMode.externalApplication)) return;
+    } catch (_) {
+      try {
+        if (await launchUrl(geoUri, mode: LaunchMode.externalApplication)) return;
+      } catch (_) {}
+    }
+    if (mounted) {
+      ScaffoldMessenger.of(context).showSnackBar(
+        SnackBar(content: Text('تعذر فتح تطبيق جوجل ماب على: ${lat.toStringAsFixed(5)}, ${lng.toStringAsFixed(5)}')),
+      );
+    }
+  }
+
   @override
   Widget build(BuildContext context) {
     final status = _trip?['status']?.toString() ?? 'captain_accepted';
@@ -407,6 +436,57 @@ class _CaptainTripChatScreenState extends State<CaptainTripChatScreen> {
                       'الأجرة المعتمدة للرحلة: $currentFare ج.م (يُعدل السعر إداريًا فقط بعد التفاوض)',
                       style: const TextStyle(fontSize: 11.5, color: Color(0xFF0F172A), fontWeight: FontWeight.w600),
                     ),
+                  ),
+                  const SizedBox(height: 6),
+                  Builder(
+                    builder: (_) {
+                      final rawPickLat = (_trip?['pickup_lat'] as num?)?.toDouble();
+                      final rawPickLng = (_trip?['pickup_lng'] as num?)?.toDouble();
+                      final hasPickup = rawPickLat != null && rawPickLng != null && rawPickLat.isFinite && rawPickLng.isFinite && !(rawPickLat == 0 && rawPickLng == 0);
+                      return Row(
+                        children: [
+                          Expanded(
+                            child: ElevatedButton.icon(
+                              style: ElevatedButton.styleFrom(
+                                backgroundColor: hasPickup ? const Color(0xFF059669) : Colors.grey.shade300,
+                                foregroundColor: hasPickup ? Colors.white : Colors.grey.shade700,
+                                padding: const EdgeInsets.symmetric(horizontal: 6, vertical: 6),
+                                minimumSize: const Size.fromHeight(40),
+                              ),
+                              onPressed: () => _openGoogleMapsCoords(rawPickLat, rawPickLng, pointName: 'مكان الانطلاق'),
+                              icon: const Icon(Icons.my_location, size: 15),
+                              label: Text(
+                                hasPickup
+                                    ? 'الانطلاق (${rawPickLat.toStringAsFixed(4)}, ${rawPickLng.toStringAsFixed(4)})'
+                                    : 'الانطلاق (بدون إحداثيات)',
+                                style: const TextStyle(fontSize: 10.5, fontWeight: FontWeight.bold),
+                                overflow: TextOverflow.ellipsis,
+                              ),
+                            ),
+                          ),
+                          const SizedBox(width: 6),
+                          Expanded(
+                            child: ElevatedButton.icon(
+                              style: ElevatedButton.styleFrom(
+                                backgroundColor: dropoffPoint != null ? const Color(0xFFEA580C) : Colors.grey.shade300,
+                                foregroundColor: dropoffPoint != null ? Colors.white : Colors.grey.shade700,
+                                padding: const EdgeInsets.symmetric(horizontal: 6, vertical: 6),
+                                minimumSize: const Size.fromHeight(40),
+                              ),
+                              onPressed: () => _openGoogleMapsCoords(dropoffLat, dropoffLng, pointName: 'مكان الوجهة'),
+                              icon: const Icon(Icons.flag_outlined, size: 15),
+                              label: Text(
+                                dropoffLat != null && dropoffLng != null
+                                    ? 'الوجهة (${dropoffLat.toStringAsFixed(4)}, ${dropoffLng.toStringAsFixed(4)})'
+                                    : 'الوجهة (بدون إحداثيات)',
+                                style: const TextStyle(fontSize: 10.5, fontWeight: FontWeight.bold),
+                                overflow: TextOverflow.ellipsis,
+                              ),
+                            ),
+                          ),
+                        ],
+                      );
+                    },
                   ),
                   const SizedBox(height: 6),
                   Wrap(

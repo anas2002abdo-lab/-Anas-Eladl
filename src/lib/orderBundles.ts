@@ -139,3 +139,104 @@ export function computeLiveEta(
   const arrivalTimeLabel = arrivalDate.toLocaleTimeString('ar-EG', { hour: '2-digit', minute: '2-digit' });
   return { distanceKm, etaMin, arrivalTimeLabel };
 }
+
+export function getOrderStoreNames(o: Pick<OrderRecord, 'merchant_name' | 'store_sections'>): string {
+  if (Array.isArray(o.store_sections) && o.store_sections.length > 0) {
+    const active = o.store_sections.filter((s) => s.prep_status !== 'cancelled');
+    const pool = active.length > 0 ? active : o.store_sections;
+    const names = Array.from(
+      new Set(pool.map((s) => String(s.merchant_name || '').trim()).filter(Boolean))
+    );
+    if (names.length > 0) return names.join(' + ');
+  }
+  return String(o.merchant_name || '').trim() || 'متجر اطلبها';
+}
+
+export function getOrderItemsSummary(
+  o: Pick<OrderRecord, 'items' | 'store_sections' | 'free_order_text' | 'order_channel'>,
+  isAr = true
+): { distinctCount: number; totalQty: number; label: string } {
+  const acceptedItems =
+    Array.isArray(o.store_sections) && o.store_sections.length > 0
+      ? o.store_sections
+          .filter((s) => s.prep_status !== 'cancelled')
+          .flatMap((s) => (Array.isArray(s.items) ? s.items : []))
+          .filter((it) => it.status !== 'rejected')
+      : Array.isArray(o.items)
+      ? o.items.filter((it) => it.status !== 'rejected')
+      : [];
+
+  const distinctCount = acceptedItems.length;
+  const totalQty = acceptedItems.reduce((sum, it) => sum + Math.max(1, Number(it.quantity || 1)), 0);
+
+  if (distinctCount > 0) {
+    if (isAr) {
+      const noun =
+        distinctCount === 1
+          ? 'صنف'
+          : distinctCount === 2
+          ? 'صنفان'
+          : distinctCount <= 10
+          ? 'أصناف'
+          : 'صنف';
+      const label = totalQty !== distinctCount ? `${distinctCount} ${noun} (${totalQty} قطعة)` : `${distinctCount} ${noun}`;
+      return { distinctCount, totalQty, label };
+    }
+    const label = `${distinctCount} ${distinctCount === 1 ? 'item' : 'items'}${
+      totalQty !== distinctCount ? ` (${totalQty} qty)` : ''
+    }`;
+    return { distinctCount, totalQty, label };
+  }
+
+  if (o.order_channel === 'prescription') {
+    return { distinctCount: 1, totalQty: 1, label: isAr ? 'روشتة طبية (1 طلب)' : 'Prescription (1)' };
+  }
+
+  const freeText = String(o.free_order_text || '').trim();
+  if (freeText) {
+    const lines = freeText
+      .split(/\r?\n/)
+      .map((s) => s.trim())
+      .filter(Boolean).length;
+    if (lines > 1) {
+      return {
+        distinctCount: lines,
+        totalQty: lines,
+        label: isAr ? `${lines} بنود (طلب نصي)` : `${lines} items (text)`,
+      };
+    }
+    return { distinctCount: 1, totalQty: 1, label: isAr ? '1 صنف (طلب نصي)' : '1 item (text)' };
+  }
+
+  return { distinctCount: 1, totalQty: 1, label: isAr ? '1 صنف' : '1 item' };
+}
+
+export function buildGoogleMapsCoordsTarget(
+  latRaw: unknown,
+  lngRaw: unknown
+): { lat: number; lng: number; coordsLabel: string; url: string } | null {
+  if (
+    latRaw === null ||
+    latRaw === undefined ||
+    latRaw === '' ||
+    lngRaw === null ||
+    lngRaw === undefined ||
+    lngRaw === ''
+  ) {
+    return null;
+  }
+  const lat = Number(latRaw);
+  const lng = Number(lngRaw);
+  if (!Number.isFinite(lat) || !Number.isFinite(lng) || (lat === 0 && lng === 0)) {
+    return null;
+  }
+  const latStr = lat.toFixed(6);
+  const lngStr = lng.toFixed(6);
+  return {
+    lat,
+    lng,
+    coordsLabel: `${lat.toFixed(5)}, ${lng.toFixed(5)}`,
+    url: `https://www.google.com/maps/search/?api=1&query=${latStr},${lngStr}`,
+  };
+}
+

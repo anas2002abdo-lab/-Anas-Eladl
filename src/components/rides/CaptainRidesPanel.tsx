@@ -67,6 +67,28 @@ function playOfferChime() {
   }
 }
 
+function buildGoogleMapsCoordsTarget(
+  latRaw: unknown,
+  lngRaw: unknown
+): { lat: number; lng: number; coordsText: string; url: string } | null {
+  if (latRaw === null || latRaw === undefined || latRaw === '' || lngRaw === null || lngRaw === undefined || lngRaw === '') {
+    return null;
+  }
+  const lat = Number(latRaw);
+  const lng = Number(lngRaw);
+  if (!Number.isFinite(lat) || !Number.isFinite(lng) || (lat === 0 && lng === 0)) {
+    return null;
+  }
+  const latStr = lat.toFixed(6);
+  const lngStr = lng.toFixed(6);
+  return {
+    lat,
+    lng,
+    coordsText: `${lat.toFixed(5)}, ${lng.toFixed(5)}`,
+    url: `https://www.google.com/maps/search/?api=1&query=${latStr},${lngStr}`,
+  };
+}
+
 export function CaptainRidesPanel({ captain, lang, onOpenTripChat, onRefreshCore, notify }: Props) {
   const isAr = lang === 'ar';
   const mapElRef = useRef<HTMLDivElement | null>(null);
@@ -675,6 +697,68 @@ export function CaptainRidesPanel({ captain, lang, onOpenTripChat, onRefreshCore
                       </div>
                     </div>
 
+                    {(() => {
+                      const pickupMapTarget = buildGoogleMapsCoordsTarget(offer.pickup_lat, offer.pickup_lng);
+                      const dropoffMapTarget = buildGoogleMapsCoordsTarget(offer.dropoff_lat, offer.dropoff_lng);
+                      return (
+                        <div className="grid grid-cols-1 sm:grid-cols-2 gap-2 text-xs">
+                          {pickupMapTarget ? (
+                            <a
+                              href={pickupMapTarget.url}
+                              target="_blank"
+                              rel="noopener noreferrer"
+                              className="flex items-center justify-between gap-2 px-3 py-2.5 rounded-xl bg-emerald-600 hover:bg-emerald-700 text-white font-bold shadow-xs transition-colors min-h-[44px]"
+                            >
+                              <span className="inline-flex items-center gap-1.5">
+                                <MapPin className="w-4 h-4 shrink-0" />
+                                <span>موقع الانطلاق (جوجل ماب)</span>
+                              </span>
+                              <span className="inline-flex items-center gap-1 text-[10px] font-mono-num bg-black/20 px-2 py-0.5 rounded-md" dir="ltr">
+                                {pickupMapTarget.coordsText}
+                                <ExternalLink className="w-3 h-3 shrink-0" />
+                              </span>
+                            </a>
+                          ) : (
+                            <button
+                              type="button"
+                              onClick={() => notify('لا توجد إحداثيات مسجلة لموقع الانطلاق في هذا الطلب')}
+                              className="flex items-center justify-center gap-1.5 px-3 py-2.5 rounded-xl bg-slate-100 border border-slate-200 text-slate-500 font-semibold min-h-[44px]"
+                            >
+                              <MapPin className="w-4 h-4 shrink-0" />
+                              <span>موقع الانطلاق بدون إحداثيات</span>
+                            </button>
+                          )}
+
+                          {dropoffMapTarget ? (
+                            <a
+                              href={dropoffMapTarget.url}
+                              target="_blank"
+                              rel="noopener noreferrer"
+                              className="flex items-center justify-between gap-2 px-3 py-2.5 rounded-xl bg-orange-600 hover:bg-orange-700 text-white font-bold shadow-xs transition-colors min-h-[44px]"
+                            >
+                              <span className="inline-flex items-center gap-1.5">
+                                <Navigation className="w-4 h-4 shrink-0" />
+                                <span>موقع الوجهة (جوجل ماب)</span>
+                              </span>
+                              <span className="inline-flex items-center gap-1 text-[10px] font-mono-num bg-black/20 px-2 py-0.5 rounded-md" dir="ltr">
+                                {dropoffMapTarget.coordsText}
+                                <ExternalLink className="w-3 h-3 shrink-0" />
+                              </span>
+                            </a>
+                          ) : (
+                            <button
+                              type="button"
+                              onClick={() => notify('وجهة العميل مكتوبة يدويًا بدون إحداثيات على الخريطة')}
+                              className="flex items-center justify-center gap-1.5 px-3 py-2.5 rounded-xl bg-slate-100 border border-slate-200 text-slate-500 font-semibold min-h-[44px]"
+                            >
+                              <Navigation className="w-4 h-4 shrink-0" />
+                              <span>الوجهة بدون إحداثيات</span>
+                            </button>
+                          )}
+                        </div>
+                      );
+                    })()}
+
                     <div className="flex flex-wrap items-center justify-between gap-2 text-xs bg-white p-3 rounded-xl border border-slate-200">
                       <span className="text-slate-700">
                         العميل: <strong>{offer.customer_name}</strong>
@@ -771,6 +855,64 @@ export function CaptainRidesPanel({ captain, lang, onOpenTripChat, onRefreshCore
                     <MessageSquare className="w-3.5 h-3.5 text-[#F5A623]" />
                     <span>محادثة العميل</span>
                   </button>
+                  {(() => {
+                    const pickupMapTarget = buildGoogleMapsCoordsTarget(activeTrip.pickup_lat, activeTrip.pickup_lng);
+                    const dropoffMapTarget = buildGoogleMapsCoordsTarget(activeTrip.dropoff_lat, activeTrip.dropoff_lng);
+                    return (
+                      <div className="w-full grid grid-cols-1 sm:grid-cols-2 gap-2">
+                        {pickupMapTarget ? (
+                          <a
+                            href={pickupMapTarget.url}
+                            target="_blank"
+                            rel="noopener noreferrer"
+                            className="inline-flex items-center justify-between gap-2 px-3 py-2 rounded-lg bg-emerald-600 hover:bg-emerald-700 text-white font-bold min-h-[40px]"
+                          >
+                            <span className="inline-flex items-center gap-1.5">
+                              <MapPin className="w-3.5 h-3.5 shrink-0" />
+                              <span>موقع الانطلاق (جوجل ماب)</span>
+                            </span>
+                            <span className="text-[10px] font-mono-num bg-black/20 px-1.5 py-0.5 rounded" dir="ltr">
+                              {pickupMapTarget.coordsText}
+                            </span>
+                          </a>
+                        ) : (
+                          <button
+                            type="button"
+                            onClick={() => notify('لا توجد إحداثيات مسجلة لنقطة الانطلاق')}
+                            className="inline-flex items-center justify-center gap-1.5 px-3 py-2 rounded-lg bg-slate-100 text-slate-500 font-semibold min-h-[40px]"
+                          >
+                            <MapPin className="w-3.5 h-3.5 shrink-0" />
+                            <span>الانطلاق بدون إحداثيات</span>
+                          </button>
+                        )}
+                        {dropoffMapTarget ? (
+                          <a
+                            href={dropoffMapTarget.url}
+                            target="_blank"
+                            rel="noopener noreferrer"
+                            className="inline-flex items-center justify-between gap-2 px-3 py-2 rounded-lg bg-orange-600 hover:bg-orange-700 text-white font-bold min-h-[40px]"
+                          >
+                            <span className="inline-flex items-center gap-1.5">
+                              <Navigation className="w-3.5 h-3.5 shrink-0" />
+                              <span>موقع الوجهة (جوجل ماب)</span>
+                            </span>
+                            <span className="text-[10px] font-mono-num bg-black/20 px-1.5 py-0.5 rounded" dir="ltr">
+                              {dropoffMapTarget.coordsText}
+                            </span>
+                          </a>
+                        ) : (
+                          <button
+                            type="button"
+                            onClick={() => notify('وجهة العميل مكتوبة يدويًا بدون إحداثيات على الخريطة')}
+                            className="inline-flex items-center justify-center gap-1.5 px-3 py-2 rounded-lg bg-slate-100 text-slate-500 font-semibold min-h-[40px]"
+                          >
+                            <Navigation className="w-3.5 h-3.5 shrink-0" />
+                            <span>الوجهة بدون إحداثيات</span>
+                          </button>
+                        )}
+                      </div>
+                    );
+                  })()}
                   <button
                     type="button"
                     onClick={openExternalNav}

@@ -7,6 +7,7 @@ import 'package:web_socket_channel/web_socket_channel.dart';
 import '../core/api_client.dart';
 import '../core/safe_camera_picker.dart';
 import '../core/ws_backoff.dart';
+import '../widgets/captain_order_details_block.dart';
 
 class CaptainOrderChatScreen extends StatefulWidget {
   final OtlobhaCaptainApi api;
@@ -340,6 +341,19 @@ class _CaptainOrderChatScreenState extends State<CaptainOrderChatScreen> {
                 ],
               ),
             ),
+            if (_order != null)
+              Container(
+                width: double.infinity,
+                padding: const EdgeInsets.symmetric(horizontal: 12, vertical: 10),
+                decoration: BoxDecoration(
+                  color: Colors.white,
+                  border: Border(bottom: BorderSide(color: Colors.grey.shade200)),
+                ),
+                child: CaptainOrderDetailsBlock(
+                  order: _order!,
+                  showHeaderNumberAndPrice: false,
+                ),
+              ),
             Expanded(
               child: _loading
                   ? const Center(child: CircularProgressIndicator())

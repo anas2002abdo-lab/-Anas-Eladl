@@ -5,10 +5,12 @@ import 'package:flutter/services.dart';
 import 'package:flutter_map/flutter_map.dart';
 import 'package:geolocator/geolocator.dart';
 import 'package:latlong2/latlong.dart';
+import 'package:url_launcher/url_launcher.dart';
 import 'package:web_socket_channel/io.dart';
 import 'package:web_socket_channel/web_socket_channel.dart';
 import '../core/api_client.dart';
 import '../core/ws_backoff.dart';
+import '../widgets/captain_order_details_block.dart';
 import 'captain_order_chat_screen.dart';
 import 'captain_trip_chat_screen.dart';
 
@@ -369,6 +371,139 @@ class _CaptainHomeScreenState extends State<CaptainHomeScreen> {
     return [];
   }
 
+  ({double lat, double lng, String label})? _parseCoords(dynamic latRaw, dynamic lngRaw) {
+    final lat = latRaw is num ? latRaw.toDouble() : double.tryParse((latRaw ?? '').toString());
+    final lng = lngRaw is num ? lngRaw.toDouble() : double.tryParse((lngRaw ?? '').toString());
+    if (lat == null || lng == null || !lat.isFinite || !lng.isFinite || (lat == 0 && lng == 0)) {
+      return null;
+    }
+    return (lat: lat, lng: lng, label: '${lat.toStringAsFixed(5)}, ${lng.toStringAsFixed(5)}');
+  }
+
+  Future<void> _openGoogleMapsCoords(dynamic latRaw, dynamic lngRaw, {required String pointName}) async {
+    final coords = _parseCoords(latRaw, lngRaw);
+    if (coords == null) {
+      if (mounted) {
+        ScaffoldMessenger.of(context).showSnackBar(
+          SnackBar(content: Text('لا توجد إحداثيات مسجلة لـ$pointName في هذا الطلب')),
+        );
+      }
+      return;
+    }
+    final latStr = coords.lat.toStringAsFixed(6);
+    final lngStr = coords.lng.toStringAsFixed(6);
+    final webMapsUri = Uri.parse('https://www.google.com/maps/search/?api=1&query=$latStr,$lngStr');
+    final geoUri = Uri.parse('geo:$latStr,$lngStr?q=$latStr,$lngStr');
+    try {
+      final launched = await launchUrl(webMapsUri, mode: LaunchMode.externalApplication);
+      if (launched) return;
+      final geoLaunched = await launchUrl(geoUri, mode: LaunchMode.externalApplication);
+      if (geoLaunched) return;
+    } catch (_) {
+      try {
+        final geoLaunched = await launchUrl(geoUri, mode: LaunchMode.externalApplication);
+        if (geoLaunched) return;
+      } catch (_) {}
+    }
+    if (mounted) {
+      ScaffoldMessenger.of(context).showSnackBar(
+        SnackBar(content: Text('تعذر فتح تطبيق جوجل ماب على الإحداثيات: ${coords.label}')),
+      );
+    }
+  }
+
+  Widget _buildRideMapsCoordButtons(Map<String, dynamic> rideData) {
+    final pickupCoords = _parseCoords(rideData['pickup_lat'], rideData['pickup_lng']);
+    final dropoffCoords = _parseCoords(rideData['dropoff_lat'], rideData['dropoff_lng']);
+    return Row(
+      children: [
+        Expanded(
+          child: ElevatedButton(
+            style: ElevatedButton.styleFrom(
+              backgroundColor: pickupCoords != null ? const Color(0xFF059669) : Colors.grey.shade300,
+              foregroundColor: pickupCoords != null ? Colors.white : Colors.grey.shade700,
+              padding: const EdgeInsets.symmetric(horizontal: 8, vertical: 8),
+              minimumSize: const Size.fromHeight(48),
+              shape: RoundedRectangleBorder(borderRadius: BorderRadius.circular(10)),
+            ),
+            onPressed: () => _openGoogleMapsCoords(
+              rideData['pickup_lat'],
+              rideData['pickup_lng'],
+              pointName: 'مكان الانطلاق',
+            ),
+            child: Column(
+              mainAxisSize: MainAxisSize.min,
+              children: [
+                const Row(
+                  mainAxisAlignment: MainAxisAlignment.center,
+                  children: [
+                    Icon(Icons.my_location, size: 15),
+                    SizedBox(width: 4),
+                    Flexible(
+                      child: Text(
+                        'الانطلاق (جوجل ماب)',
+                        style: TextStyle(fontSize: 11.5, fontWeight: FontWeight.bold),
+                        overflow: TextOverflow.ellipsis,
+                      ),
+                    ),
+                  ],
+                ),
+                const SizedBox(height: 2),
+                Text(
+                  pickupCoords?.label ?? 'بدون إحداثيات',
+                  style: const TextStyle(fontSize: 9.5, fontWeight: FontWeight.w600),
+                  textDirection: TextDirection.ltr,
+                ),
+              ],
+            ),
+          ),
+        ),
+        const SizedBox(width: 8),
+        Expanded(
+          child: ElevatedButton(
+            style: ElevatedButton.styleFrom(
+              backgroundColor: dropoffCoords != null ? const Color(0xFFEA580C) : Colors.grey.shade300,
+              foregroundColor: dropoffCoords != null ? Colors.white : Colors.grey.shade700,
+              padding: const EdgeInsets.symmetric(horizontal: 8, vertical: 8),
+              minimumSize: const Size.fromHeight(48),
+              shape: RoundedRectangleBorder(borderRadius: BorderRadius.circular(10)),
+            ),
+            onPressed: () => _openGoogleMapsCoords(
+              rideData['dropoff_lat'],
+              rideData['dropoff_lng'],
+              pointName: 'مكان الوجهة',
+            ),
+            child: Column(
+              mainAxisSize: MainAxisSize.min,
+              children: [
+                const Row(
+                  mainAxisAlignment: MainAxisAlignment.center,
+                  children: [
+                    Icon(Icons.flag_outlined, size: 15),
+                    SizedBox(width: 4),
+                    Flexible(
+                      child: Text(
+                        'الوجهة (جوجل ماب)',
+                        style: TextStyle(fontSize: 11.5, fontWeight: FontWeight.bold),
+                        overflow: TextOverflow.ellipsis,
+                      ),
+                    ),
+                  ],
+                ),
+                const SizedBox(height: 2),
+                Text(
+                  dropoffCoords?.label ?? 'بدون إحداثيات',
+                  style: const TextStyle(fontSize: 9.5, fontWeight: FontWeight.w600),
+                  textDirection: TextDirection.ltr,
+                ),
+              ],
+            ),
+          ),
+        ),
+      ],
+    );
+  }
+
   @override
   Widget build(BuildContext context) {
     final cap = widget.captain;
@@ -655,6 +790,8 @@ class _CaptainHomeScreenState extends State<CaptainHomeScreen> {
                       'المسافة: ${offer['distance_km']} كم · الأجرة: ${offer['estimated_fare']} ج.م',
                       style: const TextStyle(fontWeight: FontWeight.bold, color: _primaryRed, fontSize: 13.5),
                     ),
+                    const SizedBox(height: 8),
+                    _buildRideMapsCoordButtons(offer),
                     const SizedBox(height: 10),
                     Row(
                       children: [
@@ -809,15 +946,7 @@ class _CaptainHomeScreenState extends State<CaptainHomeScreen> {
                 child: Column(
                   crossAxisAlignment: CrossAxisAlignment.start,
                   children: [
-                    Row(
-                      mainAxisAlignment: MainAxisAlignment.spaceBetween,
-                      children: [
-                        Text('${o['order_number']}', style: const TextStyle(fontWeight: FontWeight.bold)),
-                        Text('${o['total_amount']} ج.م', style: const TextStyle(fontWeight: FontWeight.bold)),
-                      ],
-                    ),
-                    const SizedBox(height: 4),
-                    Text('${o['customer_name']} - ${o['address_landmark']}', style: const TextStyle(fontSize: 12)),
+                    CaptainOrderDetailsBlock(order: o),
                     const SizedBox(height: 8),
                     Wrap(
                       spacing: 8,
@@ -1070,6 +1199,8 @@ class _CaptainHomeScreenState extends State<CaptainHomeScreen> {
             Text('العميل: ${trip['customer_name']} ${phone.isNotEmpty ? '($phone)' : ''}', style: const TextStyle(fontSize: 12.5, fontWeight: FontWeight.w600)),
             Text('الانطلاق: ${trip['pickup_address']}', style: const TextStyle(fontSize: 12)),
             Text('الوجهة: ${trip['dropoff_address']}', style: const TextStyle(fontSize: 12)),
+            const SizedBox(height: 8),
+            _buildRideMapsCoordButtons(trip),
             const SizedBox(height: 8),
             Wrap(
               spacing: 6,

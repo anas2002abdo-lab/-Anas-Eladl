@@ -20,11 +20,13 @@ import {
   LogOut,
   MapPin,
   Menu,
+  MessageCircle,
   MessageSquare,
   Minus,
   Navigation,
   Package,
   Percent,
+  Phone,
   Pill,
   Plus,
   QrCode,
@@ -32,6 +34,7 @@ import {
   Search,
   Send,
   Settings,
+  Share2,
   ShieldCheck,
   ShoppingBag,
   ShoppingCart,
@@ -3759,42 +3762,159 @@ export const CustomerMobilePreview: React.FC<Props> = ({ lang, onNotify, onRefre
                   </button>
                 </form>
 
-                <div className="lg:col-span-8 grid grid-cols-1 sm:grid-cols-2 gap-4">
-                  {market.map((item) => (
-                    <div key={item.id} className="bg-white border border-slate-200 rounded-2xl overflow-hidden flex flex-col">
-                      {item.image_url ? (
-                        <img
-                          src={item.image_url}
-                          alt={item.title}
-                          referrerPolicy="no-referrer"
-                          className="w-full h-44 object-cover bg-slate-100"
-                        />
-                      ) : (
-                        <div className="w-full h-28 bg-slate-50 border-b border-slate-100 flex items-center justify-center text-slate-300">
-                          <Tag className="w-8 h-8" />
-                        </div>
-                      )}
-                      <div className="p-4 space-y-2 flex-1 flex flex-col justify-between">
-                        <div className="space-y-1.5">
-                          <div className="flex items-center justify-between text-xs text-slate-500">
-                            <span>{item.category_ar}</span>
-                            <span>{item.zone_name}</span>
-                          </div>
-                          <div className="flex items-center justify-between gap-2">
-                            <h4 className="text-sm font-bold text-slate-900">{item.title}</h4>
-                            <span className="text-[10px] font-semibold px-2 py-0.5 rounded bg-slate-100 text-slate-700 shrink-0">
-                              {item.condition === 'new' ? 'جديد' : 'مستعمل'}
-                            </span>
-                          </div>
-                          <p className="text-xs text-slate-600 line-clamp-2">{item.description}</p>
-                        </div>
-                        <div className="flex items-center justify-between pt-2 border-t border-slate-100">
-                          <span className="text-base font-bold text-orange-700 tabular-nums">{item.price} ج.م</span>
-                          <span className="text-xs text-slate-500">{item.seller_name}</span>
-                        </div>
-                      </div>
+                <div className="lg:col-span-8 max-w-2xl w-full space-y-5">
+                  {market.length === 0 ? (
+                    <div className="bg-white border border-slate-200 rounded-2xl p-8 text-center text-sm text-slate-500">
+                      لا توجد منشورات في سوق اطلبها حاليًا — كن أول من ينشر إعلانًا!
                     </div>
-                  ))}
+                  ) : (
+                    market.map((item) => {
+                      const sellerInitial = (item.seller_name || 'ع').trim().charAt(0) || 'ع';
+                      const rawPhone = String(item.seller_phone || '').replace(/\D/g, '');
+                      const waPhone = rawPhone.startsWith('01') ? `2${rawPhone}` : rawPhone;
+                      const createdMs = Date.parse(
+                        String(item.created_at || '').includes('T')
+                          ? String(item.created_at)
+                          : `${String(item.created_at || '').replace(' ', 'T')}Z`
+                      );
+                      let relativeTime = 'منشور حديث';
+                      if (Number.isFinite(createdMs)) {
+                        const diffMin = Math.max(0, Math.floor((Date.now() - createdMs) / 60000));
+                        if (diffMin < 2) relativeTime = 'الآن';
+                        else if (diffMin < 60) relativeTime = `منذ ${diffMin} دقيقة`;
+                        else if (diffMin < 1440) relativeTime = `منذ ${Math.floor(diffMin / 60)} ساعة`;
+                        else if (diffMin < 10080) relativeTime = `منذ ${Math.floor(diffMin / 1440)} يوم`;
+                        else relativeTime = new Date(createdMs).toLocaleDateString('ar-EG');
+                      }
+                      const shareText = `${item.title} — ${item.price} ج.م\n${item.description}\nالمنطقة: ${item.zone_name}${item.seller_phone ? `\nللتواصل: ${item.seller_phone}` : ''}`;
+
+                      return (
+                        <article
+                          key={item.id}
+                          className="bg-white border border-slate-200 rounded-2xl overflow-hidden shadow-sm"
+                        >
+                          {/* Post Header (Avatar + Seller Name + Time · Zone · Category) */}
+                          <header className="px-4 pt-4 pb-3 flex items-start justify-between gap-3">
+                            <div className="flex items-center gap-3 min-w-0">
+                              <div className="w-11 h-11 rounded-full bg-gradient-to-br from-orange-500 to-rose-600 text-white font-extrabold text-base flex items-center justify-center shrink-0 shadow-xs">
+                                {sellerInitial}
+                              </div>
+                              <div className="min-w-0">
+                                <div className="flex items-center gap-1.5 flex-wrap">
+                                  <h4 className="text-sm font-extrabold text-slate-900 truncate">
+                                    {item.seller_name || 'مستخدم اطلبها'}
+                                  </h4>
+                                  <span className="text-xs text-slate-400" aria-hidden="true">·</span>
+                                  <span className="text-xs font-semibold text-orange-700">
+                                    {item.condition === 'new' ? 'جديد' : 'مستعمل'}
+                                  </span>
+                                </div>
+                                <p className="text-xs text-slate-500 flex items-center gap-1.5 flex-wrap mt-0.5">
+                                  <span>{relativeTime}</span>
+                                  <span aria-hidden="true">·</span>
+                                  <span>{item.zone_name}</span>
+                                  <span aria-hidden="true">·</span>
+                                  <span>{item.category_ar}</span>
+                                </p>
+                              </div>
+                            </div>
+
+                            <div className="text-end shrink-0">
+                              <div className="text-lg font-extrabold text-orange-700 tabular-nums leading-tight">
+                                {item.price} ج.م
+                              </div>
+                              {item.is_negotiable && (
+                                <p className="text-[11px] text-teal-700 font-semibold mt-0.5">
+                                  قابل للتفاوض
+                                </p>
+                              )}
+                            </div>
+                          </header>
+
+                          {/* Post Caption Body */}
+                          <div className="px-4 pb-3 space-y-1.5">
+                            <h5 className="text-base font-bold text-slate-900 leading-snug">
+                              {item.title}
+                            </h5>
+                            {item.description && (
+                              <p className="text-sm text-slate-700 leading-relaxed whitespace-pre-line">
+                                {item.description}
+                              </p>
+                            )}
+                          </div>
+
+                          {/* Post Media */}
+                          {item.image_url ? (
+                            <div className="bg-slate-100 border-y border-slate-100">
+                              <img
+                                src={item.image_url}
+                                alt={item.title}
+                                referrerPolicy="no-referrer"
+                                className="w-full max-h-[420px] object-cover"
+                              />
+                            </div>
+                          ) : (
+                            <div className="mx-4 mb-3 rounded-xl bg-gradient-to-l from-orange-50 via-amber-50/70 to-slate-50 border border-orange-100 px-4 py-5 flex items-center justify-between gap-3">
+                              <div className="space-y-0.5">
+                                <p className="text-xs font-bold text-orange-800">{item.category_ar}</p>
+                                <p className="text-sm font-extrabold text-slate-900">{item.title}</p>
+                              </div>
+                              <span className="text-xl font-extrabold text-orange-700 tabular-nums shrink-0">
+                                {item.price} ج.م
+                              </span>
+                            </div>
+                          )}
+
+                          {/* Social Action Bar */}
+                          <footer className="px-3 py-2 border-t border-slate-100 grid grid-cols-3 gap-1.5 bg-slate-50/60">
+                            {rawPhone.length >= 8 ? (
+                              <a
+                                href={`tel:${item.seller_phone}`}
+                                className="flex items-center justify-center gap-1.5 py-2.5 px-2 rounded-xl text-xs font-bold text-slate-700 hover:bg-white hover:text-orange-700 transition-colors min-h-[42px]"
+                              >
+                                <Phone className="w-4 h-4 text-orange-600 shrink-0" />
+                                <span>اتصال بالبائع</span>
+                              </a>
+                            ) : (
+                              <div className="flex items-center justify-center gap-1.5 py-2.5 px-2 rounded-xl text-xs font-semibold text-slate-400 min-h-[42px]">
+                                <Phone className="w-4 h-4 shrink-0" />
+                                <span>اتصال غير متاح</span>
+                              </div>
+                            )}
+
+                            {waPhone.length >= 10 ? (
+                              <a
+                                href={`https://wa.me/${waPhone}?text=${encodeURIComponent(`مرحبًا، استفسار بخصوص إعلانك على سوق اطلبها: ${item.title}`)}`}
+                                target="_blank"
+                                rel="noopener noreferrer"
+                                className="flex items-center justify-center gap-1.5 py-2.5 px-2 rounded-xl text-xs font-bold text-slate-700 hover:bg-white hover:text-emerald-700 transition-colors min-h-[42px]"
+                              >
+                                <MessageCircle className="w-4 h-4 text-emerald-600 shrink-0" />
+                                <span>واتساب</span>
+                              </a>
+                            ) : (
+                              <div className="flex items-center justify-center gap-1.5 py-2.5 px-2 rounded-xl text-xs font-semibold text-slate-400 min-h-[42px]">
+                                <MessageCircle className="w-4 h-4 shrink-0" />
+                                <span>واتساب</span>
+                              </div>
+                            )}
+
+                            <button
+                              type="button"
+                              onClick={() => {
+                                navigator.clipboard?.writeText(shareText).catch(() => {});
+                                onNotify(isAr ? 'تم نسخ تفاصيل الإعلان للمشاركة' : 'Listing copied to share');
+                              }}
+                              className="flex items-center justify-center gap-1.5 py-2.5 px-2 rounded-xl text-xs font-bold text-slate-700 hover:bg-white hover:text-slate-900 transition-colors min-h-[42px]"
+                            >
+                              <Share2 className="w-4 h-4 text-slate-600 shrink-0" />
+                              <span>مشاركة</span>
+                            </button>
+                          </footer>
+                        </article>
+                      );
+                    })
+                  )}
                 </div>
               </div>
             )}
