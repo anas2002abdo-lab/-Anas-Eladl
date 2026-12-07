@@ -16208,6 +16208,21 @@ async function startServer() {
     })
   );
 
+  app.get(['/privacy-policy', '/privacy-policy.html', '/portal/customer/privacy-policy'], (_req, res) => {
+    const policyPath = path.resolve(process.cwd(), 'docs', 'privacy-policy.html');
+    res.setHeader('X-Content-Type-Options', 'nosniff');
+    res.setHeader('Cache-Control', 'public, max-age=300');
+    if (fs.existsSync(policyPath)) {
+      return res.sendFile(policyPath);
+    }
+    return res
+      .status(200)
+      .type('html')
+      .send(
+        `<!doctype html><!-- otlobha-customer-portal-marker --><html lang="ar" dir="rtl"><head><meta charset="utf-8" /><meta name="viewport" content="width=device-width,initial-scale=1" /><title>سياسة الخصوصية – اطلبها</title></head><body style="font-family:Tahoma,Arial,sans-serif;padding:24px;line-height:1.8;max-width:720px;margin:auto;"><h1>سياسة الخصوصية – تطبيق اطلبها (Otlobha)</h1><p>نجمع البيانات اللازمة فقط لتنفيذ طلبات التوصيل والمشاوير (الاسم، الهاتف، البريد الإلكتروني، عنوان التوصيل والموقع الجغرافي عند التفعيل، وتفاصيل الطلب) ولا نبيع بيانات المستخدمين مطلقًا. يمكنك حذف حسابك نهائيًا من داخل التطبيق عبر: الحساب &larr; حذف الحساب نهائيًا. للتواصل: anas2002abdo@gmail.com</p></body></html>`
+      );
+  });
+
   // Hard security barrier: customer portal / auth URLs must NEVER fall through to the Admin Dashboard SPA
   app.use(['/portal', '/auth', '/verify-email', '/forgot-password'], (_req, res) => {
     res.setHeader('X-Frame-Options', 'DENY');

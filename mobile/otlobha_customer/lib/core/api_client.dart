@@ -637,6 +637,15 @@ class OtlobhaCustomerApi {
     );
   }
 
+  /// External Privacy Policy page (GitHub Pages / isolated portal / backend fallback).
+  Uri privacyPolicyExternalUri() {
+    return _portalUri(
+      '/privacy-policy',
+      '/privacy-policy.html',
+      '/privacy-policy',
+    );
+  }
+
   /// Requests a 6-digit email verification code (used by in-app fallback if external portal is unavailable).
   Future<Map<String, dynamic>> requestEmailVerifyCode(String email) async {
     final cleanEmail = normalizeEmail(email) ?? sanitizeEmailInput(email);

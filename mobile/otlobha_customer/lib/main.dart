@@ -430,6 +430,47 @@ class _CustomerShellState extends State<CustomerShell> with WidgetsBindingObserv
     await _showInAppEmailVerifyDialog(targetEmail);
   }
 
+  Future<void> _openPrivacyPolicy() async {
+    final uri = api.privacyPolicyExternalUri();
+    final safeExternal = await api.isSafeExternalPortalUri(uri);
+    if (safeExternal) {
+      try {
+        final ok = await launchUrl(uri, mode: LaunchMode.externalApplication);
+        if (ok) return;
+      } catch (_) {}
+    }
+    if (!mounted) return;
+    await showDialog<void>(
+      context: context,
+      builder: (ctx) => Directionality(
+        textDirection: TextDirection.rtl,
+        child: AlertDialog(
+          title: const Text(
+            'سياسة الخصوصية وحماية البيانات',
+            style: TextStyle(fontWeight: FontWeight.w800, fontSize: 16),
+          ),
+          content: const SingleChildScrollView(
+            child: Text(
+              'نلتزم في تطبيق اطلبها (Otlobha) بحماية خصوصية بياناتك:\n\n'
+              '• البيانات التي نجمعها: الاسم، رقم الهاتف، البريد الإلكتروني، عنوان التوصيل والموقع الجغرافي (GPS) عند استخدامك ميزة تحديد الموقع، وتفاصيل الطلبات والشات، ومعرّف إشعارات FCM.\n'
+              '• الاستخدام والمشاركة: تُستخدم البيانات فقط لتنفيذ طلباتك ومشاركتها مع المتجر وكابتن التوصيل المختص، ولا يتم بيع أو مشاركة بياناتك مع أي أطراف تسويقية.\n'
+              '• الأمان: جميع الاتصالات مشفرة عبر بروتوكول HTTPS.\n'
+              '• حذف الحساب: يمكنك حذف حسابك وجميع بياناتك نهائيًا في أي وقت من قائمة الحساب عبر زر «حذف الحساب نهائيًا».\n'
+              '• التواصل: anas2002abdo@gmail.com',
+              style: TextStyle(fontSize: 13, height: 1.65),
+            ),
+          ),
+          actions: [
+            TextButton(
+              onPressed: () => Navigator.pop(ctx),
+              child: const Text('إغلاق'),
+            ),
+          ],
+        ),
+      ),
+    );
+  }
+
   Future<void> _showInAppEmailVerifyDialog(String email) async {
     final emailCtrl = TextEditingController(text: email);
     final codeCtrl = TextEditingController();
@@ -2886,6 +2927,7 @@ class _CustomerShellState extends State<CustomerShell> with WidgetsBindingObserv
         onRateCaptain: _showCaptainRatingDialog,
         onLogout: _logout,
         onDeleteAccount: _isGuest ? null : _showDeleteAccountSheet,
+        onOpenPrivacyPolicy: _openPrivacyPolicy,
       ),
       OffersScreen(
         api: api,
@@ -3364,6 +3406,15 @@ class _CustomerShellState extends State<CustomerShell> with WidgetsBindingObserv
                 } else {
                   _logout();
                 }
+              },
+            ),
+            ListTile(
+              dense: true,
+              leading: const Icon(Icons.privacy_tip_outlined, color: Color(0xFF334155)),
+              title: const Text('سياسة الخصوصية وحماية البيانات'),
+              onTap: () {
+                Navigator.pop(context);
+                _openPrivacyPolicy();
               },
             ),
             if (!_isGuest && _isAuthenticated)

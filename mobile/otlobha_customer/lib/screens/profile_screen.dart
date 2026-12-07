@@ -18,6 +18,7 @@ class ProfileScreen extends StatefulWidget {
   final VoidCallback onLogout;
   final VoidCallback? onDeleteAccount;
   final VoidCallback? onOpenFollowedStores;
+  final VoidCallback? onOpenPrivacyPolicy;
   final bool isGuest;
   final VoidCallback? onRequireAuth;
 
@@ -40,6 +41,7 @@ class ProfileScreen extends StatefulWidget {
     required this.onLogout,
     this.onDeleteAccount,
     this.onOpenFollowedStores,
+    this.onOpenPrivacyPolicy,
     this.isGuest = false,
     this.onRequireAuth,
   });
@@ -302,6 +304,24 @@ class _ProfileScreenState extends State<ProfileScreen> {
                     label: const Text('تسجيل الخروج'),
                   ),
                 ),
+                if (widget.onOpenPrivacyPolicy != null) ...[
+                  const SizedBox(height: 6),
+                  SizedBox(
+                    width: double.infinity,
+                    child: OutlinedButton.icon(
+                      style: OutlinedButton.styleFrom(
+                        foregroundColor: const Color(0xFF334155),
+                        side: const BorderSide(color: Color(0xFFCBD5E1)),
+                      ),
+                      onPressed: widget.onOpenPrivacyPolicy,
+                      icon: const Icon(Icons.privacy_tip_outlined, size: 18),
+                      label: const Text(
+                        'سياسة الخصوصية وحماية البيانات',
+                        style: TextStyle(fontWeight: FontWeight.w700, fontSize: 13),
+                      ),
+                    ),
+                  ),
+                ],
                 if (widget.onDeleteAccount != null) ...[
                   const SizedBox(height: 6),
                   SizedBox(

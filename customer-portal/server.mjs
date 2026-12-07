@@ -79,9 +79,40 @@ function renderPortalHomeHtml() {
     <div style="display:flex;flex-direction:column;gap:12px;">
       <a href="/verify-email" style="display:block;padding:13px 16px;border-radius:12px;background:#A92224;color:#FFFFFF;text-decoration:none;font-weight:800;font-size:15px;">توثيق البريد الإلكتروني برمز التحقق</a>
       <a href="/forgot-password" style="display:block;padding:13px 16px;border-radius:12px;background:#FFF5F5;color:#A92224;border:1px solid #FECACA;text-decoration:none;font-weight:800;font-size:15px;">استعادة كلمة المرور</a>
+      <a href="/privacy-policy" style="display:block;padding:12px 16px;border-radius:12px;background:#F8FAFC;color:#0F172A;border:1px solid #CBD5E1;text-decoration:none;font-weight:700;font-size:14px;">سياسة الخصوصية وحماية البيانات</a>
       <a href="otlobha://home" style="display:block;padding:12px 16px;border-radius:12px;background:#0F172A;color:#FFFFFF;text-decoration:none;font-weight:700;font-size:14px;">العودة إلى تطبيق اطلبها</a>
     </div>
     <p style="margin:20px 0 0;font-size:12px;color:#94A3B8;">اطلبها – Otlobha Customer Accounts</p>
+  </div>
+</body>
+</html>`;
+}
+
+function renderPrivacyPolicyHtml() {
+  return `<!doctype html>
+<!-- otlobha-customer-portal-marker -->
+<html lang="ar" dir="rtl">
+<head>
+  <meta charset="utf-8" />
+  <meta name="viewport" content="width=device-width,initial-scale=1" />
+  <title>سياسة الخصوصية – تطبيق اطلبها (Otlobha Privacy Policy)</title>
+</head>
+<body style="margin:0;background:#F8FAFC;font-family:Tahoma,Arial,sans-serif;color:#0F172A;line-height:1.8;padding:20px 14px 40px;">
+  <div style="max-width:760px;margin:0 auto;background:#FFFFFF;border:1px solid #E2E8F0;border-radius:20px;padding:26px 22px;box-shadow:0 12px 32px rgba(15,23,42,0.06);">
+    <h1 style="margin:0 0 6px;font-size:20px;font-weight:800;">سياسة الخصوصية – تطبيق اطلبها (Otlobha)</h1>
+    <p style="margin:0 0 18px;font-size:12.5px;color:#64748B;">آخر تحديث: ديسمبر 2026</p>
+    <p style="font-size:13.5px;color:#334155;">نلتزم في تطبيق <strong>اطلبها</strong> بحماية خصوصية بياناتك. نجمع فقط البيانات اللازمة لتشغيل حسابك وتنفيذ طلبات التوصيل والمشاوير (الاسم، الهاتف، البريد الإلكتروني، عنوان التوصيل والموقع الجغرافي عند تفعيله، وتفاصيل الطلبات والشات، ومعرّف إشعارات FCM).</p>
+    <ul style="font-size:13.5px;color:#334155;padding-right:20px;">
+      <li>لا نبيع أو نشارك بياناتك الشخصية مع أطراف تسويقية مطلقًا.</li>
+      <li>تُشارك بيانات التوصيل فقط مع المتجر وكابتن التوصيل المكلف بتنفيذ طلبك.</li>
+      <li>جميع الاتصالات مشفرة عبر HTTPS.</li>
+      <li>يمكنك حذف حسابك نهائيًا في أي وقت من داخل التطبيق: <strong>الحساب &larr; حذف الحساب نهائيًا</strong>.</li>
+    </ul>
+    <p style="font-size:13.5px;color:#334155;">للتواصل حول الخصوصية: <a href="mailto:anas2002abdo@gmail.com">anas2002abdo@gmail.com</a></p>
+    <hr style="border:none;border-top:1px dashed #CBD5E1;margin:20px 0;" />
+    <div dir="ltr" style="text-align:left;font-size:13px;color:#334155;">
+      <strong>Otlobha Privacy Policy:</strong> We collect account details (name, phone, email), delivery address/GPS coordinates when enabled, order/chat history, optional user-uploaded images, and FCM notification tokens solely to fulfill delivery orders and secure your account. We never sell personal data. You can permanently delete your account inside the app under <strong>Profile &rarr; Delete Account Permanently</strong>. Contact: <a href="mailto:anas2002abdo@gmail.com">anas2002abdo@gmail.com</a>
+    </div>
   </div>
 </body>
 </html>`;
@@ -576,6 +607,15 @@ const server = http.createServer(async (req, res) => {
     const email = normalizeEmailPrefill(parsed.searchParams.get('email') || '');
     const autoSend = parsed.searchParams.get('auto') === '1';
     return sendHtml(res, 200, renderVerifyEmailHtml(email, autoSend));
+  }
+
+  if (
+    method === 'GET' &&
+    (pathname === '/privacy-policy' ||
+      pathname === '/privacy-policy.html' ||
+      pathname === '/portal/customer/privacy-policy')
+  ) {
+    return sendHtml(res, 200, renderPrivacyPolicyHtml());
   }
 
   if (

@@ -400,18 +400,39 @@ if manifest_path.exists():
     cwd_name = Path.cwd().name.lower()
     is_captain_app = "captain" in expected_pkg or "captain" in cwd_name
     is_merchant_app = "merchant" in expected_pkg or "merchant" in cwd_name
-    default_channel = "otlobha_dispatch_channel" if (is_captain_app or is_merchant_app) else "otlobha_orders_channel"
+    is_driver_or_merchant = is_captain_app or is_merchant_app
+    default_channel = "otlobha_dispatch_channel" if is_driver_or_merchant else "otlobha_orders_channel"
 
-    required_permissions = [
-        "android.permission.INTERNET",
-        "android.permission.POST_NOTIFICATIONS",
-        "android.permission.VIBRATE",
-        "android.permission.WAKE_LOCK",
-        "android.permission.RECEIVE_BOOT_COMPLETED",
-        "android.permission.FOREGROUND_SERVICE",
-        "android.permission.FOREGROUND_SERVICE_DATA_SYNC",
-        "android.permission.SCHEDULE_EXACT_ALARM",
-    ]
+    if is_driver_or_merchant:
+        required_permissions = [
+            "android.permission.INTERNET",
+            "android.permission.POST_NOTIFICATIONS",
+            "android.permission.VIBRATE",
+            "android.permission.WAKE_LOCK",
+            "android.permission.RECEIVE_BOOT_COMPLETED",
+            "android.permission.FOREGROUND_SERVICE",
+            "android.permission.FOREGROUND_SERVICE_DATA_SYNC",
+            "android.permission.SCHEDULE_EXACT_ALARM",
+        ]
+    else:
+        required_permissions = [
+            "android.permission.INTERNET",
+            "android.permission.POST_NOTIFICATIONS",
+            "android.permission.VIBRATE",
+        ]
+        m_text = m_text.replace('android:usesCleartextTraffic="true"', 'android:usesCleartextTraffic="false"')
+        for restricted_perm in (
+            "android.permission.FOREGROUND_SERVICE",
+            "android.permission.FOREGROUND_SERVICE_DATA_SYNC",
+            "android.permission.SCHEDULE_EXACT_ALARM",
+        ):
+            m_text = re.sub(
+                rf'^\s*<uses-permission[^>]*android:name="{re.escape(restricted_perm)}"[^>]*/>\s*\n?',
+                "",
+                m_text,
+                flags=re.MULTILINE,
+            )
+
     perm_lines = []
     for perm in required_permissions:
         if perm not in m_text:
@@ -476,7 +497,7 @@ if manifest_path.exists():
         if deep_link_blocks:
             m_text = m_text.replace("</activity>", "\n".join(deep_link_blocks) + "\n        </activity>", 1)
 
-    if "</application>" in m_text:
+    if is_driver_or_merchant and "</application>" in m_text:
         bg_components_xml = ""
         if "OtlobhaBgPushService" not in m_text:
             bg_components_xml += (
@@ -519,7 +540,10 @@ if manifest_path.exists():
             m_text = m_text.replace("</application>", bg_components_xml, 1)
 
     manifest_path.write_text(m_text, encoding="utf-8")
-    print(f"[FCM Android Setup] Patched AndroidManifest.xml with ForegroundService (OtlobhaBgPushService), POST_NOTIFICATIONS, WAKE_LOCK, RECEIVE_BOOT_COMPLETED, JobService, AlarmReceiver, BootReceiver, channel '{default_channel}', and FLUTTER_NOTIFICATION_CLICK.")
+    if is_driver_or_merchant:
+        print(f"[FCM Android Setup] Patched AndroidManifest.xml with ForegroundService, ExactAlarm, JobService, BootReceiver, channel '{default_channel}', and FLUTTER_NOTIFICATION_CLICK.")
+    else:
+        print(f"[FCM Android Setup] Patched Customer AndroidManifest.xml (Google Play compliant FCM-only mode, channel '{default_channel}', deep links enabled).")
 
 # --- 4. Generate Zero-Dependency Native Android Background Notification Engine (OS JobScheduler + BootReceiver + MainActivity Bridge) ---
 expected_pkg_raw = os.environ.get("EXPECTED_PKG", "").strip()
@@ -1488,12 +1512,98 @@ class MainActivity : FlutterActivity() {{
 }}
 """
 
-(pkg_dir / "OtlobhaBgPollEngine.kt").write_text(poll_engine_kt, encoding="utf-8")
-(pkg_dir / "OtlobhaBgPushService.kt").write_text(push_service_kt, encoding="utf-8")
-(pkg_dir / "OtlobhaBgAlarmReceiver.kt").write_text(alarm_receiver_kt, encoding="utf-8")
-(pkg_dir / "OtlobhaBgJobService.kt").write_text(job_service_kt, encoding="utf-8")
-(pkg_dir / "OtlobhaBgScheduler.kt").write_text(scheduler_kt, encoding="utf-8")
-(pkg_dir / "OtlobhaBootReceiver.kt").write_text(boot_receiver_kt, encoding="utf-8")
-main_kt_path.write_text(main_activity_kt, encoding="utf-8")
-print(f"[FCM Android Setup] Generated Triple-Layer ForegroundService + Exact-Alarm + JobScheduler Background Notification Engine in {pkg_dir} ({pkg_name}) targeting {fallback_api_base}.")
+if is_captain or is_merchant:
+    (pkg_dir / "OtlobhaBgPollEngine.kt").write_text(poll_engine_kt, encoding="utf-8")
+    (pkg_dir / "OtlobhaBgPushService.kt").write_text(push_service_kt, encoding="utf-8")
+    (pkg_dir / "OtlobhaBgAlarmReceiver.kt").write_text(alarm_receiver_kt, encoding="utf-8")
+    (pkg_dir / "OtlobhaBgJobService.kt").write_text(job_service_kt, encoding="utf-8")
+    (pkg_dir / "OtlobhaBgScheduler.kt").write_text(scheduler_kt, encoding="utf-8")
+    (pkg_dir / "OtlobhaBootReceiver.kt").write_text(boot_receiver_kt, encoding="utf-8")
+    main_kt_path.write_text(main_activity_kt, encoding="utf-8")
+    print(f"[FCM Android Setup] Generated Triple-Layer ForegroundService + Exact-Alarm + JobScheduler Background Notification Engine in {pkg_dir} ({pkg_name}) targeting {fallback_api_base}.")
+else:
+    for obsolete_kt in (
+        "OtlobhaBgPollEngine.kt",
+        "OtlobhaBgPushService.kt",
+        "OtlobhaBgAlarmReceiver.kt",
+        "OtlobhaBgJobService.kt",
+        "OtlobhaBgScheduler.kt",
+        "OtlobhaBootReceiver.kt",
+    ):
+        p = pkg_dir / obsolete_kt
+        if p.exists():
+            p.unlink()
+
+    customer_main_kt = f"""package {pkg_name}
+
+import android.content.Intent
+import android.os.Bundle
+import io.flutter.embedding.android.FlutterActivity
+import io.flutter.embedding.engine.FlutterEngine
+import io.flutter.plugin.common.MethodChannel
+
+class MainActivity : FlutterActivity() {{
+    private val bgChannelName = "com.otlobha/background_push"
+    private val deepLinkChannelName = "com.otlobha.customer/deep_links"
+    private var deepLinkChannel: MethodChannel? = null
+    private var pendingDeepLinkUrl: String? = null
+
+    override fun onCreate(savedInstanceState: Bundle?) {{
+        super.onCreate(savedInstanceState)
+        try {{
+            captureDeepLinkFromIntent(intent, notifyFlutter = false)
+        }} catch (_: Throwable) {{
+        }}
+    }}
+
+    override fun onNewIntent(intent: Intent) {{
+        super.onNewIntent(intent)
+        try {{
+            setIntent(intent)
+            captureDeepLinkFromIntent(intent, notifyFlutter = true)
+        }} catch (_: Throwable) {{
+        }}
+    }}
+
+    override fun configureFlutterEngine(flutterEngine: FlutterEngine) {{
+        super.configureFlutterEngine(flutterEngine)
+        try {{
+            MethodChannel(flutterEngine.dartExecutor.binaryMessenger, bgChannelName)
+                .setMethodCallHandler {{ call, result ->
+                    when (call.method) {{
+                        "consumeInitialNotification" -> result.success(null)
+                        "scheduleBackgroundSync" -> result.success(true)
+                        else -> result.notImplemented()
+                    }}
+                }}
+            deepLinkChannel = MethodChannel(flutterEngine.dartExecutor.binaryMessenger, deepLinkChannelName)
+            deepLinkChannel?.setMethodCallHandler {{ call, result ->
+                when (call.method) {{
+                    "consumeInitialDeepLink" -> {{
+                        val url = pendingDeepLinkUrl
+                        pendingDeepLinkUrl = null
+                        result.success(url)
+                    }}
+                    else -> result.notImplemented()
+                }}
+            }}
+        }} catch (_: Throwable) {{
+        }}
+    }}
+
+    private fun captureDeepLinkFromIntent(intent: Intent?, notifyFlutter: Boolean) {{
+        val deepUrl = intent?.dataString?.trim() ?: return
+        if (deepUrl.startsWith("otlobha://") || deepUrl.contains("/store/")) {{
+            intent.data = null
+            if (notifyFlutter && deepLinkChannel != null) {{
+                deepLinkChannel?.invokeMethod("onDeepLink", deepUrl)
+            }} else {{
+                pendingDeepLinkUrl = deepUrl
+            }}
+        }}
+    }}
+}}
+"""
+    main_kt_path.write_text(customer_main_kt, encoding="utf-8")
+    print(f"[FCM Android Setup] Generated Google Play compliant MainActivity (FCM + deep links) in {pkg_dir} ({pkg_name}).")
 PYEOF
