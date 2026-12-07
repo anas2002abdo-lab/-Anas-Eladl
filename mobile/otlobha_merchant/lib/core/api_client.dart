@@ -601,6 +601,8 @@ class MerchantApiClient {
     double? weightStep,
     String? weightUnit,
     double? minOrderQty,
+    List<Map<String, dynamic>>? addons,
+    String? addonsText,
   }) async {
     final uri = Uri.parse(
       '${MerchantAppConfig.normalizedBaseUrl}/api/products/${Uri.encodeComponent(productId)}',
@@ -623,29 +625,13 @@ class MerchantApiClient {
     if (weightStep != null && weightStep > 0) payload['weight_step'] = weightStep;
     if (weightUnit != null && weightUnit.trim().isNotEmpty) payload['weight_unit'] = weightUnit.trim();
     if (minOrderQty != null && minOrderQty > 0) payload['min_order_qty'] = minOrderQty;
+    if (addons != null) payload['addons'] = addons;
+    if (addonsText != null) payload['addons_text'] = addonsText;
 
     final res = await _authedRequest(() => http
         .patch(uri, headers: _headers(), body: jsonEncode(payload))
         .timeout(const Duration(seconds: 20)));
     _decode(res);
-  }
-
-  Future<String> removeProductBackground(String imageDataUrl) async {
-    final uri = Uri.parse(
-      '${MerchantAppConfig.normalizedBaseUrl}/api/merchant/products/remove-background',
-    );
-    final res = await _authedRequest(() => http
-        .post(
-          uri,
-          headers: _headers(),
-          body: jsonEncode({'image_data_url': imageDataUrl}),
-        )
-        .timeout(const Duration(seconds: 45)));
-    final data = _decode(res);
-    if (data is Map && data['image_url'] is String && (data['image_url'] as String).trim().isNotEmpty) {
-      return (data['image_url'] as String).trim();
-    }
-    throw Exception('تعذر استلام الصورة المعالجة بالخلفية البيضاء من الخادم.');
   }
 
   Future<Map<String, dynamic>> submitNewProductRequest({
@@ -664,6 +650,8 @@ class MerchantApiClient {
     bool isWeighted = false,
     double weightStep = 0.25,
     String weightUnit = 'كجم',
+    List<Map<String, dynamic>>? addons,
+    String? addonsText,
   }) async {
     final uri = Uri.parse('${MerchantAppConfig.normalizedBaseUrl}/api/merchant/master-catalog/request-new');
     final idemKey = generateIdempotencyKey();
@@ -687,6 +675,8 @@ class MerchantApiClient {
             'is_weighted': isWeighted,
             'weight_step': weightStep,
             'weight_unit': weightUnit,
+            if (addons != null) 'addons': addons,
+            if (addonsText != null && addonsText.trim().isNotEmpty) 'addons_text': addonsText.trim(),
           }),
         )
         .timeout(const Duration(seconds: 25)));
@@ -977,6 +967,7 @@ class MerchantApiClient {
     int prepTimeMinutes = 15,
     List<Map<String, dynamic>> sizes = const [],
     List<Map<String, dynamic>> addons = const [],
+    String? addonsText,
     bool isAvailable = true,
   }) async {
     final uri = Uri.parse('${MerchantAppConfig.normalizedBaseUrl}/api/merchant/menu-items');
@@ -994,6 +985,7 @@ class MerchantApiClient {
             'prep_time_minutes': prepTimeMinutes,
             'sizes': sizes,
             'addons': addons,
+            if (addonsText != null && addonsText.trim().isNotEmpty) 'addons_text': addonsText.trim(),
             'is_available': isAvailable,
           }),
         )
@@ -1004,24 +996,32 @@ class MerchantApiClient {
   Future<Map<String, dynamic>> updateMenuItem({
     required String itemId,
     String? nameAr,
+    String? description,
+    String? imageUrl,
     double? basePrice,
+    double? salePrice,
     int? prepTimeMinutes,
     bool? isAvailable,
     bool? isPaused,
     List<Map<String, dynamic>>? sizes,
     List<Map<String, dynamic>>? addons,
+    String? addonsText,
   }) async {
     final uri = Uri.parse(
       '${MerchantAppConfig.normalizedBaseUrl}/api/merchant/menu-items/${Uri.encodeComponent(itemId)}',
     );
     final payload = <String, dynamic>{};
     if (nameAr != null) payload['name_ar'] = nameAr.trim();
+    if (description != null) payload['description'] = description.trim();
+    if (imageUrl != null) payload['image_url'] = imageUrl.trim();
     if (basePrice != null) payload['base_price'] = basePrice;
+    if (salePrice != null) payload['sale_price'] = salePrice;
     if (prepTimeMinutes != null) payload['prep_time_minutes'] = prepTimeMinutes;
     if (isAvailable != null) payload['is_available'] = isAvailable;
     if (isPaused != null) payload['is_paused'] = isPaused;
     if (sizes != null) payload['sizes'] = sizes;
     if (addons != null) payload['addons'] = addons;
+    if (addonsText != null) payload['addons_text'] = addonsText;
     final res = await _authedRequest(() => http
         .patch(uri, headers: _headers(), body: jsonEncode(payload))
         .timeout(const Duration(seconds: 20)));

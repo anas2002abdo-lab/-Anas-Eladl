@@ -18,6 +18,7 @@ function attachOptionalAuth(req: Request, _res: Response, next: NextFunction): v
 import { db, hashPassword, recordAuditLog, uid } from './db.ts';
 import { isObjectStoragePublicUrl } from './objectStorage.ts';
 import { linkMerchantOffersToMainCategory } from './mainCategoriesSystem.ts';
+import { resolveCanonicalProductAddonsUpdate, resolveProductAddonsFromRow } from './productAddons.ts';
 import {
   MERCHANT_ACTIVITY_REGISTRY,
   MERCHANT_STAFF_ROLES,
@@ -1635,7 +1636,7 @@ export function registerMerchantOnboardingRoutes(app: Express, deps: MerchantOnb
         is_available: Boolean(r.is_available),
         prep_time_minutes: Number(r.prep_time_minutes || 15),
         variants: safeJsonParse<Array<{ label: string; price: number }>>(r.variants_json, []),
-        addons: safeJsonParse<Array<{ label: string; price: number }>>(r.addons_json, []),
+        addons: resolveProductAddonsFromRow(r),
         meal_section: String(r.meal_section || ''),
       })),
     });
@@ -1670,15 +1671,11 @@ export function registerMerchantOnboardingRoutes(app: Express, deps: MerchantOnb
             price: Math.max(0, Number((v as Record<string, unknown>).price || 0)),
           }))
       : [];
-    const addons = Array.isArray(body.addons)
-      ? body.addons
-          .filter((a) => a && typeof a === 'object' && String((a as Record<string, unknown>).label || '').trim())
-          .map((a) => ({
-            label: String((a as Record<string, unknown>).label).trim().slice(0, 60),
-            price: Math.max(0, Number((a as Record<string, unknown>).price || 0)),
-          }))
-      : [];
-    const addonsText = addons.map((a) => (a.price > 0 ? `${a.label} (+${a.price} ج.م)` : a.label)).join('، ');
+    const { addons, addons_json: addonsJsonStr, addons_text: addonsText } = resolveCanonicalProductAddonsUpdate({
+      addons: body.addons,
+      addons_json: body.addons_json,
+      addons_text: body.addons_text,
+    });
     const mealSection = String(body.meal_section || '').trim().slice(0, 80);
 
     // Pick an existing active category_id without ever mutating categories table!
@@ -1720,7 +1717,7 @@ export function registerMerchantOnboardingRoutes(app: Express, deps: MerchantOnb
       body.is_available === false ? 0 : 1,
       prepMinutes,
       JSON.stringify(variants),
-      JSON.stringify(addons),
+      addonsJsonStr,
       mealSection
     );
 
@@ -1779,20 +1776,14 @@ export function registerMerchantOnboardingRoutes(app: Express, deps: MerchantOnb
             }))
         : safeJsonParse<Array<{ label: string; price: number }>>(existing.variants_json, []);
 
-    const nextAddons =
-      body.addons !== undefined && Array.isArray(body.addons)
-        ? body.addons
-            .filter((a) => a && typeof a === 'object' && String((a as Record<string, unknown>).label || '').trim())
-            .map((a) => ({
-              label: String((a as Record<string, unknown>).label).trim().slice(0, 60),
-              price: Math.max(0, Number((a as Record<string, unknown>).price || 0)),
-            }))
-        : safeJsonParse<Array<{ label: string; price: number }>>(existing.addons_json, []);
-
-    const nextAddonsText =
-      body.addons !== undefined
-        ? nextAddons.map((a) => (a.price > 0 ? `${a.label} (+${a.price} ج.م)` : a.label)).join('، ')
-        : String(existing.addons_text || '');
+    const { addons: nextAddons, addons_json: nextAddonsJson, addons_text: nextAddonsText } =
+      resolveCanonicalProductAddonsUpdate({
+        addons: body.addons,
+        addons_json: body.addons_json,
+        addons_text: body.addons_text,
+        existing_addons_json: existing.addons_json,
+        existing_addons_text: existing.addons_text,
+      });
 
     db.prepare(
       `UPDATE products SET
@@ -1818,7 +1809,7 @@ export function registerMerchantOnboardingRoutes(app: Express, deps: MerchantOnb
       body.is_available !== undefined ? (body.is_available ? 1 : 0) : existing.is_available,
       nextPrep,
       JSON.stringify(nextVariants),
-      JSON.stringify(nextAddons),
+      nextAddonsJson,
       nextAddonsText,
       body.meal_section !== undefined ? String(body.meal_section || '').trim().slice(0, 80) : String(existing.meal_section || ''),
       productId

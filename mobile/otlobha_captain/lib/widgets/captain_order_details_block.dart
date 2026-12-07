@@ -39,7 +39,7 @@ class CaptainOrderDetailsBlock extends StatelessWidget {
     return fallback.isNotEmpty ? fallback : 'متجر اطلبها';
   }
 
-  static String resolveItemsSummary(Map<String, dynamic> o) {
+  static List<Map<String, dynamic>> resolveAcceptedItems(Map<String, dynamic> o) {
     final rawSections = (o['store_sections'] as List?) ?? [];
     final acceptedItems = <Map<String, dynamic>>[];
 
@@ -62,6 +62,11 @@ class CaptainOrderDetailsBlock extends StatelessWidget {
         }
       }
     }
+    return acceptedItems;
+  }
+
+  static String resolveItemsSummary(Map<String, dynamic> o) {
+    final acceptedItems = resolveAcceptedItems(o);
 
     if (acceptedItems.isNotEmpty) {
       final distinct = acceptedItems.length;
@@ -154,6 +159,7 @@ class CaptainOrderDetailsBlock extends StatelessWidget {
     final customerName = (order['customer_name'] ?? '').toString().trim();
     final customerPhone = (order['customer_phone'] ?? '').toString().trim();
     final totalAmount = order['total_amount'] ?? 0;
+    final acceptedItems = resolveAcceptedItems(order);
     final itemsSummary = resolveItemsSummary(order);
     final coords = parseCoords(order['customer_lat'], order['customer_lng']);
 
@@ -331,6 +337,80 @@ class CaptainOrderDetailsBlock extends StatelessWidget {
             ),
           ],
         ),
+        if (acceptedItems.isNotEmpty) ...[
+          const SizedBox(height: 6),
+          Container(
+            width: double.infinity,
+            padding: const EdgeInsets.symmetric(horizontal: 8, vertical: 6),
+            decoration: BoxDecoration(
+              color: const Color(0xFFF8FAFC),
+              borderRadius: BorderRadius.circular(8),
+              border: Border.all(color: const Color(0xFFE2E8F0)),
+            ),
+            child: Column(
+              crossAxisAlignment: CrossAxisAlignment.start,
+              children: acceptedItems.map((it) {
+                final nameAr = (it['name_ar'] ?? '').toString().trim();
+                final qty = it['quantity'] ?? 1;
+                final rawAddons = it['addons'];
+                final addons = rawAddons is List
+                    ? rawAddons.whereType<Map>().map((e) => Map<String, dynamic>.from(e)).toList()
+                    : const <Map<String, dynamic>>[];
+                return Padding(
+                  padding: const EdgeInsets.only(bottom: 3),
+                  child: Column(
+                    crossAxisAlignment: CrossAxisAlignment.start,
+                    children: [
+                      Text(
+                        '• $nameAr × $qty',
+                        style: const TextStyle(
+                          fontSize: 11.5,
+                          fontWeight: FontWeight.w700,
+                          color: Color(0xFF1E293B),
+                        ),
+                      ),
+                      if (addons.isNotEmpty)
+                        Padding(
+                          padding: const EdgeInsets.only(right: 10, top: 2),
+                          child: Wrap(
+                            spacing: 4,
+                            runSpacing: 3,
+                            children: addons.map((a) {
+                              final label = (a['label'] ?? a['name_ar'] ?? '').toString().trim();
+                              final p = a['price'] is num
+                                  ? (a['price'] as num).toDouble()
+                                  : (double.tryParse('${a['price'] ?? 0}') ?? 0.0);
+                              final tag = p > 0
+                                  ? '+${p == p.roundToDouble() ? p.toInt() : p} ج'
+                                  : 'مجانًا';
+                              return Container(
+                                padding: const EdgeInsets.symmetric(horizontal: 5, vertical: 1.5),
+                                decoration: BoxDecoration(
+                                  color: p > 0 ? const Color(0xFFFFFBEB) : const Color(0xFFECFDF5),
+                                  borderRadius: BorderRadius.circular(5),
+                                  border: Border.all(
+                                    color: p > 0 ? const Color(0xFFFDE68A) : const Color(0xFFA7F3D0),
+                                  ),
+                                ),
+                                child: Text(
+                                  '$label ($tag)',
+                                  style: TextStyle(
+                                    fontSize: 10,
+                                    fontWeight: FontWeight.w800,
+                                    color: p > 0 ? const Color(0xFF92400E) : const Color(0xFF047857),
+                                  ),
+                                ),
+                              );
+                            }).toList(),
+                          ),
+                        ),
+                    ],
+                  ),
+                );
+              }).toList(),
+            ),
+          ),
+        ],
       ],
     );
   }

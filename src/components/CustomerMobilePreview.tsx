@@ -77,6 +77,13 @@ import { CustomerRidesView } from './rides/CustomerRidesView.tsx';
 import { OtlobhaRecipesView } from './storefront/OtlobhaRecipesView.tsx';
 import type { SelectedRecipeCartItem } from './storefront/OtlobhaRecipeDetailView.tsx';
 import { OtlobhaSplashScreen } from './storefront/OtlobhaSplashScreen.tsx';
+import {
+  baseProductIdFromCartKey,
+  computeCartQtyByProduct,
+  formatSelectedAddonsSummary,
+  makeCartLineKey,
+  normalizeProductAddonsList,
+} from '../shared/productAddons.ts';
 import type {
   CaptainRatingRecord,
   CategoryRecord,
@@ -89,6 +96,7 @@ import type {
   OrderRecord,
   PaymentSettings,
   PlatformMainCategory,
+  ProductAddonOption,
   ProductRecord,
   ServiceConfig,
   ServiceZone,
@@ -258,6 +266,7 @@ export const CustomerMobilePreview: React.FC<Props> = ({ lang, onNotify, onRefre
   // Cart & Store Free-Text State
   const [selectedMerchantId, setSelectedMerchantId] = useState<string>('');
   const [cart, setCart] = useState<Record<string, number>>({});
+  const [cartAddonsByKey, setCartAddonsByKey] = useState<Record<string, ProductAddonOption[]>>({});
   const [freeTextOrder, setFreeTextOrder] = useState('');
   const [orderChannel, setOrderChannel] = useState<'catalog' | 'free_text' | 'voice' | 'image'>('catalog');
   const [isExpress, setIsExpress] = useState(false);
@@ -854,16 +863,24 @@ export const CustomerMobilePreview: React.FC<Props> = ({ lang, onNotify, onRefre
   const unreadCount = notifications.filter((n) => !n.is_read).length;
 
   const merchantProducts = products.filter((p) => p.merchant_id === selectedMerchantId);
+  const cartQtyByProduct = React.useMemo(() => computeCartQtyByProduct(cart), [cart]);
   const cartItems = Object.entries(cart)
     .filter(([, qty]) => qty > 0)
-    .map(([pid, qty]) => {
+    .map(([cartKey, qty]) => {
+      const pid = baseProductIdFromCartKey(cartKey);
       const prod = products.find((p) => p.id === pid);
-      const unitPrice = prod ? prod.sale_price ?? prod.base_price : 0;
-      return { prod, qty, unitPrice };
+      const addons = cartAddonsByKey[cartKey] || [];
+      const addonsTotal =
+        Math.round(addons.reduce((s, a) => s + Number(a.price || 0), 0) * 100) / 100;
+      const baseUnit = prod ? Number(prod.sale_price ?? prod.base_price) : 0;
+      const unitPrice = Math.round((baseUnit + addonsTotal) * 100) / 100;
+      return { cartKey, prod, addons, addonsTotal, qty, unitPrice };
     })
     .filter((x) => x.prod);
-  const cartSubtotal = cartItems.reduce((acc, item) => acc + item.unitPrice * item.qty, 0);
-  const cartTotalQty = cartItems.reduce((acc, item) => acc + item.qty, 0);
+  const cartSubtotal = Math.round(
+    cartItems.reduce((acc, item) => acc + item.unitPrice * item.qty, 0) * 100
+  ) / 100;
+  const cartTotalQty = Math.round(cartItems.reduce((acc, item) => acc + item.qty, 0) * 1000) / 1000;
   const cartGroups = Array.from(
     cartItems
       .reduce((map, item) => {
@@ -878,7 +895,7 @@ export const CustomerMobilePreview: React.FC<Props> = ({ lang, onNotify, onRefre
         }
         const grp = map.get(mId)!;
         grp.items.push(item);
-        grp.subtotal += item.unitPrice * item.qty;
+        grp.subtotal = Math.round((grp.subtotal + item.unitPrice * item.qty) * 100) / 100;
         return map;
       }, new Map<string, { merchant_id: string; merchant_name: string; items: typeof cartItems; subtotal: number }>())
       .values()
@@ -1042,9 +1059,19 @@ export const CustomerMobilePreview: React.FC<Props> = ({ lang, onNotify, onRefre
     is_weighted?: boolean;
     weight_step?: number;
     weight_unit?: string;
+    addons_text?: string;
+    addons?: ProductAddonOption[];
   }) => {
     setProducts((prev) => {
-      if (prev.some((x) => x.id === p.id)) return prev;
+      const idx = prev.findIndex((x) => x.id === p.id);
+      if (idx >= 0) {
+        if (p.addons && p.addons.length > 0 && !(prev[idx].addons && prev[idx].addons!.length > 0)) {
+          const next = [...prev];
+          next[idx] = { ...next[idx], addons: p.addons, addons_text: p.addons_text ?? next[idx].addons_text };
+          return next;
+        }
+        return prev;
+      }
       const stub: ProductRecord = {
         id: p.id,
         merchant_id: p.merchant_id,
@@ -1063,13 +1090,44 @@ export const CustomerMobilePreview: React.FC<Props> = ({ lang, onNotify, onRefre
         stock_quantity: 50,
         low_stock_threshold: 5,
         requires_prescription: false,
-        addons_text: '',
+        addons_text: p.addons_text || '',
+        addons: p.addons || [],
         is_available: true,
         created_at: new Date().toISOString(),
         updated_at: new Date().toISOString(),
       };
       return [stub, ...prev];
     });
+  };
+
+  const openProductOptionsSheetForProduct = (prodLike: {
+    id: string;
+    name_ar: string;
+    merchant_id?: string;
+    merchant_name?: string;
+    image_url?: string;
+    base_price: number;
+    sale_price?: number | null;
+    addons_text?: string;
+    addons?: ProductAddonOption[];
+  }) => {
+    setDetailFromStorefrontHome(false);
+    setDetailProductList([
+      {
+        id: prodLike.id,
+        name_ar: prodLike.name_ar,
+        merchant_id: prodLike.merchant_id,
+        merchant_name: prodLike.merchant_name,
+        image_url: prodLike.image_url,
+        base_price: prodLike.base_price,
+        sale_price: prodLike.sale_price ?? null,
+        effective_price: Number(prodLike.sale_price ?? prodLike.base_price),
+        addons_text: prodLike.addons_text,
+        addons: prodLike.addons,
+      },
+    ]);
+    setDetailProductId(prodLike.id);
+    onNotify(isAr ? 'اختر الإضافات المناسبة أولًا ثم أضف للسلة' : 'Select add-ons first');
   };
 
   const handleAddStorefrontCard = (card: StorefrontProductCard) => {
@@ -1081,6 +1139,7 @@ export const CustomerMobilePreview: React.FC<Props> = ({ lang, onNotify, onRefre
       );
       return;
     }
+    const normalizedAddons = normalizeProductAddonsList(card.addons, card.addons_text);
     ensureProductInCatalogState({
       id: card.id,
       merchant_id: card.merchant_id,
@@ -1094,7 +1153,23 @@ export const CustomerMobilePreview: React.FC<Props> = ({ lang, onNotify, onRefre
       is_weighted: Boolean(card.is_weighted),
       weight_step: Number(card.weight_step || 0.25),
       weight_unit: card.weight_unit || 'كجم',
+      addons_text: card.addons_text,
+      addons: normalizedAddons,
     });
+    if (normalizedAddons.length > 0) {
+      openProductOptionsSheetForProduct({
+        id: card.id,
+        name_ar: card.name_ar,
+        merchant_id: card.merchant_id,
+        merchant_name: card.merchant_name,
+        image_url: card.image_url,
+        base_price: card.base_price,
+        sale_price: card.sale_price,
+        addons_text: card.addons_text,
+        addons: normalizedAddons,
+      });
+      return;
+    }
     handleAddToCart(
       {
         id: card.id,
@@ -1114,7 +1189,8 @@ export const CustomerMobilePreview: React.FC<Props> = ({ lang, onNotify, onRefre
         stock_quantity: card.stock_quantity,
         low_stock_threshold: 5,
         requires_prescription: Boolean(card.requires_prescription),
-        addons_text: '',
+        addons_text: card.addons_text || '',
+        addons: normalizedAddons,
         is_available: card.is_available,
         created_at: '',
         updated_at: '',
@@ -1128,10 +1204,24 @@ export const CustomerMobilePreview: React.FC<Props> = ({ lang, onNotify, onRefre
     const step = prod?.is_weighted ? Number(prod.weight_step || 0.25) : 1;
     setCart((prev) => {
       const next = { ...prev };
-      const cur = next[prodId] || 0;
+      const matchingKeys = Object.keys(next).filter(
+        (k) => (next[k] || 0) > 0 && baseProductIdFromCartKey(k) === prodId
+      );
+      if (matchingKeys.length === 0) return prev;
+      const targetKey = matchingKeys[matchingKeys.length - 1];
+      const cur = next[targetKey] || 0;
       const updated = Math.round((cur - step) * 1000) / 1000;
-      if (updated <= 0.0001) delete next[prodId];
-      else next[prodId] = updated;
+      if (updated <= 0.0001) {
+        delete next[targetKey];
+        setCartAddonsByKey((prevAddons) => {
+          if (!prevAddons[targetKey]) return prevAddons;
+          const cp = { ...prevAddons };
+          delete cp[targetKey];
+          return cp;
+        });
+      } else {
+        next[targetKey] = updated;
+      }
       return next;
     });
   };
@@ -1236,6 +1326,37 @@ export const CustomerMobilePreview: React.FC<Props> = ({ lang, onNotify, onRefre
     setTab('cart');
   };
 
+  const handleUpdateCartKey = (cartKey: string, prod: ProductRecord, delta: number) => {
+    const step = prod.is_weighted ? Number(prod.weight_step || 0.25) : 1;
+    const effectiveDelta =
+      prod.is_weighted && Math.abs(delta) === 1 ? (delta > 0 ? step : -step) : delta;
+    if (effectiveDelta > 0 && !isMerchantOpen(prod.merchant_id)) {
+      onNotify(
+        isAr
+          ? `عذرًا، متجر "${prod.merchant_name || 'المتجر'}" مغلق حاليًا ولا يستقبل طلبات`
+          : 'This store is currently closed'
+      );
+      return;
+    }
+    const currentQty = cart[cartKey] || 0;
+    const nextQty = Math.max(0, Math.round((currentQty + effectiveDelta) * 1000) / 1000);
+    setCart((prev) => {
+      const updated = { ...prev };
+      if (nextQty <= 0.0001) {
+        delete updated[cartKey];
+        setCartAddonsByKey((prevAddons) => {
+          if (!prevAddons[cartKey]) return prevAddons;
+          const cp = { ...prevAddons };
+          delete cp[cartKey];
+          return cp;
+        });
+      } else {
+        updated[cartKey] = nextQty;
+      }
+      return updated;
+    });
+  };
+
   const handleAddToCart = (prod: ProductRecord, delta: number) => {
     const step = prod.is_weighted ? Number(prod.weight_step || 0.25) : 1;
     const effectiveDelta =
@@ -1246,6 +1367,16 @@ export const CustomerMobilePreview: React.FC<Props> = ({ lang, onNotify, onRefre
           ? `عذرًا، متجر "${prod.merchant_name || 'المتجر'}" مغلق حاليًا ولا يستقبل طلبات`
           : 'This store is currently closed'
       );
+      return;
+    }
+    if (effectiveDelta > 0) {
+      const prodAddons = normalizeProductAddonsList(prod.addons, prod.addons_text);
+      if (prodAddons.length > 0) {
+        openProductOptionsSheetForProduct({ ...prod, addons: prodAddons });
+        return;
+      }
+    } else {
+      handleDecrementStorefrontProduct(prod.id);
       return;
     }
     const currentQty = cart[prod.id] || 0;
@@ -1465,12 +1596,20 @@ export const CustomerMobilePreview: React.FC<Props> = ({ lang, onNotify, onRefre
           stores: cartGroups.map((grp) => ({
             merchant_id: grp.merchant_id,
             order_channel: 'catalog',
-            free_order_text: grp.items.map((c) => `${c.prod!.name_ar} × ${c.qty}`).join(' + '),
+            free_order_text: grp.items
+              .map((c) => {
+                const addonsSummary = formatSelectedAddonsSummary(c.addons);
+                return addonsSummary
+                  ? `${c.prod!.name_ar} [إضافات: ${addonsSummary}] × ${c.qty}`
+                  : `${c.prod!.name_ar} × ${c.qty}`;
+              })
+              .join(' + '),
             items: grp.items.map((c) => ({
               product_id: c.prod!.id,
               name_ar: c.prod!.name_ar,
               quantity: c.qty,
-              unit_price: Number(c.prod!.sale_price ?? c.prod!.base_price),
+              unit_price: c.unitPrice,
+              addons: c.addons.length > 0 ? c.addons : undefined,
             })),
           })),
         });
@@ -1511,6 +1650,7 @@ export const CustomerMobilePreview: React.FC<Props> = ({ lang, onNotify, onRefre
       setTrackedOrderId(createdOrderId);
     }
     setCart({});
+    setCartAddonsByKey({});
     setFreeTextOrder('');
     setPaymentProofImageUrl('');
     setCouponCode('');
@@ -2263,7 +2403,14 @@ export const CustomerMobilePreview: React.FC<Props> = ({ lang, onNotify, onRefre
                         </div>
                         <p className="text-[11px] text-slate-600">
                           {Array.isArray(sec.items) && sec.items.length > 0
-                            ? sec.items.map((it) => `${it.name_ar} × ${it.quantity}`).join(' + ')
+                            ? sec.items
+                                .map((it) => {
+                                  const aSummary = formatSelectedAddonsSummary(it.addons);
+                                  return aSummary
+                                    ? `${it.name_ar} (${aSummary}) × ${it.quantity}`
+                                    : `${it.name_ar} × ${it.quantity}`;
+                                })
+                                .join(' + ')
                             : sec.free_order_text || '-'}
                         </p>
                       </div>
@@ -2276,7 +2423,14 @@ export const CustomerMobilePreview: React.FC<Props> = ({ lang, onNotify, onRefre
                     <span className="text-[11px] font-bold text-slate-500">تفاصيل طلبك:</span>
                     <p className="font-bold text-slate-900">
                       {activeItems.length > 0
-                        ? activeItems.map((it) => `${it.name_ar} × ${it.quantity}`).join(' + ')
+                        ? activeItems
+                            .map((it) => {
+                              const aSummary = formatSelectedAddonsSummary(it.addons);
+                              return aSummary
+                                ? `${it.name_ar} (${aSummary}) × ${it.quantity}`
+                                : `${it.name_ar} × ${it.quantity}`;
+                            })
+                            .join(' + ')
                         : activeOrder.free_order_text || 'طلب متجر'}
                     </p>
                   </div>
@@ -2959,7 +3113,7 @@ export const CustomerMobilePreview: React.FC<Props> = ({ lang, onNotify, onRefre
               selectedCategoryId={storefrontCategoryId}
               selectedBrand={storefrontBrand}
               selectedMerchantId={storefrontMerchantId}
-              cartQtyMap={cart}
+              cartQtyMap={cartQtyByProduct}
               unreadNotifCount={unreadCount}
               liveTrackingCount={liveTrackingCount}
               onOpenLiveTracking={() => {
@@ -3080,7 +3234,7 @@ export const CustomerMobilePreview: React.FC<Props> = ({ lang, onNotify, onRefre
             categories={storefrontCategories}
             merchants={merchants}
             zoneName={zones.find((z) => z.id === selectedZoneId)?.name_ar || 'المنزلة - الدقهلية'}
-            cartQtyMap={cart}
+            cartQtyMap={cartQtyByProduct}
             onOpenSearch={() => setSearchOverlayOpen(true)}
             onOpenProduct={(pid, list) => {
               setDetailFromStorefrontHome(false);
@@ -3436,7 +3590,7 @@ export const CustomerMobilePreview: React.FC<Props> = ({ lang, onNotify, onRefre
                 ) : (
                   <div className="grid grid-cols-1 sm:grid-cols-2 lg:grid-cols-3 gap-4">
                     {filteredStoreProducts.map((p) => {
-                      const qty = cart[p.id] || 0;
+                      const qty = cartQtyByProduct[p.id] || 0;
                       const price = p.sale_price ?? p.base_price;
                       const hasOfferBadge = isProductInOffers(p);
                       return (
@@ -4103,7 +4257,7 @@ export const CustomerMobilePreview: React.FC<Props> = ({ lang, onNotify, onRefre
               ) : (
                 <div className="grid grid-cols-1 sm:grid-cols-2 lg:grid-cols-4 gap-4">
                   {discountedProducts.map((p) => {
-                    const qty = cart[p.id] || 0;
+                    const qty = cartQtyByProduct[p.id] || 0;
                     const finalPrice = p.sale_price ?? p.base_price;
                     const hasPctDiscount =
                       p.sale_price !== null && p.sale_price < p.base_price && p.base_price > 0;
@@ -4280,7 +4434,10 @@ export const CustomerMobilePreview: React.FC<Props> = ({ lang, onNotify, onRefre
                     {cartItems.length > 0 && (
                       <button
                         type="button"
-                        onClick={() => setCart({})}
+                        onClick={() => {
+                          setCart({});
+                          setCartAddonsByKey({});
+                        }}
                         className="text-xs font-semibold text-rose-600 hover:underline"
                       >
                         {isAr ? 'إفراغ السلة' : 'Clear Cart'}
@@ -4319,19 +4476,34 @@ export const CustomerMobilePreview: React.FC<Props> = ({ lang, onNotify, onRefre
                             <span className="font-bold text-slate-700 tabular-nums">{grp.subtotal} ج.م</span>
                           </div>
                           <div className="divide-y divide-slate-100 px-3.5">
-                            {grp.items.map(({ prod, qty, unitPrice }) => (
-                              <div key={prod!.id} className="py-3 flex items-center justify-between gap-3">
-                                <div className="min-w-0">
+                            {grp.items.map(({ cartKey, prod, addons, qty, unitPrice }) => (
+                              <div key={cartKey} className="py-3 flex items-center justify-between gap-3">
+                                <div className="min-w-0 space-y-1">
                                   <p className="text-sm font-bold text-slate-900 truncate">{prod!.name_ar}</p>
                                   <p className="text-xs text-slate-500 tabular-nums">
                                     {prod!.category_name ? `${prod!.category_name} · ` : ''}
-                                    {unitPrice} ج.م للقطعة
+                                    {unitPrice} ج.م للوحدة
                                   </p>
+                                  {addons.length > 0 && (
+                                    <div className="flex flex-wrap items-center gap-1 pt-0.5">
+                                      {addons.map((a, idx) => (
+                                        <span
+                                          key={`${cartKey}_a_${idx}`}
+                                          className="inline-flex items-center gap-1 px-1.5 py-0.5 rounded bg-orange-50 border border-orange-200 text-[10.5px] font-bold text-orange-900 tabular-nums"
+                                        >
+                                          <span>{a.label}</span>
+                                          <span className={a.price > 0 ? 'text-[#A92224]' : 'text-emerald-700'}>
+                                            {a.price > 0 ? `+${a.price} ج.م` : 'مجانًا'}
+                                          </span>
+                                        </span>
+                                      ))}
+                                    </div>
+                                  )}
                                 </div>
                                 <div className="flex items-center gap-2 shrink-0">
                                   <button
                                     type="button"
-                                    onClick={() => handleAddToCart(prod!, -1)}
+                                    onClick={() => handleUpdateCartKey(cartKey, prod!, -1)}
                                     className="w-8 h-8 border border-slate-200 rounded-lg flex items-center justify-center"
                                   >
                                     <Minus className="w-3.5 h-3.5" />
@@ -4339,7 +4511,7 @@ export const CustomerMobilePreview: React.FC<Props> = ({ lang, onNotify, onRefre
                                   <span className="w-6 text-center text-sm font-bold tabular-nums">{qty}</span>
                                   <button
                                     type="button"
-                                    onClick={() => handleAddToCart(prod!, 1)}
+                                    onClick={() => handleUpdateCartKey(cartKey, prod!, 1)}
                                     className="w-8 h-8 bg-orange-600 text-white rounded-lg flex items-center justify-center"
                                   >
                                     <Plus className="w-3.5 h-3.5" />
@@ -5228,7 +5400,12 @@ export const CustomerMobilePreview: React.FC<Props> = ({ lang, onNotify, onRefre
                                 Array.isArray(sec.items) && sec.items.length > 0
                                   ? sec.items
                                       .filter((it) => it.status !== 'rejected')
-                                      .map((it) => `${it.name_ar} × ${it.quantity}`)
+                                      .map((it) => {
+                                        const aSummary = formatSelectedAddonsSummary(it.addons);
+                                        return aSummary
+                                          ? `${it.name_ar} (${aSummary}) × ${it.quantity}`
+                                          : `${it.name_ar} × ${it.quantity}`;
+                                      })
                                       .join(' + ')
                                   : sec.free_order_text || '-';
                               return (
@@ -5617,7 +5794,7 @@ export const CustomerMobilePreview: React.FC<Props> = ({ lang, onNotify, onRefre
       {/* SMART SEARCH OVERLAY, PRODUCT DETAIL + COMPARISON SHEET, AND SMART ASSISTANT MODAL */}
       <OtlobhaSmartSearchOverlay
         open={searchOverlayOpen}
-        cartQtyMap={cart}
+        cartQtyMap={cartQtyByProduct}
         onClose={() => setSearchOverlayOpen(false)}
         onOpenProduct={(pid, orderedList) => {
           setDetailFromStorefrontHome(false);
@@ -5637,7 +5814,7 @@ export const CustomerMobilePreview: React.FC<Props> = ({ lang, onNotify, onRefre
           <PublicStoreWebPage
             merchantId={activeStorePageId}
             embedded
-            cart={cart}
+            cart={cartQtyByProduct}
             onAddProduct={(prod, delta) => {
               if (delta > 0) {
                 const basePrice = Number(prod.base_price ?? prod.price ?? 0);
@@ -5665,6 +5842,8 @@ export const CustomerMobilePreview: React.FC<Props> = ({ lang, onNotify, onRefre
                   min_order_qty: Number(prod.min_order_qty ?? 1),
                   is_available: prod.is_available !== false,
                   requires_prescription: Boolean(prod.requires_prescription),
+                  addons_text: String(prod.addons_text || ''),
+                  addons: normalizeProductAddonsList(prod.addons, prod.addons_text),
                   brand: String(prod.brand || ''),
                   size_label: String(prod.size_label || ''),
                   stores_count: Number(prod.stores_count ?? 1),
@@ -5728,6 +5907,8 @@ export const CustomerMobilePreview: React.FC<Props> = ({ lang, onNotify, onRefre
           setTab('home');
         }}
         onAddToCart={(item) => {
+          const cleanAddons = normalizeProductAddonsList(item.addons);
+          const lineKey = makeCartLineKey(item.id, cleanAddons);
           ensureProductInCatalogState({
             id: item.id,
             merchant_id: item.merchant_id,
@@ -5736,12 +5917,16 @@ export const CustomerMobilePreview: React.FC<Props> = ({ lang, onNotify, onRefre
             image_url: item.image_url,
             base_price: item.price,
             sale_price: null,
+            addons: cleanAddons,
           });
           setSelectedMerchantId(item.merchant_id);
           setOrderChannel('catalog');
+          if (cleanAddons.length > 0) {
+            setCartAddonsByKey((prev) => ({ ...prev, [lineKey]: cleanAddons }));
+          }
           setCart((prev) => ({
             ...prev,
-            [item.id]: (prev[item.id] || 0) + item.quantity,
+            [lineKey]: Math.round(((prev[lineKey] || 0) + item.quantity) * 1000) / 1000,
           }));
         }}
         onNotify={onNotify}

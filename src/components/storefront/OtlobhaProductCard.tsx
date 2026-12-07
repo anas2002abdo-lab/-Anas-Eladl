@@ -158,6 +158,12 @@ export const OtlobhaProductCard: React.FC<Props> = ({
             )}
           </div>
 
+          {Array.isArray(product.addons) && product.addons.length > 0 && (
+            <div className="text-[10.5px] font-bold text-orange-700 truncate">
+              + إضافات وخيارات متاحة ({product.addons.length})
+            </div>
+          )}
+
           {product.active_deal && (
             <div className="flex items-center gap-1 text-[10.5px] font-bold text-[#86191B] pt-0.5 truncate">
               <Gift className="w-3 h-3 text-[#D97706] shrink-0" />

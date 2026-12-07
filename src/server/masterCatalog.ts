@@ -22,6 +22,10 @@ import {
   type AssistantHistoryTurn,
 } from './geminiAssistant.ts';
 import {
+  resolveCanonicalProductAddonsUpdate,
+  resolveProductAddonsFromRow,
+} from './productAddons.ts';
+import {
   buildAssistantEcosystemContext,
   invalidateAssistantKnowledgeCache,
 } from './assistantKnowledge.ts';
@@ -1136,6 +1140,9 @@ export function linkMerchantListingToMaster(input: {
   merchant_sku?: string;
   is_available?: boolean;
   is_offer?: boolean;
+  addons?: unknown;
+  addons_json?: unknown;
+  addons_text?: unknown;
   actor_name?: string;
 }): { listing: Record<string, any>; updated_existing: boolean } {
   const merchant = db.prepare('SELECT id, business_name_ar FROM merchants WHERE id = ?').get(input.merchant_id) as
@@ -1186,6 +1193,14 @@ export function linkMerchantListingToMaster(input: {
     .prepare('SELECT * FROM products WHERE merchant_id = ? AND master_product_id = ? LIMIT 1')
     .get(input.merchant_id, master.id) as Record<string, any> | undefined;
 
+  const resolvedAddons = resolveCanonicalProductAddonsUpdate({
+    addons: input.addons,
+    addons_json: input.addons_json,
+    addons_text: input.addons_text,
+    existing_addons_json: existing?.addons_json,
+    existing_addons_text: existing?.addons_text,
+  });
+
   if (existing) {
     db.prepare(`
       UPDATE products SET
@@ -1209,6 +1224,8 @@ export function linkMerchantListingToMaster(input: {
         size_value = ?,
         size_unit = ?,
         barcode = ?,
+        addons_json = ?,
+        addons_text = ?,
         updated_at = datetime('now')
       WHERE id = ?
     `).run(
@@ -1233,6 +1250,8 @@ export function linkMerchantListingToMaster(input: {
       master.size_value ?? null,
       master.size_unit || '',
       master.barcode || null,
+      resolvedAddons.addons_json,
+      resolvedAddons.addons_text,
       existing.id
     );
     const updated = db.prepare('SELECT * FROM products WHERE id = ?').get(existing.id) as Record<string, any>;
@@ -1254,8 +1273,8 @@ export function linkMerchantListingToMaster(input: {
       name_ar, name_en, description, image_url,
       brand, size_label, size_value, size_unit, barcode, merchant_sku,
       base_price, sale_price, is_offer, stock_quantity, low_stock_threshold,
-      min_order_qty, is_weighted, weight_step, weight_unit, requires_prescription, addons_text, is_available
-    ) VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, 5, ?, ?, ?, ?, 0, '', ?)
+      min_order_qty, is_weighted, weight_step, weight_unit, requires_prescription, addons_json, addons_text, is_available
+    ) VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, 5, ?, ?, ?, ?, 0, ?, ?, ?)
   `).run(
     id,
     productCode,
@@ -1280,6 +1299,8 @@ export function linkMerchantListingToMaster(input: {
     isWeighted,
     weightStep,
     weightUnit,
+    resolvedAddons.addons_json,
+    resolvedAddons.addons_text,
     isAvailable
   );
 
@@ -1648,6 +1669,9 @@ export function submitMerchantProductRequestRecord(input: {
   is_weighted?: boolean;
   weight_step?: number;
   weight_unit?: string;
+  addons?: unknown;
+  addons_json?: unknown;
+  addons_text?: unknown;
 }): { request: Record<string, any>; match_preview: MatchMasterResult } {
   const nameAr = String(input.product_name_ar || '').trim();
   if (!nameAr) throw new Error('اسم المنتج مطلوب');
@@ -1713,6 +1737,11 @@ export function submitMerchantProductRequestRecord(input: {
       ? Math.round(rawReqStep * 1000) / 1000
       : 0.25;
   const reqWeightUnit = String(input.weight_unit || 'كجم').trim() || 'كجم';
+  const reqAddons = resolveCanonicalProductAddonsUpdate({
+    addons: input.addons,
+    addons_json: input.addons_json,
+    addons_text: input.addons_text,
+  });
 
   db.prepare(`
     INSERT INTO product_matching_requests (
@@ -1720,8 +1749,8 @@ export function submitMerchantProductRequestRecord(input: {
       barcode, size_value, size_unit, size_label, image_url, description,
       proposed_price, proposed_sale_price, proposed_stock, merchant_sku,
       suggested_master_id, match_confidence, batch_id, source_file_name, enriched_from_master,
-      is_weighted, weight_step, weight_unit, status
-    ) VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, 'pending')
+      is_weighted, weight_step, weight_unit, addons_json, addons_text, status
+    ) VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, 'pending')
   `).run(
     id,
     input.merchant_id,
@@ -1750,7 +1779,9 @@ export function submitMerchantProductRequestRecord(input: {
     enrichedFlag,
     reqIsWeighted,
     reqWeightStep,
-    reqWeightUnit
+    reqWeightUnit,
+    reqAddons.addons_json,
+    reqAddons.addons_text
   );
 
   const request = db.prepare('SELECT * FROM product_matching_requests WHERE id = ?').get(id) as Record<string, any>;
@@ -1870,6 +1901,8 @@ export function reviewMerchantProductRequestRecord(input: {
         is_weighted: Boolean(reqRow.is_weighted),
         weight_step: Number(reqRow.weight_step || 0.25),
         weight_unit: String(reqRow.weight_unit || 'كجم'),
+        addons_json: reqRow.addons_json,
+        addons_text: reqRow.addons_text,
         merchant_sku: reqRow.merchant_sku || '',
         is_available: true,
         actor_name: actor,
@@ -1918,6 +1951,8 @@ export function reviewMerchantProductRequestRecord(input: {
         is_weighted: Boolean(reqRow.is_weighted),
         weight_step: Number(reqRow.weight_step || 0.25),
         weight_unit: String(reqRow.weight_unit || 'كجم'),
+        addons_json: reqRow.addons_json,
+        addons_text: reqRow.addons_text,
         merchant_sku: reqRow.merchant_sku || '',
         is_available: true,
         actor_name: actor,
@@ -2431,6 +2466,7 @@ export function getStorefrontProductDetailsData(productId: string) {
       master_product_id: row.master_product_id || null,
       merchant_id: row.merchant_id,
       merchant_name: row.merchant_name,
+      merchant_type: row.merchant_type || 'grocery',
       merchant_zone: row.merchant_zone,
       merchant_is_open: Boolean(row.merchant_is_open),
       merchant_working_hours: row.merchant_working_hours || '',
@@ -2446,6 +2482,8 @@ export function getStorefrontProductDetailsData(productId: string) {
       description: String(row.master_description || row.description || '').trim(),
       usage_notes: String(row.master_usage_notes || '').trim(),
       ingredients: String(row.master_ingredients || '').trim(),
+      addons: resolveProductAddonsFromRow(row),
+      addons_text: String(row.addons_text || '').trim(),
       base_price: Number(row.base_price),
       sale_price: row.sale_price !== null && row.sale_price !== undefined ? Number(row.sale_price) : null,
       effective_price: effectivePrice,
@@ -2845,6 +2883,8 @@ export function registerMasterCatalogRoutes(app: Express): void {
         min_order_qty: Number(r.min_order_qty ?? (Boolean(r.is_weighted) ? Number(r.weight_step || 0.25) : 1)),
         is_available: Boolean(r.is_available),
         requires_prescription: Boolean(r.requires_prescription),
+        addons: resolveProductAddonsFromRow(r),
+        addons_text: String(r.addons_text || '').trim(),
         purchase_count: Number(r.purchase_count ?? 0),
         stores_count: cmp?.stores_count ?? 1,
         lowest_store_price: cmp?.lowest_price ?? eff,
@@ -3821,6 +3861,9 @@ export function registerMasterCatalogRoutes(app: Express): void {
         is_weighted: Boolean(req.body?.is_weighted),
         weight_step: req.body?.weight_step !== undefined ? Number(req.body.weight_step) : 0.25,
         weight_unit: String(req.body?.weight_unit || 'كجم'),
+        addons: req.body?.addons,
+        addons_json: req.body?.addons_json,
+        addons_text: req.body?.addons_text,
       });
       res.status(201).json({ ok: true, ...result });
     } catch (err) {

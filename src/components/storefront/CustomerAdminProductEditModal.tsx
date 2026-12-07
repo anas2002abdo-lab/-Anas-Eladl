@@ -1,7 +1,15 @@
 import React, { useEffect, useState } from 'react';
 import { ImagePlus, Loader2, Pencil, Save, X } from 'lucide-react';
 import { api } from '../../lib/api';
-import type { StorefrontProductDetailsResponse } from '../../shared/types';
+import {
+  formatProductAddonsText,
+  normalizeProductAddonsList,
+} from '../../shared/productAddons';
+import type {
+  ProductAddonOption,
+  StorefrontProductDetailsResponse,
+} from '../../shared/types';
+import { ProductAddonsBuilder } from '../ProductAddonsBuilder';
 
 interface Props {
   productId: string | null;
@@ -66,6 +74,7 @@ export const CustomerAdminProductEditModal: React.FC<Props> = ({
   const [saving, setSaving] = useState(false);
   const [error, setError] = useState<string | null>(null);
   const [merchantName, setMerchantName] = useState('');
+  const [merchantType, setMerchantType] = useState('');
   const [categories, setCategories] = useState<EditableCategoryOption[]>([]);
 
   const [nameAr, setNameAr] = useState('');
@@ -78,7 +87,7 @@ export const CustomerAdminProductEditModal: React.FC<Props> = ({
   const [brand, setBrand] = useState('');
   const [sizeLabel, setSizeLabel] = useState('');
   const [barcode, setBarcode] = useState('');
-  const [addonsText, setAddonsText] = useState('');
+  const [addons, setAddons] = useState<ProductAddonOption[]>([]);
   const [description, setDescription] = useState('');
   const [imageUrl, setImageUrl] = useState('');
   const [isAvailable, setIsAvailable] = useState(true);
@@ -100,6 +109,7 @@ export const CustomerAdminProductEditModal: React.FC<Props> = ({
         if (cancelled) return;
         const p = res.product || {};
         setMerchantName(String(p.merchant_name || ''));
+        setMerchantType(String(p.merchant_type || ''));
         setCategories(Array.isArray(res.categories) ? res.categories : []);
         setNameAr(String(p.name_ar || ''));
         setNameEn(String(p.name_en || ''));
@@ -111,7 +121,7 @@ export const CustomerAdminProductEditModal: React.FC<Props> = ({
         setBrand(String(p.brand || ''));
         setSizeLabel(String(p.size_label || ''));
         setBarcode(String(p.barcode || ''));
-        setAddonsText(String(p.addons_text || ''));
+        setAddons(normalizeProductAddonsList(p.addons, p.addons_text));
         setDescription(String(p.description || ''));
         setImageUrl(String(p.image_url || ''));
         setIsAvailable(Boolean(p.is_available));
@@ -192,7 +202,8 @@ export const CustomerAdminProductEditModal: React.FC<Props> = ({
         brand: brand.trim(),
         size_label: sizeLabel.trim(),
         barcode: barcode.trim(),
-        addons_text: addonsText.trim(),
+        addons: addons.filter((a) => a.label.trim().length > 0),
+        addons_text: formatProductAddonsText(addons),
         description: description.trim(),
         image_url: imageUrl.trim(),
         is_available: isAvailable,
@@ -414,6 +425,16 @@ export const CustomerAdminProductEditModal: React.FC<Props> = ({
                     value={description}
                     onChange={(e) => setDescription(e.target.value)}
                     className="w-full px-3 py-2 border border-slate-200 rounded-xl text-xs focus:outline-none focus:border-[#A92224]"
+                  />
+                </div>
+
+                <div className="sm:col-span-2">
+                  <ProductAddonsBuilder
+                    addons={addons}
+                    onChange={setAddons}
+                    isRestaurant={['restaurant', 'cafe', 'coffee_shop', 'fast_food', 'sweets', 'restaurant_cafe'].includes(
+                      merchantType
+                    )}
                   />
                 </div>
 

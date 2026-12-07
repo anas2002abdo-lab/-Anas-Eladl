@@ -1,10 +1,12 @@
 import React, { useEffect, useRef, useState } from 'react';
 import * as XLSX from 'xlsx';
-import { Download, FileSpreadsheet, Upload, CheckCircle2, AlertCircle, ImagePlus, Trash2, Camera, Store, Tag, Percent, X, FolderTree, Plus, CornerDownLeft, Sparkles, Loader2 } from 'lucide-react';
+import { Download, FileSpreadsheet, Upload, CheckCircle2, AlertCircle, ImagePlus, Trash2, Camera, Store, Tag, Percent, X, FolderTree, Plus, CornerDownLeft, Loader2 } from 'lucide-react';
 import { api } from '../lib/api.ts';
-import type { CategoryRecord, Language, MerchantRecord, ProductRecord } from '../shared/types.ts';
+import type { CategoryRecord, Language, MerchantRecord, ProductAddonOption, ProductRecord } from '../shared/types.ts';
+import { formatProductAddonsText, normalizeProductAddonsList } from '../shared/productAddons.ts';
 import { MerchantMasterLinkPanel } from './MerchantMasterLinkPanel.tsx';
 import { CategoryPathPicker } from './CategoryPathPicker.tsx';
+import { ProductAddonsBuilder } from './ProductAddonsBuilder.tsx';
 
 interface Props {
   lang: Language;
@@ -122,6 +124,7 @@ export const CatalogSection: React.FC<Props> = ({
     low_stock_threshold: 5,
     requires_prescription: false,
     addons_text: '',
+    addons: [] as ProductAddonOption[],
     is_offer: false,
     is_available: true,
     is_weighted: false,
@@ -255,6 +258,7 @@ export const CatalogSection: React.FC<Props> = ({
       low_stock_threshold: 5,
       requires_prescription: false,
       addons_text: '',
+      addons: [] as ProductAddonOption[],
       is_offer: false,
       is_available: true,
       is_weighted: false,
@@ -304,12 +308,11 @@ export const CatalogSection: React.FC<Props> = ({
     setProcessingProductImage(true);
     try {
       const rawDataUrl = await compressProductImage(file);
-      const res = await api.removeProductBackground(rawDataUrl);
-      setProductForm((prev) => ({ ...prev, image_url: res.image_url }));
+      setProductForm((prev) => ({ ...prev, image_url: rawDataUrl }));
       onNotify(
         isAr
-          ? 'تمت إزالة خلفية صورة المنتج بالذكاء الاصطناعي وتجهيزها بخلفية بيضاء نقية ✓'
-          : 'Product background removed and placed on pure white canvas ✓'
+          ? 'تم تجهيز صورة المنتج بنجاح ✓'
+          : 'Product image prepared ✓'
       );
     } catch (err) {
       onNotify((err as Error).message || (isAr ? 'تعذر معالجة صورة المنتج' : 'Failed to process product image'));
@@ -322,13 +325,16 @@ export const CatalogSection: React.FC<Props> = ({
     e.preventDefault();
     if (!productForm.name_ar.trim()) return;
     if (processingProductImage) {
-      onNotify(isAr ? 'يرجى الانتظار حتى انتهاء إزالة خلفية الصورة...' : 'Please wait for background removal...');
+      onNotify(isAr ? 'يرجى الانتظار حتى انتهاء تجهيز الصورة...' : 'Please wait for image preparation...');
       return;
     }
     try {
       const { stock_quantity: _ignoredStock, low_stock_threshold: _ignoredThreshold, ...cleanForm } = productForm;
+      const cleanAddons = normalizeProductAddonsList(productForm.addons, productForm.addons_text);
       const payload = {
         ...cleanForm,
+        addons: cleanAddons,
+        addons_text: formatProductAddonsText(cleanAddons),
         merchant_id: lockedMerchantId || productForm.merchant_id,
       };
       if (editingId) {
@@ -355,6 +361,7 @@ export const CatalogSection: React.FC<Props> = ({
 
   const handleStartEditProduct = (p: ProductRecord) => {
     setEditingId(p.id);
+    const parsedAddons = normalizeProductAddonsList(p.addons, p.addons_text);
     setProductForm({
       product_code: p.product_code || '',
       merchant_id: lockedMerchantId || p.merchant_id,
@@ -369,7 +376,8 @@ export const CatalogSection: React.FC<Props> = ({
       stock_quantity: p.stock_quantity,
       low_stock_threshold: p.low_stock_threshold,
       requires_prescription: p.requires_prescription,
-      addons_text: p.addons_text,
+      addons_text: formatProductAddonsText(parsedAddons) || p.addons_text,
+      addons: parsedAddons,
       is_offer: Boolean(p.is_offer),
       is_available: p.is_available,
       is_weighted: Boolean(p.is_weighted),
@@ -1305,17 +1313,7 @@ export const CatalogSection: React.FC<Props> = ({
                   className="w-full px-3 py-2 border border-slate-200 rounded-lg text-sm tabular-nums"
                 />
               </div>
-              <div>
-                <label className="block text-xs font-medium text-slate-600 mb-1">{isAr ? 'الإضافات / الأحجام' : 'Addons / Sizes'}</label>
-                <input
-                  type="text"
-                  placeholder={isAr ? 'مثال: حجم كبير +20 ج.م' : 'Addons'}
-                  value={productForm.addons_text}
-                  onChange={(e) => setProductForm({ ...productForm, addons_text: e.target.value })}
-                  className="w-full px-3 py-2 border border-slate-200 rounded-lg text-sm"
-                />
-              </div>
-              <div className="sm:col-span-2">
+              <div className="sm:col-span-3">
                 <label className="block text-xs font-medium text-slate-600 mb-1">{isAr ? 'وصف المنتج' : 'Description'}</label>
                 <input
                   type="text"
@@ -1326,8 +1324,27 @@ export const CatalogSection: React.FC<Props> = ({
                 />
               </div>
               <div className="sm:col-span-3">
+                <ProductAddonsBuilder
+                  addons={productForm.addons}
+                  onChange={(nextAddons) =>
+                    setProductForm({
+                      ...productForm,
+                      addons: nextAddons,
+                      addons_text: formatProductAddonsText(nextAddons),
+                    })
+                  }
+                  isRestaurant={['restaurant', 'cafe', 'coffee_shop', 'fast_food', 'sweets', 'restaurant_cafe'].includes(
+                    String(
+                      merchants.find((m) => m.id === (lockedMerchantId || productForm.merchant_id))?.merchant_type ||
+                        merchantSession?.merchant_type ||
+                        ''
+                    )
+                  )}
+                />
+              </div>
+              <div className="sm:col-span-3">
                 <label className="block text-xs font-medium text-slate-600 mb-1">
-                  {isAr ? 'صورة المنتج (تفريغ الخلفية بالذكاء الاصطناعي تلقائيًا لخلفية بيضاء)' : 'Product Image (AI White Background)'}
+                  {isAr ? 'صورة المنتج' : 'Product Image'}
                 </label>
                 <div className="flex flex-wrap items-center gap-2.5 p-2.5 rounded-xl border border-slate-200 bg-slate-50/70">
                   {productForm.image_url ? (
@@ -1366,8 +1383,8 @@ export const CatalogSection: React.FC<Props> = ({
                       <span>
                         {processingProductImage
                           ? isAr
-                            ? 'جاري إزالة الخلفية...'
-                            : 'Removing BG...'
+                            ? 'جاري تجهيز الصورة...'
+                            : 'Preparing...'
                           : isAr
                           ? 'إضافة صورة'
                           : 'Add Image'}
@@ -1407,9 +1424,8 @@ export const CatalogSection: React.FC<Props> = ({
                       />
                     </label>
                     <span className="inline-flex items-center gap-1 text-[11px] text-slate-500">
-                      <Sparkles className="w-3.5 h-3.5 text-amber-500 shrink-0" />
                       <span>
-                        {isAr ? 'يتم حذف الخلفية تلقائيًا لتظهر بيضاء نقية' : 'Auto white background via AI'}
+                        {isAr ? 'اختر صورة واضحة للمنتج من الجهاز أو الكاميرا' : 'Pick or capture a clear product photo'}
                       </span>
                     </span>
                   </div>
@@ -2193,15 +2209,6 @@ export const CatalogSection: React.FC<Props> = ({
                   />
                 </div>
                 <div className="sm:col-span-2">
-                  <label className="block text-xs font-medium text-slate-600 mb-1">{isAr ? 'الإضافات / الأحجام' : 'Addons'}</label>
-                  <input
-                    type="text"
-                    value={productForm.addons_text}
-                    onChange={(e) => setProductForm({ ...productForm, addons_text: e.target.value })}
-                    className="w-full px-3 py-2 border border-slate-200 rounded-xl text-sm"
-                  />
-                </div>
-                <div className="sm:col-span-2">
                   <label className="block text-xs font-medium text-slate-600 mb-1">{isAr ? 'وصف المنتج' : 'Description'}</label>
                   <input
                     type="text"
@@ -2211,8 +2218,27 @@ export const CatalogSection: React.FC<Props> = ({
                   />
                 </div>
                 <div className="sm:col-span-2">
+                  <ProductAddonsBuilder
+                    addons={productForm.addons}
+                    onChange={(nextAddons) =>
+                      setProductForm({
+                        ...productForm,
+                        addons: nextAddons,
+                        addons_text: formatProductAddonsText(nextAddons),
+                      })
+                    }
+                    isRestaurant={['restaurant', 'cafe', 'coffee_shop', 'fast_food', 'sweets', 'restaurant_cafe'].includes(
+                      String(
+                        merchants.find((m) => m.id === (lockedMerchantId || productForm.merchant_id))?.merchant_type ||
+                          merchantSession?.merchant_type ||
+                          ''
+                      )
+                    )}
+                  />
+                </div>
+                <div className="sm:col-span-2">
                   <label className="block text-xs font-medium text-slate-600 mb-1">
-                    {isAr ? 'صورة المنتج (تفريغ الخلفية بالذكاء الاصطناعي لخلفية بيضاء)' : 'Product Image (AI White Background)'}
+                    {isAr ? 'صورة المنتج' : 'Product Image'}
                   </label>
                   <div className="flex flex-wrap items-center gap-2.5 p-2.5 rounded-xl border border-slate-200 bg-slate-50/70">
                     {productForm.image_url ? (
@@ -2251,8 +2277,8 @@ export const CatalogSection: React.FC<Props> = ({
                         <span>
                           {processingProductImage
                             ? isAr
-                              ? 'جاري إزالة الخلفية...'
-                              : 'Removing BG...'
+                              ? 'جاري تجهيز الصورة...'
+                              : 'Preparing...'
                             : isAr
                             ? 'إضافة صورة'
                             : 'Add Image'}

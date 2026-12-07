@@ -311,19 +311,6 @@ export const api = {
     request<{ id: string }>('/api/products', { method: 'POST', body: JSON.stringify(body) }),
   updateProduct: (id: string, body: Record<string, unknown>) =>
     request('/api/products/' + id, { method: 'PATCH', body: JSON.stringify(body) }),
-  removeProductBackground: (image_data_url: string) =>
-    request<{
-      ok: boolean;
-      image_url: string;
-      mime_type: string;
-      width: number;
-      height: number;
-      bytes: number;
-      processing_ms: number;
-    }>('/api/merchant/products/remove-background', {
-      method: 'POST',
-      body: JSON.stringify({ image_data_url }),
-    }),
   getCustomerAdminProductEditMeta: (id: string) =>
     request<{
       ok: boolean;

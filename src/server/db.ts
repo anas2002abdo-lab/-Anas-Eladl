@@ -1046,6 +1046,9 @@ export function initDatabase(): void {
   if (!prodCols.some((c) => c.name === 'weight_unit')) {
     db.exec("ALTER TABLE products ADD COLUMN weight_unit TEXT NOT NULL DEFAULT 'كجم'");
   }
+  if (!prodCols.some((c) => c.name === 'addons_json')) {
+    db.exec("ALTER TABLE products ADD COLUMN addons_json TEXT NOT NULL DEFAULT '[]'");
+  }
   db.prepare(
     'UPDATE products SET is_offer = 1 WHERE is_offer = 0 AND sale_price IS NOT NULL AND sale_price < base_price'
   ).run();
@@ -1460,6 +1463,14 @@ export function initDatabase(): void {
   }
   if (!pmrCols.some((c) => c.name === 'weight_step')) {
     db.exec('ALTER TABLE product_matching_requests ADD COLUMN weight_step REAL NOT NULL DEFAULT 0.25');
+  }
+  if (pmrCols.length > 0) {
+    if (!pmrCols.some((c) => c.name === 'addons_json')) {
+      db.exec("ALTER TABLE product_matching_requests ADD COLUMN addons_json TEXT NOT NULL DEFAULT '[]'");
+    }
+    if (!pmrCols.some((c) => c.name === 'addons_text')) {
+      db.exec("ALTER TABLE product_matching_requests ADD COLUMN addons_text TEXT NOT NULL DEFAULT ''");
+    }
   }
   if (!pmrCols.some((c) => c.name === 'weight_unit')) {
     db.exec("ALTER TABLE product_matching_requests ADD COLUMN weight_unit TEXT NOT NULL DEFAULT 'كجم'");

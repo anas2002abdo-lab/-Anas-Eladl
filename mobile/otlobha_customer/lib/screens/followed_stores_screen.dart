@@ -1,5 +1,6 @@
 import 'package:flutter/material.dart';
 import '../core/api_client.dart';
+import '../core/cart_addons_helper.dart';
 import '../widgets/storefront_product_card.dart';
 
 class FollowedStoresScreen extends StatefulWidget {
@@ -199,7 +200,7 @@ class _FollowedStoresScreenState extends State<FollowedStoresScreen> {
                                     final pid = (prod['id'] ?? '').toString();
                                     return StorefrontProductCardWidget(
                                       product: prod,
-                                      cartQty: widget.cart[pid] ?? 0,
+                                      cartQty: getCartProductTotalQty(widget.cart, pid),
                                       onTapDetails: () => widget.onOpenStore(
                                         (prod['merchant_id'] ?? '').toString(),
                                         (prod['merchant_name_ar'] ?? '').toString(),

@@ -2,6 +2,7 @@ import 'dart:convert';
 import 'dart:io';
 import 'package:flutter/material.dart';
 import '../core/api_client.dart';
+import '../core/cart_addons_helper.dart';
 import '../widgets/storefront_product_card.dart';
 import 'storefront_product_pager_sheet.dart';
 import 'admin_main_categories_sheet.dart';
@@ -1160,7 +1161,7 @@ class StorefrontCategoriesScreenState extends State<StorefrontCategoriesScreen> 
                     final pid = (prod['id'] ?? '').toString();
                     return StorefrontProductCardWidget(
                       product: prod,
-                      cartQty: widget.cart[pid] ?? 0,
+                      cartQty: getCartProductTotalQty(widget.cart, pid),
                       onTapDetails: () => _openProductPager(idx),
                       onAdd: () => widget.onAddProduct(prod, 1),
                       onDecrement: () => widget.onAddProduct(prod, -1),

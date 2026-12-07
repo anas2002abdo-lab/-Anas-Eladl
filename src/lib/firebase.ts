@@ -1,26 +1,12 @@
 import { getApp, getApps, initializeApp } from 'firebase/app';
 import { getAuth, GoogleAuthProvider } from 'firebase/auth';
-import { doc, getDocFromServer, getFirestore, initializeFirestore, type Firestore } from 'firebase/firestore';
+import { doc, getDocFromServer, getFirestore } from 'firebase/firestore';
 import firebaseConfig from '../../firebase-applet-config.json';
 
 const app = getApps().length ? getApp() : initializeApp(firebaseConfig);
+const databaseId = firebaseConfig.firestoreDatabaseId || '(default)';
 
-function createResilientFirestore(): Firestore {
-  const databaseId = firebaseConfig.firestoreDatabaseId || '(default)';
-  try {
-    return initializeFirestore(
-      app,
-      {
-        experimentalForceLongPolling: true,
-      },
-      databaseId
-    );
-  } catch {
-    return getFirestore(app, databaseId);
-  }
-}
-
-export const firestoreDb = createResilientFirestore();
+export const firestoreDb = getFirestore(app, databaseId);
 export const firebaseAuth = getAuth(app);
 export const googleProvider = new GoogleAuthProvider();
 googleProvider.setCustomParameters({ prompt: 'select_account' });
@@ -76,23 +62,22 @@ export function handleFirestoreError(error: unknown, operationType: OperationTyp
   throw new Error(JSON.stringify(errInfo));
 }
 
-export async function testFirestoreConnection(): Promise<{ ok: boolean; offline?: boolean }> {
-  const attempt = async () => {
-    await getDocFromServer(doc(firestoreDb, 'test', 'connection'));
-  };
+let inFlightConnectionTest: Promise<{ ok: boolean; offline?: boolean }> | null = null;
 
-  try {
-    await attempt();
+export async function testFirestoreConnection(): Promise<{ ok: boolean; offline?: boolean }> {
+  if (typeof window === 'undefined') {
     return { ok: true };
-  } catch (firstError) {
-    const firstMsg = firstError instanceof Error ? firstError.message : String(firstError);
-    if (!firstMsg.includes('the client is offline') && !firstMsg.includes('unavailable')) {
-      return { ok: true };
-    }
-    // Retry once after a brief delay in case of transient iframe/network handshake delay
-    await new Promise((resolve) => setTimeout(resolve, 1500));
+  }
+  if (typeof navigator !== 'undefined' && navigator.onLine === false) {
+    return { ok: false, offline: true };
+  }
+  if (inFlightConnectionTest) {
+    return inFlightConnectionTest;
+  }
+
+  inFlightConnectionTest = (async () => {
     try {
-      await attempt();
+      await getDocFromServer(doc(firestoreDb, 'test', 'connection'));
       return { ok: true };
     } catch (error) {
       if (error instanceof Error && error.message.includes('the client is offline')) {
@@ -100,8 +85,34 @@ export async function testFirestoreConnection(): Promise<{ ok: boolean; offline?
         return { ok: false, offline: true };
       }
       return { ok: true };
+    } finally {
+      inFlightConnectionTest = null;
     }
-  }
+  })();
+
+  return inFlightConnectionTest;
 }
 
-void testFirestoreConnection();
+if (typeof window !== 'undefined') {
+  const runStartupCheck = () => {
+    if (typeof navigator !== 'undefined' && navigator.onLine === false) {
+      window.addEventListener(
+        'online',
+        () => {
+          void testFirestoreConnection();
+        },
+        { once: true }
+      );
+      return;
+    }
+    window.setTimeout(() => {
+      void testFirestoreConnection();
+    }, 600);
+  };
+
+  if (document.readyState === 'complete') {
+    runStartupCheck();
+  } else {
+    window.addEventListener('load', runStartupCheck, { once: true });
+  }
+}

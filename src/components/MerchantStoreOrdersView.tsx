@@ -520,21 +520,38 @@ export const MerchantStoreOrdersView: React.FC<Props> = ({
                 className={`p-2.5 space-y-2 ${isRejected ? 'bg-rose-50/70' : ''}`}
               >
                 <div className="flex flex-wrap items-center justify-between gap-2 text-xs">
-                  <div className="flex items-center gap-2 min-w-0">
-                    <span
-                      className={`font-bold ${
-                        isRejected ? 'line-through text-rose-700' : 'text-slate-900'
-                      }`}
-                    >
-                      {item.name_ar}
-                    </span>
-                    <span className="px-1.5 py-0.5 bg-slate-100 rounded text-[11px] font-mono-num text-slate-700">
-                      × {item.quantity}
-                    </span>
-                    {isRejected && (
-                      <span className="px-2 py-0.5 bg-rose-100 text-rose-800 rounded text-[11px] font-bold">
-                        مرفوض: {item.rejection_reason}
+                  <div className="min-w-0 space-y-1">
+                    <div className="flex flex-wrap items-center gap-2 min-w-0">
+                      <span
+                        className={`font-bold ${
+                          isRejected ? 'line-through text-rose-700' : 'text-slate-900'
+                        }`}
+                      >
+                        {item.name_ar}
                       </span>
+                      <span className="px-1.5 py-0.5 bg-slate-100 rounded text-[11px] font-mono-num text-slate-700">
+                        × {item.quantity}
+                      </span>
+                      {isRejected && (
+                        <span className="px-2 py-0.5 bg-rose-100 text-rose-800 rounded text-[11px] font-bold">
+                          مرفوض: {item.rejection_reason}
+                        </span>
+                      )}
+                    </div>
+                    {Array.isArray(item.addons) && item.addons.length > 0 && (
+                      <div className="flex flex-wrap items-center gap-1.5">
+                        {item.addons.map((addon, aIdx) => (
+                          <span
+                            key={`${item.id}_addon_${aIdx}`}
+                            className="inline-flex items-center gap-1 px-2 py-0.5 rounded-md bg-orange-50 border border-orange-200 text-[11px] font-bold text-orange-900 tabular-nums"
+                          >
+                            <span>{addon.label}</span>
+                            <span className={Number(addon.price) > 0 ? 'text-[#A92224]' : 'text-emerald-700'}>
+                              {Number(addon.price) > 0 ? `+${addon.price} ج.م` : 'مجانًا'}
+                            </span>
+                          </span>
+                        ))}
+                      </div>
                     )}
                   </div>
 

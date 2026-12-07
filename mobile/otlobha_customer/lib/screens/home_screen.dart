@@ -5,6 +5,7 @@ import 'dart:math' as math;
 import 'dart:ui';
 import 'package:flutter/material.dart';
 import '../core/api_client.dart';
+import '../core/cart_addons_helper.dart';
 import '../widgets/storefront_product_card.dart';
 import '../widgets/animated_typewriter_placeholder.dart';
 import 'storefront_product_pager_sheet.dart';
@@ -1923,7 +1924,7 @@ class _HomeScreenState extends State<HomeScreen> with WidgetsBindingObserver {
                           final pid = (prod['id'] ?? '').toString();
                           return StorefrontProductCardWidget(
                             product: prod,
-                            cartQty: widget.cart[pid] ?? 0,
+                            cartQty: getCartProductTotalQty(widget.cart, pid),
                             onTapDetails: () => _openProductPager(idx),
                             onAdd: () => widget.onAddProduct(prod, 1),
                             onDecrement: () => widget.onAddProduct(prod, -1),

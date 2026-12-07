@@ -4,9 +4,10 @@ import { FirebaseErrorBoundary } from './components/FirebaseErrorBoundary.tsx';
 import './index.css';
 
 if (typeof window !== 'undefined' && 'serviceWorker' in navigator) {
+  const hadController = Boolean(navigator.serviceWorker.controller);
   let reloadedForSwUpdate = false;
   navigator.serviceWorker.addEventListener('controllerchange', () => {
-    if (reloadedForSwUpdate) return;
+    if (!hadController || reloadedForSwUpdate) return;
     reloadedForSwUpdate = true;
     window.location.reload();
   });

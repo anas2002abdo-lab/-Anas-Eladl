@@ -5,6 +5,7 @@ import 'package:flutter/material.dart';
 import 'package:flutter/services.dart';
 import 'package:image_picker/image_picker.dart';
 import '../core/api_client.dart';
+import '../core/cart_addons_helper.dart';
 
 class CartScreen extends StatefulWidget {
   final OtlobhaCustomerApi api;
@@ -625,9 +626,15 @@ class _CartScreenState extends State<CartScreen> {
     for (final entry in widget.cart.entries) {
       final qty = entry.value;
       if (qty <= 0) continue;
-      final p = widget.cartProductsCache[entry.key] ?? bootstrapProductById[entry.key];
+      final basePid = baseProductIdFromCartKey(entry.key);
+      final p = widget.cartProductsCache[entry.key] ??
+          widget.cartProductsCache[basePid] ??
+          bootstrapProductById[basePid];
       if (p == null) continue;
-      final unit = ((p['sale_price'] ?? p['base_price']) as num).toDouble();
+      final selectedAddons = extractSelectedAddons(p);
+      final addonsTotal = computeAddonsTotal(selectedAddons);
+      final baseUnit = ((p['effective_price'] ?? p['sale_price'] ?? p['base_price'] ?? 0) as num).toDouble();
+      final unit = double.parse((baseUnit + addonsTotal).toStringAsFixed(2));
       final isWeighted = p['is_weighted'] == true || p['is_weighted'] == 1;
       final rawStep = (p['weight_step'] is num)
           ? (p['weight_step'] as num).toDouble()
@@ -642,7 +649,11 @@ class _CartScreenState extends State<CartScreen> {
       final lineTotal = double.parse((unit * effectiveQty).toStringAsFixed(2));
       subtotal += lineTotal;
       final itemMap = {
+        'cart_key': entry.key,
         'product': p,
+        'selected_addons': selectedAddons,
+        'addons_total': addonsTotal,
+        'base_unit': baseUnit,
         'qty': qty,
         'effective_qty': effectiveQty,
         'is_weighted': isWeighted,
@@ -859,25 +870,67 @@ class _CartScreenState extends State<CartScreen> {
                         ),
                       ),
                       ...grpItems.map((item) {
+                        final cartKey = (item['cart_key'] ?? '').toString();
                         final p = item['product'] as Map<String, dynamic>;
+                        final pWithKey = <String, dynamic>{...p, '_cart_key': cartKey};
+                        final selectedAddons = (item['selected_addons'] as List<Map<String, dynamic>>?) ?? const [];
+                        final addonsTotal = (item['addons_total'] as num?)?.toDouble() ?? 0.0;
+                        final baseUnit = (item['base_unit'] as num?)?.toDouble() ?? 0.0;
                         final qty = item['qty'] as int;
                         final isWeighted = item['is_weighted'] == true;
                         final effectiveQty = (item['effective_qty'] as num).toDouble();
                         final weightStep = (item['weight_step'] as num).toDouble();
                         final weightUnit = (item['weight_unit'] ?? 'كجم').toString();
                         final unit = item['unit'] as double;
+                        final unitStr = unit == unit.roundToDouble() ? unit.toInt().toString() : unit.toStringAsFixed(2);
                         return ListTile(
                           title: Text('${p['name_ar']}', style: const TextStyle(fontWeight: FontWeight.bold, fontSize: 13)),
-                          subtitle: Text(
-                            isWeighted
-                                ? '${p['category_name'] ?? ''} · ${unit.toStringAsFixed(0)} ج.م / $weightUnit (الزيادة ${_formatQty(weightStep)} $weightUnit)'
-                                : '${p['category_name'] ?? ''} · ${unit.toStringAsFixed(0)} ج.م للقطعة',
+                          subtitle: Column(
+                            crossAxisAlignment: CrossAxisAlignment.start,
+                            children: [
+                              Text(
+                                isWeighted
+                                    ? '${p['category_name'] ?? ''} · $unitStr ج.م / $weightUnit (الزيادة ${_formatQty(weightStep)} $weightUnit)'
+                                    : (addonsTotal > 0
+                                        ? '${p['category_name'] ?? ''} · ${baseUnit.toStringAsFixed(0)} + ${addonsTotal.toStringAsFixed(0)} إضافات = $unitStr ج.م للقطعة'
+                                        : '${p['category_name'] ?? ''} · $unitStr ج.م للقطعة'),
+                              ),
+                              if (selectedAddons.isNotEmpty) ...[
+                                const SizedBox(height: 5),
+                                Wrap(
+                                  spacing: 4,
+                                  runSpacing: 4,
+                                  children: selectedAddons.map((a) {
+                                    final label = (a['label'] ?? a['name_ar'] ?? '').toString();
+                                    final ap = a['price'] is num ? (a['price'] as num).toDouble() : 0.0;
+                                    return Container(
+                                      padding: const EdgeInsets.symmetric(horizontal: 6, vertical: 2),
+                                      decoration: BoxDecoration(
+                                        color: ap > 0 ? const Color(0xFFFFFBEB) : const Color(0xFFECFDF5),
+                                        borderRadius: BorderRadius.circular(6),
+                                        border: Border.all(
+                                          color: ap > 0 ? const Color(0xFFFDE68A) : const Color(0xFFA7F3D0),
+                                        ),
+                                      ),
+                                      child: Text(
+                                        '$label (${formatAddonPriceTag(ap)})',
+                                        style: TextStyle(
+                                          fontSize: 10,
+                                          fontWeight: FontWeight.w800,
+                                          color: ap > 0 ? const Color(0xFF92400E) : const Color(0xFF047857),
+                                        ),
+                                      ),
+                                    );
+                                  }).toList(),
+                                ),
+                              ],
+                            ],
                           ),
                           trailing: Row(
                             mainAxisSize: MainAxisSize.min,
                             children: [
                               IconButton(
-                                onPressed: () => widget.onAddProduct(p, -1),
+                                onPressed: () => widget.onAddProduct(pWithKey, -1),
                                 icon: const Icon(Icons.remove_circle_outline),
                               ),
                               Text(
@@ -887,7 +940,7 @@ class _CartScreenState extends State<CartScreen> {
                               IconButton(
                                 onPressed: grpClosed
                                     ? null
-                                    : () => widget.onAddProduct(p, 1),
+                                    : () => widget.onAddProduct(pWithKey, 1),
                                 icon: Icon(
                                   Icons.add_circle,
                                   color: grpClosed ? const Color(0xFFCBD5E1) : const Color(0xFFEA580C),
@@ -1243,11 +1296,14 @@ class _CartScreenState extends State<CartScreen> {
                           for (final grp in merchantGroups.values) {
                             final grpItems = grp['items'] as List<Map<String, dynamic>>;
                             final grpSub = (grp['subtotal'] as num).toDouble();
-                            final summary = grpItems
-                                .map((c) => c['is_weighted'] == true
-                                    ? "${c['product']['name_ar']} × ${_formatQty((c['effective_qty'] as num).toDouble())} ${c['weight_unit']}"
-                                    : "${c['product']['name_ar']} × ${c['qty']}")
-                                .join(' + ');
+                            final summary = grpItems.map((c) {
+                              final baseStr = c['is_weighted'] == true
+                                  ? "${c['product']['name_ar']} × ${_formatQty((c['effective_qty'] as num).toDouble())} ${c['weight_unit']}"
+                                  : "${c['product']['name_ar']} × ${c['qty']}";
+                              final cAddons = (c['selected_addons'] as List<Map<String, dynamic>>?) ?? const [];
+                              final addonsTxt = formatSelectedAddonsSummary(cAddons);
+                              return addonsTxt.isNotEmpty ? '$baseStr [إضافات: $addonsTxt]' : baseStr;
+                            }).join(' + ');
                             final storeFreeText = extraNote.isNotEmpty
                                 ? '$summary | طلب نصي / ملاحظة: $extraNote'
                                 : summary;
@@ -1256,14 +1312,16 @@ class _CartScreenState extends State<CartScreen> {
                               'order_channel': 'catalog',
                               'free_order_text': storeFreeText,
                               'subtotal': double.parse(grpSub.toStringAsFixed(2)),
-                              'items': grpItems
-                                  .map((c) => {
-                                        'product_id': c['product']['id'],
-                                        'name_ar': c['product']['name_ar'],
-                                        'quantity': c['is_weighted'] == true ? c['effective_qty'] : c['qty'],
-                                        'unit_price': (c['product']['sale_price'] ?? c['product']['base_price']),
-                                      })
-                                  .toList(),
+                              'items': grpItems.map((c) {
+                                final cAddons = (c['selected_addons'] as List<Map<String, dynamic>>?) ?? const [];
+                                return {
+                                  'product_id': c['product']['id'],
+                                  'name_ar': c['product']['name_ar'],
+                                  'quantity': c['is_weighted'] == true ? c['effective_qty'] : c['qty'],
+                                  'unit_price': c['unit'],
+                                  if (cAddons.isNotEmpty) 'addons': cAddons,
+                                };
+                              }).toList(),
                             });
                           }
                           storeCount = storesPayload.length;

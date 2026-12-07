@@ -15,10 +15,16 @@ import {
   ShoppingCart,
   Store,
   TrendingDown,
+  UtensilsCrossed,
   X,
   ZoomIn,
 } from 'lucide-react';
+import {
+  normalizeAddonLabelKey,
+  normalizeProductAddonsList,
+} from '../../shared/productAddons';
 import type {
+  ProductAddonOption,
   StoreComparisonOption,
   StorefrontProductDetailsResponse,
 } from '../../shared/types';
@@ -38,6 +44,8 @@ export interface SwipeProductPreview {
   merchant_name?: string;
   is_available?: boolean;
   stores_count?: number;
+  addons_text?: string;
+  addons?: ProductAddonOption[];
 }
 
 export interface ProductCardLocalState {
@@ -46,6 +54,7 @@ export interface ProductCardLocalState {
   activeImage: string;
   selectedGiftId: string;
   bundleSelectedIds: string[];
+  selectedAddonLabels?: string[];
 }
 
 interface Props {
@@ -73,6 +82,7 @@ interface Props {
     price: number;
     image_url: string;
     quantity: number;
+    addons?: ProductAddonOption[];
     giftNote?: string;
   }) => void;
   onNotify: (msg: string) => void;
@@ -117,6 +127,9 @@ export const ProductDetailCardContent: React.FC<Props> = memo(
     const [selectedGiftId, setSelectedGiftId] = useState<string>(savedState?.selectedGiftId ?? '');
     const [bundleSelectedIds, setBundleSelectedIds] = useState<string[]>(
       savedState?.bundleSelectedIds ?? []
+    );
+    const [selectedAddonKeys, setSelectedAddonKeys] = useState<string[]>(
+      savedState?.selectedAddonLabels ?? []
     );
     const [justAdded, setJustAdded] = useState(false);
     const addedTimerRef = useRef<ReturnType<typeof setTimeout> | null>(null);
@@ -176,8 +189,18 @@ export const ProductDetailCardContent: React.FC<Props> = memo(
         activeImage,
         selectedGiftId,
         bundleSelectedIds,
+        selectedAddonLabels: selectedAddonKeys,
       });
-    }, [productId, qty, selectedStoreProductId, activeImage, selectedGiftId, bundleSelectedIds, onSaveState]);
+    }, [
+      productId,
+      qty,
+      selectedStoreProductId,
+      activeImage,
+      selectedGiftId,
+      bundleSelectedIds,
+      selectedAddonKeys,
+      onSaveState,
+    ]);
 
     const product = details?.product;
     const selectedStore: StoreComparisonOption | null =
@@ -230,9 +253,29 @@ export const ProductDetailCardContent: React.FC<Props> = memo(
         ? Math.round(((activeBasePrice - activeEffectivePrice) / activeBasePrice) * 100)
         : preview?.discount_percent || 0;
 
-    const totalLinePrice = Math.round(activeEffectivePrice * qty * 100) / 100;
-    const totalBasePrice = Math.round(activeBasePrice * qty * 100) / 100;
+    const availableAddons = normalizeProductAddonsList(
+      product?.addons ?? preview?.addons,
+      product?.addons_text ?? preview?.addons_text
+    );
+    const selectedAddonKeySet = new Set(selectedAddonKeys);
+    const selectedAddons: ProductAddonOption[] = availableAddons.filter((opt) =>
+      selectedAddonKeySet.has(normalizeAddonLabelKey(opt.label))
+    );
+    const addonsTotal = Math.round(
+      selectedAddons.reduce((sum, opt) => sum + Number(opt.price || 0), 0) * 100
+    ) / 100;
+
+    const unitWithAddons = Math.round((activeEffectivePrice + addonsTotal) * 100) / 100;
+    const totalLinePrice = Math.round(unitWithAddons * qty * 100) / 100;
+    const totalBasePrice = Math.round((activeBasePrice + addonsTotal) * qty * 100) / 100;
     const selectedGiftCount = selectedGiftId ? 1 : 0;
+
+    const toggleAddonOption = (opt: ProductAddonOption) => {
+      const key = normalizeAddonLabelKey(opt.label);
+      setSelectedAddonKeys((prev) =>
+        prev.includes(key) ? prev.filter((k) => k !== key) : [...prev, key]
+      );
+    };
 
     const handleShare = async () => {
       const text = `${displayName} — بسعر ${activeEffectivePrice} ج.م عبر تطبيق اطلبها Otlobha`;
@@ -262,9 +305,16 @@ export const ProductDetailCardContent: React.FC<Props> = memo(
         price: activeEffectivePrice,
         image_url: displayImage,
         quantity: qty,
+        addons: selectedAddons,
         giftNote: selectedGiftId ? 'شامل الهدية المجانية' : undefined,
       });
-      onNotify(`تمت إضافة ${qty} × ${displayName}${activeMerchantName ? ` من ${activeMerchantName}` : ''} للسلة`);
+      const addonsSuffix =
+        selectedAddons.length > 0
+          ? ` (${selectedAddons.map((a) => a.label).join('، ')})`
+          : '';
+      onNotify(
+        `تمت إضافة ${qty} × ${displayName}${addonsSuffix}${activeMerchantName ? ` من ${activeMerchantName}` : ''} للسلة`
+      );
       setJustAdded(true);
       if (addedTimerRef.current) clearTimeout(addedTimerRef.current);
       addedTimerRef.current = setTimeout(() => setJustAdded(false), 1600);
@@ -544,6 +594,70 @@ export const ProductDetailCardContent: React.FC<Props> = memo(
                 </div>
               </div>
             </div>
+
+            {/* ADD-ONS / CUSTOMIZATIONS SECTION (works even before or alongside details) */}
+            {availableAddons.length > 0 && (
+              <div className="px-3.5">
+                <section className="bg-white rounded-3xl border border-orange-200/90 p-4 shadow-xs space-y-2.5">
+                  <div className="flex items-center justify-between gap-2">
+                    <div>
+                      <h3 className="text-sm font-black text-slate-900 flex items-center gap-1.5">
+                        <UtensilsCrossed className="w-4 h-4 text-[#A92224]" />
+                        <span>إضافات وخيارات الطلب</span>
+                      </h3>
+                      <p className="text-[11px] text-slate-500 mt-0.5">
+                        اختر الإضافات أو الاستبعادات المناسبة لك قبل الإضافة للسلة
+                      </p>
+                    </div>
+                    {addonsTotal > 0 && (
+                      <span className="px-2.5 py-1 rounded-xl bg-orange-50 border border-orange-200 text-[#A92224] text-[11px] font-black tabular-nums shrink-0">
+                        +{addonsTotal} ج.م
+                      </span>
+                    )}
+                  </div>
+                  <div className="space-y-1.5">
+                    {availableAddons.map((opt) => {
+                      const picked = selectedAddonKeySet.has(normalizeAddonLabelKey(opt.label));
+                      const isFree = Number(opt.price || 0) <= 0;
+                      return (
+                        <button
+                          key={opt.label}
+                          type="button"
+                          onClick={() => toggleAddonOption(opt)}
+                          className={`w-full flex items-center justify-between gap-2 p-2.5 rounded-2xl border-2 text-right transition cursor-pointer ${
+                            picked
+                              ? 'border-[#A92224] bg-[#FEF2F2]/65'
+                              : 'border-slate-200 bg-white hover:border-slate-300'
+                          }`}
+                        >
+                          <div className="flex items-center gap-2.5 min-w-0">
+                            <span
+                              className={`w-5 h-5 rounded-md border flex items-center justify-center shrink-0 transition ${
+                                picked
+                                  ? 'bg-[#A92224] border-[#A92224] text-white'
+                                  : 'bg-white border-slate-300 text-transparent'
+                              }`}
+                            >
+                              <Check className="w-3.5 h-3.5" />
+                            </span>
+                            <span className="text-xs font-extrabold text-slate-900 truncate">
+                              {opt.label}
+                            </span>
+                          </div>
+                          <span
+                            className={`text-xs font-black tabular-nums shrink-0 ${
+                              isFree ? 'text-emerald-700' : 'text-[#A92224]'
+                            }`}
+                          >
+                            {isFree ? 'مجانًا' : `+${opt.price} ج.م`}
+                          </span>
+                        </button>
+                      );
+                    })}
+                  </div>
+                </section>
+              </div>
+            )}
 
             {/* Secondary sections: show lightweight skeleton while full details load */}
             {loading && !details ? (
@@ -982,6 +1096,11 @@ export const ProductDetailCardContent: React.FC<Props> = memo(
                       ? 'أضف إلى السلة'
                       : 'غير متوفر'}
                   </span>
+                  {selectedAddons.length > 0 && (
+                    <span className="px-1.5 py-0.5 rounded-md bg-white/20 text-white text-[10px] font-black tabular-nums">
+                      +{selectedAddons.length} إضافات
+                    </span>
+                  )}
                   {selectedGiftCount > 0 && (
                     <span className="px-1.5 py-0.5 rounded-md bg-[#F5A623] text-[#3B180E] text-[10px] font-black">
                       +{selectedGiftCount} هدية

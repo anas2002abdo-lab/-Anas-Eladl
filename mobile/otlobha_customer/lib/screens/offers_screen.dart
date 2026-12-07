@@ -3,6 +3,7 @@ import 'dart:convert';
 import 'dart:io';
 import 'package:flutter/material.dart';
 import '../core/api_client.dart';
+import '../core/cart_addons_helper.dart';
 
 class OffersScreen extends StatefulWidget {
   final OtlobhaCustomerApi api;
@@ -323,7 +324,7 @@ class _OffersScreenState extends State<OffersScreen> {
               itemCount: _offers.length,
               itemBuilder: (context, idx) {
                 final p = _offers[idx];
-                final qty = widget.cart[p['id']] ?? 0;
+                final qty = getCartProductTotalQty(widget.cart, '${p['id'] ?? ''}');
                 final base = (p['base_price'] as num).toDouble();
                 final saleNum = p['sale_price'] as num?;
                 final hasPctDiscount = saleNum != null && saleNum.toDouble() < base && base > 0;

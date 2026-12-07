@@ -1,6 +1,7 @@
 import 'dart:async';
 import 'package:flutter/material.dart';
 import '../core/api_client.dart';
+import '../core/cart_addons_helper.dart';
 import '../widgets/storefront_product_card.dart';
 import '../widgets/animated_typewriter_placeholder.dart';
 import 'storefront_product_pager_sheet.dart';
@@ -896,7 +897,7 @@ class _StorefrontSmartSearchScreenState extends State<StorefrontSmartSearchScree
               final pid = (prod['id'] ?? '').toString();
               return StorefrontProductCardWidget(
                 product: prod,
-                cartQty: widget.cart[pid] ?? 0,
+                cartQty: getCartProductTotalQty(widget.cart, pid),
                 onTapDetails: () => _openPager(_topOffers, idx),
                 onAdd: () => _handleProductDelta(prod, 1),
                 onDecrement: () => _handleProductDelta(prod, -1),
@@ -1013,7 +1014,7 @@ class _StorefrontSmartSearchScreenState extends State<StorefrontSmartSearchScree
               final pid = (prod['id'] ?? '').toString();
               return StorefrontProductCardWidget(
                 product: prod,
-                cartQty: widget.cart[pid] ?? 0,
+                cartQty: getCartProductTotalQty(widget.cart, pid),
                 onTapDetails: () => _openPager(_items, idx),
                 onAdd: () => _handleProductDelta(prod, 1),
                 onDecrement: () => _handleProductDelta(prod, -1),

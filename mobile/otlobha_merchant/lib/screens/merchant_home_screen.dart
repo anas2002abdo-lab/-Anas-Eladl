@@ -959,6 +959,7 @@ class _MerchantHomeScreenState extends State<MerchantHomeScreen> with WidgetsBin
             else
               ...myItems.map((item) {
                 final isRej = item['status']?.toString() == 'rejected';
+                final itemAddons = parseMerchantAddonsList(item['addons']);
                 return Container(
                   margin: const EdgeInsets.only(bottom: 6),
                   padding: const EdgeInsets.symmetric(horizontal: 10, vertical: 8),
@@ -982,6 +983,36 @@ class _MerchantHomeScreenState extends State<MerchantHomeScreen> with WidgetsBin
                                 color: isRej ? const Color(0xFF9F1239) : MerchantAppConfig.brandSlate,
                               ),
                             ),
+                            if (itemAddons.isNotEmpty) ...[
+                              const SizedBox(height: 4),
+                              Wrap(
+                                spacing: 4,
+                                runSpacing: 4,
+                                children: itemAddons.map((a) {
+                                  final label = (a['label'] ?? a['name_ar'] ?? '').toString();
+                                  final p = (a['price'] is num) ? (a['price'] as num).toDouble() : 0.0;
+                                  final pTxt = p > 0
+                                      ? '+${p == p.roundToDouble() ? p.toInt() : p} ج.م'
+                                      : 'مجانًا';
+                                  return Container(
+                                    padding: const EdgeInsets.symmetric(horizontal: 6, vertical: 2),
+                                    decoration: BoxDecoration(
+                                      color: p > 0 ? const Color(0xFFFFFBEB) : const Color(0xFFECFDF5),
+                                      borderRadius: BorderRadius.circular(6),
+                                      border: Border.all(color: p > 0 ? const Color(0xFFFDE68A) : const Color(0xFFA7F3D0)),
+                                    ),
+                                    child: Text(
+                                      '$label ($pTxt)',
+                                      style: TextStyle(
+                                        fontSize: 10.5,
+                                        fontWeight: FontWeight.w800,
+                                        color: p > 0 ? const Color(0xFF92400E) : const Color(0xFF047857),
+                                      ),
+                                    ),
+                                  );
+                                }).toList(),
+                              ),
+                            ],
                             if (isRej && (item['rejection_reason']?.toString() ?? '').isNotEmpty)
                               Text(
                                 'مرفوض: ${item['rejection_reason']}',
@@ -3017,7 +3048,7 @@ class _MerchantHomeScreenState extends State<MerchantHomeScreen> with WidgetsBin
               final isAvailable = item['is_available'] == true || item['is_available'] == 1;
               final prepMin = item['prep_time_minutes'] ?? 15;
               final sizes = (item['sizes'] as List? ?? const []);
-              final addons = (item['addons'] as List? ?? const []);
+              final addons = parseMerchantAddonsList(item['addons'], item['addons_text']);
               return Card(
                 color: Colors.white,
                 margin: const EdgeInsets.only(bottom: 10),
@@ -3058,7 +3089,15 @@ class _MerchantHomeScreenState extends State<MerchantHomeScreen> with WidgetsBin
                           if (addons.isNotEmpty)
                             Chip(
                               visualDensity: VisualDensity.compact,
-                              label: Text('الإضافات: ${addons.length}', style: const TextStyle(fontSize: 11)),
+                              backgroundColor: const Color(0xFFFFFBEB),
+                              label: Text(
+                                'الإضافات (${addons.length}): ${addons.map((a) {
+                                  final l = (a['label'] ?? a['name_ar'] ?? '').toString();
+                                  final p = (a['price'] is num) ? (a['price'] as num).toDouble() : 0.0;
+                                  return p > 0 ? '$l +${p.toInt()}ج' : '$l (مجانًا)';
+                                }).take(3).join(' · ')}',
+                                style: const TextStyle(fontSize: 11, color: Color(0xFF92400E)),
+                              ),
                             ),
                         ],
                       ),
@@ -3074,22 +3113,32 @@ class _MerchantHomeScreenState extends State<MerchantHomeScreen> with WidgetsBin
                               color: isAvailable ? MerchantAppConfig.brandTeal : const Color(0xFFB45309),
                             ),
                           ),
-                          OutlinedButton.icon(
-                            onPressed: () async {
-                              try {
-                                await widget.api.updateMenuItem(
-                                  itemId: id,
-                                  isAvailable: !isAvailable,
-                                  isPaused: isAvailable,
-                                );
-                                await _refreshMenuItems();
-                                _snack(isAvailable ? 'تم إيقاف الصنف مؤقتًا' : 'تم إعادة تفعيل الصنف ✓');
-                              } catch (e) {
-                                _snack(e.toString(), isError: true);
-                              }
-                            },
-                            icon: Icon(isAvailable ? Icons.pause_circle_outline : Icons.play_circle_outline, size: 17),
-                            label: Text(isAvailable ? 'إيقاف مؤقت' : 'تفعيل الآن'),
+                          Wrap(
+                            spacing: 6,
+                            children: [
+                              OutlinedButton.icon(
+                                onPressed: () => _openEditMenuItemDialog(Map<String, dynamic>.from(item)),
+                                icon: const Icon(Icons.edit_outlined, size: 16),
+                                label: const Text('تعديل'),
+                              ),
+                              OutlinedButton.icon(
+                                onPressed: () async {
+                                  try {
+                                    await widget.api.updateMenuItem(
+                                      itemId: id,
+                                      isAvailable: !isAvailable,
+                                      isPaused: isAvailable,
+                                    );
+                                    await _refreshMenuItems();
+                                    _snack(isAvailable ? 'تم إيقاف الصنف مؤقتًا' : 'تم إعادة تفعيل الصنف ✓');
+                                  } catch (e) {
+                                    _snack(e.toString(), isError: true);
+                                  }
+                                },
+                                icon: Icon(isAvailable ? Icons.pause_circle_outline : Icons.play_circle_outline, size: 17),
+                                label: Text(isAvailable ? 'إيقاف' : 'تفعيل'),
+                              ),
+                            ],
                           ),
                         ],
                       ),
@@ -3108,7 +3157,11 @@ class _MerchantHomeScreenState extends State<MerchantHomeScreen> with WidgetsBin
     final priceCtrl = TextEditingController();
     final prepCtrl = TextEditingController(text: '20');
     final sizesCtrl = TextEditingController(text: 'وسط:0, كبير:25');
-    final addonsCtrl = TextEditingController(text: 'جبنة إضافية:15, صوص خاص:10');
+    List<Map<String, dynamic>> addons = parseMerchantAddonsList([
+      {'label': 'إضافة كاتشب', 'price': 5},
+      {'label': 'إضافة شطة', 'price': 0},
+      {'label': 'بدون مخلل', 'price': 0},
+    ]);
     String imageUrl = '';
     bool processingImage = false;
     String? imageError;
@@ -3116,67 +3169,70 @@ class _MerchantHomeScreenState extends State<MerchantHomeScreen> with WidgetsBin
     final ok = await showDialog<bool>(
       context: context,
       builder: (ctx) => StatefulBuilder(
-        builder: (ctx, setDialogState) => AlertDialog(
-          title: const Text('إضافة وجبة / مشروب للمنيو', style: TextStyle(fontSize: 15, fontWeight: FontWeight.w800)),
-          content: SingleChildScrollView(
-            child: Column(
-              mainAxisSize: MainAxisSize.min,
-              children: [
-                MerchantProductImageAiPicker(
-                  api: widget.api,
-                  imageUrl: imageUrl,
-                  onImageChanged: (url) => setDialogState(() => imageUrl = url),
-                  onProcessingChanged: (busy) => setDialogState(() => processingImage = busy),
-                  onError: (err) => setDialogState(() => imageError = err),
+        builder: (ctx, setDialogState) => Directionality(
+          textDirection: TextDirection.rtl,
+          child: AlertDialog(
+            title: const Text('إضافة وجبة / مشروب للمنيو', style: TextStyle(fontSize: 15, fontWeight: FontWeight.w800)),
+            content: SizedBox(
+              width: 420,
+              child: SingleChildScrollView(
+                child: Column(
+                  mainAxisSize: MainAxisSize.min,
+                  children: [
+                    MerchantProductImageAiPicker(
+                      api: widget.api,
+                      imageUrl: imageUrl,
+                      onImageChanged: (url) => setDialogState(() => imageUrl = url),
+                      onProcessingChanged: (busy) => setDialogState(() => processingImage = busy),
+                      onError: (err) => setDialogState(() => imageError = err),
+                    ),
+                    if (imageError != null && imageError!.trim().isNotEmpty) ...[
+                      const SizedBox(height: 6),
+                      Text(imageError!, style: const TextStyle(fontSize: 11.5, color: Color(0xFFDC2626), fontWeight: FontWeight.w700)),
+                    ],
+                    const SizedBox(height: 10),
+                    TextField(
+                      controller: nameCtrl,
+                      decoration: const InputDecoration(labelText: 'اسم الوجبة / المشروب *', border: OutlineInputBorder()),
+                    ),
+                    const SizedBox(height: 10),
+                    TextField(
+                      controller: priceCtrl,
+                      keyboardType: const TextInputType.numberWithOptions(decimal: true),
+                      decoration: const InputDecoration(labelText: 'السعر الأساسي (ج.م) *', border: OutlineInputBorder()),
+                    ),
+                    const SizedBox(height: 10),
+                    TextField(
+                      controller: prepCtrl,
+                      keyboardType: TextInputType.number,
+                      decoration: const InputDecoration(labelText: 'وقت التحضير (دقيقة)', border: OutlineInputBorder()),
+                    ),
+                    const SizedBox(height: 10),
+                    TextField(
+                      controller: sizesCtrl,
+                      decoration: const InputDecoration(
+                        labelText: 'الأحجام (الاسم:فارق السعر، مفصولة بفاصلة)',
+                        border: OutlineInputBorder(),
+                      ),
+                    ),
+                    const SizedBox(height: 10),
+                    MerchantProductAddonsEditor(
+                      addons: addons,
+                      onChanged: (next) => setDialogState(() => addons = next),
+                    ),
+                  ],
                 ),
-                if (imageError != null && imageError!.trim().isNotEmpty) ...[
-                  const SizedBox(height: 6),
-                  Text(imageError!, style: const TextStyle(fontSize: 11.5, color: Color(0xFFDC2626), fontWeight: FontWeight.w700)),
-                ],
-                const SizedBox(height: 10),
-                TextField(
-                  controller: nameCtrl,
-                  decoration: const InputDecoration(labelText: 'اسم الوجبة / المشروب *', border: OutlineInputBorder()),
-                ),
-                const SizedBox(height: 10),
-                TextField(
-                  controller: priceCtrl,
-                  keyboardType: const TextInputType.numberWithOptions(decimal: true),
-                  decoration: const InputDecoration(labelText: 'السعر الأساسي (ج.م) *', border: OutlineInputBorder()),
-                ),
-                const SizedBox(height: 10),
-                TextField(
-                  controller: prepCtrl,
-                  keyboardType: TextInputType.number,
-                  decoration: const InputDecoration(labelText: 'وقت التحضير (دقيقة)', border: OutlineInputBorder()),
-                ),
-                const SizedBox(height: 10),
-                TextField(
-                  controller: sizesCtrl,
-                  decoration: const InputDecoration(
-                    labelText: 'الأحجام (الاسم:فارق السعر، مفصولة بفاصلة)',
-                    border: OutlineInputBorder(),
-                  ),
-                ),
-                const SizedBox(height: 10),
-                TextField(
-                  controller: addonsCtrl,
-                  decoration: const InputDecoration(
-                    labelText: 'الإضافات (الاسم:السعر، مفصولة بفاصلة)',
-                    border: OutlineInputBorder(),
-                  ),
-                ),
-              ],
+              ),
             ),
+            actions: [
+              TextButton(onPressed: processingImage ? null : () => Navigator.pop(ctx, false), child: const Text('إلغاء')),
+              FilledButton(
+                style: FilledButton.styleFrom(backgroundColor: MerchantAppConfig.brandRed),
+                onPressed: processingImage ? null : () => Navigator.pop(ctx, true),
+                child: const Text('حفظ في المنيو'),
+              ),
+            ],
           ),
-          actions: [
-            TextButton(onPressed: processingImage ? null : () => Navigator.pop(ctx, false), child: const Text('إلغاء')),
-            FilledButton(
-              style: FilledButton.styleFrom(backgroundColor: MerchantAppConfig.brandRed),
-              onPressed: processingImage ? null : () => Navigator.pop(ctx, true),
-              child: const Text('حفظ في المنيو'),
-            ),
-          ],
         ),
       ),
     );
@@ -3184,7 +3240,7 @@ class _MerchantHomeScreenState extends State<MerchantHomeScreen> with WidgetsBin
     if (ok == true && nameCtrl.text.trim().isNotEmpty) {
       final price = double.tryParse(priceCtrl.text.trim()) ?? 0;
       final prep = int.tryParse(prepCtrl.text.trim()) ?? 15;
-      List<Map<String, dynamic>> parsePairs(String raw, String priceKey) {
+      List<Map<String, dynamic>> parseSizes(String raw) {
         return raw
             .split(',')
             .map((e) => e.trim())
@@ -3193,19 +3249,21 @@ class _MerchantHomeScreenState extends State<MerchantHomeScreen> with WidgetsBin
               final parts = entry.split(':');
               final label = parts[0].trim();
               final val = parts.length > 1 ? (double.tryParse(parts[1].trim()) ?? 0) : 0;
-              return {'name_ar': label, priceKey: val};
+              return {'name_ar': label, 'price_delta': val};
             })
             .where((m) => (m['name_ar'] as String).isNotEmpty)
             .toList();
       }
+      final cleanAddons = parseMerchantAddonsList(addons);
       try {
         await widget.api.createMenuItem(
           nameAr: nameCtrl.text.trim(),
           imageUrl: imageUrl.trim().isNotEmpty ? imageUrl.trim() : null,
           basePrice: price,
           prepTimeMinutes: prep,
-          sizes: parsePairs(sizesCtrl.text, 'price_delta'),
-          addons: parsePairs(addonsCtrl.text, 'price'),
+          sizes: parseSizes(sizesCtrl.text),
+          addons: cleanAddons,
+          addonsText: formatMerchantAddonsText(cleanAddons),
         );
         await _refreshMenuItems();
         _snack('تمت إضافة الوجبة لقائمة الطعام بنجاح ✓');
@@ -3217,7 +3275,135 @@ class _MerchantHomeScreenState extends State<MerchantHomeScreen> with WidgetsBin
     priceCtrl.dispose();
     prepCtrl.dispose();
     sizesCtrl.dispose();
-    addonsCtrl.dispose();
+  }
+
+  Future<void> _openEditMenuItemDialog(Map<String, dynamic> item) async {
+    final itemId = (item['id'] ?? '').toString();
+    if (itemId.isEmpty) return;
+    final nameCtrl = TextEditingController(text: (item['name_ar'] ?? '').toString());
+    final priceCtrl = TextEditingController(text: '${item['base_price'] ?? 0}');
+    final prepCtrl = TextEditingController(text: '${item['prep_time_minutes'] ?? 15}');
+    final rawSizes = (item['sizes'] as List? ?? const [])
+        .whereType<Map>()
+        .map((s) => '${s['name_ar'] ?? s['label'] ?? ''}:${s['price_delta'] ?? 0}')
+        .where((s) => !s.startsWith(':'))
+        .join(', ');
+    final sizesCtrl = TextEditingController(text: rawSizes);
+    List<Map<String, dynamic>> addons = parseMerchantAddonsList(item['addons'], item['addons_text']);
+    String imageUrl = (item['image_url'] ?? '').toString().trim();
+    bool processingImage = false;
+    String? imageError;
+
+    final ok = await showDialog<bool>(
+      context: context,
+      builder: (ctx) => StatefulBuilder(
+        builder: (ctx, setDialogState) => Directionality(
+          textDirection: TextDirection.rtl,
+          child: AlertDialog(
+            title: const Text('تعديل وجبة / مشروب في المنيو', style: TextStyle(fontSize: 15, fontWeight: FontWeight.w800)),
+            content: SizedBox(
+              width: 420,
+              child: SingleChildScrollView(
+                child: Column(
+                  mainAxisSize: MainAxisSize.min,
+                  children: [
+                    MerchantProductImageAiPicker(
+                      api: widget.api,
+                      imageUrl: imageUrl,
+                      onImageChanged: (url) => setDialogState(() => imageUrl = url),
+                      onProcessingChanged: (busy) => setDialogState(() => processingImage = busy),
+                      onError: (err) => setDialogState(() => imageError = err),
+                    ),
+                    if (imageError != null && imageError!.trim().isNotEmpty) ...[
+                      const SizedBox(height: 6),
+                      Text(imageError!, style: const TextStyle(fontSize: 11.5, color: Color(0xFFDC2626), fontWeight: FontWeight.w700)),
+                    ],
+                    const SizedBox(height: 10),
+                    TextField(
+                      controller: nameCtrl,
+                      decoration: const InputDecoration(labelText: 'اسم الوجبة / المشروب *', border: OutlineInputBorder()),
+                    ),
+                    const SizedBox(height: 10),
+                    TextField(
+                      controller: priceCtrl,
+                      keyboardType: const TextInputType.numberWithOptions(decimal: true),
+                      decoration: const InputDecoration(labelText: 'السعر الأساسي (ج.م) *', border: OutlineInputBorder()),
+                    ),
+                    const SizedBox(height: 10),
+                    TextField(
+                      controller: prepCtrl,
+                      keyboardType: TextInputType.number,
+                      decoration: const InputDecoration(labelText: 'وقت التحضير (دقيقة)', border: OutlineInputBorder()),
+                    ),
+                    const SizedBox(height: 10),
+                    TextField(
+                      controller: sizesCtrl,
+                      decoration: const InputDecoration(
+                        labelText: 'الأحجام (الاسم:فارق السعر، مفصولة بفاصلة)',
+                        border: OutlineInputBorder(),
+                      ),
+                    ),
+                    const SizedBox(height: 10),
+                    MerchantProductAddonsEditor(
+                      addons: addons,
+                      onChanged: (next) => setDialogState(() => addons = next),
+                    ),
+                  ],
+                ),
+              ),
+            ),
+            actions: [
+              TextButton(onPressed: processingImage ? null : () => Navigator.pop(ctx, false), child: const Text('إلغاء')),
+              FilledButton(
+                style: FilledButton.styleFrom(backgroundColor: MerchantAppConfig.brandRed),
+                onPressed: processingImage ? null : () => Navigator.pop(ctx, true),
+                child: const Text('حفظ التعديلات'),
+              ),
+            ],
+          ),
+        ),
+      ),
+    );
+
+    if (ok == true && nameCtrl.text.trim().isNotEmpty) {
+      final price = double.tryParse(priceCtrl.text.trim()) ?? 0;
+      final prep = int.tryParse(prepCtrl.text.trim()) ?? 15;
+      List<Map<String, dynamic>> parseSizes(String raw) {
+        return raw
+            .split(',')
+            .map((e) => e.trim())
+            .where((e) => e.isNotEmpty)
+            .map((entry) {
+              final parts = entry.split(':');
+              final label = parts[0].trim();
+              final val = parts.length > 1 ? (double.tryParse(parts[1].trim()) ?? 0) : 0;
+              return {'name_ar': label, 'price_delta': val};
+            })
+            .where((m) => (m['name_ar'] as String).isNotEmpty)
+            .toList();
+      }
+      final cleanAddons = parseMerchantAddonsList(addons);
+      try {
+        await widget.api.updateMenuItem(
+          itemId: itemId,
+          nameAr: nameCtrl.text.trim(),
+          imageUrl: imageUrl.trim(),
+          basePrice: price,
+          prepTimeMinutes: prep,
+          sizes: parseSizes(sizesCtrl.text),
+          addons: cleanAddons,
+          addonsText: formatMerchantAddonsText(cleanAddons),
+        );
+        await _refreshMenuItems();
+        _snack('تم تحديث بيانات الوجبة والإضافات بنجاح ✓');
+      } catch (e) {
+        _snack(e.toString(), isError: true);
+      }
+    }
+    nameCtrl.dispose();
+    priceCtrl.dispose();
+    prepCtrl.dispose();
+    sizesCtrl.dispose();
   }
 
   Widget _buildPharmacyComplianceTab() {

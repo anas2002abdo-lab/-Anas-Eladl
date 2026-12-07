@@ -73,16 +73,20 @@ import {
   registerAccountDeletionRoutes,
   startAccountDeletionMaintenance,
 } from './src/server/accountDeletionSystem.ts';
-import {
-  processProductImageWhiteBackground,
-  ProductImageAiError,
-} from './src/server/productImageAi.ts';
 import { registerCargoMovingRoutes } from './src/server/cargoMoving.ts';
 import {
   registerHomeServicesRoutes,
   serializeServiceProviderRow,
 } from './src/server/homeServicesSystem.ts';
 import { registerTravelRoutes } from './src/server/travelSystem.ts';
+import {
+  type ProductAddonOption,
+  formatOrderItemSummaryLine,
+  formatProductAddonsText,
+  resolveCanonicalProductAddonsUpdate,
+  resolveProductAddonsFromRow,
+  resolveSelectedOrderItemAddons,
+} from './src/server/productAddons.ts';
 import {
   createCategoryPathResolver,
   enrichAndOrderCategories,
@@ -3473,6 +3477,9 @@ app.post('/api/orders', allowAnyUserOrGuest, (req, res) => {
     product_id: string | null;
     name_ar: string;
     quantity: number;
+    base_unit_price?: number;
+    addons_total?: number;
+    addons?: ProductAddonOption[];
     unit_price: number;
     total_price: number;
     status: 'accepted';
@@ -3487,7 +3494,7 @@ app.post('/api/orders', allowAnyUserOrGuest, (req, res) => {
       const productId = it.product_id ? String(it.product_id).trim() : null;
       if (productId) {
         const product = db
-          .prepare('SELECT id, merchant_id, name_ar, base_price, sale_price, is_available, is_weighted, weight_step, min_order_qty FROM products WHERE id = ?')
+          .prepare('SELECT id, merchant_id, name_ar, base_price, sale_price, is_available, is_weighted, weight_step, min_order_qty, addons_json, addons_text FROM products WHERE id = ?')
           .get(productId) as Record<string, unknown> | undefined;
         if (!product || String(product.merchant_id || '') !== String(merchant_id)) {
           return res.status(400).json({ error: 'أحد المنتجات المختارة غير موجود أو لا يتبع هذا المتجر' });
@@ -3503,12 +3510,20 @@ app.post('/api/orders', allowAnyUserOrGuest, (req, res) => {
           : Math.max(1, Math.floor(Number.isFinite(rawQtyNum) ? rawQtyNum : 1));
         const basePrice = Number(product.base_price || 0);
         const discPrice = product.sale_price !== null && product.sale_price !== undefined ? Number(product.sale_price) : null;
-        const unitPrice = discPrice !== null && discPrice > 0 && discPrice < basePrice ? discPrice : basePrice;
+        const effectiveProductPrice = discPrice !== null && discPrice > 0 && discPrice < basePrice ? discPrice : basePrice;
+        const { selected: selectedAddons, addonsUnitTotal } = resolveSelectedOrderItemAddons(
+          { addons_json: product.addons_json, addons_text: product.addons_text },
+          it.addons
+        );
+        const unitPrice = Number((effectiveProductPrice + addonsUnitTotal).toFixed(2));
         sanitizedItems.push({
           id: it.id ? String(it.id) : `item_${idx + 1}_${uid('it')}`,
           product_id: productId,
           name_ar: String(product.name_ar),
           quantity: qty,
+          base_unit_price: effectiveProductPrice,
+          addons_total: addonsUnitTotal,
+          ...(selectedAddons.length > 0 ? { addons: selectedAddons } : {}),
           unit_price: unitPrice,
           total_price: Number((qty * unitPrice).toFixed(2)),
           status: 'accepted',
@@ -3709,7 +3724,9 @@ app.post('/api/orders', allowAnyUserOrGuest, (req, res) => {
       resolvedLat,
       resolvedLng,
       resolvedChannel,
-      free_order_text || null,
+      resolvedChannel === 'catalog' && sanitizedItems.length > 0
+        ? (free_order_text || sanitizedItems.map(formatOrderItemSummaryLine).join(' + '))
+        : (free_order_text || null),
       JSON.stringify(sanitizedItems),
       is_express ? 1 : 0,
       initialStatus,
@@ -3736,7 +3753,9 @@ app.post('/api/orders', allowAnyUserOrGuest, (req, res) => {
       String(merchant.merchant_type),
       resolvedChannel,
       JSON.stringify(sanitizedItems),
-      free_order_text || null,
+      resolvedChannel === 'catalog' && sanitizedItems.length > 0
+        ? (free_order_text || sanitizedItems.map(formatOrderItemSummaryLine).join(' + '))
+        : (free_order_text || null),
       prescription_image_url || null,
       resolvedSubtotal,
       Number(merchant.commission_rate ?? 10),
@@ -3982,6 +4001,9 @@ function handleBundleOrder(req: express.Request, res: express.Response) {
       product_id: string | null;
       name_ar: string;
       quantity: number;
+      base_unit_price?: number;
+      addons_total?: number;
+      addons?: ProductAddonOption[];
       unit_price: number;
       total_price: number;
       status: 'accepted';
@@ -3996,7 +4018,7 @@ function handleBundleOrder(req: express.Request, res: express.Response) {
         const productId = it.product_id ? String(it.product_id).trim() : null;
         if (productId) {
           const product = db
-            .prepare('SELECT id, merchant_id, name_ar, base_price, sale_price, is_available, is_weighted, weight_step, min_order_qty FROM products WHERE id = ?')
+            .prepare('SELECT id, merchant_id, name_ar, base_price, sale_price, is_available, is_weighted, weight_step, min_order_qty, addons_json, addons_text FROM products WHERE id = ?')
             .get(productId) as Record<string, unknown> | undefined;
           if (!product || String(product.merchant_id || '') !== String(st.merchant_id)) {
             return res.status(400).json({ error: 'أحد المنتجات المختارة غير موجود أو لا يتبع هذا المتجر' });
@@ -4012,12 +4034,20 @@ function handleBundleOrder(req: express.Request, res: express.Response) {
             : Math.max(1, Math.floor(Number.isFinite(rawQtyNum) ? rawQtyNum : 1));
           const basePrice = Number(product.base_price || 0);
           const discPrice = product.sale_price !== null && product.sale_price !== undefined ? Number(product.sale_price) : null;
-          const unitPrice = discPrice !== null && discPrice > 0 && discPrice < basePrice ? discPrice : basePrice;
+          const effectiveProductPrice = discPrice !== null && discPrice > 0 && discPrice < basePrice ? discPrice : basePrice;
+          const { selected: selectedAddons, addonsUnitTotal } = resolveSelectedOrderItemAddons(
+            { addons_json: product.addons_json, addons_text: product.addons_text },
+            it.addons
+          );
+          const unitPrice = Number((effectiveProductPrice + addonsUnitTotal).toFixed(2));
           sanitizedItems.push({
             id: it.id ? String(it.id) : `item_${idx + 1}_${uid('it')}`,
             product_id: productId,
             name_ar: String(product.name_ar),
             quantity: qty,
+            base_unit_price: effectiveProductPrice,
+            addons_total: addonsUnitTotal,
+            ...(selectedAddons.length > 0 ? { addons: selectedAddons } : {}),
             unit_price: unitPrice,
             total_price: Number((qty * unitPrice).toFixed(2)),
             status: 'accepted',
@@ -4064,6 +4094,15 @@ function handleBundleOrder(req: express.Request, res: express.Response) {
     const initialStatus =
       resolvedChannel === 'free_text' || resolvedChannel === 'prescription' ? 'awaiting_quote' : 'pending_merchant';
 
+    const computedItemsSummary =
+      sanitizedItems.length > 0 ? sanitizedItems.map((it) => formatOrderItemSummaryLine(it)).join(' + ') : '';
+    const rawFreeText = String(st.free_order_text || '').trim();
+    const noteMarkerIdx = rawFreeText.indexOf('| طلب نصي / ملاحظة:');
+    const resolvedFreeOrderText =
+      computedItemsSummary && sanitizedItems.some((it) => (it.addons?.length ?? 0) > 0) && !rawFreeText.includes('[إضافات:')
+        ? (noteMarkerIdx >= 0 ? `${computedItemsSummary} ${rawFreeText.slice(noteMarkerIdx).trim()}` : computedItemsSummary)
+        : rawFreeText || computedItemsSummary || null;
+
     preparedStores.push({
       merchant,
       channel: resolvedChannel,
@@ -4071,9 +4110,7 @@ function handleBundleOrder(req: express.Request, res: express.Response) {
       sanitizedItems,
       subtotal: storeSubtotal,
       deliveryFee,
-      freeOrderText:
-        st.free_order_text ||
-        (sanitizedItems.length > 0 ? sanitizedItems.map((it) => `${it.name_ar} × ${it.quantity}`).join(' + ') : null),
+      freeOrderText: resolvedFreeOrderText,
       prescriptionImageUrl: st.prescription_image_url || null,
     });
   }
@@ -5850,8 +5887,13 @@ app.get('/api/products', (req, res) => {
     const isWeighted = Boolean(p.is_weighted);
     const weightStep = Number(p.weight_step || 0.25);
     const weightUnit = String(p.weight_unit || 'كجم').trim() || 'كجم';
+    const addons = resolveProductAddonsFromRow(p);
+    const addonsText = String(p.addons_text || '').trim() || formatProductAddonsText(addons);
     return {
       ...p,
+      merchant_type: String(p.merchant_type || 'grocery'),
+      addons,
+      addons_text: addonsText,
       is_offer: Boolean(p.is_offer) || Boolean(p.category_is_offers) || hasDiscount,
       requires_prescription: Boolean(p.requires_prescription),
       is_available: Boolean(p.is_available),
@@ -5870,7 +5912,8 @@ app.get('/api/products', (req, res) => {
     req.query.ungrouped !== 'true';
 
   const selectColumnsSql = `
-    SELECT p.*, m.business_name_ar as merchant_name, c.name_ar as category_name,
+    SELECT p.*, m.business_name_ar as merchant_name, COALESCE(m.merchant_type, 'grocery') as merchant_type,
+           c.name_ar as category_name,
            COALESCE(NULLIF(c.full_path_ar, ''), c.name_ar || ';') as category_path,
            c.is_offers_section as category_is_offers
   `;
@@ -6045,6 +6088,8 @@ app.post('/api/products', requireAuth, requireRole('merchant', ...ALL_ADMIN_ROLE
     stock_quantity,
     low_stock_threshold,
     requires_prescription,
+    addons,
+    addons_json,
     addons_text,
     is_available,
   } = req.body;
@@ -6159,13 +6204,19 @@ app.post('/api/products', requireAuth, requireRole('merchant', ...ALL_ADMIN_ROLE
     ['العروض', 'عروض', 'عروض المتجر', 'offers'].includes(String(catRow?.name_ar || '').trim().toLowerCase());
   const effectiveIsOffer = Boolean(is_offer) || catIsOffers || (parsedSale !== null && parsedSale < parsedBase) ? 1 : 0;
 
+  const resolvedAddons = resolveCanonicalProductAddonsUpdate({
+    addons,
+    addons_json,
+    addons_text,
+  });
+
   db.prepare(`
     INSERT INTO products (
       id, product_code, merchant_id, category_id, master_product_id, name_ar, name_en, description, image_url,
       brand, size_label, size_value, size_unit, barcode, merchant_sku, min_order_qty,
       is_weighted, weight_step, weight_unit,
-      base_price, sale_price, is_offer, stock_quantity, low_stock_threshold, requires_prescription, addons_text, is_available
-    ) VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?)
+      base_price, sale_price, is_offer, stock_quantity, low_stock_threshold, requires_prescription, addons_json, addons_text, is_available
+    ) VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?)
   `).run(
     id,
     finalCode,
@@ -6192,7 +6243,8 @@ app.post('/api/products', requireAuth, requireRole('merchant', ...ALL_ADMIN_ROLE
     parsedStock,
     parsedThreshold,
     requires_prescription ? 1 : 0,
-    String(addons_text || ''),
+    resolvedAddons.addons_json,
+    resolvedAddons.addons_text,
     is_available !== false ? 1 : 0
   );
   recordAuditLog({
@@ -6596,13 +6648,21 @@ app.patch('/api/products/:id', requireAuth, requireRole('merchant', ...ALL_ADMIN
     nextMasterId = syncRes.master_product_id;
   }
 
+  const nextAddonsResolved = resolveCanonicalProductAddonsUpdate({
+    addons: b.addons,
+    addons_json: b.addons_json,
+    addons_text: b.addons_text,
+    existing_addons_json: existing.addons_json,
+    existing_addons_text: existing.addons_text,
+  });
+
   db.prepare(`
     UPDATE products SET
       product_code = ?, merchant_id = ?, category_id = ?, master_product_id = ?, name_ar = ?, name_en = ?, description = ?, image_url = ?,
       brand = ?, size_label = ?, size_value = ?, size_unit = ?, barcode = ?, merchant_sku = ?, min_order_qty = ?,
       is_weighted = ?, weight_step = ?, weight_unit = ?,
       base_price = ?, sale_price = ?, is_offer = ?, stock_quantity = ?, low_stock_threshold = ?,
-      requires_prescription = ?, addons_text = ?, is_available = ?, updated_at = datetime('now')
+      requires_prescription = ?, addons_json = ?, addons_text = ?, is_available = ?, updated_at = datetime('now')
     WHERE id = ?
   `).run(
     nextCode || existing.product_code || null,
@@ -6629,7 +6689,8 @@ app.patch('/api/products/:id', requireAuth, requireRole('merchant', ...ALL_ADMIN
     b.stock_quantity !== undefined ? Math.max(0, Math.floor(Number(b.stock_quantity))) : existing.stock_quantity,
     b.low_stock_threshold !== undefined ? Math.max(0, Math.floor(Number(b.low_stock_threshold))) : existing.low_stock_threshold,
     b.requires_prescription !== undefined ? (b.requires_prescription ? 1 : 0) : existing.requires_prescription,
-    b.addons_text !== undefined ? b.addons_text : existing.addons_text,
+    nextAddonsResolved.addons_json,
+    nextAddonsResolved.addons_text,
     b.is_available !== undefined ? (b.is_available ? 1 : 0) : existing.is_available,
     id
   );
@@ -6683,44 +6744,6 @@ app.patch('/api/products/:id', requireAuth, requireRole('merchant', ...ALL_ADMIN
   res.json({ ok: true, is_offer: Boolean(nextIsOffer) });
 });
 
-app.post('/api/merchant/products/remove-background', requireAuth, async (req, res) => {
-  const auth = req.auth!;
-  const allowed =
-    auth.role === 'merchant' ||
-    ALL_ADMIN_ROLES.includes(auth.role as (typeof ALL_ADMIN_ROLES)[number]) ||
-    isCustomerAppProductAdmin(auth);
-  if (!allowed) {
-    return res.status(403).json({ error: 'غير مصرح لك بمعالجة صور المنتجات.' });
-  }
-
-  const body = (req.body || {}) as Record<string, unknown>;
-  const rawImage = String(body.image_data_url ?? body.image_base64 ?? body.image ?? '').trim();
-  const mimeType = typeof body.mime_type === 'string' ? body.mime_type : undefined;
-
-  if (!rawImage) {
-    return res.status(400).json({ error: 'يرجى اختيار أو التقاط صورة للمنتج أولًا.' });
-  }
-
-  try {
-    const result = await processProductImageWhiteBackground(rawImage, mimeType);
-    return res.json({
-      ok: true,
-      image_url: result.image_url,
-      mime_type: result.mime_type,
-      width: result.width,
-      height: result.height,
-      bytes: result.bytes,
-      processing_ms: result.ms,
-    });
-  } catch (err) {
-    if (err instanceof ProductImageAiError) {
-      return res.status(err.statusCode).json({ error: err.message, code: err.code });
-    }
-    console.error('[POST /api/merchant/products/remove-background] unexpected error:', err);
-    return res.status(500).json({ error: 'حدث خطأ أثناء إزالة خلفية الصورة. يرجى المحاولة مرة أخرى.' });
-  }
-});
-
 function isSafeProductImageUrl(raw: string): boolean {
   const val = raw.trim();
   if (!val) return true;
@@ -6748,7 +6771,8 @@ app.get('/api/storefront/admin/products/:id/edit-meta', requireAuth, (req, res) 
   const id = String(req.params.id || '').trim();
   const product = db
     .prepare(
-      `SELECT p.*, m.business_name_ar AS merchant_name, c.name_ar AS category_name, c.full_path_ar AS category_full_path_ar
+      `SELECT p.*, m.business_name_ar AS merchant_name, COALESCE(m.merchant_type, 'grocery') AS merchant_type,
+              c.name_ar AS category_name, c.full_path_ar AS category_full_path_ar
        FROM products p
        LEFT JOIN merchants m ON m.id = p.merchant_id
        LEFT JOIN categories c ON c.id = p.category_id
@@ -6769,11 +6793,15 @@ app.get('/api/storefront/admin/products/:id/edit-meta', requireAuth, (req, res) 
     )
     .all(merchantId) as Array<Record<string, unknown>>;
 
+  const adminMetaAddons = resolveProductAddonsFromRow(product);
   res.setHeader('Cache-Control', 'no-store');
   res.json({
     ok: true,
     product: {
       ...product,
+      merchant_type: String(product.merchant_type || 'grocery'),
+      addons: adminMetaAddons,
+      addons_text: String(product.addons_text || '').trim() || formatProductAddonsText(adminMetaAddons),
       is_available: Boolean(product.is_available),
       is_offer: Boolean(product.is_offer),
       is_weighted: Boolean(product.is_weighted),
@@ -6883,8 +6911,14 @@ app.patch('/api/storefront/admin/products/:id', requireAuth, (req, res) => {
       : existing.barcode
       ? String(existing.barcode).trim()
       : null;
-  const nextAddonsText =
-    b.addons_text !== undefined ? String(b.addons_text || '').trim().slice(0, 1000) : String(existing.addons_text || '');
+  const nextAddonsResolved = resolveCanonicalProductAddonsUpdate({
+    addons: b.addons,
+    addons_json: b.addons_json,
+    addons_text: b.addons_text,
+    existing_addons_json: existing.addons_json,
+    existing_addons_text: existing.addons_text,
+  });
+  const nextAddonsText = nextAddonsResolved.addons_text;
 
   const nextIsWeighted =
     b.is_weighted !== undefined ? (Boolean(b.is_weighted) ? 1 : 0) : Boolean(existing.is_weighted) ? 1 : 0;
@@ -6946,7 +6980,7 @@ app.patch('/api/storefront/admin/products/:id', requireAuth, (req, res) => {
       brand = ?, size_label = ?, size_value = ?, size_unit = ?, barcode = ?, min_order_qty = ?,
       is_weighted = ?, weight_step = ?, weight_unit = ?,
       base_price = ?, sale_price = ?, is_offer = ?, stock_quantity = ?,
-      addons_text = ?, is_available = ?, updated_at = datetime('now')
+      addons_json = ?, addons_text = ?, is_available = ?, updated_at = datetime('now')
     WHERE id = ?
   `).run(
     nextCode || existing.product_code || null,
@@ -6969,6 +7003,7 @@ app.patch('/api/storefront/admin/products/:id', requireAuth, (req, res) => {
     nextSale,
     nextIsOffer,
     nextStock,
+    nextAddonsResolved.addons_json,
     nextAddonsText,
     nextAvailable,
     id
@@ -8027,7 +8062,8 @@ function buildBootstrapStaticCatalogSnapshot() {
   // High-scale cap: never dump 500,000 products into bootstrap; return top 100 featured/offer items + paginated /api/products for full browsing
   const products = db
     .prepare(
-      `SELECT p.*, m.business_name_ar as merchant_name, c.name_ar as category_name, c.is_offers_section as category_is_offers
+      `SELECT p.*, m.business_name_ar as merchant_name, COALESCE(m.merchant_type, 'grocery') as merchant_type,
+              c.name_ar as category_name, c.is_offers_section as category_is_offers
        FROM products p
        JOIN merchants m ON m.id = p.merchant_id
        JOIN categories c ON c.id = p.category_id
@@ -8095,8 +8131,12 @@ function buildBootstrapStaticCatalogSnapshot() {
     products_paginated: true,
     products: products.map((p) => {
       const hasDiscount = p.sale_price !== null && p.sale_price !== undefined && Number(p.sale_price) < Number(p.base_price);
+      const addons = resolveProductAddonsFromRow(p);
       return {
         ...p,
+        merchant_type: String(p.merchant_type || 'grocery'),
+        addons,
+        addons_text: String(p.addons_text || '').trim() || formatProductAddonsText(addons),
         is_offer: Boolean(p.is_offer) || Boolean(p.category_is_offers) || hasDiscount,
         requires_prescription: Boolean(p.requires_prescription),
         is_available: Boolean(p.is_available),

@@ -8,6 +8,7 @@ import {
   type AuthContext,
 } from './auth.ts';
 import type { PushChannelId } from './pushService.ts';
+import { resolveProductAddonsFromRow } from './productAddons.ts';
 
 export type StoreFollowerEventType =
   | 'new_offer'
@@ -718,6 +719,7 @@ export function registerStoresReviewsRoutes(app: Express, deps: StoresReviewsDep
            p.*,
            c.name_ar AS category_name_ar,
            m.business_name_ar AS merchant_name_ar,
+           COALESCE(m.merchant_type, 'grocery') AS merchant_type,
            (SELECT ROUND(AVG(pr.rating), 1) FROM product_reviews pr WHERE pr.product_id = p.id AND pr.status = 'visible') AS product_rating_avg,
            (SELECT COUNT(*) FROM product_reviews pr WHERE pr.product_id = p.id AND pr.status = 'visible') AS product_rating_count
          FROM products p
@@ -737,8 +739,11 @@ export function registerStoresReviewsRoutes(app: Express, deps: StoresReviewsDep
         salePrice != null && basePrice > 0 && salePrice < basePrice
           ? Math.round(((basePrice - salePrice) / basePrice) * 100)
           : 0;
+      const addons = resolveProductAddonsFromRow(r);
       return {
         ...r,
+        merchant_type: String(r.merchant_type || 'grocery'),
+        addons,
         base_price: basePrice,
         sale_price: salePrice,
         effective_price: effectivePrice,

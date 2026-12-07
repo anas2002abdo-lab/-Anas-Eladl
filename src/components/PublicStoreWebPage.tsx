@@ -20,6 +20,7 @@ import {
   X,
 } from 'lucide-react';
 import { api } from '../lib/api.ts';
+import { computeCartQtyByProduct } from '../shared/productAddons.ts';
 
 interface PublicStoreWebPageProps {
   merchantId: string;
@@ -311,6 +312,7 @@ export const PublicStoreWebPage: React.FC<PublicStoreWebPageProps> = ({
     rating_count: store?.rating_count || 0,
     distribution: store?.rating_distribution || { 5: 0, 4: 0, 3: 0, 2: 0, 1: 0 },
   };
+  const cartByProduct = React.useMemo(() => computeCartQtyByProduct(cart), [cart]);
   const cartTotalCount = Object.values(cart).reduce((sum, q) => sum + (q > 0 ? q : 0), 0);
 
   if (loading) {
@@ -666,8 +668,9 @@ export const PublicStoreWebPage: React.FC<PublicStoreWebPageProps> = ({
               <>
                 <div className="grid grid-cols-2 sm:grid-cols-3 lg:grid-cols-4 gap-4">
                   {products.map((p: any) => {
-                    const qty = cart[p.id] || 0;
+                    const qty = cartByProduct[p.id] || 0;
                     const hasDisc = p.sale_price != null && Number(p.sale_price) < Number(p.base_price);
+                    const addonsCount = Array.isArray(p.addons) ? p.addons.length : 0;
                     return (
                       <article
                         key={p.id}
@@ -699,6 +702,11 @@ export const PublicStoreWebPage: React.FC<PublicStoreWebPageProps> = ({
                             {p.is_weighted && (
                               <div className="text-[10.5px] font-semibold text-teal-700 mt-1">
                                 يُباع بالوزن ({p.weight_step} {p.weight_unit})
+                              </div>
+                            )}
+                            {addonsCount > 0 && (
+                              <div className="text-[10.5px] font-bold text-orange-700 mt-1">
+                                + إضافات وخيارات متاحة ({addonsCount})
                               </div>
                             )}
                             {Number(p.product_rating_count || 0) > 0 && (

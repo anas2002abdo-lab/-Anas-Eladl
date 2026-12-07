@@ -1,7 +1,7 @@
 import React, { useCallback, useEffect, useMemo, useRef, useState } from 'react';
 import { ChevronLeft, ChevronRight, X } from 'lucide-react';
 import { api } from '../../lib/api';
-import type { StorefrontProductDetailsResponse } from '../../shared/types';
+import type { ProductAddonOption, StorefrontProductDetailsResponse } from '../../shared/types';
 import {
   ProductDetailCardContent,
   type ProductCardLocalState,
@@ -31,6 +31,7 @@ interface Props {
     price: number;
     image_url: string;
     quantity: number;
+    addons?: ProductAddonOption[];
     giftNote?: string;
   }) => void;
   onNotify: (msg: string) => void;

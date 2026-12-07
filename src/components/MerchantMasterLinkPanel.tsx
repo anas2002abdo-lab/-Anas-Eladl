@@ -123,13 +123,35 @@ export const MerchantMasterLinkPanel: React.FC<Props> = ({
     try {
       const rawDataUrl = await new Promise<string>((resolve, reject) => {
         const reader = new FileReader();
-        reader.onload = () => resolve(String(reader.result || ''));
+        reader.onload = () => {
+          const src = String(reader.result || '');
+          const img = new Image();
+          img.onload = () => {
+            const maxDim = 900;
+            const scale = Math.min(1, maxDim / Math.max(img.width || maxDim, img.height || maxDim));
+            const w = Math.max(1, Math.round((img.width || maxDim) * scale));
+            const h = Math.max(1, Math.round((img.height || maxDim) * scale));
+            const canvas = document.createElement('canvas');
+            canvas.width = w;
+            canvas.height = h;
+            const ctx = canvas.getContext('2d');
+            if (ctx) {
+              ctx.fillStyle = '#ffffff';
+              ctx.fillRect(0, 0, w, h);
+              ctx.drawImage(img, 0, 0, w, h);
+              resolve(canvas.toDataURL('image/jpeg', 0.85));
+            } else {
+              resolve(src);
+            }
+          };
+          img.onerror = () => resolve(src);
+          img.src = src;
+        };
         reader.onerror = () => reject(new Error('تعذر قراءة الصورة'));
         reader.readAsDataURL(file);
       });
-      const res = await api.removeProductBackground(rawDataUrl);
-      setReqForm((prev) => ({ ...prev, image_url: res.image_url }));
-      onToast('تمت إزالة خلفية صورة المنتج بالذكاء الاصطناعي لخلفية بيضاء نقية ✓');
+      setReqForm((prev) => ({ ...prev, image_url: rawDataUrl }));
+      onToast('تم تجهيز صورة المنتج بنجاح ✓');
     } catch (err) {
       onToast((err as Error).message || 'تعذر معالجة صورة المنتج');
     } finally {
@@ -1141,7 +1163,7 @@ export const MerchantMasterLinkPanel: React.FC<Props> = ({
                   ) : null}
                   <label className={`inline-flex items-center gap-1.5 px-3 py-1.5 rounded-lg bg-[#A92224] hover:bg-[#86191B] text-white text-xs font-bold cursor-pointer ${processingReqImage ? 'opacity-60 pointer-events-none' : ''}`}>
                     {processingReqImage ? <Loader2 className="w-3.5 h-3.5 animate-spin" /> : <ImagePlus className="w-3.5 h-3.5" />}
-                    <span>{processingReqImage ? 'جاري إزالة الخلفية...' : 'إضافة صورة المنتج'}</span>
+                    <span>{processingReqImage ? 'جاري تجهيز الصورة...' : 'إضافة صورة المنتج'}</span>
                     <input
                       type="file"
                       accept="image/*"

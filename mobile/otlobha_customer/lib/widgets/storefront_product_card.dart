@@ -1,5 +1,6 @@
 import 'package:flutter/material.dart';
 import '../core/api_client.dart';
+import '../core/cart_addons_helper.dart';
 
 class StorefrontProductCardWidget extends StatelessWidget {
   final Map<String, dynamic> product;
@@ -73,6 +74,7 @@ class StorefrontProductCardWidget extends StatelessWidget {
         ? Map<String, dynamic>.from(product['active_deal'] as Map)
         : null;
     final activeDealTitle = (activeDeal?['title_ar'] ?? '').toString().trim();
+    final availableAddons = extractProductAddons(product);
     final isStoreClosed = isMerchantOpenOverride == false ||
         (isMerchantOpenOverride == null &&
             product.containsKey('merchant_is_open') &&
@@ -436,6 +438,27 @@ class StorefrontProductCardWidget extends StatelessWidget {
                             ],
                           ),
                         ),
+                        if (availableAddons.isNotEmpty) ...[
+                          const SizedBox(height: 4),
+                          Row(
+                            children: [
+                              const Icon(Icons.playlist_add_check_rounded, size: 12, color: Color(0xFFB45309)),
+                              const SizedBox(width: 4),
+                              Expanded(
+                                child: Text(
+                                  '${availableAddons.length} إضافات وخيارات متاحة',
+                                  maxLines: 1,
+                                  overflow: TextOverflow.ellipsis,
+                                  style: const TextStyle(
+                                    fontSize: 10,
+                                    fontWeight: FontWeight.w800,
+                                    color: Color(0xFF92400E),
+                                  ),
+                                ),
+                              ),
+                            ],
+                          ),
+                        ],
                         if (activeDealTitle.isNotEmpty) ...[
                           const SizedBox(height: 4),
                           Row(

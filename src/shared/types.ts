@@ -224,12 +224,18 @@ export interface CategoryRecord {
   is_active: boolean;
 }
 
+export interface ProductAddonOption {
+  label: string;
+  price: number;
+}
+
 export interface ProductRecord {
   id: string;
   product_code?: string;
   master_product_id?: string | null;
   merchant_id: string;
   merchant_name?: string;
+  merchant_type?: string;
   category_id: string;
   category_name?: string;
   category_path?: string;
@@ -253,6 +259,7 @@ export interface ProductRecord {
   low_stock_threshold: number;
   requires_prescription: boolean;
   addons_text: string;
+  addons?: ProductAddonOption[];
   is_available: boolean;
   created_at: string;
   updated_at: string;
@@ -407,6 +414,8 @@ export interface StorefrontProductCard {
   merchant_is_open?: boolean;
   merchant_image_url?: string;
   requires_prescription?: boolean;
+  addons_text?: string;
+  addons?: ProductAddonOption[];
   purchase_count?: number;
   stores_count: number;
   lowest_store_price: number;
@@ -481,6 +490,9 @@ export interface OrderItemRecord {
   product_id?: string | null;
   name_ar: string;
   quantity: number;
+  base_unit_price?: number;
+  addons_total?: number;
+  addons?: ProductAddonOption[];
   unit_price: number;
   total_price: number;
   status: 'accepted' | 'rejected';

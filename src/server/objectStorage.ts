@@ -21,9 +21,8 @@ const DATA_URL_IMAGE_RE = /^data:(image\/(?:jpeg|jpg|png|webp|gif));base64,([A-Z
 const MAX_UPLOAD_BYTES = 10 * 1024 * 1024; // 10 MB hard ceiling
 const MAX_OFFLOADS_PER_REQUEST = 20;
 
-// Routes that require raw base64 bytes (e.g. Gemini AI analysis / background removal) must not be offloaded before handler runs
+// Routes that require raw base64 bytes (e.g. Gemini AI analysis / document upload) must not be offloaded before handler runs
 const SKIP_OFFLOAD_PATH_PREFIXES = [
-  '/api/merchant/products/remove-background',
   '/api/ai/',
   '/api/cargo/estimate',
   '/api/merchant/onboarding/documents',

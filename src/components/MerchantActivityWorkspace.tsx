@@ -3,6 +3,7 @@ import {
   CheckCircle2,
   Clock,
   PauseCircle,
+  Pencil,
   Pill,
   PlayCircle,
   Plus,
@@ -11,6 +12,7 @@ import {
   UserPlus,
   Users,
   UtensilsCrossed,
+  X,
 } from 'lucide-react';
 import { api } from '../lib/api.ts';
 import {
@@ -18,7 +20,12 @@ import {
   resolveActivityProfile,
   type MerchantStaffRole,
 } from '../shared/merchantActivities.ts';
-import type { Language, MerchantRecord } from '../shared/types.ts';
+import {
+  formatProductAddonsText,
+  normalizeProductAddonsList,
+} from '../shared/productAddons.ts';
+import type { Language, MerchantRecord, ProductAddonOption } from '../shared/types.ts';
+import { ProductAddonsBuilder } from './ProductAddonsBuilder.tsx';
 
 interface Props {
   lang: Language;
@@ -48,9 +55,23 @@ export const MerchantActivityWorkspace: React.FC<Props> = ({
   const [mealSalePrice, setMealSalePrice] = useState('');
   const [prepMinutes, setPrepMinutes] = useState(20);
   const [sizesText, setSizesText] = useState('وسط: 90، كبير: 125');
-  const [addonsText, setAddonsText] = useState('جبنة إضافية: 15، صوص خاص: 10');
+  const [mealAddons, setMealAddons] = useState<ProductAddonOption[]>([]);
   const [mealDesc, setMealDesc] = useState('');
   const [savingMeal, setSavingMeal] = useState(false);
+
+  // Edit Meal Modal State
+  const [editingMeal, setEditingMeal] = useState<{
+    id: string;
+    name_ar: string;
+    meal_section: string;
+    base_price: string;
+    sale_price: string;
+    prep_time_minutes: number;
+    sizesText: string;
+    addons: ProductAddonOption[];
+    description: string;
+  } | null>(null);
+  const [savingEditMeal, setSavingEditMeal] = useState(false);
 
   // Team Staff RBAC State
   const [staff, setStaff] = useState<any[]>([]);
@@ -122,6 +143,7 @@ export const MerchantActivityWorkspace: React.FC<Props> = ({
     }
     setSavingMeal(true);
     try {
+      const cleanAddons = normalizeProductAddonsList(mealAddons);
       await api.createMerchantMenuItem({
         merchant_id: merchant.id,
         name_ar: mealName.trim(),
@@ -130,12 +152,14 @@ export const MerchantActivityWorkspace: React.FC<Props> = ({
         sale_price: mealSalePrice ? Number(mealSalePrice) : null,
         prep_time_minutes: prepMinutes,
         variants: parsePairList(sizesText),
-        addons: parsePairList(addonsText),
+        addons: cleanAddons,
+        addons_text: formatProductAddonsText(cleanAddons),
         description: mealDesc.trim(),
       });
       setMealName('');
       setMealPrice('');
       setMealSalePrice('');
+      setMealAddons([]);
       setMealDesc('');
       await loadMenu();
       onNotify('تمت إضافة الصنف إلى قائمة الطعام بنجاح ✓');
@@ -143,6 +167,58 @@ export const MerchantActivityWorkspace: React.FC<Props> = ({
       onNotify((err as Error).message);
     } finally {
       setSavingMeal(false);
+    }
+  };
+
+  const handleOpenEditMeal = (item: any) => {
+    const variantsStr = Array.isArray(item.variants)
+      ? item.variants
+          .map((v: any) => (Number(v.price) > 0 ? `${v.label}: ${v.price}` : String(v.label || '')))
+          .filter(Boolean)
+          .join('، ')
+      : '';
+    setEditingMeal({
+      id: String(item.id),
+      name_ar: String(item.name_ar || ''),
+      meal_section: String(item.meal_section || 'وجبات رئيسية'),
+      base_price: item.base_price != null ? String(item.base_price) : '0',
+      sale_price: item.sale_price != null ? String(item.sale_price) : '',
+      prep_time_minutes: Number(item.prep_time_minutes || 15),
+      sizesText: variantsStr,
+      addons: normalizeProductAddonsList(item.addons, item.addons_text),
+      description: String(item.description || ''),
+    });
+  };
+
+  const handleSaveEditMeal = async (e: React.FormEvent) => {
+    e.preventDefault();
+    if (!editingMeal) return;
+    const baseNum = Number(editingMeal.base_price);
+    if (!editingMeal.name_ar.trim() || !Number.isFinite(baseNum) || baseNum <= 0) {
+      onNotify('يرجى إدخال اسم الوجبة وسعر صالح');
+      return;
+    }
+    setSavingEditMeal(true);
+    try {
+      const cleanAddons = normalizeProductAddonsList(editingMeal.addons);
+      await api.updateMerchantMenuItem(editingMeal.id, {
+        name_ar: editingMeal.name_ar.trim(),
+        meal_section: editingMeal.meal_section.trim(),
+        base_price: baseNum,
+        sale_price: editingMeal.sale_price ? Number(editingMeal.sale_price) : null,
+        prep_time_minutes: editingMeal.prep_time_minutes,
+        variants: parsePairList(editingMeal.sizesText),
+        addons: cleanAddons,
+        addons_text: formatProductAddonsText(cleanAddons),
+        description: editingMeal.description.trim(),
+      });
+      setEditingMeal(null);
+      await loadMenu();
+      onNotify('تم تحديث الصنف والإضافات بنجاح ✓');
+    } catch (err) {
+      onNotify((err as Error).message);
+    } finally {
+      setSavingEditMeal(false);
     }
   };
 
@@ -315,15 +391,6 @@ export const MerchantActivityWorkspace: React.FC<Props> = ({
                 className="w-full px-3 py-2 border border-slate-200 rounded-xl"
               />
             </div>
-            <div className="sm:col-span-2">
-              <label className="block font-bold text-slate-700 mb-1">الإضافات (مثال: جبنة: 15، صوص ثومية: 10)</label>
-              <input
-                type="text"
-                value={addonsText}
-                onChange={(e) => setAddonsText(e.target.value)}
-                className="w-full px-3 py-2 border border-slate-200 rounded-xl"
-              />
-            </div>
             <div>
               <label className="block font-bold text-slate-700 mb-1">سعر العرض (اختياري)</label>
               <input
@@ -336,7 +403,7 @@ export const MerchantActivityWorkspace: React.FC<Props> = ({
                 className="w-full px-3 py-2 border border-slate-200 rounded-xl tabular-nums"
               />
             </div>
-            <div className="sm:col-span-3">
+            <div>
               <label className="block font-bold text-slate-700 mb-1">مكونات / وصف مختصر</label>
               <input
                 type="text"
@@ -344,6 +411,13 @@ export const MerchantActivityWorkspace: React.FC<Props> = ({
                 onChange={(e) => setMealDesc(e.target.value)}
                 placeholder="مكونات الوجبة أو الملاحظات"
                 className="w-full px-3 py-2 border border-slate-200 rounded-xl"
+              />
+            </div>
+            <div className="sm:col-span-2 lg:col-span-4">
+              <ProductAddonsBuilder
+                addons={mealAddons}
+                onChange={setMealAddons}
+                isRestaurant
               />
             </div>
           </div>
@@ -400,14 +474,20 @@ export const MerchantActivityWorkspace: React.FC<Props> = ({
                       </p>
                     )}
                     {Array.isArray(item.addons) && item.addons.length > 0 && (
-                      <p className="text-[11px] text-slate-500">
+                      <p className="text-[11px] text-slate-600">
                         الإضافات:{' '}
-                        {item.addons.map((a: any) => `${a.label}${a.price > 0 ? ` +${a.price}` : ''}`).join(' · ')}
+                        {item.addons
+                          .map((a: any) =>
+                            Number(a.price) > 0
+                              ? `${a.label} (+${a.price} ج.م)`
+                              : `${a.label} (مجانًا)`
+                          )
+                          .join(' · ')}
                       </p>
                     )}
                   </div>
 
-                  <div className="flex items-center gap-3 shrink-0">
+                  <div className="flex items-center gap-2 shrink-0">
                     <div className="text-end tabular-nums">
                       <p className="text-sm font-extrabold text-[#A92224]">
                         {item.sale_price ?? item.base_price} ج.م
@@ -416,6 +496,14 @@ export const MerchantActivityWorkspace: React.FC<Props> = ({
                         <p className="text-[11px] text-slate-400 line-through">{item.base_price} ج.م</p>
                       )}
                     </div>
+                    <button
+                      type="button"
+                      onClick={() => handleOpenEditMeal(item)}
+                      className="inline-flex items-center gap-1 px-2.5 py-2 rounded-xl text-xs font-bold border bg-slate-50 text-slate-700 border-slate-200 hover:border-[#A92224] hover:text-[#A92224] cursor-pointer"
+                    >
+                      <Pencil className="w-3.5 h-3.5" />
+                      <span>تعديل</span>
+                    </button>
                     <button
                       type="button"
                       onClick={() => void handleToggleMealPause(item)}
@@ -443,6 +531,135 @@ export const MerchantActivityWorkspace: React.FC<Props> = ({
             </div>
           )}
         </div>
+
+        {/* Edit Meal Modal */}
+        {editingMeal && (
+          <div
+            onClick={() => !savingEditMeal && setEditingMeal(null)}
+            className="fixed inset-0 z-[70] bg-slate-950/60 backdrop-blur-xs flex items-center justify-center p-4"
+          >
+            <form
+              onClick={(e) => e.stopPropagation()}
+              onSubmit={handleSaveEditMeal}
+              className="w-full max-w-xl bg-white rounded-3xl border border-slate-200 shadow-2xl overflow-hidden flex flex-col max-h-[90vh]"
+            >
+              <div className="px-4 py-3.5 bg-[#A92224] text-white flex items-center justify-between">
+                <h3 className="text-sm font-black">تعديل صنف القائمة وإضافاته</h3>
+                <button
+                  type="button"
+                  onClick={() => !savingEditMeal && setEditingMeal(null)}
+                  className="w-8 h-8 rounded-full bg-white/15 flex items-center justify-center cursor-pointer"
+                >
+                  <X className="w-4 h-4" />
+                </button>
+              </div>
+              <div className="p-4 overflow-y-auto space-y-3 text-xs">
+                <div className="grid grid-cols-1 sm:grid-cols-2 gap-3">
+                  <div>
+                    <label className="block font-bold text-slate-700 mb-1">اسم الوجبة *</label>
+                    <input
+                      type="text"
+                      required
+                      value={editingMeal.name_ar}
+                      onChange={(e) => setEditingMeal({ ...editingMeal, name_ar: e.target.value })}
+                      className="w-full px-3 py-2 border border-slate-200 rounded-xl"
+                    />
+                  </div>
+                  <div>
+                    <label className="block font-bold text-slate-700 mb-1">القسم</label>
+                    <input
+                      type="text"
+                      value={editingMeal.meal_section}
+                      onChange={(e) => setEditingMeal({ ...editingMeal, meal_section: e.target.value })}
+                      className="w-full px-3 py-2 border border-slate-200 rounded-xl"
+                    />
+                  </div>
+                  <div>
+                    <label className="block font-bold text-slate-700 mb-1">السعر الأساسي *</label>
+                    <input
+                      type="number"
+                      min={1}
+                      step={0.5}
+                      required
+                      value={editingMeal.base_price}
+                      onChange={(e) => setEditingMeal({ ...editingMeal, base_price: e.target.value })}
+                      className="w-full px-3 py-2 border border-slate-200 rounded-xl tabular-nums"
+                    />
+                  </div>
+                  <div>
+                    <label className="block font-bold text-slate-700 mb-1">سعر العرض (اختياري)</label>
+                    <input
+                      type="number"
+                      min={0}
+                      step={0.5}
+                      value={editingMeal.sale_price}
+                      onChange={(e) => setEditingMeal({ ...editingMeal, sale_price: e.target.value })}
+                      className="w-full px-3 py-2 border border-slate-200 rounded-xl tabular-nums"
+                    />
+                  </div>
+                  <div>
+                    <label className="block font-bold text-slate-700 mb-1">وقت التحضير (دقيقة)</label>
+                    <input
+                      type="number"
+                      min={1}
+                      max={180}
+                      value={editingMeal.prep_time_minutes}
+                      onChange={(e) =>
+                        setEditingMeal({
+                          ...editingMeal,
+                          prep_time_minutes: Number(e.target.value) || 15,
+                        })
+                      }
+                      className="w-full px-3 py-2 border border-slate-200 rounded-xl tabular-nums"
+                    />
+                  </div>
+                  <div>
+                    <label className="block font-bold text-slate-700 mb-1">الأحجام (اختياري)</label>
+                    <input
+                      type="text"
+                      value={editingMeal.sizesText}
+                      onChange={(e) => setEditingMeal({ ...editingMeal, sizesText: e.target.value })}
+                      className="w-full px-3 py-2 border border-slate-200 rounded-xl"
+                    />
+                  </div>
+                  <div className="sm:col-span-2">
+                    <label className="block font-bold text-slate-700 mb-1">الوصف</label>
+                    <input
+                      type="text"
+                      value={editingMeal.description}
+                      onChange={(e) => setEditingMeal({ ...editingMeal, description: e.target.value })}
+                      className="w-full px-3 py-2 border border-slate-200 rounded-xl"
+                    />
+                  </div>
+                  <div className="sm:col-span-2">
+                    <ProductAddonsBuilder
+                      addons={editingMeal.addons}
+                      onChange={(nextAddons) => setEditingMeal({ ...editingMeal, addons: nextAddons })}
+                      isRestaurant
+                    />
+                  </div>
+                </div>
+              </div>
+              <div className="px-4 py-3 bg-slate-50 border-t border-slate-200 flex items-center justify-end gap-2">
+                <button
+                  type="button"
+                  disabled={savingEditMeal}
+                  onClick={() => setEditingMeal(null)}
+                  className="px-4 py-2 rounded-xl border border-slate-200 bg-white text-xs font-bold cursor-pointer"
+                >
+                  إلغاء
+                </button>
+                <button
+                  type="submit"
+                  disabled={savingEditMeal}
+                  className="px-5 py-2 rounded-xl bg-[#A92224] hover:bg-[#8E1B1D] text-white text-xs font-extrabold cursor-pointer"
+                >
+                  {savingEditMeal ? 'جاري الحفظ...' : 'حفظ التعديلات'}
+                </button>
+              </div>
+            </form>
+          </div>
+        )}
       </div>
     );
   }

@@ -5,6 +5,7 @@ import 'package:flutter/material.dart';
 import 'package:flutter/services.dart';
 import 'package:url_launcher/url_launcher.dart';
 import '../core/api_client.dart';
+import '../core/cart_addons_helper.dart';
 import '../widgets/storefront_product_card.dart';
 import 'storefront_product_pager_sheet.dart';
 
@@ -1223,7 +1224,7 @@ class _StorePageScreenState extends State<StorePageScreen> with SingleTickerProv
                                 child: StorefrontProductCardWidget(
                                   product: prod,
                                   isMerchantOpenOverride: storeOpen,
-                                  cartQty: widget.cart[pid] ?? 0,
+                                  cartQty: getCartProductTotalQty(widget.cart, pid),
                                   onTapDetails: () => _openProductSheet(i),
                                   onAdd: available
                                       ? () {

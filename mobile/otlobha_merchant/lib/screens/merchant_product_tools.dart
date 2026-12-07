@@ -22,7 +22,7 @@ Uint8List? _decodeDataImageBytes(String raw) {
   }
 }
 
-/// Renders either a `data:image/...;base64,...` URI (AI white-background output)
+/// Renders either a `data:image/...;base64,...` URI
 /// or a standard network image URL cleanly on a white canvas.
 Widget buildMerchantProductImage(
   String imageUrl, {
@@ -62,7 +62,6 @@ Widget buildMerchantProductImage(
 }
 
 /// Reusable Merchant Product Image Picker (Gallery or Camera ONLY — no URL field).
-/// Automatically removes the photo background via AI to produce a pure white studio background.
 class MerchantProductImageAiPicker extends StatefulWidget {
   final MerchantApiClient api;
   final String imageUrl;
@@ -101,7 +100,7 @@ class _MerchantProductImageAiPickerState extends State<MerchantProductImageAiPic
 
       setState(() {
         _processing = true;
-        _statusText = 'جاري إزالة الخلفية بالذكاء الاصطناعي لجعلها بيضاء نقية...';
+        _statusText = 'جاري تجهيز الصورة...';
       });
       widget.onProcessingChanged?.call(true);
       widget.onError?.call(null);
@@ -117,13 +116,12 @@ class _MerchantProductImageAiPickerState extends State<MerchantProductImageAiPic
               ? 'image/webp'
               : 'image/jpeg';
       final rawDataUrl = 'data:$mime;base64,${base64Encode(bytes)}';
-      final cleanedWhiteBgUrl = await widget.api.removeProductBackground(rawDataUrl);
 
       if (!mounted) return;
-      widget.onImageChanged(cleanedWhiteBgUrl);
+      widget.onImageChanged(rawDataUrl);
       setState(() {
         _processing = false;
-        _statusText = 'تم تفريغ الخلفية بالذكاء الاصطناعي بخلفية بيضاء نقية ✓';
+        _statusText = 'تم تجهيز صورة المنتج بنجاح ✓';
       });
       widget.onProcessingChanged?.call(false);
     } catch (e) {
@@ -155,7 +153,7 @@ class _MerchantProductImageAiPickerState extends State<MerchantProductImageAiPic
               crossAxisAlignment: CrossAxisAlignment.start,
               children: [
                 const Text(
-                  'إضافة صورة المنتج (خلفية بيضاء تلقائيًا بالذكاء الاصطناعي)',
+                  'إضافة صورة المنتج',
                   style: TextStyle(fontSize: 14, fontWeight: FontWeight.w900, color: _kBrandDark),
                 ),
                 const SizedBox(height: 12),
@@ -164,7 +162,7 @@ class _MerchantProductImageAiPickerState extends State<MerchantProductImageAiPic
                   tileColor: const Color(0xFFFFF1F2),
                   leading: const Icon(Icons.camera_alt_rounded, color: _kBrandPrimary),
                   title: const Text('التقاط صورة بالكاميرا', style: TextStyle(fontWeight: FontWeight.w800)),
-                  subtitle: const Text('صوّر المنتج وسيتم تفريغ الخلفية إلى أبيض نقي تلقائيًا', style: TextStyle(fontSize: 11.5)),
+                  subtitle: const Text('صوّر المنتج مباشرة باستخدام الكاميرا', style: TextStyle(fontSize: 11.5)),
                   onTap: () => Navigator.pop(ctx, ImageSource.camera),
                 ),
                 const SizedBox(height: 8),
@@ -173,7 +171,7 @@ class _MerchantProductImageAiPickerState extends State<MerchantProductImageAiPic
                   tileColor: const Color(0xFFF8FAFC),
                   leading: const Icon(Icons.photo_library_rounded, color: _kBrandPrimary),
                   title: const Text('اختيار صورة من المعرض', style: TextStyle(fontWeight: FontWeight.w800)),
-                  subtitle: const Text('اختر صورة من هاتفك وسيتم حذف خلفيتها بالذكاء الاصطناعي', style: TextStyle(fontSize: 11.5)),
+                  subtitle: const Text('اختر صورة واضحة للمنتج من معرض هاتفك', style: TextStyle(fontSize: 11.5)),
                   onTap: () => Navigator.pop(ctx, ImageSource.gallery),
                 ),
               ],
@@ -263,7 +261,7 @@ class _MerchantProductImageAiPickerState extends State<MerchantProductImageAiPic
                   crossAxisAlignment: CrossAxisAlignment.start,
                   children: [
                     const Text(
-                      'صورة المنتج (خلفية بيضاء بالذكاء الاصطناعي)',
+                      'صورة المنتج',
                       style: TextStyle(fontSize: 12.5, fontWeight: FontWeight.w800, color: _kBrandDark),
                     ),
                     const SizedBox(height: 6),
@@ -335,7 +333,7 @@ class _MerchantProductImageAiPickerState extends State<MerchantProductImageAiPic
           ] else ...[
             const SizedBox(height: 6),
             const Text(
-              'عند اختيار أو تصوير المنتج يقوم الذكاء الاصطناعي تلقائيًا بحذف الخلفية ليظهر بخلفية بيضاء نقية.',
+              'اختر صورة واضحة للمنتج من المعرض أو التقطها بالكاميرا مباشرة.',
               style: TextStyle(fontSize: 10.5, color: Color(0xFF64748B)),
             ),
           ],
@@ -560,6 +558,7 @@ class _MerchantEditProductSheetState extends State<_MerchantEditProductSheet> {
   bool _isWeighted = false;
   double _weightStep = 0.25;
   String _weightUnit = 'كجم';
+  List<Map<String, dynamic>> _addons = [];
   bool _saving = false;
   String? _error;
 
@@ -584,6 +583,7 @@ class _MerchantEditProductSheetState extends State<_MerchantEditProductSheet> {
         ? 'كجم'
         : (p['weight_unit'] ?? 'كجم').toString().trim();
     _weightStepCtrl = TextEditingController(text: '$_weightStep');
+    _addons = parseMerchantAddonsList(p['addons'], p['addons_text']);
 
     final catId = (p['category_id'] ?? '').toString().trim();
     if (catId.isNotEmpty && _categories.any((c) => '${c['id']}' == catId)) {
@@ -602,7 +602,7 @@ class _MerchantEditProductSheetState extends State<_MerchantEditProductSheet> {
 
   Future<void> _save() async {
     if (_processingImage) {
-      setState(() => _error = 'يرجى الانتظار حتى انتهاء إزالة خلفية الصورة...');
+      setState(() => _error = 'يرجى الانتظار حتى انتهاء تجهيز الصورة...');
       return;
     }
     final name = _nameCtrl.text.trim();
@@ -636,6 +636,7 @@ class _MerchantEditProductSheetState extends State<_MerchantEditProductSheet> {
 
     try {
       final effectiveOffer = _isOffer || (salePrice != null && salePrice < basePrice);
+      final cleanAddons = parseMerchantAddonsList(_addons);
       await widget.api.updateProduct(
         productId: (widget.product['id'] ?? '').toString(),
         nameAr: name,
@@ -650,6 +651,8 @@ class _MerchantEditProductSheetState extends State<_MerchantEditProductSheet> {
         weightStep: parsedStep,
         weightUnit: _weightUnit,
         minOrderQty: _isWeighted ? parsedStep : 1,
+        addons: cleanAddons,
+        addonsText: formatMerchantAddonsText(cleanAddons),
       );
       if (mounted) Navigator.pop(context, true);
     } catch (e) {
@@ -829,6 +832,11 @@ class _MerchantEditProductSheetState extends State<_MerchantEditProductSheet> {
                 onStepChanged: (s) => setState(() => _weightStep = s),
                 onUnitChanged: (u) => setState(() => _weightUnit = u),
               ),
+              const SizedBox(height: 10),
+              MerchantProductAddonsEditor(
+                addons: _addons,
+                onChanged: (next) => setState(() => _addons = next),
+              ),
               const SizedBox(height: 16),
               SizedBox(
                 width: double.infinity,
@@ -911,6 +919,7 @@ class _MerchantAddProductSheetState extends State<_MerchantAddProductSheet> {
   bool _isWeighted = false;
   double _weightStep = 0.25;
   String _weightUnit = 'كجم';
+  List<Map<String, dynamic>> _addons = [];
   bool _submitting = false;
   String? _error;
 
@@ -936,7 +945,7 @@ class _MerchantAddProductSheetState extends State<_MerchantAddProductSheet> {
 
   Future<void> _submit() async {
     if (_processingImage) {
-      setState(() => _error = 'يرجى الانتظار حتى انتهاء إزالة خلفية الصورة...');
+      setState(() => _error = 'يرجى الانتظار حتى انتهاء تجهيز الصورة...');
       return;
     }
     final name = _nameCtrl.text.trim();
@@ -977,6 +986,7 @@ class _MerchantAddProductSheetState extends State<_MerchantAddProductSheet> {
         }
       }
 
+      final cleanAddons = parseMerchantAddonsList(_addons);
       await widget.api.submitNewProductRequest(
         merchantId: widget.merchantId,
         productNameAr: name,
@@ -990,6 +1000,8 @@ class _MerchantAddProductSheetState extends State<_MerchantAddProductSheet> {
         isWeighted: _isWeighted,
         weightStep: parsedStep,
         weightUnit: _weightUnit,
+        addons: cleanAddons,
+        addonsText: formatMerchantAddonsText(cleanAddons),
       );
 
       if (mounted) Navigator.pop(context, true);
@@ -1156,6 +1168,11 @@ class _MerchantAddProductSheetState extends State<_MerchantAddProductSheet> {
                 onWeightedChanged: (v) => setState(() => _isWeighted = v),
                 onStepChanged: (s) => setState(() => _weightStep = s),
                 onUnitChanged: (u) => setState(() => _weightUnit = u),
+              ),
+              const SizedBox(height: 10),
+              MerchantProductAddonsEditor(
+                addons: _addons,
+                onChanged: (next) => setState(() => _addons = next),
               ),
               const SizedBox(height: 16),
               SizedBox(
@@ -2616,6 +2633,7 @@ class _SwipeCardEditSheetState extends State<_SwipeCardEditSheet> {
   late List<Map<String, dynamic>> _categories;
   String? _selectedCategoryId;
   String _imageUrl = '';
+  List<Map<String, dynamic>> _addons = [];
   bool _processingImage = false;
   bool _saving = false;
   String? _error;
@@ -2628,6 +2646,7 @@ class _SwipeCardEditSheetState extends State<_SwipeCardEditSheet> {
     _nameCtrl = TextEditingController(text: (p['name_ar'] ?? '').toString());
     _imageUrl = (p['image_url'] ?? '').toString().trim();
     _priceCtrl = TextEditingController(text: _toDouble(p['base_price'] ?? p['price']).toString());
+    _addons = parseMerchantAddonsList(p['addons'], p['addons_text']);
 
     final catId = (p['category_id'] ?? '').toString();
     if (catId.isNotEmpty && _categories.any((c) => '${c['id']}' == catId)) {
@@ -2646,7 +2665,7 @@ class _SwipeCardEditSheetState extends State<_SwipeCardEditSheet> {
 
   Future<void> _save() async {
     if (_processingImage) {
-      setState(() => _error = 'يرجى الانتظار حتى انتهاء إزالة خلفية الصورة...');
+      setState(() => _error = 'يرجى الانتظار حتى انتهاء تجهيز الصورة...');
       return;
     }
     final name = _nameCtrl.text.trim();
@@ -2667,12 +2686,16 @@ class _SwipeCardEditSheetState extends State<_SwipeCardEditSheet> {
     });
 
     try {
+      final cleanAddons = parseMerchantAddonsList(_addons);
+      final cleanAddonsText = formatMerchantAddonsText(cleanAddons);
       await widget.api.updateProduct(
         productId: (widget.product['id'] ?? '').toString(),
         nameAr: name,
         categoryId: _selectedCategoryId,
         imageUrl: imageUrl,
         basePrice: price,
+        addons: cleanAddons,
+        addonsText: cleanAddonsText,
       );
 
       String nextCategoryName = _extractLeafCategoryName(
@@ -2695,6 +2718,8 @@ class _SwipeCardEditSheetState extends State<_SwipeCardEditSheet> {
         'image_url': imageUrl,
         'base_price': price,
         'price': price,
+        'addons': cleanAddons,
+        'addons_text': cleanAddonsText,
       });
     } catch (e) {
       if (mounted) {
@@ -2804,6 +2829,11 @@ class _SwipeCardEditSheetState extends State<_SwipeCardEditSheet> {
                   border: OutlineInputBorder(),
                   isDense: true,
                 ),
+              ),
+              const SizedBox(height: 10),
+              MerchantProductAddonsEditor(
+                addons: _addons,
+                onChanged: (next) => setState(() => _addons = next),
               ),
               const SizedBox(height: 16),
               SizedBox(
@@ -3153,6 +3183,410 @@ class _CreateCategoryDialogState extends State<_CreateCategoryDialog> {
                   )
                 : const Icon(Icons.check_rounded, size: 18),
             label: Text(_saving ? 'جاري الإضافة...' : 'إضافة واختيار'),
+          ),
+        ],
+      ),
+    );
+  }
+}
+
+const List<Map<String, dynamic>> kRestaurantAddonPresets = [
+  {'label': 'إضافة كاتشب', 'price': 5.0},
+  {'label': 'إضافة شطة', 'price': 0.0},
+  {'label': 'بدون مخلل', 'price': 0.0},
+  {'label': 'بدون خس', 'price': 0.0},
+  {'label': 'جبنة زيادة', 'price': 15.0},
+  {'label': 'صوص ثومية', 'price': 10.0},
+];
+
+List<Map<String, dynamic>> parseMerchantAddonsList(dynamic rawAddons, [dynamic rawText]) {
+  final out = <Map<String, dynamic>>[];
+  final seen = <String>{};
+
+  void addOption(String labelRaw, double priceRaw) {
+    final label = labelRaw.trim();
+    if (label.isEmpty) return;
+    final key = label.toLowerCase();
+    if (seen.contains(key)) return;
+    seen.add(key);
+    final safePrice = priceRaw.isFinite && priceRaw > 0
+        ? double.parse(priceRaw.toStringAsFixed(2))
+        : 0.0;
+    out.add({'label': label, 'name_ar': label, 'price': safePrice});
+  }
+
+  dynamic source = rawAddons;
+  if (source is String && source.trim().isNotEmpty) {
+    try {
+      source = jsonDecode(source.trim());
+    } catch (_) {
+      source = null;
+    }
+  }
+  if (source is List) {
+    for (final entry in source) {
+      if (entry is Map) {
+        final label = (entry['label'] ?? entry['name_ar'] ?? entry['name'] ?? '').toString();
+        final pRaw = entry['price'];
+        final price = pRaw is num ? pRaw.toDouble() : (double.tryParse('${pRaw ?? 0}') ?? 0.0);
+        addOption(label, price);
+      } else if (entry is String && entry.trim().isNotEmpty) {
+        final idx = entry.lastIndexOf(':');
+        if (idx > 0) {
+          final label = entry.substring(0, idx);
+          final price = double.tryParse(entry.substring(idx + 1).trim()) ?? 0.0;
+          addOption(label, price);
+        } else {
+          addOption(entry, 0.0);
+        }
+      }
+    }
+  }
+
+  if (out.isEmpty && rawText != null) {
+    final text = rawText.toString().trim();
+    if (text.isNotEmpty) {
+      final parts = text.split(RegExp(r'[\n,،]+'));
+      for (final part in parts) {
+        final cleaned = part.trim();
+        if (cleaned.isEmpty) continue;
+        final colonIdx = cleaned.lastIndexOf(':');
+        if (colonIdx > 0) {
+          final label = cleaned.substring(0, colonIdx);
+          final price = double.tryParse(cleaned.substring(colonIdx + 1).trim()) ?? 0.0;
+          addOption(label, price);
+        } else {
+          addOption(cleaned, 0.0);
+        }
+      }
+    }
+  }
+  return out;
+}
+
+String formatMerchantAddonsText(List<Map<String, dynamic>> addons) {
+  return addons
+      .where((a) => (a['label'] ?? a['name_ar'] ?? '').toString().trim().isNotEmpty)
+      .map((a) {
+        final label = (a['label'] ?? a['name_ar'] ?? '').toString().trim();
+        final pRaw = a['price'];
+        final price = pRaw is num ? pRaw.toDouble() : (double.tryParse('${pRaw ?? 0}') ?? 0.0);
+        final priceStr = price == price.roundToDouble() ? '${price.toInt()}' : price.toStringAsFixed(2);
+        return '$label:${price > 0 ? priceStr : '0'}';
+      })
+      .join(', ');
+}
+
+class MerchantProductAddonsEditor extends StatefulWidget {
+  final List<Map<String, dynamic>> addons;
+  final ValueChanged<List<Map<String, dynamic>>> onChanged;
+
+  const MerchantProductAddonsEditor({
+    super.key,
+    required this.addons,
+    required this.onChanged,
+  });
+
+  @override
+  State<MerchantProductAddonsEditor> createState() => _MerchantProductAddonsEditorState();
+}
+
+class _MerchantProductAddonsEditorState extends State<MerchantProductAddonsEditor> {
+  final _newLabelCtrl = TextEditingController();
+  final _newPriceCtrl = TextEditingController(text: '0');
+
+  @override
+  void dispose() {
+    _newLabelCtrl.dispose();
+    _newPriceCtrl.dispose();
+    super.dispose();
+  }
+
+  void _emit(List<Map<String, dynamic>> next) {
+    widget.onChanged(
+      next
+          .map((e) => <String, dynamic>{
+                'label': (e['label'] ?? e['name_ar'] ?? '').toString().trim(),
+                'name_ar': (e['label'] ?? e['name_ar'] ?? '').toString().trim(),
+                'price': (e['price'] is num)
+                    ? (e['price'] as num).toDouble()
+                    : (double.tryParse('${e['price'] ?? 0}') ?? 0.0),
+              })
+          .toList(),
+    );
+  }
+
+  void _addOption(String rawLabel, double rawPrice) {
+    final label = rawLabel.trim();
+    if (label.isEmpty) return;
+    final safePrice = rawPrice.isFinite && rawPrice > 0
+        ? double.parse(rawPrice.toStringAsFixed(2))
+        : 0.0;
+    final lower = label.toLowerCase();
+    final existingIdx = widget.addons.indexWhere(
+      (a) => (a['label'] ?? a['name_ar'] ?? '').toString().trim().toLowerCase() == lower,
+    );
+    final updated = List<Map<String, dynamic>>.from(widget.addons);
+    if (existingIdx >= 0) {
+      updated[existingIdx] = {'label': label, 'name_ar': label, 'price': safePrice};
+    } else {
+      updated.add({'label': label, 'name_ar': label, 'price': safePrice});
+    }
+    _emit(updated);
+  }
+
+  void _updateAt(int idx, {String? label, double? price}) {
+    if (idx < 0 || idx >= widget.addons.length) return;
+    final updated = List<Map<String, dynamic>>.from(widget.addons);
+    final cur = Map<String, dynamic>.from(updated[idx]);
+    if (label != null) {
+      cur['label'] = label;
+      cur['name_ar'] = label;
+    }
+    if (price != null) {
+      cur['price'] = price > 0 ? double.parse(price.toStringAsFixed(2)) : 0.0;
+    }
+    updated[idx] = cur;
+    _emit(updated);
+  }
+
+  void _removeAt(int idx) {
+    if (idx < 0 || idx >= widget.addons.length) return;
+    final updated = List<Map<String, dynamic>>.from(widget.addons)..removeAt(idx);
+    _emit(updated);
+  }
+
+  @override
+  Widget build(BuildContext context) {
+    final existingKeys = widget.addons
+        .map((a) => (a['label'] ?? a['name_ar'] ?? '').toString().trim().toLowerCase())
+        .toSet();
+
+    return Container(
+      padding: const EdgeInsets.all(12),
+      decoration: BoxDecoration(
+        color: const Color(0xFFFFFBEB),
+        borderRadius: BorderRadius.circular(14),
+        border: Border.all(color: const Color(0xFFFDE68A)),
+      ),
+      child: Column(
+        crossAxisAlignment: CrossAxisAlignment.stretch,
+        children: [
+          Row(
+            children: [
+              const Icon(Icons.playlist_add_check_rounded, size: 19, color: Color(0xFFB45309)),
+              const SizedBox(width: 6),
+              const Expanded(
+                child: Text(
+                  'إضافات وخيارات المنتج (بسعر أو مجانًا)',
+                  style: TextStyle(fontSize: 12.5, fontWeight: FontWeight.w900, color: Color(0xFF78350F)),
+                ),
+              ),
+              Container(
+                padding: const EdgeInsets.symmetric(horizontal: 7, vertical: 2),
+                decoration: BoxDecoration(
+                  color: Colors.white,
+                  borderRadius: BorderRadius.circular(8),
+                  border: Border.all(color: const Color(0xFFFCD34D)),
+                ),
+                child: Text(
+                  '${widget.addons.length} خيار',
+                  style: const TextStyle(fontSize: 10.5, fontWeight: FontWeight.w800, color: Color(0xFF92400E)),
+                ),
+              ),
+            ],
+          ),
+          const SizedBox(height: 3),
+          const Text(
+            'أضف خيارات مدفوعة (مثل كاتشب +5 ج.م) أو مجانية بسعر 0 ج.م (مثل بدون مخلل / بدون خس / إضافة شطة).',
+            style: TextStyle(fontSize: 10.5, color: Color(0xFF92400E), fontWeight: FontWeight.w600),
+          ),
+          const SizedBox(height: 8),
+          Wrap(
+            spacing: 6,
+            runSpacing: 6,
+            children: kRestaurantAddonPresets.map((preset) {
+              final label = preset['label'].toString();
+              final price = (preset['price'] as num).toDouble();
+              final added = existingKeys.contains(label.toLowerCase());
+              return ActionChip(
+                avatar: Icon(
+                  added ? Icons.check_circle_rounded : Icons.add_circle_outline_rounded,
+                  size: 15,
+                  color: added ? const Color(0xFF047857) : const Color(0xFF92400E),
+                ),
+                backgroundColor: added ? const Color(0xFFECFDF5) : Colors.white,
+                side: BorderSide(color: added ? const Color(0xFFA7F3D0) : const Color(0xFFFDE68A)),
+                label: Text(
+                  price > 0 ? '$label (+${price.toInt()} ج)' : '$label (مجانًا)',
+                  style: TextStyle(
+                    fontSize: 10.5,
+                    fontWeight: FontWeight.w800,
+                    color: added ? const Color(0xFF047857) : const Color(0xFF78350F),
+                  ),
+                ),
+                onPressed: () {
+                  if (!added) _addOption(label, price);
+                },
+              );
+            }).toList(),
+          ),
+          if (widget.addons.isNotEmpty) ...[
+            const SizedBox(height: 10),
+            ...List.generate(widget.addons.length, (i) {
+              final item = widget.addons[i];
+              final label = (item['label'] ?? item['name_ar'] ?? '').toString();
+              final price = (item['price'] is num)
+                  ? (item['price'] as num).toDouble()
+                  : (double.tryParse('${item['price'] ?? 0}') ?? 0.0);
+              return Container(
+                margin: const EdgeInsets.only(bottom: 6),
+                padding: const EdgeInsets.symmetric(horizontal: 10, vertical: 6),
+                decoration: BoxDecoration(
+                  color: Colors.white,
+                  borderRadius: BorderRadius.circular(10),
+                  border: Border.all(color: const Color(0xFFE2E8F0)),
+                ),
+                child: Row(
+                  children: [
+                    Expanded(
+                      flex: 5,
+                      child: Text(
+                        label,
+                        style: const TextStyle(fontSize: 12, fontWeight: FontWeight.w800, color: Color(0xFF0F172A)),
+                      ),
+                    ),
+                    const SizedBox(width: 6),
+                    InkWell(
+                      borderRadius: BorderRadius.circular(8),
+                      onTap: () async {
+                        final pCtrl = TextEditingController(
+                          text: price > 0
+                              ? (price == price.roundToDouble() ? '${price.toInt()}' : '$price')
+                              : '0',
+                        );
+                        final lCtrl = TextEditingController(text: label);
+                        final ok = await showDialog<bool>(
+                          context: context,
+                          builder: (ctx) => Directionality(
+                            textDirection: TextDirection.rtl,
+                            child: AlertDialog(
+                              title: const Text('تعديل الخيار', style: TextStyle(fontSize: 14.5, fontWeight: FontWeight.w800)),
+                              content: Column(
+                                mainAxisSize: MainAxisSize.min,
+                                children: [
+                                  TextField(
+                                    controller: lCtrl,
+                                    decoration: const InputDecoration(labelText: 'اسم الإضافة / الخيار', border: OutlineInputBorder(), isDense: true),
+                                  ),
+                                  const SizedBox(height: 10),
+                                  TextField(
+                                    controller: pCtrl,
+                                    keyboardType: const TextInputType.numberWithOptions(decimal: true),
+                                    decoration: const InputDecoration(
+                                      labelText: 'السعر الإضافي (ج.م) — 0 للمجاني',
+                                      border: OutlineInputBorder(),
+                                      isDense: true,
+                                    ),
+                                  ),
+                                ],
+                              ),
+                              actions: [
+                                TextButton(onPressed: () => Navigator.pop(ctx, false), child: const Text('إلغاء')),
+                                FilledButton(onPressed: () => Navigator.pop(ctx, true), child: const Text('تطبيق')),
+                              ],
+                            ),
+                          ),
+                        );
+                        if (ok == true) {
+                          final nextLabel = lCtrl.text.trim();
+                          final nextPrice = double.tryParse(pCtrl.text.trim().replaceAll(',', '.')) ?? 0.0;
+                          if (nextLabel.isNotEmpty) {
+                            _updateAt(i, label: nextLabel, price: nextPrice);
+                          }
+                        }
+                        pCtrl.dispose();
+                        lCtrl.dispose();
+                      },
+                      child: Container(
+                        padding: const EdgeInsets.symmetric(horizontal: 8, vertical: 4),
+                        decoration: BoxDecoration(
+                          color: price > 0 ? const Color(0xFFFEF2F2) : const Color(0xFFECFDF5),
+                          borderRadius: BorderRadius.circular(8),
+                          border: Border.all(color: price > 0 ? const Color(0xFFFECACA) : const Color(0xFFA7F3D0)),
+                        ),
+                        child: Text(
+                          price > 0
+                              ? '+${price == price.roundToDouble() ? price.toInt() : price} ج.م'
+                              : 'مجانًا (0)',
+                          style: TextStyle(
+                            fontSize: 11,
+                            fontWeight: FontWeight.w900,
+                            color: price > 0 ? const Color(0xFF9F1D20) : const Color(0xFF047857),
+                          ),
+                        ),
+                      ),
+                    ),
+                    IconButton(
+                      visualDensity: VisualDensity.compact,
+                      icon: const Icon(Icons.delete_outline_rounded, size: 18, color: Color(0xFFDC2626)),
+                      tooltip: 'حذف الإضافة',
+                      onPressed: () => _removeAt(i),
+                    ),
+                  ],
+                ),
+              );
+            }),
+          ],
+          const SizedBox(height: 8),
+          Row(
+            children: [
+              Expanded(
+                flex: 5,
+                child: TextField(
+                  controller: _newLabelCtrl,
+                  decoration: const InputDecoration(
+                    labelText: 'إضافة جديدة (مثال: بدون بصل)',
+                    border: OutlineInputBorder(),
+                    isDense: true,
+                    filled: true,
+                    fillColor: Colors.white,
+                  ),
+                ),
+              ),
+              const SizedBox(width: 6),
+              Expanded(
+                flex: 3,
+                child: TextField(
+                  controller: _newPriceCtrl,
+                  keyboardType: const TextInputType.numberWithOptions(decimal: true),
+                  decoration: const InputDecoration(
+                    labelText: 'السعر (0 مجانًا)',
+                    border: OutlineInputBorder(),
+                    isDense: true,
+                    filled: true,
+                    fillColor: Colors.white,
+                  ),
+                ),
+              ),
+              const SizedBox(width: 6),
+              FilledButton(
+                style: FilledButton.styleFrom(
+                  backgroundColor: _kBrandPrimary,
+                  padding: const EdgeInsets.symmetric(horizontal: 12, vertical: 13),
+                  shape: RoundedRectangleBorder(borderRadius: BorderRadius.circular(10)),
+                ),
+                onPressed: () {
+                  final label = _newLabelCtrl.text.trim();
+                  if (label.isEmpty) return;
+                  final price = double.tryParse(_newPriceCtrl.text.trim().replaceAll(',', '.')) ?? 0.0;
+                  _addOption(label, price);
+                  _newLabelCtrl.clear();
+                  _newPriceCtrl.text = '0';
+                },
+                child: const Text('أضف', style: TextStyle(fontSize: 12, fontWeight: FontWeight.w900)),
+              ),
+            ],
           ),
         ],
       ),

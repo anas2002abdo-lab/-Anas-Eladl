@@ -4,6 +4,7 @@ import 'package:flutter/services.dart';
 import 'package:image_picker/image_picker.dart';
 import 'package:shared_preferences/shared_preferences.dart';
 import '../core/api_client.dart';
+import '../core/cart_addons_helper.dart';
 
 class _ProductCardSavedState {
   int qty;
@@ -11,6 +12,7 @@ class _ProductCardSavedState {
   String activeImage;
   String selectedGiftId;
   Set<String> bundleSelectedIds;
+  List<String> selectedAddonKeys;
 
   _ProductCardSavedState({
     this.qty = 1,
@@ -18,7 +20,9 @@ class _ProductCardSavedState {
     this.activeImage = '',
     this.selectedGiftId = '',
     Set<String>? bundleSelectedIds,
-  }) : bundleSelectedIds = bundleSelectedIds ?? <String>{};
+    List<String>? selectedAddonKeys,
+  })  : bundleSelectedIds = bundleSelectedIds ?? <String>{},
+        selectedAddonKeys = selectedAddonKeys ?? <String>[];
 }
 
 /// Opens the native Horizontal Swipe Product Navigation modal pager (PageView with peeking adjacent cards)
@@ -759,9 +763,19 @@ class _ProductDetailPageCardState extends State<_ProductDetailPageCard> {
     final discountPct = hasDiscount
         ? (((activeBasePrice - activeEffectivePrice) / activeBasePrice) * 100).round()
         : ((product['discount_percent'] as num?)?.toInt() ?? 0);
+    final availableAddons = extractProductAddons(product, fallbackPreview: widget.preview);
+    final selectedAddonKeySet = widget.savedState.selectedAddonKeys.map(normalizeAddonLabelKey).toSet();
+    final selectedAddons = availableAddons
+        .where((a) => selectedAddonKeySet.contains(
+              normalizeAddonLabelKey((a['label'] ?? a['name_ar'] ?? '').toString()),
+            ))
+        .toList();
+    final addonsTotal = computeAddonsTotal(selectedAddons);
+    final unitWithAddons = double.parse((activeEffectivePrice + addonsTotal).toStringAsFixed(2));
+    final unitBaseWithAddons = double.parse((activeBasePrice + addonsTotal).toStringAsFixed(2));
     final qty = widget.savedState.qty;
-    final totalLinePrice = activeEffectivePrice * qty;
-    final totalBasePrice = activeBasePrice * qty;
+    final totalLinePrice = double.parse((unitWithAddons * qty).toStringAsFixed(2));
+    final totalBasePrice = double.parse((unitBaseWithAddons * qty).toStringAsFixed(2));
     final purchaseCount = (product['purchase_count'] as num?)?.toInt() ?? 0;
     final maxSavings = _toDouble(comparison['max_savings']);
     final hasMultiStore = comparison['has_multi_store'] == true || availableStores.length > 1;
@@ -1084,7 +1098,7 @@ class _ProductDetailPageCardState extends State<_ProductDetailPageCard> {
                                 textBaseline: TextBaseline.alphabetic,
                                 children: [
                                   Text(
-                                    _formatPrice(activeEffectivePrice),
+                                    _formatPrice(unitWithAddons),
                                     style: const TextStyle(
                                       fontSize: 23,
                                       fontWeight: FontWeight.w900,
@@ -1103,7 +1117,7 @@ class _ProductDetailPageCardState extends State<_ProductDetailPageCard> {
                                   if (hasDiscount) ...[
                                     const SizedBox(width: 8),
                                     Text(
-                                      '${_formatPrice(activeBasePrice)} ج.م',
+                                      '${_formatPrice(unitBaseWithAddons)} ج.م',
                                       style: const TextStyle(
                                         fontSize: 13,
                                         color: Color(0xFF94A3B8),
@@ -1124,9 +1138,148 @@ class _ProductDetailPageCardState extends State<_ProductDetailPageCard> {
                                 ),
                             ],
                           ),
+                          if (selectedAddons.isNotEmpty) ...[
+                            const SizedBox(height: 6),
+                            Text(
+                              addonsTotal > 0
+                                  ? 'السعر الأساسي ${_formatPrice(activeEffectivePrice)} + إضافات ${_formatPrice(addonsTotal)} ج.م (${selectedAddons.length} اختيار)'
+                                  : 'تم اختيار ${selectedAddons.length} إضافات مجانية بدون رسوم إضافية',
+                              style: const TextStyle(
+                                fontSize: 11,
+                                fontWeight: FontWeight.w800,
+                                color: Color(0xFF92400E),
+                              ),
+                            ),
+                          ],
                         ],
                       ),
                     ),
+
+                    if (availableAddons.isNotEmpty) ...[
+                      const SizedBox(height: 12),
+                      Padding(
+                        padding: const EdgeInsets.symmetric(horizontal: 12),
+                        child: Container(
+                          padding: const EdgeInsets.all(14),
+                          decoration: BoxDecoration(
+                            color: Colors.white,
+                            borderRadius: BorderRadius.circular(22),
+                            border: Border.all(color: const Color(0xFFFDE68A)),
+                          ),
+                          child: Column(
+                            crossAxisAlignment: CrossAxisAlignment.start,
+                            children: [
+                              Row(
+                                children: [
+                                  const Icon(Icons.playlist_add_check_rounded, size: 18, color: Color(0xFFB45309)),
+                                  const SizedBox(width: 6),
+                                  const Expanded(
+                                    child: Text(
+                                      'إضافات وخيارات الطلب',
+                                      style: TextStyle(
+                                        fontSize: 13.5,
+                                        fontWeight: FontWeight.w900,
+                                        color: Color(0xFF0F172A),
+                                      ),
+                                    ),
+                                  ),
+                                  if (addonsTotal > 0)
+                                    Text(
+                                      '+${_formatPrice(addonsTotal)} ج.م',
+                                      style: const TextStyle(
+                                        fontSize: 12,
+                                        fontWeight: FontWeight.w900,
+                                        color: Color(0xFFA92224),
+                                      ),
+                                    ),
+                                ],
+                              ),
+                              const SizedBox(height: 3),
+                              const Text(
+                                'اختر ما يناسبك من الإضافات بسعر أو الخيارات المجانية (مثل بدون مخلل أو شطة):',
+                                style: TextStyle(
+                                  fontSize: 11,
+                                  fontWeight: FontWeight.w600,
+                                  color: Color(0xFF64748B),
+                                ),
+                              ),
+                              const SizedBox(height: 10),
+                              ...availableAddons.map((addon) {
+                                final label = (addon['label'] ?? addon['name_ar'] ?? '').toString().trim();
+                                final price = addon['price'] is num
+                                    ? (addon['price'] as num).toDouble()
+                                    : (double.tryParse('${addon['price'] ?? 0}') ?? 0.0);
+                                final key = normalizeAddonLabelKey(label);
+                                final isChecked = selectedAddonKeySet.contains(key);
+                                return InkWell(
+                                  borderRadius: BorderRadius.circular(12),
+                                  onTap: () {
+                                    setState(() {
+                                      final current = widget.savedState.selectedAddonKeys.toList();
+                                      if (isChecked) {
+                                        current.removeWhere((k) => normalizeAddonLabelKey(k) == key);
+                                      } else {
+                                        current.add(key);
+                                      }
+                                      widget.savedState.selectedAddonKeys = current;
+                                    });
+                                  },
+                                  child: Container(
+                                    margin: const EdgeInsets.only(bottom: 7),
+                                    padding: const EdgeInsets.symmetric(horizontal: 10, vertical: 9),
+                                    decoration: BoxDecoration(
+                                      color: isChecked ? const Color(0xFFFFFBEB) : const Color(0xFFF8FAFC),
+                                      borderRadius: BorderRadius.circular(12),
+                                      border: Border.all(
+                                        color: isChecked ? const Color(0xFFF59E0B) : const Color(0xFFE2E8F0),
+                                      ),
+                                    ),
+                                    child: Row(
+                                      children: [
+                                        Icon(
+                                          isChecked ? Icons.check_box_rounded : Icons.check_box_outline_blank_rounded,
+                                          size: 20,
+                                          color: isChecked ? const Color(0xFFB45309) : const Color(0xFF94A3B8),
+                                        ),
+                                        const SizedBox(width: 8),
+                                        Expanded(
+                                          child: Text(
+                                            label,
+                                            style: const TextStyle(
+                                              fontSize: 12.5,
+                                              fontWeight: FontWeight.w800,
+                                              color: Color(0xFF0F172A),
+                                            ),
+                                          ),
+                                        ),
+                                        Container(
+                                          padding: const EdgeInsets.symmetric(horizontal: 8, vertical: 3),
+                                          decoration: BoxDecoration(
+                                            color: price > 0 ? const Color(0xFFFEF2F2) : const Color(0xFFECFDF5),
+                                            borderRadius: BorderRadius.circular(8),
+                                            border: Border.all(
+                                              color: price > 0 ? const Color(0xFFFECACA) : const Color(0xFFA7F3D0),
+                                            ),
+                                          ),
+                                          child: Text(
+                                            formatAddonPriceTag(price),
+                                            style: TextStyle(
+                                              fontSize: 11,
+                                              fontWeight: FontWeight.w900,
+                                              color: price > 0 ? const Color(0xFF9F1D20) : const Color(0xFF047857),
+                                            ),
+                                          ),
+                                        ),
+                                      ],
+                                    ),
+                                  ),
+                                );
+                              }),
+                            ],
+                          ),
+                        ),
+                      ),
+                    ],
 
                     const SizedBox(height: 12),
 
@@ -1937,15 +2090,20 @@ class _ProductDetailPageCardState extends State<_ProductDetailPageCard> {
                                       'sale_price': hasDiscount ? activeEffectivePrice : null,
                                       'effective_price': activeEffectivePrice,
                                       'image_url': displayImage,
+                                      'addons': availableAddons,
+                                      'selected_addons': selectedAddons,
                                     },
                                     qty,
                                   );
                                   setState(() => _justAdded = true);
+                                  final addonSummary = formatSelectedAddonsSummary(selectedAddons);
                                   ScaffoldMessenger.of(context).showSnackBar(
                                     SnackBar(
                                       duration: const Duration(milliseconds: 1400),
                                       content: Text(
-                                        'تمت إضافة $qty × $displayName للسلة',
+                                        addonSummary.isNotEmpty
+                                            ? 'تمت إضافة $qty × $displayName ($addonSummary) للسلة'
+                                            : 'تمت إضافة $qty × $displayName للسلة',
                                       ),
                                     ),
                                   );
@@ -2842,6 +3000,8 @@ class _AdminProductEditBottomSheetState extends State<_AdminProductEditBottomShe
   final _imageUrlCtrl = TextEditingController();
   final _weightStepCtrl = TextEditingController(text: '0.25');
   final _minOrderQtyCtrl = TextEditingController(text: '1');
+  final _newAddonLabelCtrl = TextEditingController();
+  final _newAddonPriceCtrl = TextEditingController(text: '0');
 
   bool _loading = true;
   bool _saving = false;
@@ -2849,6 +3009,7 @@ class _AdminProductEditBottomSheetState extends State<_AdminProductEditBottomShe
   String _merchantName = '';
   String _selectedCategoryId = '';
   List<Map<String, dynamic>> _categories = [];
+  List<Map<String, dynamic>> _addons = [];
   bool _isAvailable = true;
   bool _isOffer = false;
   bool _isWeighted = false;
@@ -2874,6 +3035,8 @@ class _AdminProductEditBottomSheetState extends State<_AdminProductEditBottomShe
     _imageUrlCtrl.dispose();
     _weightStepCtrl.dispose();
     _minOrderQtyCtrl.dispose();
+    _newAddonLabelCtrl.dispose();
+    _newAddonPriceCtrl.dispose();
     super.dispose();
   }
 
@@ -2924,6 +3087,7 @@ class _AdminProductEditBottomSheetState extends State<_AdminProductEditBottomShe
       _minOrderQtyCtrl.text = (loadedMinQty != null && loadedMinQty > 0)
           ? '$loadedMinQty'
           : (_isWeighted ? '0.25' : '1');
+      _addons = normalizeProductAddonsList(p['addons'], p['addons_text']);
 
       setState(() => _loading = false);
     } catch (e) {
@@ -3003,6 +3167,7 @@ class _AdminProductEditBottomSheetState extends State<_AdminProductEditBottomShe
       _error = null;
     });
     try {
+      final cleanAddons = normalizeProductAddonsList(_addons);
       final res = await widget.api.updateProductAsCustomerAdmin(widget.productId, {
         'name_ar': nameAr,
         'name_en': _nameEnCtrl.text.trim(),
@@ -3021,6 +3186,8 @@ class _AdminProductEditBottomSheetState extends State<_AdminProductEditBottomShe
         'weight_step': _isWeighted ? parsedWeightStep : 1,
         'weight_unit': _weightUnit,
         'min_order_qty': _isWeighted ? parsedMinQty : 1,
+        'addons': cleanAddons,
+        'addons_text': formatMerchantAddonsTextCustomer(cleanAddons),
       });
       if (!mounted) return;
       ScaffoldMessenger.of(context).showSnackBar(
@@ -3500,6 +3667,8 @@ class _AdminProductEditBottomSheetState extends State<_AdminProductEditBottomShe
                               ],
                             ),
                           ),
+                          const SizedBox(height: 10),
+                          _buildAdminAddonsEditorCard(),
                           const SizedBox(height: 12),
                           SizedBox(
                             height: 48,
@@ -3529,6 +3698,182 @@ class _AdminProductEditBottomSheetState extends State<_AdminProductEditBottomShe
             ),
           ],
         ),
+      ),
+    );
+  }
+
+  Widget _buildAdminAddonsEditorCard() {
+    const presets = [
+      {'label': 'إضافة كاتشب', 'price': 5.0},
+      {'label': 'إضافة شطة', 'price': 0.0},
+      {'label': 'بدون مخلل', 'price': 0.0},
+      {'label': 'بدون خس', 'price': 0.0},
+      {'label': 'جبنة زيادة', 'price': 15.0},
+    ];
+    final existingKeys = _addons
+        .map((a) => normalizeAddonLabelKey((a['label'] ?? a['name_ar'] ?? '').toString()))
+        .toSet();
+
+    return Container(
+      padding: const EdgeInsets.all(12),
+      decoration: BoxDecoration(
+        color: const Color(0xFFFFFBEB),
+        borderRadius: BorderRadius.circular(14),
+        border: Border.all(color: const Color(0xFFFDE68A)),
+      ),
+      child: Column(
+        crossAxisAlignment: CrossAxisAlignment.stretch,
+        children: [
+          Row(
+            children: [
+              const Icon(Icons.playlist_add_check_rounded, size: 18, color: Color(0xFFB45309)),
+              const SizedBox(width: 6),
+              const Expanded(
+                child: Text(
+                  'إضافات وخيارات المنتج (بسعر أو مجانًا)',
+                  style: TextStyle(fontSize: 12.5, fontWeight: FontWeight.w900, color: Color(0xFF78350F)),
+                ),
+              ),
+              Text(
+                '${_addons.length} خيار',
+                style: const TextStyle(fontSize: 11, fontWeight: FontWeight.w800, color: Color(0xFF92400E)),
+              ),
+            ],
+          ),
+          const SizedBox(height: 6),
+          Wrap(
+            spacing: 6,
+            runSpacing: 6,
+            children: presets.map((preset) {
+              final label = preset['label'].toString();
+              final price = (preset['price'] as num).toDouble();
+              final added = existingKeys.contains(normalizeAddonLabelKey(label));
+              return ActionChip(
+                backgroundColor: added ? const Color(0xFFECFDF5) : Colors.white,
+                side: BorderSide(color: added ? const Color(0xFFA7F3D0) : const Color(0xFFFDE68A)),
+                label: Text(
+                  price > 0 ? '$label (+${price.toInt()} ج)' : '$label (مجانًا)',
+                  style: TextStyle(
+                    fontSize: 10.5,
+                    fontWeight: FontWeight.w800,
+                    color: added ? const Color(0xFF047857) : const Color(0xFF78350F),
+                  ),
+                ),
+                onPressed: () {
+                  if (added) return;
+                  setState(() {
+                    _addons = [
+                      ..._addons,
+                      {'label': label, 'name_ar': label, 'price': price},
+                    ];
+                  });
+                },
+              );
+            }).toList(),
+          ),
+          if (_addons.isNotEmpty) ...[
+            const SizedBox(height: 8),
+            ...List.generate(_addons.length, (i) {
+              final item = _addons[i];
+              final label = (item['label'] ?? item['name_ar'] ?? '').toString();
+              final price = item['price'] is num
+                  ? (item['price'] as num).toDouble()
+                  : (double.tryParse('${item['price'] ?? 0}') ?? 0.0);
+              return Container(
+                margin: const EdgeInsets.only(bottom: 6),
+                padding: const EdgeInsets.symmetric(horizontal: 10, vertical: 6),
+                decoration: BoxDecoration(
+                  color: Colors.white,
+                  borderRadius: BorderRadius.circular(10),
+                  border: Border.all(color: const Color(0xFFE2E8F0)),
+                ),
+                child: Row(
+                  children: [
+                    Expanded(
+                      child: Text(
+                        label,
+                        style: const TextStyle(fontSize: 12, fontWeight: FontWeight.w800, color: Color(0xFF0F172A)),
+                      ),
+                    ),
+                    Text(
+                      formatAddonPriceTag(price),
+                      style: TextStyle(
+                        fontSize: 11,
+                        fontWeight: FontWeight.w900,
+                        color: price > 0 ? const Color(0xFFA92224) : const Color(0xFF047857),
+                      ),
+                    ),
+                    IconButton(
+                      visualDensity: VisualDensity.compact,
+                      icon: const Icon(Icons.delete_outline_rounded, size: 18, color: Color(0xFFDC2626)),
+                      onPressed: () {
+                        setState(() {
+                          _addons = List<Map<String, dynamic>>.from(_addons)..removeAt(i);
+                        });
+                      },
+                    ),
+                  ],
+                ),
+              );
+            }),
+          ],
+          const SizedBox(height: 8),
+          Row(
+            children: [
+              Expanded(
+                flex: 5,
+                child: TextField(
+                  controller: _newAddonLabelCtrl,
+                  decoration: const InputDecoration(
+                    labelText: 'اسم الإضافة (مثال: بدون ثوم)',
+                    border: OutlineInputBorder(),
+                    isDense: true,
+                    filled: true,
+                    fillColor: Colors.white,
+                  ),
+                ),
+              ),
+              const SizedBox(width: 6),
+              Expanded(
+                flex: 3,
+                child: TextField(
+                  controller: _newAddonPriceCtrl,
+                  keyboardType: const TextInputType.numberWithOptions(decimal: true),
+                  decoration: const InputDecoration(
+                    labelText: 'السعر (0 مجانًا)',
+                    border: OutlineInputBorder(),
+                    isDense: true,
+                    filled: true,
+                    fillColor: Colors.white,
+                  ),
+                ),
+              ),
+              const SizedBox(width: 6),
+              FilledButton(
+                style: FilledButton.styleFrom(
+                  backgroundColor: const Color(0xFFA92224),
+                  padding: const EdgeInsets.symmetric(horizontal: 12, vertical: 13),
+                  shape: RoundedRectangleBorder(borderRadius: BorderRadius.circular(10)),
+                ),
+                onPressed: () {
+                  final label = _newAddonLabelCtrl.text.trim();
+                  if (label.isEmpty) return;
+                  final price = double.tryParse(_newAddonPriceCtrl.text.trim().replaceAll(',', '.')) ?? 0.0;
+                  final key = normalizeAddonLabelKey(label);
+                  setState(() {
+                    final next = List<Map<String, dynamic>>.from(_addons)
+                      ..removeWhere((a) => normalizeAddonLabelKey((a['label'] ?? a['name_ar'] ?? '').toString()) == key)
+                      ..add({'label': label, 'name_ar': label, 'price': price > 0 ? price : 0.0});
+                    _addons = next;
+                  });
+                  _newAddonLabelCtrl.clear();
+                  _newAddonPriceCtrl.text = '0';
+                },
+                child: const Text('أضف', style: TextStyle(fontSize: 12, fontWeight: FontWeight.w900)),
+              ),
+            ],
+          ),
+        ],
       ),
     );
   }

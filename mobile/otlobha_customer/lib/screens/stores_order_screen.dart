@@ -2,6 +2,7 @@ import 'dart:async';
 import 'dart:convert';
 import 'package:flutter/material.dart';
 import '../core/api_client.dart';
+import '../core/cart_addons_helper.dart';
 
 class StoresOrderScreen extends StatefulWidget {
   final OtlobhaCustomerApi api;
@@ -370,7 +371,8 @@ class _StoresOrderScreenState extends State<StoresOrderScreen> {
       for (final entry in widget.cart.entries) {
         if (entry.value <= 0) continue;
         totalCartQty += entry.value;
-        var prod = widget.cartProductsCache[entry.key];
+        final basePid = baseProductIdFromCartKey(entry.key);
+        var prod = widget.cartProductsCache[entry.key] ?? widget.cartProductsCache[basePid];
         if (prod == null) {
           fallbackById ??= {
             for (final p in _pagedProducts)
@@ -378,11 +380,12 @@ class _StoresOrderScreenState extends State<StoresOrderScreen> {
             for (final p in bootstrapProducts)
               if (p is Map && p['id'] != null) p['id'].toString(): Map<String, dynamic>.from(p),
           };
-          prod = fallbackById[entry.key];
+          prod = fallbackById[basePid];
         }
         if (prod != null) {
-          final unit = (prod['sale_price'] ?? prod['base_price']) as num?;
-          if (unit != null) totalCartEgp += unit.toDouble() * entry.value;
+          final unit = (prod['effective_price'] ?? prod['sale_price'] ?? prod['base_price']) as num?;
+          final addonsTotal = computeAddonsTotal(extractSelectedAddons(prod));
+          if (unit != null) totalCartEgp += (unit.toDouble() + addonsTotal) * entry.value;
         }
       }
     }
@@ -797,7 +800,7 @@ class _StoresOrderScreenState extends State<StoresOrderScreen> {
                 itemCount: _pagedProducts.length,
                 itemBuilder: (context, idx) {
                   final p = _pagedProducts[idx];
-                  final qty = widget.cart[p['id']] ?? 0;
+                  final qty = getCartProductTotalQty(widget.cart, '${p['id'] ?? ''}');
                   final price = p['sale_price'] ?? p['base_price'];
                   final hasOffer = _isProductOffer(p, offersCategoryIds);
                   return Card(

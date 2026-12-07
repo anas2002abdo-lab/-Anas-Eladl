@@ -14,6 +14,7 @@ import 'package:url_launcher/url_launcher.dart';
 import 'package:web_socket_channel/io.dart';
 import 'package:web_socket_channel/web_socket_channel.dart';
 import 'core/api_client.dart';
+import 'core/cart_addons_helper.dart';
 import 'core/push_notification_service.dart';
 import 'core/ws_backoff.dart';
 import 'screens/home_screen.dart';
@@ -1344,7 +1345,59 @@ class _CustomerShellState extends State<CustomerShell> with WidgetsBindingObserv
       }
       return;
     }
-    final current = _quickCart[prodId] ?? 0;
+
+    final explicitCartKey = (product['_cart_key'] ?? '').toString().trim();
+    String targetKey = prodId;
+    Map<String, dynamic>? cachePayload;
+
+    if (explicitCartKey.isNotEmpty) {
+      targetKey = explicitCartKey;
+      final cleaned = Map<String, dynamic>.from(product)..remove('_cart_key');
+      cachePayload = cleaned;
+    } else if (product.containsKey('selected_addons')) {
+      final selectedAddons = extractSelectedAddons(product);
+      targetKey = makeCartLineKey(prodId, selectedAddons);
+      cachePayload = Map<String, dynamic>.from(product)..['selected_addons'] = selectedAddons;
+    } else if (delta > 0 && extractProductAddons(product).isNotEmpty) {
+      if (mounted) {
+        ScaffoldMessenger.of(context)
+          ..hideCurrentSnackBar()
+          ..showSnackBar(
+            const SnackBar(
+              duration: Duration(milliseconds: 1700),
+              content: Text('اختر الإضافات المناسبة للمنتج أولًا ثم أضفه للسلة'),
+            ),
+          );
+        showStorefrontProductPager(
+          context: context,
+          api: api,
+          products: [Map<String, dynamic>.from(product)],
+          initialIndex: 0,
+          getCartCount: () => _quickCart.values.fold<int>(0, (s, v) => s + v),
+          onAddToCart: _onQuickAdd,
+          onOpenCart: () => _switchTab(3),
+          onSelectBrand: _selectStorefrontBrand,
+          onSelectStore: _selectStorefrontMerchant,
+        );
+      }
+      return;
+    } else if (delta < 0) {
+      if ((_quickCart[prodId] ?? 0) > 0) {
+        targetKey = prodId;
+      } else {
+        for (final k in _quickCart.keys.toList().reversed) {
+          if ((_quickCart[k] ?? 0) > 0 && baseProductIdFromCartKey(k) == prodId) {
+            targetKey = k;
+            break;
+          }
+        }
+      }
+      cachePayload = Map<String, dynamic>.from(_cartProductsCache[targetKey] ?? product);
+    } else {
+      cachePayload = Map<String, dynamic>.from(product);
+    }
+
+    final current = _quickCart[targetKey] ?? 0;
     final next = (current + delta).clamp(0, 99);
     setState(() {
       if (delta > 0) {
@@ -1352,11 +1405,13 @@ class _CustomerShellState extends State<CustomerShell> with WidgetsBindingObserv
         _orderChannel = 'catalog';
       }
       if (next == 0) {
-        _quickCart.remove(prodId);
-        _cartProductsCache.remove(prodId);
+        _quickCart.remove(targetKey);
+        _cartProductsCache.remove(targetKey);
       } else {
-        _quickCart[prodId] = next;
-        _cartProductsCache[prodId] = Map<String, dynamic>.from(product);
+        _quickCart[targetKey] = next;
+        if (cachePayload != null) {
+          _cartProductsCache[targetKey] = cachePayload;
+        }
       }
     });
   }
@@ -1619,9 +1674,12 @@ class _CustomerShellState extends State<CustomerShell> with WidgetsBindingObserv
     double subtotal = 0;
     for (final entry in _quickCart.entries) {
       if (entry.value <= 0) continue;
-      final p = _cartProductsCache[entry.key] ?? bootstrapById[entry.key];
+      final basePid = baseProductIdFromCartKey(entry.key);
+      final p = _cartProductsCache[entry.key] ?? _cartProductsCache[basePid] ?? bootstrapById[basePid];
       if (p != null) {
-        subtotal += ((p['sale_price'] ?? p['base_price']) as num).toDouble() * entry.value;
+        final baseUnit = ((p['effective_price'] ?? p['sale_price'] ?? p['base_price'] ?? 0) as num).toDouble();
+        final addonsTotal = computeAddonsTotal(extractSelectedAddons(p));
+        subtotal += (baseUnit + addonsTotal) * entry.value;
       }
     }
     try {
@@ -2851,10 +2909,13 @@ class _CustomerShellState extends State<CustomerShell> with WidgetsBindingObserv
     for (final entry in _quickCart.entries) {
       final qty = entry.value;
       if (qty <= 0) continue;
-      final p = _cartProductsCache[entry.key] ?? bootstrapById[entry.key];
+      final basePid = baseProductIdFromCartKey(entry.key);
+      final p = _cartProductsCache[entry.key] ?? _cartProductsCache[basePid] ?? bootstrapById[basePid];
       if (p == null) continue;
       final rawUnit = p['effective_price'] ?? p['sale_price'] ?? p['base_price'] ?? p['price'] ?? 0;
-      final unit = rawUnit is num ? rawUnit.toDouble() : (double.tryParse('$rawUnit') ?? 0.0);
+      final baseUnit = rawUnit is num ? rawUnit.toDouble() : (double.tryParse('$rawUnit') ?? 0.0);
+      final addonsTotal = computeAddonsTotal(extractSelectedAddons(p));
+      final unit = baseUnit + addonsTotal;
       final isWeighted = p['is_weighted'] == true || p['is_weighted'] == 1;
       final rawStep = p['weight_step'];
       final parsedStep = rawStep is num ? rawStep.toDouble() : (double.tryParse('${rawStep ?? ''}') ?? 0.25);
