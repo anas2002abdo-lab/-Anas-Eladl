@@ -71,6 +71,12 @@ class _PharmacyScreenState extends State<PharmacyScreen> {
     }
   }
 
+  bool _isPharmacyOpen(Map? p) {
+    if (p == null) return true;
+    final raw = p.containsKey('is_open_now') ? p['is_open_now'] : p['is_open'];
+    return raw == true || raw == 1 || raw == '1' || raw == 'true';
+  }
+
   @override
   Widget build(BuildContext context) {
     final pharmacies = ((widget.bootstrap['merchants'] as List?) ?? [])
@@ -79,6 +85,11 @@ class _PharmacyScreenState extends State<PharmacyScreen> {
     if (_selectedPharmacyId.isEmpty && pharmacies.isNotEmpty) {
       _selectedPharmacyId = pharmacies.first['id'];
     }
+    final selectedPharmacy = pharmacies.cast<Map?>().firstWhere(
+          (p) => p?['id'] == _selectedPharmacyId,
+          orElse: () => null,
+        );
+    final isSelectedClosed = selectedPharmacy != null && !_isPharmacyOpen(selectedPharmacy);
 
     return ListView(
       padding: const EdgeInsets.all(16),
@@ -100,13 +111,40 @@ class _PharmacyScreenState extends State<PharmacyScreen> {
           value: pharmacies.any((p) => p['id'] == _selectedPharmacyId) ? _selectedPharmacyId : null,
           decoration: const InputDecoration(border: OutlineInputBorder(), labelText: 'اختر الصيدلية المعتمدة'),
           items: pharmacies
-              .map((p) => DropdownMenuItem<String>(
-                    value: p['id'],
-                    child: Text('${p['business_name_ar']} (${p['pharmacy_license_no'] ?? ''})'),
-                  ))
+              .map((p) {
+                final open = _isPharmacyOpen(p is Map ? p : null);
+                final lic = (p['pharmacy_license_no'] ?? '').toString();
+                return DropdownMenuItem<String>(
+                  value: p['id'],
+                  child: Text('${p['business_name_ar']}${lic.isNotEmpty ? ' ($lic)' : ''}${open ? '' : ' — مغلقة حاليًا'}'),
+                );
+              })
               .toList(),
           onChanged: (v) => setState(() => _selectedPharmacyId = v ?? ''),
         ),
+        if (isSelectedClosed) ...[
+          const SizedBox(height: 10),
+          Container(
+            padding: const EdgeInsets.symmetric(horizontal: 12, vertical: 10),
+            decoration: BoxDecoration(
+              color: const Color(0xFFFFF1F2),
+              borderRadius: BorderRadius.circular(12),
+              border: Border.all(color: const Color(0xFFFECDD3)),
+            ),
+            child: const Row(
+              children: [
+                Icon(Icons.lock_clock_rounded, size: 18, color: Color(0xFFBE123C)),
+                SizedBox(width: 8),
+                Expanded(
+                  child: Text(
+                    '⛔ هذه الصيدلية مغلقة حاليًا ولا تستقبل روشتات جديدة. يرجى اختيار صيدلية أخرى مفتوحة.',
+                    style: TextStyle(fontSize: 12, fontWeight: FontWeight.w800, color: Color(0xFF9F1239)),
+                  ),
+                ),
+              ],
+            ),
+          ),
+        ],
         const SizedBox(height: 14),
         Row(
           children: [
@@ -172,19 +210,32 @@ class _PharmacyScreenState extends State<PharmacyScreen> {
         const SizedBox(height: 16),
         ElevatedButton.icon(
           style: ElevatedButton.styleFrom(
-            backgroundColor: const Color(0xFF0D9488),
-            foregroundColor: Colors.white,
+            backgroundColor: isSelectedClosed ? const Color(0xFFCBD5E1) : const Color(0xFF0D9488),
+            foregroundColor: isSelectedClosed ? const Color(0xFF475569) : Colors.white,
             minimumSize: const Size.fromHeight(48),
           ),
-          onPressed: _sending ? null : _submitRx,
-          icon: const Icon(Icons.local_pharmacy),
-          label: Text(_sending ? 'جاري إرسال الروشتة...' : 'إرسال الروشتة للصيدلي للمراجعة'),
+          onPressed: (_sending || isSelectedClosed) ? null : () => _submitRx(isSelectedClosed: isSelectedClosed),
+          icon: Icon(isSelectedClosed ? Icons.lock_clock_rounded : Icons.local_pharmacy),
+          label: Text(
+            _sending
+                ? 'جاري إرسال الروشتة...'
+                : (isSelectedClosed ? 'الصيدلية مغلقة حاليًا' : 'إرسال الروشتة للصيدلي للمراجعة'),
+          ),
         ),
       ],
     );
   }
 
-  Future<void> _submitRx() async {
+  Future<void> _submitRx({bool isSelectedClosed = false}) async {
+    if (isSelectedClosed) {
+      ScaffoldMessenger.of(context).showSnackBar(
+        const SnackBar(
+          backgroundColor: Color(0xFFBE123C),
+          content: Text('⛔ هذه الصيدلية مغلقة حاليًا ولا تستقبل روشتات جديدة'),
+        ),
+      );
+      return;
+    }
     if (_selectedPharmacyId.isEmpty || (_rxCtrl.text.trim().isEmpty && _rxImageDataUrl == null)) {
       ScaffoldMessenger.of(context).showSnackBar(
         const SnackBar(content: Text('اكتب تفاصيل الدواء أو أرفق صورة للروشتة أولًا')),

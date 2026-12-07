@@ -468,6 +468,12 @@ export const PublicStoreWebPage: React.FC<PublicStoreWebPageProps> = ({
           </div>
 
           <div className="p-5 space-y-4">
+            {!store.is_open_now && (
+              <div className="p-3 rounded-xl bg-rose-50 border border-rose-200 text-rose-800 text-xs font-bold flex items-center gap-2">
+                <span>⛔</span>
+                <span>هذا المتجر مغلق حاليًا ولا يستقبل طلبات جديدة حتى يفتح التاجر المتجر.</span>
+              </div>
+            )}
             {store.description_ar && (
               <p className="text-sm text-slate-600 leading-relaxed">{store.description_ar}</p>
             )}
@@ -716,7 +722,7 @@ export const PublicStoreWebPage: React.FC<PublicStoreWebPageProps> = ({
                               )}
                             </div>
 
-                            {onAddProduct && p.is_available ? (
+                            {onAddProduct && p.is_available && store.is_open_now ? (
                               qty > 0 ? (
                                 <div className="inline-flex items-center gap-1.5 bg-rose-50 border border-rose-200 rounded-lg px-1.5 py-1">
                                   <button
@@ -745,6 +751,10 @@ export const PublicStoreWebPage: React.FC<PublicStoreWebPageProps> = ({
                                   <span>أضف</span>
                                 </button>
                               )
+                            ) : !store.is_open_now ? (
+                              <span className="inline-flex items-center px-2.5 py-1.5 rounded-lg bg-rose-50 border border-rose-200 text-[11px] font-bold text-rose-700">
+                                المتجر مغلق
+                              </span>
                             ) : (
                               <a
                                 href={deepLinkHref}

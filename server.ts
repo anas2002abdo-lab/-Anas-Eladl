@@ -58,7 +58,10 @@ import {
   registerStoresReviewsRoutes,
   notifyStoreFollowers,
 } from './src/server/storesReviewsSystem.ts';
-import { registerMerchantOnboardingRoutes } from './src/server/merchantOnboarding.ts';
+import {
+  normalizeAndPersistBrandingImage,
+  registerMerchantOnboardingRoutes,
+} from './src/server/merchantOnboarding.ts';
 import { registerRecipesRoutes } from './src/server/recipesSystem.ts';
 import {
   linkMerchantOffersToMainCategory,
@@ -1157,6 +1160,12 @@ function reconcileAndDispatchSingleOrder(orderId: string): {
           captain_name: winner.full_name,
           distance_km: winner.distance_km,
         });
+        broadcastToRooms([`captain:${winner.captain_id}`], {
+          type: 'order:assigned',
+          order_id: orderId,
+          order_number: ordNum,
+          captain_id: winner.captain_id,
+        });
 
         enqueueSystemPushNotification({
           targetApp: 'captain',
@@ -1212,7 +1221,8 @@ function reconcileAndDispatchSingleOrder(orderId: string): {
   }
 
   broadcastOrderChat(orderId, { type: 'order:status', order_id: orderId, status: 'ready_for_pickup' });
-  broadcastToRooms(['admins', 'admin:all'], {
+  const liveCapRoomsReady = Array.from(chatRooms.keys()).filter((k) => k.startsWith('captain:'));
+  broadcastToRooms(['admins', 'admin:all', ...liveCapRoomsReady], {
     type: 'ORDER_READY_FOR_DISPATCH',
     order_id: orderId,
     order_number: ordNum,
@@ -2712,6 +2722,7 @@ app.patch(
       lat,
       lng,
       business_name_ar,
+      business_name_en,
       branch_name,
       phone,
     } = req.body;
@@ -2721,6 +2732,25 @@ app.patch(
     }
     const existing = db.prepare('SELECT * FROM merchants WHERE id = ?').get(id) as Record<string, unknown> | undefined;
     if (!existing) return res.status(404).json({ error: 'التاجر غير موجود' });
+
+    if (business_name_ar !== undefined && !String(business_name_ar).trim()) {
+      return res.status(400).json({ error: 'اسم المتجر لا يمكن أن يكون فارغًا' });
+    }
+
+    let resolvedImageUrl = String(existing.image_url || '');
+    let resolvedCoverUrl = String(existing.cover_image_url || '');
+    try {
+      if (image_url !== undefined) {
+        resolvedImageUrl = normalizeAndPersistBrandingImage(image_url) || '';
+      }
+      if (cover_image_url !== undefined) {
+        resolvedCoverUrl = normalizeAndPersistBrandingImage(cover_image_url) || '';
+      }
+    } catch (err) {
+      return res.status(400).json({
+        error: err instanceof Error ? err.message : 'صيغة الصورة أو الخلفية غير صالحة',
+      });
+    }
 
     const rawIncomingOpen = is_open_now !== undefined ? is_open_now : is_open;
     const nextIsOpen =
@@ -2744,6 +2774,7 @@ app.patch(
         lat = ?,
         lng = ?,
         business_name_ar = ?,
+        business_name_en = ?,
         branch_name = ?,
         phone = ?
       WHERE id = ?
@@ -2751,21 +2782,31 @@ app.patch(
       isAdminActor && verification_status !== undefined ? verification_status : existing.verification_status,
       isAdminActor && commission_rate !== undefined ? Number(commission_rate) : existing.commission_rate,
       nextIsOpen,
-      image_url !== undefined ? String(image_url || '') : String(existing.image_url || ''),
-      cover_image_url !== undefined ? String(cover_image_url || '') : String(existing.cover_image_url || ''),
+      resolvedImageUrl,
+      resolvedCoverUrl,
       description_ar !== undefined ? String(description_ar || '').trim().slice(0, 600) : String(existing.description_ar || ''),
       working_hours !== undefined ? String(working_hours || '').trim().slice(0, 120) : String(existing.working_hours || ''),
       address_detail !== undefined ? String(address_detail || '').trim().slice(0, 300) : String(existing.address_detail || ''),
       lat !== undefined && Number.isFinite(Number(lat)) ? Number(lat) : existing.lat ?? null,
       lng !== undefined && Number.isFinite(Number(lng)) ? Number(lng) : existing.lng ?? null,
-      business_name_ar !== undefined ? String(business_name_ar).trim() : existing.business_name_ar,
-      branch_name !== undefined ? String(branch_name).trim() : existing.branch_name,
-      phone !== undefined ? String(phone).trim() : existing.phone,
+      business_name_ar !== undefined ? String(business_name_ar).trim().slice(0, 120) : existing.business_name_ar,
+      business_name_en !== undefined ? String(business_name_en || '').trim().slice(0, 120) : String(existing.business_name_en || ''),
+      branch_name !== undefined ? String(branch_name || '').trim().slice(0, 120) : existing.branch_name,
+      phone !== undefined ? String(phone || '').trim().slice(0, 30) : existing.phone,
       id
     );
     const updated = db.prepare('SELECT * FROM merchants WHERE id = ?').get(id) as Record<string, unknown>;
+    invalidateStorefrontReadCache();
+
+    const liveCustomerRooms = Array.from(chatRooms.keys()).filter((k) => k.startsWith('customer:'));
+    broadcastToRooms(['admin:all', `merchant:${id}`, ...liveCustomerRooms], {
+      type: 'merchant:updated',
+      merchant_id: id,
+      merchant: sanitizePublicMerchantRow(updated),
+      updated_at: new Date().toISOString(),
+    });
+
     if (nextIsOpen !== prevIsOpen) {
-      const liveCustomerRooms = Array.from(chatRooms.keys()).filter((k) => k.startsWith('customer:'));
       broadcastToRooms(['admin:all', `merchant:${id}`, ...liveCustomerRooms], {
         type: 'merchant:status_changed',
         merchant_id: id,
@@ -3418,6 +3459,13 @@ app.post('/api/orders', allowAnyUserOrGuest, (req, res) => {
       error: 'عذرًا، هذا المتجر قيد المراجعة ولم يتم اعتماده ونشره على المنصة من الإدارة بعد',
     });
   }
+  if (!Boolean(merchant.is_open_now)) {
+    return res.status(409).json({
+      error: `عذرًا، متجر "${String(merchant.business_name_ar)}" مغلق حاليًا ولا يستقبل طلبات جديدة`,
+      code: 'STORE_CLOSED',
+      merchant_id: String(merchant.id),
+    });
+  }
 
   const rawItems = Array.isArray(req.body.items) ? (req.body.items as Array<Record<string, unknown>>) : [];
   const sanitizedItems: Array<{
@@ -3738,6 +3786,15 @@ app.post('/api/orders', allowAnyUserOrGuest, (req, res) => {
     order_id: id,
     status: initialStatus,
   });
+  const liveCapRoomsOrder = Array.from(chatRooms.keys()).filter((k) => k.startsWith('captain:'));
+  broadcastToRooms([`merchant:${String(merchant_id)}`, 'admin:all', ...liveCapRoomsOrder], {
+    type: 'order:created',
+    order_id: id,
+    order_number: orderNum,
+    merchant_id: String(merchant_id),
+    zone_name: String(zone.name_ar || ''),
+    status: initialStatus,
+  });
 
   if (rawCustId) {
     enqueueSystemPushNotification({
@@ -3905,6 +3962,13 @@ function handleBundleOrder(req: express.Request, res: express.Response) {
     if (String(merchant.verification_status) !== 'approved') {
       return res.status(403).json({
         error: `المتجر "${String(merchant.business_name_ar)}" قيد المراجعة ولم يتم اعتماده بعد`,
+      });
+    }
+    if (!Boolean(merchant.is_open_now)) {
+      return res.status(409).json({
+        error: `عذرًا، متجر "${String(merchant.business_name_ar)}" مغلق حاليًا ولا يستقبل طلبات جديدة`,
+        code: 'STORE_CLOSED',
+        merchant_id: String(merchant.id),
       });
     }
     const allowedChannels = ['catalog', 'free_text', 'prescription'];
@@ -4283,6 +4347,15 @@ function handleBundleOrder(req: express.Request, res: express.Response) {
   broadcastOrderChat(orderId, {
     type: 'order:status',
     order_id: orderId,
+    status: unifiedStatus,
+  });
+  const liveCapRoomsBundle = Array.from(chatRooms.keys()).filter((k) => k.startsWith('captain:'));
+  const bundleMerchantRooms = preparedStores.map((p) => `merchant:${String(p.merchant.id)}`);
+  broadcastToRooms([...bundleMerchantRooms, 'admin:all', ...liveCapRoomsBundle], {
+    type: 'order:created',
+    order_id: orderId,
+    order_number: orderNum,
+    zone_name: String(zone.name_ar || ''),
     status: unifiedStatus,
   });
 
@@ -9854,8 +9927,17 @@ app.post('/api/mobile/rides', requireAuth, requireRole('customer', ...ALL_ADMIN_
   });
 
   const createdTrip = db.prepare('SELECT * FROM trips WHERE id = ?').get(id) as Record<string, unknown>;
+  const liveCapRoomsTrip = !preferredCapId
+    ? Array.from(chatRooms.keys()).filter((k) => k.startsWith('captain:'))
+    : [];
   broadcastToRooms(
-    ['rides:all', 'admin:all', ...(rawCustId ? [`customer:${rawCustId}`] : []), ...(preferredCapId ? [`captain:${preferredCapId}`] : [])],
+    [
+      'rides:all',
+      'admin:all',
+      ...liveCapRoomsTrip,
+      ...(rawCustId ? [`customer:${rawCustId}`] : []),
+      ...(preferredCapId ? [`captain:${preferredCapId}`] : []),
+    ],
     {
       type: 'trip:created',
       trip: createdTrip,
@@ -10664,6 +10746,31 @@ app.post('/api/mobile/parcels', requireAuth, requireRole('customer', ...ALL_ADMI
     entity_id: id,
     details: `شحنة ${deliveryNumber} (${item_category}) — رسوم ${effectiveFee} ج.م${assignedCapName ? ` · الطيار: ${assignedCapName}` : ''}`,
   });
+
+  const liveCapRoomsParcel = assignedCapId
+    ? [`captain:${assignedCapId}`]
+    : Array.from(chatRooms.keys()).filter((k) => k.startsWith('captain:'));
+  broadcastToRooms(['admin:all', 'rides:all', ...liveCapRoomsParcel], {
+    type: 'parcel:created',
+    parcel_id: id,
+    delivery_number: deliveryNumber,
+    captain_id: assignedCapId,
+    status: assignedCapId ? 'assigned' : 'pending',
+  });
+
+  enqueueSystemPushNotification({
+    targetApp: 'captain',
+    targetZone: 'all',
+    recipientId: assignedCapId || undefined,
+    category: 'operational',
+    titleAr: assignedCapId ? `طرد جديد مسند إليك #${deliveryNumber}` : `طرد جديد متاح #${deliveryNumber}`,
+    bodyAr: `شحنة (${item_category || 'أغراض شخصية'}) من ${pickup_address || 'وسط المنزلة'} إلى ${dropoff_address || 'البصراط'} بقيمة ${effectiveFee} ج.م.`,
+    deepLink: 'parcel',
+    status: assignedCapId ? 'assigned' : 'pending',
+    channelId: 'otlobha_dispatch_channel',
+    sentBy: 'النظام',
+  });
+
   const parcelResponsePayload = {
     id,
     delivery_number: deliveryNumber,

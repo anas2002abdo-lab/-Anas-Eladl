@@ -121,6 +121,8 @@ class _CaptainShellState extends State<CaptainShell> with WidgetsBindingObserver
   final WsBackoffController _wsBackoff = WsBackoffController();
   Map<String, dynamic>? _pendingPushTap;
   int _loadSeq = 0;
+  bool _syncInFlight = false;
+  bool _pendingSilentSync = false;
 
   static const String _prefTabIndex = 'otlobha_cap_tab_index';
 
@@ -485,7 +487,7 @@ class _CaptainShellState extends State<CaptainShell> with WidgetsBindingObserver
     super.dispose();
   }
 
-  void _connectRidesWs() {
+  Future<void> _connectRidesWs() async {
     final capId = _activeCaptainId;
     if (capId == null || !api.hasTokens || _wsBackoff.isDisposed) return;
     if (!_wsBackoff.beginConnect()) return;
@@ -496,6 +498,11 @@ class _CaptainShellState extends State<CaptainShell> with WidgetsBindingObserver
     } catch (_) {}
     _ridesWs = null;
     try {
+      final hasFresh = await api.ensureFreshAccessToken();
+      if (_wsBackoff.isDisposed || !hasFresh) {
+        _wsBackoff.scheduleReconnect(_connectRidesWs);
+        return;
+      }
       // Connect exclusively to this captain's personal room (eliminates rides:all broadcast fanout).
       final wsUri = api.captainChannelWsUri(capId);
       _ridesWs = IOWebSocketChannel.connect(wsUri, headers: api.wsHeaders);
@@ -511,6 +518,8 @@ class _CaptainShellState extends State<CaptainShell> with WidgetsBindingObserver
             }
             if (type == 'notification:new' && payload['notification'] is Map) {
               final notifMap = Map<String, dynamic>.from(payload['notification'] as Map);
+              HapticFeedback.heavyImpact();
+              SystemSound.play(SystemSoundType.alert);
               CaptainPushNotificationService.instance.showSystemNotificationFromRecord(notifMap);
               _silentSync();
               return;
@@ -524,7 +533,20 @@ class _CaptainShellState extends State<CaptainShell> with WidgetsBindingObserver
                 type == 'order:created' ||
                 type == 'order:status' ||
                 type == 'order:assigned' ||
+                type == 'parcel:created' ||
+                type == 'cargo:created' ||
+                type == 'ORDER_AUTO_DISPATCHED' ||
+                type == 'ORDER_READY_FOR_DISPATCH' ||
                 type == 'rating:submitted') {
+              if (type == 'trip:created' ||
+                  type == 'order:created' ||
+                  type == 'order:assigned' ||
+                  type == 'parcel:created' ||
+                  type == 'cargo:created' ||
+                  type == 'ORDER_AUTO_DISPATCHED') {
+                HapticFeedback.heavyImpact();
+                SystemSound.play(SystemSoundType.alert);
+              }
               _silentSync();
             }
           } catch (_) {}
@@ -622,7 +644,20 @@ class _CaptainShellState extends State<CaptainShell> with WidgetsBindingObserver
   }
 
   Future<void> _silentSync() async {
-    await _fetchDashboardParallel(isInitial: false);
+    if (_syncInFlight) {
+      _pendingSilentSync = true;
+      return;
+    }
+    _syncInFlight = true;
+    try {
+      await _fetchDashboardParallel(isInitial: false);
+    } finally {
+      _syncInFlight = false;
+      if (_pendingSilentSync && mounted) {
+        _pendingSilentSync = false;
+        unawaited(_silentSync());
+      }
+    }
   }
 
   Future<void> _loadAll() async {

@@ -792,7 +792,7 @@ export const CustomerMobilePreview: React.FC<Props> = ({ lang, onNotify, onRefre
           } else if (payload.type === 'trip:cancelled') {
             loadBootstrap(true).catch(() => {});
             onRefreshCore().catch(() => {});
-          } else if (payload.type === 'merchant:status_changed') {
+          } else if (payload.type === 'merchant:status_changed' || payload.type === 'merchant:updated') {
             loadBootstrap(true).catch(() => {});
             onRefreshCore().catch(() => {});
           }
@@ -890,6 +890,19 @@ export const CustomerMobilePreview: React.FC<Props> = ({ lang, onNotify, onRefre
     (p.sale_price !== null && p.sale_price !== undefined && p.sale_price < p.base_price);
 
   const selectedStoreMerchant = merchants.find((m) => m.id === selectedMerchantId);
+  const isMerchantOpen = (merchantId?: string | null, fallbackFlag?: boolean): boolean => {
+    if (!merchantId) return fallbackFlag !== false;
+    const found = merchants.find((m) => m.id === merchantId);
+    if (found) return Boolean(found.is_open_now);
+    return fallbackFlag !== false;
+  };
+  const cartHasClosedStore = cartGroups.some((g) => !isMerchantOpen(g.merchant_id));
+  const selectedFreeOrderStoreClosed =
+    orderChannel !== 'catalog' && Boolean(selectedStoreMerchant) && !Boolean(selectedStoreMerchant?.is_open_now);
+  const checkoutBlockedByClosedStore =
+    orderChannel === 'catalog' ? cartHasClosedStore : selectedFreeOrderStoreClosed;
+  const selectedPharmacyMerchant = merchants.find((m) => m.id === pharmacyId);
+  const selectedPharmacyClosed = Boolean(selectedPharmacyMerchant) && !Boolean(selectedPharmacyMerchant?.is_open_now);
   const selectedMerchantOffersCat = categories.find(
     (c) => c.merchant_id === selectedMerchantId && c.is_offers_section
   );
@@ -1060,6 +1073,14 @@ export const CustomerMobilePreview: React.FC<Props> = ({ lang, onNotify, onRefre
   };
 
   const handleAddStorefrontCard = (card: StorefrontProductCard) => {
+    if (!isMerchantOpen(card.merchant_id, card.merchant_is_open)) {
+      onNotify(
+        isAr
+          ? `عذرًا، متجر "${card.merchant_name || 'المتجر'}" مغلق حاليًا ولا يستقبل طلبات جديدة`
+          : 'This store is currently closed'
+      );
+      return;
+    }
     ensureProductInCatalogState({
       id: card.id,
       merchant_id: card.merchant_id,
@@ -1163,6 +1184,15 @@ export const CustomerMobilePreview: React.FC<Props> = ({ lang, onNotify, onRefre
 
   const handleAddRecipeIngredientsToCart = (items: SelectedRecipeCartItem[]) => {
     if (!items || items.length === 0) return;
+    const closedProd = items.find(({ product }) => !isMerchantOpen(product.merchant_id, product.merchant_is_open));
+    if (closedProd) {
+      onNotify(
+        isAr
+          ? `متجر "${closedProd.product.merchant_name || 'المتجر'}" مغلق حاليًا ولا يمكن الطلب منه`
+          : 'One of the stores is currently closed'
+      );
+      return;
+    }
     const storeIds = new Set<string>();
     items.forEach(({ product }) => {
       if (product.merchant_id) storeIds.add(product.merchant_id);
@@ -1210,6 +1240,14 @@ export const CustomerMobilePreview: React.FC<Props> = ({ lang, onNotify, onRefre
     const step = prod.is_weighted ? Number(prod.weight_step || 0.25) : 1;
     const effectiveDelta =
       prod.is_weighted && Math.abs(delta) === 1 ? (delta > 0 ? step : -step) : delta;
+    if (effectiveDelta > 0 && !isMerchantOpen(prod.merchant_id)) {
+      onNotify(
+        isAr
+          ? `عذرًا، متجر "${prod.merchant_name || 'المتجر'}" مغلق حاليًا ولا يستقبل طلبات`
+          : 'This store is currently closed'
+      );
+      return;
+    }
     const currentQty = cart[prod.id] || 0;
     const nextQty = Math.max(0, Math.round((currentQty + effectiveDelta) * 1000) / 1000);
     if (effectiveDelta > 0) {
@@ -1365,8 +1403,24 @@ export const CustomerMobilePreview: React.FC<Props> = ({ lang, onNotify, onRefre
       onNotify(isAr ? 'أضف منتجًا واحدًا على الأقل إلى السلة' : 'Add at least one item to cart');
       return;
     }
+    if (orderChannel === 'catalog' && cartHasClosedStore) {
+      onNotify(
+        isAr
+          ? 'يوجد متجر مغلق حاليًا في السلة — احذف منتجاته أولًا لإتمام الطلب'
+          : 'Remove items from closed store before checkout'
+      );
+      return;
+    }
     if (orderChannel !== 'catalog' && !selectedMerchantId) {
       onNotify(isAr ? 'اختر المتجر المستلم للطلب الحر' : 'Select a merchant');
+      return;
+    }
+    if (selectedFreeOrderStoreClosed) {
+      onNotify(
+        isAr
+          ? `متجر "${selectedStoreMerchant?.business_name_ar}" مغلق حاليًا ولا يستقبل طلبات`
+          : 'Selected merchant is closed'
+      );
       return;
     }
     if (orderChannel !== 'catalog' && !freeTextOrder.trim()) {
@@ -1556,6 +1610,10 @@ export const CustomerMobilePreview: React.FC<Props> = ({ lang, onNotify, onRefre
   const handleSubmitRx = async () => {
     if (requireCustomerAccount('لإرسال الروشتة للصيدلية', 'submit a prescription')) return;
     if (!pharmacyId) return;
+    if (selectedPharmacyClosed) {
+      onNotify(isAr ? `عذرًا، صيدلية "${selectedPharmacyMerchant?.business_name_ar}" مغلقة حاليًا` : 'Selected pharmacy is closed');
+      return;
+    }
     if (!rxText.trim() && !rxImageUrl) {
       onNotify(isAr ? 'اكتب اسم الدواء أو أرفق صورة للروشتة أولًا' : 'Enter medication details or attach Rx photo');
       return;
@@ -3208,7 +3266,18 @@ export const CustomerMobilePreview: React.FC<Props> = ({ lang, onNotify, onRefre
                 </div>
                 {/* Selected Store Header + Horizontal Circular Sections Strip */}
                 {selectedStoreMerchant && (
-                  <div ref={storeHeaderRef} className="bg-white border border-slate-200 rounded-2xl p-4 space-y-3">
+                  <div ref={storeHeaderRef} className="bg-white border border-slate-200 rounded-2xl overflow-hidden">
+                    {selectedStoreMerchant.cover_image_url && (
+                      <div className="h-28 w-full bg-slate-100 overflow-hidden">
+                        <img
+                          src={selectedStoreMerchant.cover_image_url}
+                          alt={selectedStoreMerchant.business_name_ar}
+                          referrerPolicy="no-referrer"
+                          className="w-full h-full object-cover"
+                        />
+                      </div>
+                    )}
+                    <div className="p-4 space-y-3">
                     <div className="flex flex-wrap items-center justify-between gap-2 pb-3 border-b border-slate-100">
                       <div className="flex items-center gap-3">
                         {selectedStoreMerchant.image_url ? (
@@ -3232,10 +3301,21 @@ export const CustomerMobilePreview: React.FC<Props> = ({ lang, onNotify, onRefre
                           </p>
                         </div>
                       </div>
-                      <span className="text-[11px] font-bold px-2.5 py-1 rounded-lg bg-teal-50 text-teal-700 border border-teal-200">
-                        {selectedStoreMerchant.is_open_now ? (isAr ? 'مفتوح الآن' : 'Open') : isAr ? 'مغلق' : 'Closed'}
+                      <span
+                        className={`text-[11px] font-bold px-2.5 py-1 rounded-lg border ${
+                          selectedStoreMerchant.is_open_now
+                            ? 'bg-teal-50 text-teal-700 border-teal-200'
+                            : 'bg-rose-50 text-rose-700 border-rose-200'
+                        }`}
+                      >
+                        {selectedStoreMerchant.is_open_now ? (isAr ? 'مفتوح الآن' : 'Open') : isAr ? 'مغلق حاليًا' : 'Closed'}
                       </span>
                     </div>
+                    {!selectedStoreMerchant.is_open_now && (
+                      <div className="p-2.5 rounded-xl bg-rose-50 border border-rose-200 text-rose-800 text-xs font-bold">
+                        {isAr ? '⛔ هذا المتجر مغلق حاليًا ولا يستقبل طلبات جديدة حتى يفتح التاجر المتجر.' : 'This store is currently closed.'}
+                      </div>
+                    )}
 
                     <div className="space-y-1.5">
                       <div className="flex items-center justify-between text-xs">
@@ -3345,6 +3425,7 @@ export const CustomerMobilePreview: React.FC<Props> = ({ lang, onNotify, onRefre
                         })}
                       </div>
                     </div>
+                    </div>
                   </div>
                 )}
 
@@ -3424,10 +3505,13 @@ export const CustomerMobilePreview: React.FC<Props> = ({ lang, onNotify, onRefre
                                 )}
                                 <button
                                   type="button"
+                                  disabled={!isMerchantOpen(p.merchant_id)}
                                   onClick={() => handleAddToCart(p, 1)}
-                                  className="px-3.5 py-2 bg-orange-600 hover:bg-orange-700 text-white rounded-lg text-xs font-semibold min-h-[40px]"
+                                  className="px-3.5 py-2 bg-orange-600 hover:bg-orange-700 disabled:bg-slate-200 disabled:text-slate-500 disabled:cursor-not-allowed text-white rounded-lg text-xs font-semibold min-h-[40px]"
                                 >
-                                  {qty > 0 ? '+' : 'إضافة للسلة'}
+                                  {!isMerchantOpen(p.merchant_id)
+                                    ? isAr ? 'المتجر مغلق' : 'Closed'
+                                    : qty > 0 ? '+' : 'إضافة للسلة'}
                                 </button>
                               </div>
                             </div>
@@ -3578,12 +3662,19 @@ export const CustomerMobilePreview: React.FC<Props> = ({ lang, onNotify, onRefre
                       </div>
                     </div>
 
+                    {selectedPharmacyClosed && (
+                      <div className="p-3 rounded-xl bg-rose-50 border border-rose-200 text-rose-800 text-xs font-bold">
+                        ⛔ هذه الصيدلية مغلقة حاليًا ولا تستقبل روشتات جديدة.
+                      </div>
+                    )}
+
                     <button
                       type="button"
+                      disabled={selectedPharmacyClosed}
                       onClick={handleSubmitRx}
-                      className="px-5 py-3 bg-teal-600 hover:bg-teal-700 text-white rounded-xl text-sm font-semibold min-h-[44px]"
+                      className="px-5 py-3 bg-teal-600 hover:bg-teal-700 disabled:bg-slate-300 disabled:text-slate-600 disabled:cursor-not-allowed text-white rounded-xl text-sm font-semibold min-h-[44px]"
                     >
-                      إرسال الروشتة للصيدلي للمراجعة
+                      {selectedPharmacyClosed ? 'الصيدلية مغلقة حاليًا' : 'إرسال الروشتة للصيدلي للمراجعة'}
                     </button>
                   </>
                 )}
@@ -4089,10 +4180,11 @@ export const CustomerMobilePreview: React.FC<Props> = ({ lang, onNotify, onRefre
                             ) : (
                               <button
                                 type="button"
+                                disabled={!isMerchantOpen(p.merchant_id)}
                                 onClick={() => handleAddToCart(p, 1)}
-                                className="px-3 py-2 bg-orange-600 hover:bg-orange-700 text-white rounded-xl text-xs font-semibold min-h-[40px]"
+                                className="px-3 py-2 bg-orange-600 hover:bg-orange-700 disabled:bg-slate-200 disabled:text-slate-500 disabled:cursor-not-allowed text-white rounded-xl text-xs font-semibold min-h-[40px]"
                               >
-                                + أضف للسلة
+                                {!isMerchantOpen(p.merchant_id) ? 'المتجر مغلق' : '+ أضف للسلة'}
                               </button>
                             )}
                           </div>
@@ -4210,12 +4302,19 @@ export const CustomerMobilePreview: React.FC<Props> = ({ lang, onNotify, onRefre
                     </div>
                   ) : (
                     <div className="space-y-4">
-                      {cartGroups.map((grp) => (
-                        <div key={grp.merchant_id} className="border border-slate-200 rounded-xl overflow-hidden">
-                          <div className="bg-slate-50 px-3.5 py-2.5 border-b border-slate-200 flex items-center justify-between gap-2 text-xs">
+                      {cartGroups.map((grp) => {
+                        const grpOpen = isMerchantOpen(grp.merchant_id);
+                        return (
+                        <div key={grp.merchant_id} className={`border rounded-xl overflow-hidden ${grpOpen ? 'border-slate-200' : 'border-rose-300'}`}>
+                          <div className={`px-3.5 py-2.5 border-b flex items-center justify-between gap-2 text-xs ${grpOpen ? 'bg-slate-50 border-slate-200' : 'bg-rose-50 border-rose-200'}`}>
                             <div className="flex items-center gap-2 font-bold text-slate-900">
                               <Store className="w-4 h-4 text-orange-600 shrink-0" />
                               <span>{grp.merchant_name}</span>
+                              {!grpOpen && (
+                                <span className="px-2 py-0.5 rounded bg-rose-600 text-white text-[10px] font-bold">
+                                  مغلق حاليًا
+                                </span>
+                              )}
                             </div>
                             <span className="font-bold text-slate-700 tabular-nums">{grp.subtotal} ج.م</span>
                           </div>
@@ -4250,7 +4349,8 @@ export const CustomerMobilePreview: React.FC<Props> = ({ lang, onNotify, onRefre
                             ))}
                           </div>
                         </div>
-                      ))}
+                        );
+                      })}
                     </div>
                   )}
                 </div>
@@ -4795,6 +4895,17 @@ export const CustomerMobilePreview: React.FC<Props> = ({ lang, onNotify, onRefre
                 </div>
               </div>
 
+              {checkoutBlockedByClosedStore && (
+                <div className="p-2.5 rounded-xl bg-rose-50 border border-rose-200 text-rose-800 text-[11px] font-bold leading-relaxed flex items-start gap-2">
+                  <span className="shrink-0">⛔</span>
+                  <span>
+                    {isAr
+                      ? 'لا يمكن إرسال الطلب لأن المتجر مغلق حاليًا ولا يستقبل طلبات. احذف منتجات المتجر المغلق أو اختر متجرًا مفتوحًا.'
+                      : 'Cannot place order while store is closed.'}
+                  </span>
+                </div>
+              )}
+
               {(checkoutPaymentMethod === 'vodafone_cash' || checkoutPaymentMethod === 'instapay') &&
                 !paymentProofImageUrl.trim() && (
                   <div className="p-2.5 rounded-xl bg-rose-50 border border-rose-200 text-rose-800 text-[11px] font-bold leading-relaxed flex items-start gap-2">
@@ -4812,14 +4923,19 @@ export const CustomerMobilePreview: React.FC<Props> = ({ lang, onNotify, onRefre
               <button
                 type="button"
                 disabled={
-                  (checkoutPaymentMethod === 'vodafone_cash' || checkoutPaymentMethod === 'instapay') &&
-                  !paymentProofImageUrl.trim()
+                  checkoutBlockedByClosedStore ||
+                  ((checkoutPaymentMethod === 'vodafone_cash' || checkoutPaymentMethod === 'instapay') &&
+                    !paymentProofImageUrl.trim())
                 }
                 onClick={handleSubmitStoreOrder}
                 className="w-full py-3 bg-orange-600 hover:bg-orange-700 disabled:bg-slate-300 disabled:text-slate-600 disabled:cursor-not-allowed text-white rounded-xl text-sm font-bold min-h-[46px] shadow-sm transition-colors"
               >
-                {(checkoutPaymentMethod === 'vodafone_cash' || checkoutPaymentMethod === 'instapay') &&
-                !paymentProofImageUrl.trim()
+                {checkoutBlockedByClosedStore
+                  ? isAr
+                    ? 'المتجر مغلق حاليًا — لا يمكن الطلب'
+                    : 'Store Closed'
+                  : (checkoutPaymentMethod === 'vodafone_cash' || checkoutPaymentMethod === 'instapay') &&
+                    !paymentProofImageUrl.trim()
                   ? isAr
                     ? 'أرفق صورة التحويل أولاً لإتمام الطلب'
                     : 'Attach Transfer Receipt First'

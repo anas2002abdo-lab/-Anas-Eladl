@@ -855,7 +855,12 @@ export function registerCargoMovingRoutes(app: Express, deps: CargoMovingDeps = 
       const created = db.prepare('SELECT * FROM cargo_move_requests WHERE id = ?').get(id) as Record<string, unknown>;
       const serialized = serializeCargoMoveRow(created, { includeOtp: true });
 
-      deps.broadcastToRooms?.(['admin'], {
+      const capRooms = (
+        db
+          .prepare("SELECT id FROM captains WHERE verification_status = 'approved' AND availability_status = 'available'")
+          .all() as Array<{ id: string }>
+      ).map((r) => `captain:${String(r.id)}`);
+      deps.broadcastToRooms?.(['admin:all', ...capRooms], {
         type: 'cargo:created',
         cargo_move: serialized,
       });

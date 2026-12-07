@@ -329,6 +329,8 @@ class _OffersScreenState extends State<OffersScreen> {
                 final hasPctDiscount = saleNum != null && saleNum.toDouble() < base && base > 0;
                 final finalPrice = saleNum != null ? saleNum.toDouble() : base;
                 final pct = hasPctDiscount ? (((base - finalPrice) / base) * 100).round() : 0;
+                final rawOpen = p['merchant_is_open'];
+                final storeOpen = !(rawOpen == false || rawOpen == 0 || rawOpen == '0' || rawOpen == 'false');
                 return Card(
                   margin: const EdgeInsets.only(bottom: 10),
                   child: ListTile(
@@ -352,11 +354,11 @@ class _OffersScreenState extends State<OffersScreen> {
                         Container(
                           padding: const EdgeInsets.symmetric(horizontal: 6, vertical: 2),
                           decoration: BoxDecoration(
-                            color: const Color(0xFFE11D48),
+                            color: storeOpen ? const Color(0xFFE11D48) : const Color(0xFF475569),
                             borderRadius: BorderRadius.circular(6),
                           ),
                           child: Text(
-                            hasPctDiscount ? '-$pct%' : 'عرض المتجر',
+                            storeOpen ? (hasPctDiscount ? '-$pct%' : 'عرض المتجر') : 'المتجر مغلق',
                             style: const TextStyle(color: Colors.white, fontSize: 11, fontWeight: FontWeight.bold),
                           ),
                         ),
@@ -372,11 +374,11 @@ class _OffersScreenState extends State<OffersScreen> {
                     trailing: qty == 0
                         ? ElevatedButton(
                             style: ElevatedButton.styleFrom(
-                              backgroundColor: const Color(0xFFEA580C),
-                              foregroundColor: Colors.white,
+                              backgroundColor: storeOpen ? const Color(0xFFEA580C) : const Color(0xFFCBD5E1),
+                              foregroundColor: storeOpen ? Colors.white : const Color(0xFF475569),
                             ),
-                            onPressed: () => widget.onAddProduct(p, 1),
-                            child: const Text('+ أضف'),
+                            onPressed: storeOpen ? () => widget.onAddProduct(p, 1) : null,
+                            child: Text(storeOpen ? '+ أضف' : 'مغلق'),
                           )
                         : Row(
                             mainAxisSize: MainAxisSize.min,
@@ -387,8 +389,11 @@ class _OffersScreenState extends State<OffersScreen> {
                               ),
                               Text('$qty', style: const TextStyle(fontWeight: FontWeight.bold)),
                               IconButton(
-                                onPressed: () => widget.onAddProduct(p, 1),
-                                icon: const Icon(Icons.add_circle, color: Color(0xFFEA580C)),
+                                onPressed: storeOpen ? () => widget.onAddProduct(p, 1) : null,
+                                icon: Icon(
+                                  Icons.add_circle,
+                                  color: storeOpen ? const Color(0xFFEA580C) : const Color(0xFFCBD5E1),
+                                ),
                               ),
                             ],
                           ),

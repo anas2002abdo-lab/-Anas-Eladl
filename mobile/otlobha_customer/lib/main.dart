@@ -939,14 +939,38 @@ class _CustomerShellState extends State<CustomerShell> with WidgetsBindingObserv
               _silentSync();
               return;
             }
-            if (type == 'merchant:status_changed') {
+            if (type == 'merchant:status_changed' || type == 'merchant:updated') {
               final merId = (payload['merchant_id'] ?? '').toString();
               final rawOpen = payload.containsKey('is_open_now') ? payload['is_open_now'] : payload['is_open'];
               final isOpen = rawOpen == true || rawOpen == 1 || rawOpen == '1' || rawOpen == 'true';
               if (merId.isNotEmpty) {
-                _applyMerchantOpenStates([
-                  {'id': merId, 'is_open_now': isOpen, 'is_open': isOpen}
-                ]);
+                if (payload.containsKey('is_open_now') || payload.containsKey('is_open')) {
+                  _applyMerchantOpenStates([
+                    {'id': merId, 'is_open_now': isOpen, 'is_open': isOpen}
+                  ]);
+                }
+                if (type == 'merchant:updated') {
+                  final currentMerchants = _bootstrap['merchants'];
+                  if (currentMerchants is List) {
+                    final nextMerchants = currentMerchants.map((raw) {
+                      if (raw is Map && (raw['id'] ?? '').toString() == merId) {
+                        final m = Map<String, dynamic>.from(raw);
+                        if (payload['business_name_ar'] != null) m['business_name_ar'] = payload['business_name_ar'];
+                        if (payload['image_url'] != null) m['image_url'] = payload['image_url'];
+                        if (payload['cover_image_url'] != null) m['cover_image_url'] = payload['cover_image_url'];
+                        if (payload['working_hours'] != null) m['working_hours'] = payload['working_hours'];
+                        if (payload['description_ar'] != null) m['description_ar'] = payload['description_ar'];
+                        return m;
+                      }
+                      return raw;
+                    }).toList();
+                    if (mounted) {
+                      setState(() {
+                        _bootstrap = <String, dynamic>{..._bootstrap, 'merchants': nextMerchants};
+                      });
+                    }
+                  }
+                }
               }
               return;
             }
@@ -1282,10 +1306,44 @@ class _CustomerShellState extends State<CustomerShell> with WidgetsBindingObserv
     });
   }
 
+  bool _isMerchantOpenInCustomerApp(String merchId, [Map<String, dynamic>? product]) {
+    if (product != null && product.containsKey('merchant_is_open')) {
+      final v = product['merchant_is_open'];
+      if (v == false || v == 0 || v == '0' || v == 'false') {
+        return false;
+      }
+    }
+    if (merchId.isNotEmpty) {
+      final merchants = _bootstrap['merchants'];
+      if (merchants is List) {
+        for (final raw in merchants) {
+          if (raw is Map && (raw['id'] ?? '').toString().trim() == merchId) {
+            final v = raw.containsKey('is_open_now') ? raw['is_open_now'] : raw['is_open'];
+            return v == true || v == 1 || v == '1' || v == 'true';
+          }
+        }
+      }
+    }
+    return true;
+  }
+
   void _onQuickAdd(Map<String, dynamic> product, int delta) {
     final prodId = (product['id'] ?? '').toString().trim();
     if (prodId.isEmpty) return;
     final merchId = (product['merchant_id'] ?? '').toString().trim();
+    if (delta > 0 && !_isMerchantOpenInCustomerApp(merchId, product)) {
+      if (mounted) {
+        ScaffoldMessenger.of(context)
+          ..hideCurrentSnackBar()
+          ..showSnackBar(
+            const SnackBar(
+              backgroundColor: Color(0xFFBE123C),
+              content: Text('⛔ هذا المتجر مغلق حاليًا ولا يستقبل طلبات جديدة'),
+            ),
+          );
+      }
+      return;
+    }
     final current = _quickCart[prodId] ?? 0;
     final next = (current + delta).clamp(0, 99);
     setState(() {

@@ -127,7 +127,7 @@ class _CaptainHomeScreenState extends State<CaptainHomeScreen> {
     } catch (_) {}
   }
 
-  void _connectCaptainWs() {
+  Future<void> _connectCaptainWs() async {
     if (_disposed || !widget.api.hasTokens) return;
     if (!_wsBackoff.beginConnect()) return;
     _wsSub?.cancel();
@@ -138,6 +138,11 @@ class _CaptainHomeScreenState extends State<CaptainHomeScreen> {
     _wsChannel = null;
     final capId = widget.captain['id'].toString();
     try {
+      final hasFresh = await widget.api.ensureFreshAccessToken();
+      if (_disposed || !hasFresh) {
+        _scheduleReconnect();
+        return;
+      }
       _wsChannel = IOWebSocketChannel.connect(
         widget.api.captainChannelWsUri(capId),
         headers: widget.api.wsHeaders,
@@ -155,8 +160,24 @@ class _CaptainHomeScreenState extends State<CaptainHomeScreen> {
             if (type == 'ride:offer' ||
                 type == 'ride:offer_expired' ||
                 type == 'ride:offer_cancelled' ||
+                type == 'notification:new' ||
+                type == 'order:created' ||
+                type == 'order:status' ||
+                type == 'order:assigned' ||
+                type == 'parcel:created' ||
+                type == 'ORDER_AUTO_DISPATCHED' ||
+                type == 'ORDER_READY_FOR_DISPATCH' ||
                 type.startsWith('trip:') ||
                 type.startsWith('cargo:')) {
+              if (type == 'ride:offer' ||
+                  type == 'order:created' ||
+                  type == 'order:assigned' ||
+                  type == 'parcel:created' ||
+                  type == 'ORDER_AUTO_DISPATCHED' ||
+                  type == 'trip:created' ||
+                  type == 'cargo:created') {
+                HapticFeedback.heavyImpact();
+              }
               _loadRideState();
               widget.onRefresh();
             }

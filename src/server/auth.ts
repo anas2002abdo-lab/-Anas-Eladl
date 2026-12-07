@@ -948,6 +948,13 @@ export function authenticateWsUpgrade(
     }
   }
 
+  if (!token) {
+    const queryToken = String(urlObj.searchParams.get('token') || '').trim();
+    if (queryToken) {
+      token = queryToken;
+    }
+  }
+
   const resolved = resolveAuthFromToken(token);
   if (!resolved) {
     return { ok: false, status: 401, error: 'يجب تسجيل الدخول للاتصال المباشر' };

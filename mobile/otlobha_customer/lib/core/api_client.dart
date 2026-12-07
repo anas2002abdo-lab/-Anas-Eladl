@@ -2581,6 +2581,31 @@ class OtlobhaCustomerApi {
     );
     return _decode(res, endpointHint: '/api/customer/travel-bookings/$bookingId/ticket-link');
   }
+
+  Future<Map<String, bool>> fetchMerchantOpenStates() async {
+    final res = await _execute(
+      () => http.get(
+        _apiUri('/api/merchants', queryParameters: const {'approved_only': '1'}),
+        headers: _headers(includeAuth: false),
+      ),
+      timeout: const Duration(seconds: 10),
+    );
+    final decoded = parseJsonResponse(res, endpointHint: '/api/merchants?approved_only=1');
+    final list = decoded is List
+        ? decoded
+        : (decoded is Map && decoded['merchants'] is List ? decoded['merchants'] as List : const []);
+    final states = <String, bool>{};
+    for (final raw in list) {
+      if (raw is Map) {
+        final id = (raw['id'] ?? '').toString().trim();
+        if (id.isNotEmpty) {
+          final v = raw.containsKey('is_open_now') ? raw['is_open_now'] : raw['is_open'];
+          states[id] = v == true || v == 1 || v == '1' || v == 'true';
+        }
+      }
+    }
+    return states;
+  }
 }
 
 

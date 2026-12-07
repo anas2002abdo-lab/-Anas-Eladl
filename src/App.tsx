@@ -7,6 +7,7 @@ import {
   ChefHat,
   Cloud,
   FileSpreadsheet,
+  ImagePlus,
   Languages,
   Layers,
   LogOut,
@@ -14,6 +15,7 @@ import {
   Menu,
   MessageSquare,
   Package,
+  Pencil,
   Pill,
   Receipt,
   RefreshCw,
@@ -150,6 +152,17 @@ export default function App() {
   });
   const cloudSyncBusyRef = useRef(false);
   const [merchantDeleteModalOpen, setMerchantDeleteModalOpen] = useState(false);
+  const [merchantProfileModalOpen, setMerchantProfileModalOpen] = useState(false);
+  const [savingMerchantProfile, setSavingMerchantProfile] = useState(false);
+  const [merchantProfileForm, setMerchantProfileForm] = useState({
+    business_name_ar: '',
+    business_name_en: '',
+    branch_name: '',
+    working_hours: '',
+    description_ar: '',
+    image_url: '',
+    cover_image_url: '',
+  });
 
   const isAr = lang === 'ar';
 
@@ -1039,6 +1052,25 @@ export default function App() {
                       <button
                         type="button"
                         onClick={() => {
+                          setMerchantProfileForm({
+                            business_name_ar: merchantSession.business_name_ar || '',
+                            business_name_en: merchantSession.business_name_en || '',
+                            branch_name: merchantSession.branch_name || '',
+                            working_hours: merchantSession.working_hours || '',
+                            description_ar: merchantSession.description_ar || '',
+                            image_url: merchantSession.image_url || '',
+                            cover_image_url: merchantSession.cover_image_url || '',
+                          });
+                          setMerchantProfileModalOpen(true);
+                        }}
+                        className="inline-flex items-center gap-1.5 px-3 py-1.5 bg-teal-600 hover:bg-teal-500 border border-teal-400/50 rounded-lg text-xs font-bold text-white cursor-pointer"
+                      >
+                        <Pencil className="w-3.5 h-3.5" />
+                        <span>{isAr ? 'تعديل اسم وصور المتجر' : 'Edit Store Profile'}</span>
+                      </button>
+                      <button
+                        type="button"
+                        onClick={() => {
                           api.logoutSession().catch(() => {});
                           setMerchantSession(null);
                           setOrders([]);
@@ -1064,6 +1096,270 @@ export default function App() {
                       </button>
                     </div>
                   </div>
+                  {merchantProfileModalOpen && (
+                    <div className="fixed inset-0 z-50 bg-black/50 backdrop-blur-xs flex items-center justify-center p-4">
+                      <div className="bg-white rounded-2xl border border-slate-200 max-w-lg w-full max-h-[90vh] overflow-y-auto p-5 space-y-4">
+                        <div className="flex items-center justify-between border-b border-slate-100 pb-3">
+                          <h3 className="text-base font-black text-slate-900 flex items-center gap-2">
+                            <Store className="w-4 h-4 text-teal-600" />
+                            <span>{isAr ? 'تعديل اسم وصور وخلفية المتجر' : 'Edit Store Identity'}</span>
+                          </h3>
+                          <button
+                            type="button"
+                            onClick={() => setMerchantProfileModalOpen(false)}
+                            className="p-1.5 rounded-lg hover:bg-slate-100 text-slate-500 cursor-pointer"
+                          >
+                            <X className="w-4 h-4" />
+                          </button>
+                        </div>
+
+                        <div className="space-y-3">
+                          <div className="relative h-32 rounded-xl overflow-hidden bg-gradient-to-l from-slate-800 to-teal-900 border border-slate-200">
+                            {merchantProfileForm.cover_image_url ? (
+                              <img
+                                src={merchantProfileForm.cover_image_url}
+                                alt="Cover"
+                                referrerPolicy="no-referrer"
+                                className="w-full h-full object-cover"
+                              />
+                            ) : (
+                              <div className="w-full h-full flex items-center justify-center text-white/70 text-xs font-semibold">
+                                {isAr ? 'خلفية المتجر (Cover Background)' : 'Store Cover Background'}
+                              </div>
+                            )}
+                            <label className="absolute bottom-2 left-2 inline-flex items-center gap-1.5 px-3 py-1.5 rounded-lg bg-white/95 hover:bg-white text-slate-900 text-[11px] font-bold shadow cursor-pointer">
+                              <ImagePlus className="w-3.5 h-3.5 text-teal-600" />
+                              <span>{isAr ? 'تغيير خلفية المتجر' : 'Change Cover'}</span>
+                              <input
+                                type="file"
+                                accept="image/*"
+                                className="hidden"
+                                onChange={(e) => {
+                                  const file = e.target.files?.[0];
+                                  e.target.value = '';
+                                  if (!file) return;
+                                  const reader = new FileReader();
+                                  reader.onload = () => {
+                                    const rawUrl = String(reader.result || '');
+                                    const img = new Image();
+                                    img.onload = () => {
+                                      const maxW = 1200;
+                                      const scale = img.width > maxW ? maxW / img.width : 1;
+                                      const canvas = document.createElement('canvas');
+                                      canvas.width = Math.round(img.width * scale);
+                                      canvas.height = Math.round(img.height * scale);
+                                      const ctx = canvas.getContext('2d');
+                                      if (ctx) {
+                                        ctx.drawImage(img, 0, 0, canvas.width, canvas.height);
+                                        setMerchantProfileForm((prev) => ({
+                                          ...prev,
+                                          cover_image_url: canvas.toDataURL('image/jpeg', 0.8),
+                                        }));
+                                      } else {
+                                        setMerchantProfileForm((prev) => ({ ...prev, cover_image_url: rawUrl }));
+                                      }
+                                    };
+                                    img.onerror = () =>
+                                      setMerchantProfileForm((prev) => ({ ...prev, cover_image_url: rawUrl }));
+                                    img.src = rawUrl;
+                                  };
+                                  reader.readAsDataURL(file);
+                                }}
+                              />
+                            </label>
+                          </div>
+
+                          <div className="flex items-center gap-3">
+                            <div className="w-16 h-16 rounded-full overflow-hidden bg-slate-100 border-2 border-teal-500 flex items-center justify-center shrink-0">
+                              {merchantProfileForm.image_url ? (
+                                <img
+                                  src={merchantProfileForm.image_url}
+                                  alt="Avatar"
+                                  referrerPolicy="no-referrer"
+                                  className="w-full h-full object-cover"
+                                />
+                              ) : (
+                                <Store className="w-7 h-7 text-slate-400" />
+                              )}
+                            </div>
+                            <label className="inline-flex items-center gap-1.5 px-3 py-2 rounded-xl border border-slate-200 hover:bg-slate-50 text-xs font-bold text-slate-800 cursor-pointer">
+                              <ImagePlus className="w-4 h-4 text-teal-600" />
+                              <span>{isAr ? 'تغيير صورة / شعار المتجر' : 'Change Store Logo'}</span>
+                              <input
+                                type="file"
+                                accept="image/*"
+                                className="hidden"
+                                onChange={(e) => {
+                                  const file = e.target.files?.[0];
+                                  e.target.value = '';
+                                  if (!file) return;
+                                  const reader = new FileReader();
+                                  reader.onload = () => {
+                                    const rawUrl = String(reader.result || '');
+                                    const img = new Image();
+                                    img.onload = () => {
+                                      const maxW = 700;
+                                      const scale = img.width > maxW ? maxW / img.width : 1;
+                                      const canvas = document.createElement('canvas');
+                                      canvas.width = Math.round(img.width * scale);
+                                      canvas.height = Math.round(img.height * scale);
+                                      const ctx = canvas.getContext('2d');
+                                      if (ctx) {
+                                        ctx.drawImage(img, 0, 0, canvas.width, canvas.height);
+                                        setMerchantProfileForm((prev) => ({
+                                          ...prev,
+                                          image_url: canvas.toDataURL('image/jpeg', 0.82),
+                                        }));
+                                      } else {
+                                        setMerchantProfileForm((prev) => ({ ...prev, image_url: rawUrl }));
+                                      }
+                                    };
+                                    img.onerror = () =>
+                                      setMerchantProfileForm((prev) => ({ ...prev, image_url: rawUrl }));
+                                    img.src = rawUrl;
+                                  };
+                                  reader.readAsDataURL(file);
+                                }}
+                              />
+                            </label>
+                          </div>
+
+                          <div className="grid grid-cols-1 sm:grid-cols-2 gap-3 text-xs">
+                            <div>
+                              <label className="block font-bold text-slate-700 mb-1">
+                                {isAr ? 'اسم المتجر (بالعربية) *' : 'Store Name (AR) *'}
+                              </label>
+                              <input
+                                type="text"
+                                value={merchantProfileForm.business_name_ar}
+                                onChange={(e) =>
+                                  setMerchantProfileForm((p) => ({ ...p, business_name_ar: e.target.value }))
+                                }
+                                className="w-full px-3 py-2 border border-slate-200 rounded-xl"
+                              />
+                            </div>
+                            <div>
+                              <label className="block font-bold text-slate-700 mb-1">
+                                {isAr ? 'الاسم بالإنجليزية (اختياري)' : 'Store Name (EN)'}
+                              </label>
+                              <input
+                                type="text"
+                                value={merchantProfileForm.business_name_en}
+                                onChange={(e) =>
+                                  setMerchantProfileForm((p) => ({ ...p, business_name_en: e.target.value }))
+                                }
+                                className="w-full px-3 py-2 border border-slate-200 rounded-xl"
+                              />
+                            </div>
+                            <div>
+                              <label className="block font-bold text-slate-700 mb-1">
+                                {isAr ? 'اسم الفرع' : 'Branch Name'}
+                              </label>
+                              <input
+                                type="text"
+                                value={merchantProfileForm.branch_name}
+                                onChange={(e) =>
+                                  setMerchantProfileForm((p) => ({ ...p, branch_name: e.target.value }))
+                                }
+                                className="w-full px-3 py-2 border border-slate-200 rounded-xl"
+                              />
+                            </div>
+                            <div>
+                              <label className="block font-bold text-slate-700 mb-1">
+                                {isAr ? 'ساعات العمل' : 'Working Hours'}
+                              </label>
+                              <input
+                                type="text"
+                                value={merchantProfileForm.working_hours}
+                                onChange={(e) =>
+                                  setMerchantProfileForm((p) => ({ ...p, working_hours: e.target.value }))
+                                }
+                                className="w-full px-3 py-2 border border-slate-200 rounded-xl"
+                              />
+                            </div>
+                          </div>
+
+                          <div className="text-xs">
+                            <label className="block font-bold text-slate-700 mb-1">
+                              {isAr ? 'وصف المتجر للعملاء' : 'Description'}
+                            </label>
+                            <textarea
+                              rows={2}
+                              value={merchantProfileForm.description_ar}
+                              onChange={(e) =>
+                                setMerchantProfileForm((p) => ({ ...p, description_ar: e.target.value }))
+                              }
+                              className="w-full px-3 py-2 border border-slate-200 rounded-xl"
+                            />
+                          </div>
+                        </div>
+
+                        <div className="flex items-center justify-end gap-2 pt-2 border-t border-slate-100">
+                          <button
+                            type="button"
+                            onClick={() => setMerchantProfileModalOpen(false)}
+                            className="px-4 py-2 rounded-xl border border-slate-200 text-xs font-bold text-slate-700 cursor-pointer"
+                          >
+                            {isAr ? 'إلغاء' : 'Cancel'}
+                          </button>
+                          <button
+                            type="button"
+                            disabled={savingMerchantProfile}
+                            onClick={async () => {
+                              const cleanName = merchantProfileForm.business_name_ar.trim();
+                              if (!cleanName) {
+                                notify(isAr ? 'يرجى إدخال اسم المتجر أولًا' : 'Store name is required');
+                                return;
+                              }
+                              setSavingMerchantProfile(true);
+                              try {
+                                const res = (await api.updateMerchant(merchantSession.id, {
+                                  business_name_ar: cleanName,
+                                  business_name_en: merchantProfileForm.business_name_en.trim(),
+                                  branch_name: merchantProfileForm.branch_name.trim(),
+                                  working_hours: merchantProfileForm.working_hours.trim(),
+                                  description_ar: merchantProfileForm.description_ar.trim(),
+                                  image_url: merchantProfileForm.image_url,
+                                  cover_image_url: merchantProfileForm.cover_image_url,
+                                })) as { merchant?: Partial<MerchantRecord> } | null;
+                                const merged: MerchantRecord = {
+                                  ...merchantSession,
+                                  ...(res?.merchant || {}),
+                                  business_name_ar: cleanName,
+                                  business_name_en: merchantProfileForm.business_name_en.trim(),
+                                  branch_name: merchantProfileForm.branch_name.trim(),
+                                  working_hours: merchantProfileForm.working_hours.trim(),
+                                  description_ar: merchantProfileForm.description_ar.trim(),
+                                  image_url: String(res?.merchant?.image_url ?? merchantProfileForm.image_url),
+                                  cover_image_url: String(
+                                    res?.merchant?.cover_image_url ?? merchantProfileForm.cover_image_url
+                                  ),
+                                };
+                                setMerchantSession(merged);
+                                setMerchants((prev) => prev.map((m) => (m.id === merged.id ? { ...m, ...merged } : m)));
+                                try {
+                                  localStorage.setItem(MERCHANT_SESSION_KEY, JSON.stringify(merged));
+                                } catch {
+                                  // ignore
+                                }
+                                setMerchantProfileModalOpen(false);
+                                notify(isAr ? 'تم حفظ اسم وصور وخلفية المتجر بنجاح' : 'Store profile saved');
+                              } catch (err) {
+                                notify(err instanceof Error ? err.message : isAr ? 'تعذر حفظ التعديلات' : 'Failed to save');
+                              } finally {
+                                setSavingMerchantProfile(false);
+                              }
+                            }}
+                            className="px-4 py-2 rounded-xl bg-teal-600 hover:bg-teal-700 disabled:opacity-60 text-white text-xs font-bold cursor-pointer"
+                          >
+                            {savingMerchantProfile
+                              ? isAr ? 'جاري الحفظ...' : 'Saving...'
+                              : isAr ? 'حفظ التعديلات' : 'Save Changes'}
+                          </button>
+                        </div>
+                      </div>
+                    </div>
+                  )}
                   <AccountDeletionModal
                     open={merchantDeleteModalOpen}
                     onClose={() => setMerchantDeleteModalOpen(false)}

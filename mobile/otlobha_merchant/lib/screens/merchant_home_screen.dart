@@ -1,8 +1,11 @@
 import 'dart:async';
 import 'dart:convert';
+import 'dart:typed_data';
 import 'package:flutter/material.dart';
 import 'package:flutter/services.dart';
+import 'package:image_picker/image_picker.dart';
 import 'package:url_launcher/url_launcher.dart';
+import 'package:web_socket_channel/io.dart';
 import 'package:web_socket_channel/web_socket_channel.dart';
 import '../core/api_client.dart';
 import '../core/config.dart';
@@ -33,6 +36,7 @@ class _MerchantHomeScreenState extends State<MerchantHomeScreen> with WidgetsBin
   int _tabIndex = 0;
   String _orderFilter = 'all';
   bool _loadingOrders = false;
+  bool _pendingOrdersRefresh = false;
   DateTime? _loadingOrdersStartedAt;
   int _ordersReqSeq = 0;
   bool _loadingProducts = false;
@@ -335,7 +339,7 @@ class _MerchantHomeScreenState extends State<MerchantHomeScreen> with WidgetsBin
     );
   }
 
-  void _connectWs() {
+  Future<void> _connectWs() async {
     if (_disposed || _merchantId.isEmpty) return;
     if (!_wsBackoff.beginConnect()) return;
     _wsSub?.cancel();
@@ -345,8 +349,16 @@ class _MerchantHomeScreenState extends State<MerchantHomeScreen> with WidgetsBin
     } catch (_) {}
     _wsChannel = null;
     try {
+      final hasAuth = await widget.api.ensureFreshAccessToken();
+      if (_disposed || !hasAuth) {
+        _scheduleWsReconnect();
+        return;
+      }
       final wsUrl = MerchantAppConfig.wsUrlForMerchant(_merchantId, widget.api.accessToken);
-      _wsChannel = WebSocketChannel.connect(Uri.parse(wsUrl));
+      _wsChannel = IOWebSocketChannel.connect(
+        Uri.parse(wsUrl),
+        headers: widget.api.wsHeaders,
+      );
       _wsSub = _wsChannel!.stream.listen(
         (raw) {
           if (_disposed) return;
@@ -354,26 +366,40 @@ class _MerchantHomeScreenState extends State<MerchantHomeScreen> with WidgetsBin
           try {
             if (raw is String && raw.trim().startsWith('{')) {
               final data = jsonDecode(raw);
-              if (data is Map && data['type'] == 'notification:new' && data['notification'] is Map) {
-                final n = Map<String, dynamic>.from(data['notification'] as Map);
-                final title = (n['title_ar'] ?? 'إشعار جديد لمتجرك').toString().trim();
-                final body = (n['body_ar'] ?? '').toString().trim();
-                final nId = (n['id'] ?? '').toString().trim();
-                if (title.isNotEmpty) {
-                  _showInAppBanner(title, body);
-                  MerchantPushNotificationService.instance.showSystemNotification(
-                    title: title,
-                    body: body,
-                    channelId: (n['channel_id'] ?? MerchantPushChannels.dispatch).toString(),
-                    payload: n,
-                    dedupeKey: nId.isNotEmpty ? nId : '${title}_$body',
-                  );
+              if (data is Map) {
+                final type = (data['type'] ?? '').toString();
+                if (type == 'notification:new' && data['notification'] is Map) {
+                  final n = Map<String, dynamic>.from(data['notification'] as Map);
+                  final title = (n['title_ar'] ?? 'إشعار جديد لمتجرك').toString().trim();
+                  final body = (n['body_ar'] ?? '').toString().trim();
+                  final nId = (n['id'] ?? '').toString().trim();
+                  if (title.isNotEmpty) {
+                    _showInAppBanner(title, body);
+                    MerchantPushNotificationService.instance.showSystemNotification(
+                      title: title,
+                      body: body,
+                      channelId: (n['channel_id'] ?? MerchantPushChannels.dispatch).toString(),
+                      payload: n,
+                      dedupeKey: nId.isNotEmpty ? nId : '${title}_$body',
+                    );
+                  }
+                  _refreshNotifications();
+                  _refreshOrders(force: true);
+                  return;
                 }
-                _refreshNotifications();
+                if (type == 'order:created' || type == 'order:status' || type == 'order:assigned') {
+                  if (type == 'order:created') {
+                    HapticFeedback.heavyImpact();
+                    SystemSound.play(SystemSoundType.alert);
+                  }
+                  _refreshOrders(force: true);
+                  _refreshNotifications();
+                  return;
+                }
               }
             }
           } catch (_) {}
-          _refreshOrders();
+          _refreshOrders(force: true);
         },
         onError: (_) => _scheduleWsReconnect(),
         onDone: () => _scheduleWsReconnect(),
@@ -466,8 +492,12 @@ class _MerchantHomeScreenState extends State<MerchantHomeScreen> with WidgetsBin
     final staleLock = _loadingOrders &&
         _loadingOrdersStartedAt != null &&
         DateTime.now().difference(_loadingOrdersStartedAt!).inSeconds >= 12;
-    if (_loadingOrders && !force && !staleLock) return;
+    if (_loadingOrders && !force && !staleLock) {
+      _pendingOrdersRefresh = true;
+      return;
+    }
 
+    _pendingOrdersRefresh = false;
     final seq = ++_ordersReqSeq;
     _loadingOrdersStartedAt = DateTime.now();
     setState(() => _loadingOrders = true);
@@ -505,6 +535,10 @@ class _MerchantHomeScreenState extends State<MerchantHomeScreen> with WidgetsBin
       if (mounted && seq == _ordersReqSeq) {
         _loadingOrdersStartedAt = null;
         setState(() => _loadingOrders = false);
+        if (_pendingOrdersRefresh && !_disposed) {
+          _pendingOrdersRefresh = false;
+          unawaited(_refreshOrders(force: true));
+        }
       }
     }
   }
@@ -2000,77 +2034,418 @@ class _MerchantHomeScreenState extends State<MerchantHomeScreen> with WidgetsBin
     );
   }
 
+  String _imageExtensionMime(String path) {
+    final lower = path.toLowerCase();
+    if (lower.endsWith('.png')) return 'image/png';
+    if (lower.endsWith('.webp')) return 'image/webp';
+    return 'image/jpeg';
+  }
+
+  Future<void> _showEditStoreProfileSheet() async {
+    final nameCtrl = TextEditingController(text: (widget.merchant['business_name_ar'] ?? '').toString());
+    final nameEnCtrl = TextEditingController(text: (widget.merchant['business_name_en'] ?? '').toString());
+    final branchCtrl = TextEditingController(text: (widget.merchant['branch_name'] ?? '').toString());
+    final hoursCtrl = TextEditingController(text: (widget.merchant['working_hours'] ?? '').toString());
+    final descCtrl = TextEditingController(text: (widget.merchant['description_ar'] ?? '').toString());
+    String imageUrl = (widget.merchant['image_url'] ?? '').toString().trim();
+    String coverUrl = (widget.merchant['cover_image_url'] ?? '').toString().trim();
+    final picker = ImagePicker();
+    bool saving = false;
+
+    Future<String?> pickImageAsDataUrl(ImageSource source, {required bool isCover}) async {
+      final XFile? picked = await picker.pickImage(
+        source: source,
+        maxWidth: isCover ? 1280 : 800,
+        maxHeight: isCover ? 900 : 800,
+        imageQuality: 82,
+      );
+      if (picked == null) return null;
+      final Uint8List bytes = await picked.readAsBytes();
+      final mime = _imageExtensionMime(picked.path);
+      return 'data:$mime;base64,${base64Encode(bytes)}';
+    }
+
+    await showModalBottomSheet<void>(
+      context: context,
+      isScrollControlled: true,
+      backgroundColor: Colors.white,
+      shape: const RoundedRectangleBorder(borderRadius: BorderRadius.vertical(top: Radius.circular(22))),
+      builder: (ctx) => StatefulBuilder(
+        builder: (ctx, setSheetState) {
+          final bottomInset = MediaQuery.of(ctx).viewInsets.bottom;
+          final resolvedCover = MerchantApiClient.resolveMediaUrl(coverUrl);
+          final resolvedAvatar = MerchantApiClient.resolveMediaUrl(imageUrl);
+          return Padding(
+            padding: EdgeInsets.fromLTRB(18, 16, 18, bottomInset + 20),
+            child: SingleChildScrollView(
+              child: Column(
+                mainAxisSize: MainAxisSize.min,
+                crossAxisAlignment: CrossAxisAlignment.stretch,
+                children: [
+                  Row(
+                    children: [
+                      const Icon(Icons.storefront, color: MerchantAppConfig.brandRed),
+                      const SizedBox(width: 8),
+                      const Expanded(
+                        child: Text(
+                          'تعديل اسم وصور وخلفية المتجر',
+                          style: TextStyle(fontSize: 16, fontWeight: FontWeight.w900),
+                        ),
+                      ),
+                      IconButton(
+                        onPressed: saving ? null : () => Navigator.pop(ctx),
+                        icon: const Icon(Icons.close),
+                      ),
+                    ],
+                  ),
+                  const SizedBox(height: 10),
+                  // Cover Background preview & picker
+                  ClipRRect(
+                    borderRadius: BorderRadius.circular(14),
+                    child: Stack(
+                      children: [
+                        Container(
+                          height: 120,
+                          width: double.infinity,
+                          color: const Color(0xFF1E293B),
+                          child: resolvedCover.isNotEmpty
+                              ? buildMerchantProductImage(resolvedCover, fit: BoxFit.cover, width: double.infinity, height: 120)
+                              : const Center(
+                                  child: Text(
+                                    'خلفية المتجر (اختياري)',
+                                    style: TextStyle(color: Colors.white70, fontSize: 12, fontWeight: FontWeight.w700),
+                                  ),
+                                ),
+                        ),
+                        Positioned(
+                          bottom: 8,
+                          left: 8,
+                          child: Row(
+                            children: [
+                              FilledButton.icon(
+                                style: FilledButton.styleFrom(
+                                  backgroundColor: Colors.white,
+                                  foregroundColor: const Color(0xFF0F172A),
+                                  padding: const EdgeInsets.symmetric(horizontal: 10, vertical: 6),
+                                ),
+                                onPressed: saving
+                                    ? null
+                                    : () async {
+                                        try {
+                                          final dataUrl = await pickImageAsDataUrl(ImageSource.gallery, isCover: true);
+                                          if (dataUrl != null) {
+                                            setSheetState(() => coverUrl = dataUrl);
+                                          }
+                                        } catch (e) {
+                                          _snack('تعذر اختيار خلفية المتجر: $e', isError: true);
+                                        }
+                                      },
+                                icon: const Icon(Icons.photo_library_outlined, size: 16),
+                                label: const Text('تغيير الخلفية', style: TextStyle(fontSize: 11, fontWeight: FontWeight.w800)),
+                              ),
+                              if (coverUrl.isNotEmpty) ...[
+                                const SizedBox(width: 6),
+                                IconButton.filled(
+                                  style: IconButton.styleFrom(backgroundColor: Colors.black54, foregroundColor: Colors.white),
+                                  onPressed: saving ? null : () => setSheetState(() => coverUrl = ''),
+                                  icon: const Icon(Icons.delete_outline, size: 18),
+                                  tooltip: 'إزالة الخلفية',
+                                ),
+                              ],
+                            ],
+                          ),
+                        ),
+                      ],
+                    ),
+                  ),
+                  const SizedBox(height: 12),
+                  // Store Logo / Avatar picker
+                  Row(
+                    children: [
+                      ClipOval(
+                        child: Container(
+                          width: 64,
+                          height: 64,
+                          color: const Color(0xFFFEE2E2),
+                          child: resolvedAvatar.isNotEmpty
+                              ? buildMerchantProductImage(resolvedAvatar, width: 64, height: 64, fit: BoxFit.cover)
+                              : const Icon(Icons.storefront, color: MerchantAppConfig.brandRed, size: 30),
+                        ),
+                      ),
+                      const SizedBox(width: 12),
+                      Expanded(
+                        child: Wrap(
+                          spacing: 8,
+                          runSpacing: 6,
+                          children: [
+                            OutlinedButton.icon(
+                              onPressed: saving
+                                  ? null
+                                  : () async {
+                                      try {
+                                        final dataUrl = await pickImageAsDataUrl(ImageSource.gallery, isCover: false);
+                                        if (dataUrl != null) {
+                                          setSheetState(() => imageUrl = dataUrl);
+                                        }
+                                      } catch (e) {
+                                        _snack('تعذر اختيار صورة المتجر: $e', isError: true);
+                                      }
+                                    },
+                              icon: const Icon(Icons.photo_outlined, size: 17),
+                              label: const Text('صورة المتجر (المعرض)', style: TextStyle(fontSize: 12, fontWeight: FontWeight.w700)),
+                            ),
+                            OutlinedButton.icon(
+                              onPressed: saving
+                                  ? null
+                                  : () async {
+                                      try {
+                                        final dataUrl = await pickImageAsDataUrl(ImageSource.camera, isCover: false);
+                                        if (dataUrl != null) {
+                                          setSheetState(() => imageUrl = dataUrl);
+                                        }
+                                      } catch (e) {
+                                        _snack('تعذر فتح الكاميرا: $e', isError: true);
+                                      }
+                                    },
+                              icon: const Icon(Icons.camera_alt_outlined, size: 17),
+                              label: const Text('كاميرا', style: TextStyle(fontSize: 12, fontWeight: FontWeight.w700)),
+                            ),
+                          ],
+                        ),
+                      ),
+                    ],
+                  ),
+                  const SizedBox(height: 14),
+                  TextField(
+                    controller: nameCtrl,
+                    decoration: const InputDecoration(
+                      labelText: 'اسم المتجر (بالعربية) *',
+                      border: OutlineInputBorder(),
+                    ),
+                  ),
+                  const SizedBox(height: 10),
+                  TextField(
+                    controller: nameEnCtrl,
+                    decoration: const InputDecoration(
+                      labelText: 'اسم المتجر بالإنجليزية (اختياري)',
+                      border: OutlineInputBorder(),
+                    ),
+                  ),
+                  const SizedBox(height: 10),
+                  TextField(
+                    controller: branchCtrl,
+                    decoration: const InputDecoration(
+                      labelText: 'الفرع',
+                      border: OutlineInputBorder(),
+                    ),
+                  ),
+                  const SizedBox(height: 10),
+                  TextField(
+                    controller: hoursCtrl,
+                    decoration: const InputDecoration(
+                      labelText: 'مواعيد العمل (مثال: 9 ص - 12 م)',
+                      border: OutlineInputBorder(),
+                    ),
+                  ),
+                  const SizedBox(height: 10),
+                  TextField(
+                    controller: descCtrl,
+                    maxLines: 2,
+                    decoration: const InputDecoration(
+                      labelText: 'وصف المتجر للعملاء',
+                      border: OutlineInputBorder(),
+                    ),
+                  ),
+                  const SizedBox(height: 16),
+                  FilledButton.icon(
+                    style: FilledButton.styleFrom(
+                      backgroundColor: MerchantAppConfig.brandRed,
+                      padding: const EdgeInsets.symmetric(vertical: 14),
+                    ),
+                    onPressed: saving
+                        ? null
+                        : () async {
+                            final cleanName = nameCtrl.text.trim();
+                            if (cleanName.isEmpty) {
+                              _snack('يرجى إدخال اسم المتجر أولًا', isError: true);
+                              return;
+                            }
+                            setSheetState(() => saving = true);
+                            try {
+                              final serverMer = await widget.api.updateStoreProfile(
+                                merchantId: _merchantId,
+                                businessNameAr: cleanName,
+                                businessNameEn: nameEnCtrl.text.trim(),
+                                branchName: branchCtrl.text.trim(),
+                                workingHours: hoursCtrl.text.trim(),
+                                descriptionAr: descCtrl.text.trim(),
+                                imageUrl: imageUrl,
+                                coverImageUrl: coverUrl,
+                              );
+                              final updated = Map<String, dynamic>.from(widget.merchant);
+                              updated.addAll(serverMer);
+                              updated['business_name_ar'] = cleanName;
+                              widget.onMerchantUpdated(updated);
+                              if (ctx.mounted) Navigator.pop(ctx);
+                              _snack('تم حفظ اسم وصور وخلفية المتجر بنجاح');
+                            } catch (e) {
+                              _snack(e.toString(), isError: true);
+                            } finally {
+                              if (ctx.mounted) setSheetState(() => saving = false);
+                            }
+                          },
+                    icon: saving
+                        ? const SizedBox(width: 18, height: 18, child: CircularProgressIndicator(strokeWidth: 2, color: Colors.white))
+                        : const Icon(Icons.save_outlined),
+                    label: Text(saving ? 'جاري الحفظ...' : 'حفظ التغييرات', style: const TextStyle(fontWeight: FontWeight.w800)),
+                  ),
+                ],
+              ),
+            ),
+          );
+        },
+      ),
+    );
+    nameCtrl.dispose();
+    nameEnCtrl.dispose();
+    branchCtrl.dispose();
+    hoursCtrl.dispose();
+    descCtrl.dispose();
+  }
+
   Widget _buildStoreProfileTab() {
     final isOpen = _isMerchantOpenFlag(widget.merchant);
     final verified = widget.merchant['verification_status']?.toString() == 'approved';
+    final resolvedLogo = MerchantApiClient.resolveMediaUrl(widget.merchant['image_url']);
+    final resolvedCover = MerchantApiClient.resolveMediaUrl(widget.merchant['cover_image_url']);
+    final descriptionAr = (widget.merchant['description_ar'] ?? '').toString().trim();
+    final workingHours = (widget.merchant['working_hours'] ?? '').toString().trim();
 
     return ListView(
       padding: const EdgeInsets.all(16),
       children: [
         Card(
           color: Colors.white,
+          clipBehavior: Clip.antiAlias,
           shape: RoundedRectangleBorder(borderRadius: BorderRadius.circular(18)),
-          child: Padding(
-            padding: const EdgeInsets.all(18),
-            child: Column(
-              crossAxisAlignment: CrossAxisAlignment.start,
-              children: [
-                Row(
-                  children: [
-                    CircleAvatar(
-                      radius: 26,
-                      backgroundColor: const Color(0xFFFEE2E2),
-                      child: const Icon(Icons.storefront, color: MerchantAppConfig.brandRed, size: 28),
-                    ),
-                    const SizedBox(width: 12),
-                    Expanded(
-                      child: Column(
-                        crossAxisAlignment: CrossAxisAlignment.start,
-                        children: [
-                          Text(_businessName, style: const TextStyle(fontWeight: FontWeight.w800, fontSize: 16)),
-                          Text(
-                            widget.merchant['branch_name']?.toString() ?? '',
-                            style: const TextStyle(color: Color(0xFF64748B), fontSize: 12),
-                          ),
-                        ],
+          child: Column(
+            crossAxisAlignment: CrossAxisAlignment.start,
+            children: [
+              Stack(
+                children: [
+                  Container(
+                    height: 120,
+                    width: double.infinity,
+                    decoration: const BoxDecoration(
+                      gradient: LinearGradient(
+                        colors: [Color(0xFF7F1517), Color(0xFFA92224), Color(0xFF0F766E)],
                       ),
                     ),
-                    Chip(
-                      label: Text(verified ? 'معتمد ✓' : 'قيد المراجعة'),
-                      backgroundColor: verified ? const Color(0xFFCCFBF1) : const Color(0xFFFEF3C7),
+                    child: resolvedCover.isNotEmpty
+                        ? buildMerchantProductImage(resolvedCover, width: double.infinity, height: 120, fit: BoxFit.cover)
+                        : null,
+                  ),
+                  Positioned(
+                    top: 10,
+                    left: 10,
+                    child: FilledButton.icon(
+                      style: FilledButton.styleFrom(
+                        backgroundColor: Colors.white.withValues(alpha: 0.94),
+                        foregroundColor: const Color(0xFF0F172A),
+                        padding: const EdgeInsets.symmetric(horizontal: 10, vertical: 6),
+                      ),
+                      onPressed: _showEditStoreProfileSheet,
+                      icon: const Icon(Icons.edit_outlined, size: 16),
+                      label: const Text('تعديل الاسم والصور', style: TextStyle(fontSize: 11, fontWeight: FontWeight.w800)),
                     ),
+                  ),
+                ],
+              ),
+              Padding(
+                padding: const EdgeInsets.all(18),
+                child: Column(
+                  crossAxisAlignment: CrossAxisAlignment.start,
+                  children: [
+                    Row(
+                      children: [
+                        ClipOval(
+                          child: Container(
+                            width: 54,
+                            height: 54,
+                            color: const Color(0xFFFEE2E2),
+                            child: resolvedLogo.isNotEmpty
+                                ? buildMerchantProductImage(resolvedLogo, width: 54, height: 54, fit: BoxFit.cover)
+                                : const Icon(Icons.storefront, color: MerchantAppConfig.brandRed, size: 28),
+                          ),
+                        ),
+                        const SizedBox(width: 12),
+                        Expanded(
+                          child: Column(
+                            crossAxisAlignment: CrossAxisAlignment.start,
+                            children: [
+                              Text(_businessName, style: const TextStyle(fontWeight: FontWeight.w800, fontSize: 16)),
+                              Text(
+                                widget.merchant['branch_name']?.toString() ?? '',
+                                style: const TextStyle(color: Color(0xFF64748B), fontSize: 12),
+                              ),
+                            ],
+                          ),
+                        ),
+                        Chip(
+                          label: Text(verified ? 'معتمد ✓' : 'قيد المراجعة'),
+                          backgroundColor: verified ? const Color(0xFFCCFBF1) : const Color(0xFFFEF3C7),
+                        ),
+                      ],
+                    ),
+                    if (descriptionAr.isNotEmpty) ...[
+                      const SizedBox(height: 8),
+                      Text(descriptionAr, style: const TextStyle(fontSize: 12, color: Color(0xFF475569))),
+                    ],
+                    if (workingHours.isNotEmpty) ...[
+                      const SizedBox(height: 6),
+                      Text('ساعات العمل: $workingHours', style: const TextStyle(fontSize: 12, color: Color(0xFF0F766E), fontWeight: FontWeight.w700)),
+                    ],
+                    const SizedBox(height: 10),
+                    SizedBox(
+                      width: double.infinity,
+                      child: OutlinedButton.icon(
+                        onPressed: _showEditStoreProfileSheet,
+                        icon: const Icon(Icons.tune, size: 18),
+                        label: const Text('تعديل اسم المتجر والصورة والخلفية', style: TextStyle(fontWeight: FontWeight.w800)),
+                      ),
+                    ),
+                    const Divider(height: 24),
+                    SwitchListTile(
+                      contentPadding: EdgeInsets.zero,
+                      title: const Text('حالة استقبال الطلبات (المتجر مفتوح)', style: TextStyle(fontWeight: FontWeight.w700)),
+                      subtitle: Text(isOpen ? 'متجرك ظاهر للعملاء ويستقبل الطلبات الآن' : 'المتجر مغلق مؤقتًا ولا يستقبل طلبات'),
+                      value: isOpen,
+                      activeThumbColor: MerchantAppConfig.brandTeal,
+                      onChanged: (val) async {
+                        try {
+                          final serverMer = await widget.api.updateStoreOpenStatus(merchantId: _merchantId, isOpen: val);
+                          final updated = Map<String, dynamic>.from(widget.merchant);
+                          if (serverMer != null) {
+                            updated.addAll(serverMer);
+                          }
+                          final syncedOpen = serverMer != null ? _isMerchantOpenFlag(serverMer) : val;
+                          updated['is_open_now'] = syncedOpen;
+                          updated['is_open'] = syncedOpen;
+                          widget.onMerchantUpdated(updated);
+                          _snack(syncedOpen ? 'تم فتح المتجر لاستقبال الطلبات' : 'تم إغلاق المتجر ولن يستقبل طلبات جديدة');
+                        } catch (e) {
+                          _snack(e.toString(), isError: true);
+                        }
+                      },
+                    ),
+                    const SizedBox(height: 8),
+                    Text('البريد: ${widget.merchant['email'] ?? '-'}', style: const TextStyle(fontSize: 13)),
+                    const SizedBox(height: 4),
+                    Text('الهاتف: ${widget.merchant['phone'] ?? '-'}', style: const TextStyle(fontSize: 13)),
                   ],
                 ),
-                const Divider(height: 24),
-                SwitchListTile(
-                  contentPadding: EdgeInsets.zero,
-                  title: const Text('حالة استقبال الطلبات (المتجر مفتوح)', style: TextStyle(fontWeight: FontWeight.w700)),
-                  subtitle: Text(isOpen ? 'متجرك ظاهر للعملاء ويستقبل الطلبات الآن' : 'المتجر مغلق مؤقتًا'),
-                  value: isOpen,
-                  activeThumbColor: MerchantAppConfig.brandTeal,
-                  onChanged: (val) async {
-                    try {
-                      final serverMer = await widget.api.updateStoreOpenStatus(merchantId: _merchantId, isOpen: val);
-                      final updated = Map<String, dynamic>.from(widget.merchant);
-                      if (serverMer != null) {
-                        updated.addAll(serverMer);
-                      }
-                      final syncedOpen = serverMer != null ? _isMerchantOpenFlag(serverMer) : val;
-                      updated['is_open_now'] = syncedOpen;
-                      updated['is_open'] = syncedOpen;
-                      widget.onMerchantUpdated(updated);
-                      _snack(syncedOpen ? 'تم فتح المتجر لاستقبال الطلبات' : 'تم إغلاق المتجر مؤقتًا');
-                    } catch (e) {
-                      _snack(e.toString(), isError: true);
-                    }
-                  },
-                ),
-                const SizedBox(height: 8),
-                Text('البريد: ${widget.merchant['email'] ?? '-'}', style: const TextStyle(fontSize: 13)),
-                const SizedBox(height: 4),
-                Text('الهاتف: ${widget.merchant['phone'] ?? '-'}', style: const TextStyle(fontSize: 13)),
-              ],
-            ),
+              ),
+            ],
           ),
         ),
         const SizedBox(height: 12),

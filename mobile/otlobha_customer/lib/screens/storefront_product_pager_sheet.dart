@@ -648,6 +648,8 @@ class _ProductDetailPageCardState extends State<_ProductDetailPageCard> {
     return value.toStringAsFixed(2);
   }
 
+  bool _isStoreOpenFlag(dynamic v) => !(v == false || v == 0 || v == '0' || v == 'false');
+
   List<Map<String, dynamic>> _extractList(dynamic raw) {
     if (raw is! List) return const [];
     return raw.whereType<Map>().map((e) => Map<String, dynamic>.from(e)).toList();
@@ -674,7 +676,11 @@ class _ProductDetailPageCardState extends State<_ProductDetailPageCard> {
       }
     }
     if (widget.savedState.selectedStoreProductId.isEmpty && availStores.isNotEmpty) {
-      widget.savedState.selectedStoreProductId = availStores.first['product_id']?.toString() ?? '';
+      final openStore = availStores.firstWhere(
+        (s) => !s.containsKey('merchant_is_open') || _isStoreOpenFlag(s['merchant_is_open']),
+        orElse: () => availStores.first,
+      );
+      widget.savedState.selectedStoreProductId = openStore['product_id']?.toString() ?? '';
     }
     if (widget.savedState.selectedGiftId.isEmpty) {
       for (final d in deals) {
@@ -744,6 +750,10 @@ class _ProductDetailPageCardState extends State<_ProductDetailPageCard> {
         : (product['is_available'] == null ||
             product['is_available'] == true ||
             product['is_available'] == 1);
+    final activeStoreOpen = selectedStore != null
+        ? (!selectedStore.containsKey('merchant_is_open') || _isStoreOpenFlag(selectedStore['merchant_is_open']))
+        : (!product.containsKey('merchant_is_open') || _isStoreOpenFlag(product['merchant_is_open']));
+    final canAddToCart = activeAvailable && activeStoreOpen;
 
     final hasDiscount = activeBasePrice > activeEffectivePrice && activeBasePrice > 0;
     final discountPct = hasDiscount
@@ -1041,11 +1051,13 @@ class _ProductDetailPageCardState extends State<_ProductDetailPageCard> {
                                   ),
                                 ),
                               Text(
-                                activeAvailable ? '· متوفر الآن' : '· غير متوفر حاليًا',
+                                !activeStoreOpen
+                                    ? '· المتجر مغلق حاليًا'
+                                    : (activeAvailable ? '· متوفر الآن' : '· غير متوفر حاليًا'),
                                 style: TextStyle(
                                   fontSize: 12,
                                   fontWeight: FontWeight.w800,
-                                  color: activeAvailable
+                                  color: canAddToCart
                                       ? const Color(0xFF047857)
                                       : const Color(0xFFA92224),
                                 ),
@@ -1299,12 +1311,22 @@ class _ProductDetailPageCardState extends State<_ProductDetailPageCard> {
                                                     ],
                                                   ),
                                                   const SizedBox(height: 2),
-                                                  Text(
-                                                    '${(st['size_label'] ?? displaySize).toString().isNotEmpty ? (st['size_label'] ?? displaySize) : 'نفس العبوة'} · متوفر',
-                                                    style: const TextStyle(
-                                                      fontSize: 11,
-                                                      color: Color(0xFF64748B),
-                                                    ),
+                                                  Builder(
+                                                    builder: (_) {
+                                                      final stOpen = !st.containsKey('merchant_is_open') ||
+                                                          _isStoreOpenFlag(st['merchant_is_open']);
+                                                      final sizeTxt = (st['size_label'] ?? displaySize).toString().isNotEmpty
+                                                          ? (st['size_label'] ?? displaySize)
+                                                          : 'نفس العبوة';
+                                                      return Text(
+                                                        '$sizeTxt · ${stOpen ? 'متوفر ومفتوح' : 'المتجر مغلق حاليًا'}',
+                                                        style: TextStyle(
+                                                          fontSize: 11,
+                                                          fontWeight: stOpen ? FontWeight.w500 : FontWeight.w800,
+                                                          color: stOpen ? const Color(0xFF64748B) : const Color(0xFFBE123C),
+                                                        ),
+                                                      );
+                                                    },
                                                   ),
                                                 ],
                                               ),
@@ -1886,20 +1908,20 @@ class _ProductDetailPageCardState extends State<_ProductDetailPageCard> {
                         height: 46,
                         child: ElevatedButton(
                           style: ElevatedButton.styleFrom(
-                            backgroundColor: !activeAvailable
+                            backgroundColor: !canAddToCart
                                 ? const Color(0xFFE2E8F0)
                                 : (_justAdded
                                     ? const Color(0xFF059669)
                                     : const Color(0xFFA92224)),
                             foregroundColor:
-                                activeAvailable ? Colors.white : const Color(0xFF64748B),
-                            elevation: activeAvailable ? 2 : 0,
+                                canAddToCart ? Colors.white : const Color(0xFF64748B),
+                            elevation: canAddToCart ? 2 : 0,
                             shape: RoundedRectangleBorder(
                               borderRadius: BorderRadius.circular(14),
                             ),
                             padding: const EdgeInsets.symmetric(horizontal: 12),
                           ),
-                          onPressed: !activeAvailable
+                          onPressed: !canAddToCart
                               ? null
                               : () {
                                   widget.onAddToCart(
@@ -1907,6 +1929,7 @@ class _ProductDetailPageCardState extends State<_ProductDetailPageCard> {
                                       'id': activeListingId,
                                       'merchant_id': activeMerchantId,
                                       'merchant_name': activeMerchantName,
+                                      'merchant_is_open': activeStoreOpen,
                                       'name_ar': displayName,
                                       'base_price': activeBasePrice > 0
                                           ? activeBasePrice
@@ -1943,9 +1966,11 @@ class _ProductDetailPageCardState extends State<_ProductDetailPageCard> {
                                     ],
                                     Flexible(
                                       child: Text(
-                                        !activeAvailable
-                                            ? 'غير متوفر'
-                                            : (_justAdded ? 'تمت الإضافة' : 'أضف للسلة'),
+                                        !activeStoreOpen
+                                            ? 'المتجر مغلق'
+                                            : (!activeAvailable
+                                                ? 'غير متوفر'
+                                                : (_justAdded ? 'تمت الإضافة' : 'أضف للسلة')),
                                         maxLines: 1,
                                         overflow: TextOverflow.ellipsis,
                                         style: const TextStyle(
@@ -1955,7 +1980,7 @@ class _ProductDetailPageCardState extends State<_ProductDetailPageCard> {
                                       ),
                                     ),
                                     if (!_justAdded &&
-                                        activeAvailable &&
+                                        canAddToCart &&
                                         widget.savedState.selectedGiftId.isNotEmpty) ...[
                                       const SizedBox(width: 5),
                                       Container(

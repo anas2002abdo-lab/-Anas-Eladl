@@ -46,6 +46,47 @@ class MerchantApiClient {
 
   MerchantApiClient({this.accessToken, this.refreshToken});
 
+  Map<String, String> get wsHeaders =>
+      (accessToken != null && accessToken!.isNotEmpty)
+          ? {'Authorization': 'Bearer $accessToken'}
+          : const {};
+
+  static String resolveMediaUrl(dynamic raw) {
+    final clean = (raw ?? '').toString().trim();
+    if (clean.isEmpty) return '';
+    if (clean.startsWith('/')) {
+      return '${MerchantAppConfig.normalizedBaseUrl}$clean';
+    }
+    return clean;
+  }
+
+  bool _isJwtNearExpiry(String token, {Duration skew = const Duration(seconds: 90)}) {
+    try {
+      final parts = token.split('.');
+      if (parts.length != 3) return false;
+      final normalized = base64Url.normalize(parts[1]);
+      final payloadMap = jsonDecode(utf8.decode(base64Url.decode(normalized)));
+      if (payloadMap is! Map || payloadMap['exp'] == null) return false;
+      final expSec = num.tryParse(payloadMap['exp'].toString())?.toInt();
+      if (expSec == null || expSec <= 0) return false;
+      final expiresAt = DateTime.fromMillisecondsSinceEpoch(expSec * 1000, isUtc: true);
+      return DateTime.now().toUtc().add(skew).isAfter(expiresAt);
+    } catch (_) {
+      return false;
+    }
+  }
+
+  Future<bool> ensureFreshAccessToken() async {
+    await reloadTokensFromStorage();
+    final cur = accessToken?.trim() ?? '';
+    if (cur.isEmpty || _isJwtNearExpiry(cur)) {
+      if ((refreshToken?.trim() ?? '').isNotEmpty) {
+        await _tryRefreshSession();
+      }
+    }
+    return (accessToken?.trim() ?? '').isNotEmpty;
+  }
+
   Map<String, String> _headers({String? idempotencyKey}) {
     final map = <String, String>{
       'Content-Type': 'application/json',
@@ -683,6 +724,38 @@ class MerchantApiClient {
       return Map<String, dynamic>.from(data['merchant'] as Map);
     }
     return null;
+  }
+
+  Future<Map<String, dynamic>> updateStoreProfile({
+    required String merchantId,
+    required String businessNameAr,
+    String? businessNameEn,
+    String? branchName,
+    String? workingHours,
+    String? descriptionAr,
+    String? imageUrl,
+    String? coverImageUrl,
+  }) async {
+    final uri = Uri.parse(
+      '${MerchantAppConfig.normalizedBaseUrl}/api/merchants/${Uri.encodeComponent(merchantId)}',
+    );
+    final payload = <String, dynamic>{
+      'business_name_ar': businessNameAr.trim(),
+      if (businessNameEn != null) 'business_name_en': businessNameEn.trim(),
+      if (branchName != null) 'branch_name': branchName.trim(),
+      if (workingHours != null) 'working_hours': workingHours.trim(),
+      if (descriptionAr != null) 'description_ar': descriptionAr.trim(),
+      if (imageUrl != null) 'image_url': imageUrl.trim(),
+      if (coverImageUrl != null) 'cover_image_url': coverImageUrl.trim(),
+    };
+    final res = await _authedRequest(() => http
+        .patch(uri, headers: _headers(), body: jsonEncode(payload))
+        .timeout(const Duration(seconds: 35)));
+    final data = _decode(res);
+    if (data is Map && data['merchant'] is Map) {
+      return Map<String, dynamic>.from(data['merchant'] as Map);
+    }
+    return <String, dynamic>{};
   }
 
   Future<Map<String, dynamic>> fetchSwipeDeckProgress(String merchantId) async {

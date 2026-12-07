@@ -600,14 +600,26 @@ class _StorePageScreenState extends State<StorePageScreen> with SingleTickerProv
 
   void _openProductSheet(int index) {
     if (index < 0 || index >= _products.length) return;
+    final rawOpen = _store.containsKey('is_open_now') ? _store['is_open_now'] : _store['is_open'];
+    final storeIsOpen = _store.isEmpty ? true : (rawOpen == true || rawOpen == 1 || rawOpen == '1' || rawOpen == 'true');
+    final enrichedProducts = _products
+        .map((p) => {
+              ...p,
+              if (!p.containsKey('merchant_is_open')) 'merchant_is_open': storeIsOpen,
+            })
+        .toList();
     showStorefrontProductPager(
       context: context,
       api: widget.api,
-      products: _products,
+      products: enrichedProducts,
       initialIndex: index,
       getCartCount: widget.getCartCount,
       onAddToCart: (p, delta) {
-        widget.onAddProduct(p, delta);
+        if (delta > 0 && !storeIsOpen) {
+          _snack('⛔ هذا المتجر مغلق حاليًا ولا يستقبل طلبات جديدة', isError: true);
+          return;
+        }
+        widget.onAddProduct({...p, 'merchant_is_open': storeIsOpen}, delta);
         if (mounted) setState(() {});
       },
       onOpenCart: () {
@@ -837,6 +849,34 @@ class _StorePageScreenState extends State<StorePageScreen> with SingleTickerProv
                           child: Column(
                             crossAxisAlignment: CrossAxisAlignment.start,
                             children: [
+                              if (!isOpen) ...[
+                                Container(
+                                  width: double.infinity,
+                                  margin: const EdgeInsets.only(bottom: 10),
+                                  padding: const EdgeInsets.symmetric(horizontal: 12, vertical: 9),
+                                  decoration: BoxDecoration(
+                                    color: const Color(0xFFFFF1F2),
+                                    borderRadius: BorderRadius.circular(12),
+                                    border: Border.all(color: const Color(0xFFFECDD3)),
+                                  ),
+                                  child: const Row(
+                                    children: [
+                                      Icon(Icons.lock_clock_rounded, size: 18, color: Color(0xFFBE123C)),
+                                      SizedBox(width: 8),
+                                      Expanded(
+                                        child: Text(
+                                          '⛔ هذا المتجر مغلق حاليًا ولا يستقبل طلبات جديدة حتى يفتح.',
+                                          style: TextStyle(
+                                            fontSize: 12,
+                                            fontWeight: FontWeight.w800,
+                                            color: Color(0xFF9F1239),
+                                          ),
+                                        ),
+                                      ),
+                                    ],
+                                  ),
+                                ),
+                              ],
                               if (description.isNotEmpty) ...[
                                 Text(
                                   description,
@@ -1173,28 +1213,34 @@ class _StorePageScreenState extends State<StorePageScreen> with SingleTickerProv
                           }
                           final prod = _products[i];
                           final pid = (prod['id'] ?? '').toString();
-                          final available = prod['is_available'] != false;
+                          final rawStoreOpen = _store.containsKey('is_open_now') ? _store['is_open_now'] : _store['is_open'];
+                          final storeOpen = _store.isEmpty ? true : (rawStoreOpen == true || rawStoreOpen == 1 || rawStoreOpen == '1' || rawStoreOpen == 'true');
+                          final available = prod['is_available'] != false && storeOpen;
                           return Stack(
                             children: [
                               Opacity(
-                                opacity: available ? 1.0 : 0.6,
+                                opacity: available ? 1.0 : 0.65,
                                 child: StorefrontProductCardWidget(
                                   product: prod,
+                                  isMerchantOpenOverride: storeOpen,
                                   cartQty: widget.cart[pid] ?? 0,
                                   onTapDetails: () => _openProductSheet(i),
                                   onAdd: available
                                       ? () {
-                                          widget.onAddProduct(prod, 1);
+                                          widget.onAddProduct({...prod, 'merchant_is_open': storeOpen}, 1);
                                           setState(() {});
                                         }
-                                      : () => _snack('هذا المنتج غير متوفر حالياً'),
+                                      : () => _snack(
+                                            storeOpen ? 'هذا المنتج غير متوفر حالياً' : '⛔ هذا المتجر مغلق حاليًا ولا يستقبل طلبات جديدة',
+                                            isError: !storeOpen,
+                                          ),
                                   onDecrement: () {
                                     widget.onAddProduct(prod, -1);
                                     setState(() {});
                                   },
                                 ),
                               ),
-                              if (!available)
+                              if (prod['is_available'] == false && storeOpen)
                                 Positioned(
                                   top: 8,
                                   right: 8,

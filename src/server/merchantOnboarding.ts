@@ -59,10 +59,14 @@ const ALLOWED_BRANDING_MIMES = new Set([
 
 const MAX_DOC_DATA_URL_BYTES = 5 * 1024 * 1024; // 5 MB
 
-function normalizeAndPersistBrandingImage(raw: unknown): string {
+export function normalizeAndPersistBrandingImage(raw: unknown): string {
   const val = String(raw || '').trim();
   if (!val) return '';
-  if (/^\/api\/public\/merchant-media\/[a-zA-Z0-9_-]{4,80}$/.test(val) || isObjectStoragePublicUrl(val)) {
+  if (
+    /^\/api\/public\/merchant-media\/[a-zA-Z0-9_-]{4,80}$/.test(val) ||
+    isObjectStoragePublicUrl(val) ||
+    (/^https?:\/\/[^\s<>"'\0]+$/i.test(val) && !val.includes('..'))
+  ) {
     return val;
   }
   const match = val.match(/^data:(image\/(?:jpeg|jpg|png|webp));base64,([A-Za-z0-9+/=\s]+)$/i);

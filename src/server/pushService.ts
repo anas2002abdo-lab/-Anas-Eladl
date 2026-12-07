@@ -940,88 +940,109 @@ export async function createAndSendNotification(params: {
     extraData: params.extraData,
   };
 
-  let fcmDelivery = await sendPushToTokens(tokens, pushPayload);
-
-  // For targeted merchant or captain operational notifications (e.g. new incoming order),
-  // ALSO send a high-priority FCM push to their dedicated per-account topic so phones wake up
-  // immediately even when the app is killed, screen is locked, or the direct token recently rotated.
-  // Android automatically deduplicates notifications sharing the same notification tag.
   const cleanRecipientTopicSegment = params.recipientId
     ? String(params.recipientId).trim().replace(/[^a-zA-Z0-9_.-]/g, '_')
     : '';
-  const shouldSendTargetedRecipientTopic =
+  const eagerTargetedRecipientTopic =
     Boolean(cleanRecipientTopicSegment) &&
     (appTarget === 'merchant' || appTarget === 'captain') &&
-    (category === 'operational' || tokens.length === 0 || fcmDelivery.sent_count === 0);
-
-  if (shouldSendTargetedRecipientTopic) {
-    const targetedTopic =
-      appTarget === 'merchant'
+    (category === 'operational' || tokens.length === 0)
+      ? appTarget === 'merchant'
         ? `otlobha_merchant_${cleanRecipientTopicSegment}`
-        : `otlobha_captain_${cleanRecipientTopicSegment}`;
-    const topicRes = await sendPushToTopic(targetedTopic, pushPayload);
-    if (topicRes.ok) {
-      fcmDelivery = {
-        ...fcmDelivery,
-        fcm_enabled: true,
-        reason: undefined,
-        sent_count: Math.max(fcmDelivery.sent_count, 1),
-        topic_sent: true,
-        topic_name: targetedTopic,
-        topic_message_id: topicRes.messageId,
-      };
-    } else if (
-      topicRes.errorCode &&
-      topicRes.errorCode !== 'fcm_not_configured' &&
-      fcmDelivery.sent_count === 0
-    ) {
-      fcmDelivery = {
-        ...fcmDelivery,
-        reason: topicRes.errorCode,
-        topic_sent: false,
-        topic_name: targetedTopic,
-      };
-    }
-  }
+        : `otlobha_captain_${cleanRecipientTopicSegment}`
+      : null;
 
-  // For broadcast notifications (or operational captain order/trip dispatches regardless of zone label),
-  // also send to the FCM broadcast topic when direct token sends are 0 — or always for captain operational
-  // dispatches so captains subscribed to otlobha_captain_all receive instant wake-up pushes (deduped by Android tag).
   const isCaptainOperationalBroadcast =
     !params.recipientId &&
     (appTarget === 'captain' || appTarget === 'all') &&
     category === 'operational';
-  const shouldSendTopic =
-    !params.recipientId &&
-    (isCaptainOperationalBroadcast ||
-      (zoneTarget === 'all' && (tokens.length === 0 || fcmDelivery.sent_count === 0)));
+  const broadcastTopicName =
+    appTarget === 'all'
+      ? 'otlobha_all'
+      : appTarget === 'captain'
+      ? 'otlobha_captain_all'
+      : appTarget === 'merchant'
+      ? 'otlobha_merchant_all'
+      : 'otlobha_customer_all';
+  const eagerBroadcastTopic =
+    !params.recipientId && (isCaptainOperationalBroadcast || (zoneTarget === 'all' && tokens.length === 0))
+      ? broadcastTopicName
+      : null;
 
-  if (shouldSendTopic) {
-    const targetTopic =
-      appTarget === 'all'
-        ? 'otlobha_all'
-        : appTarget === 'captain'
-        ? 'otlobha_captain_all'
-        : appTarget === 'merchant'
-        ? 'otlobha_merchant_all'
-        : 'otlobha_customer_all';
-    const topicRes = await sendPushToTopic(targetTopic, pushPayload);
-    if (topicRes.ok) {
+  // Dispatch direct device tokens AND operational wake-up topics concurrently to avoid sequential latency.
+  const [tokensResult, eagerTargetedRes, eagerBroadcastRes] = await Promise.all([
+    sendPushToTokens(tokens, pushPayload),
+    eagerTargetedRecipientTopic ? sendPushToTopic(eagerTargetedRecipientTopic, pushPayload) : Promise.resolve(null),
+    eagerBroadcastTopic ? sendPushToTopic(eagerBroadcastTopic, pushPayload) : Promise.resolve(null),
+  ]);
+
+  let fcmDelivery = tokensResult;
+
+  // Fallback topic dispatch only if non-eager topic wasn't sent yet and all direct token sends failed.
+  let targetedRes = eagerTargetedRes;
+  let targetedTopicUsed = eagerTargetedRecipientTopic;
+  if (
+    !targetedRes &&
+    Boolean(cleanRecipientTopicSegment) &&
+    (appTarget === 'merchant' || appTarget === 'captain') &&
+    fcmDelivery.sent_count === 0
+  ) {
+    targetedTopicUsed =
+      appTarget === 'merchant'
+        ? `otlobha_merchant_${cleanRecipientTopicSegment}`
+        : `otlobha_captain_${cleanRecipientTopicSegment}`;
+    targetedRes = await sendPushToTopic(targetedTopicUsed, pushPayload);
+  }
+
+  if (targetedRes && targetedTopicUsed) {
+    if (targetedRes.ok) {
       fcmDelivery = {
         ...fcmDelivery,
         fcm_enabled: true,
         reason: undefined,
         sent_count: Math.max(fcmDelivery.sent_count, 1),
         topic_sent: true,
-        topic_name: targetTopic,
-        topic_message_id: topicRes.messageId,
+        topic_name: targetedTopicUsed,
+        topic_message_id: targetedRes.messageId,
       };
-    } else if (topicRes.errorCode && topicRes.errorCode !== 'fcm_not_configured') {
+    } else if (
+      targetedRes.errorCode &&
+      targetedRes.errorCode !== 'fcm_not_configured' &&
+      fcmDelivery.sent_count === 0
+    ) {
       fcmDelivery = {
         ...fcmDelivery,
-        reason: topicRes.errorCode,
+        reason: targetedRes.errorCode,
         topic_sent: false,
-        topic_name: targetTopic,
+        topic_name: targetedTopicUsed,
+      };
+    }
+  }
+
+  let broadcastRes = eagerBroadcastRes;
+  let broadcastTopicUsed = eagerBroadcastTopic;
+  if (!broadcastRes && !params.recipientId && zoneTarget === 'all' && fcmDelivery.sent_count === 0) {
+    broadcastTopicUsed = broadcastTopicName;
+    broadcastRes = await sendPushToTopic(broadcastTopicUsed, pushPayload);
+  }
+
+  if (broadcastRes && broadcastTopicUsed) {
+    if (broadcastRes.ok) {
+      fcmDelivery = {
+        ...fcmDelivery,
+        fcm_enabled: true,
+        reason: undefined,
+        sent_count: Math.max(fcmDelivery.sent_count, 1),
+        topic_sent: true,
+        topic_name: broadcastTopicUsed,
+        topic_message_id: broadcastRes.messageId,
+      };
+    } else if (broadcastRes.errorCode && broadcastRes.errorCode !== 'fcm_not_configured') {
+      fcmDelivery = {
+        ...fcmDelivery,
+        reason: broadcastRes.errorCode,
+        topic_sent: false,
+        topic_name: broadcastTopicUsed,
       };
     }
   }

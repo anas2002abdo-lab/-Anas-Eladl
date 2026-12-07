@@ -144,9 +144,12 @@ export const ProductDetailCardContent: React.FC<Props> = memo(
 
       if (!savedState?.selectedStoreProductId) {
         const currentInAvail = details.comparison.available_stores.find(
-          (s) => s.product_id === details.product.id
+          (s) => s.product_id === details.product.id && s.merchant_is_open !== false
         );
-        const preferred = details.comparison.available_stores[0] || currentInAvail || null;
+        const firstOpen = details.comparison.available_stores.find(
+          (s) => s.merchant_is_open !== false
+        );
+        const preferred = firstOpen || currentInAvail || details.comparison.available_stores[0] || null;
         if (preferred) setSelectedStoreProductId(preferred.product_id);
       }
 
@@ -208,11 +211,18 @@ export const ProductDetailCardContent: React.FC<Props> = memo(
       ? selectedStore.merchant_id
       : product?.merchant_id || preview?.merchant_id || '';
     const activeListingId = selectedStore ? selectedStore.product_id : product?.id || productId;
-    const activeAvailable = selectedStore
-      ? selectedStore.is_available
+    const activeStoreOpen = selectedStore
+      ? selectedStore.merchant_is_open !== false
       : product
-      ? Boolean(product.is_available)
-      : preview?.is_available ?? true;
+      ? product.merchant_is_open !== false
+      : true;
+    const activeAvailable =
+      activeStoreOpen &&
+      (selectedStore
+        ? selectedStore.is_available
+        : product
+        ? Boolean(product.is_available)
+        : preview?.is_available ?? true);
 
     const hasDiscount = activeBasePrice > activeEffectivePrice;
     const discountPct =
@@ -239,6 +249,10 @@ export const ProductDetailCardContent: React.FC<Props> = memo(
     };
 
     const handleConfirmAdd = () => {
+      if (!activeStoreOpen) {
+        onNotify('عذرًا، هذا المتجر مغلق حاليًا ولا يستقبل طلبات جديدة');
+        return;
+      }
       if (!activeAvailable) return;
       onAddToCart({
         id: activeListingId,
@@ -619,8 +633,8 @@ export const ProductDetailCardContent: React.FC<Props> = memo(
                               <div className="text-[11px] text-slate-500 flex items-center gap-2 mt-0.5">
                                 <span>{st.size_label || details.product.size_label || 'نفس العبوة'}</span>
                                 <span aria-hidden="true">·</span>
-                                <span className="text-emerald-700 font-bold">
-                                  متوفر
+                                <span className={st.merchant_is_open === false ? 'text-rose-700 font-bold' : 'text-emerald-700 font-bold'}>
+                                  {st.merchant_is_open === false ? 'المتجر مغلق' : 'متوفر ومفتوح'}
                                 </span>
                               </div>
                             </div>
@@ -961,7 +975,13 @@ export const ProductDetailCardContent: React.FC<Props> = memo(
                 </>
               ) : (
                 <>
-                  <span>{activeAvailable ? 'أضف إلى السلة' : 'غير متوفر'}</span>
+                  <span>
+                    {!activeStoreOpen
+                      ? 'المتجر مغلق حاليًا'
+                      : activeAvailable
+                      ? 'أضف إلى السلة'
+                      : 'غير متوفر'}
+                  </span>
                   {selectedGiftCount > 0 && (
                     <span className="px-1.5 py-0.5 rounded-md bg-[#F5A623] text-[#3B180E] text-[10px] font-black">
                       +{selectedGiftCount} هدية

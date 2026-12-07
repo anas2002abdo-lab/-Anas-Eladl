@@ -7,6 +7,7 @@ class StorefrontProductCardWidget extends StatelessWidget {
   final VoidCallback onTapDetails;
   final VoidCallback onAdd;
   final VoidCallback onDecrement;
+  final bool? isMerchantOpenOverride;
 
   const StorefrontProductCardWidget({
     super.key,
@@ -15,7 +16,10 @@ class StorefrontProductCardWidget extends StatelessWidget {
     required this.onTapDetails,
     required this.onAdd,
     required this.onDecrement,
+    this.isMerchantOpenOverride,
   });
+
+  bool _isFlagOpen(dynamic v) => !(v == false || v == 0 || v == '0' || v == 'false');
 
   double _toDouble(dynamic v) {
     if (v is num) return v.toDouble();
@@ -69,6 +73,10 @@ class StorefrontProductCardWidget extends StatelessWidget {
         ? Map<String, dynamic>.from(product['active_deal'] as Map)
         : null;
     final activeDealTitle = (activeDeal?['title_ar'] ?? '').toString().trim();
+    final isStoreClosed = isMerchantOpenOverride == false ||
+        (isMerchantOpenOverride == null &&
+            product.containsKey('merchant_is_open') &&
+            !_isFlagOpen(product['merchant_is_open']));
 
     return Container(
       decoration: BoxDecoration(
@@ -162,6 +170,26 @@ class StorefrontProductCardWidget extends StatelessWidget {
                           ),
                         ),
                       ),
+                    if (isStoreClosed)
+                      Positioned(
+                        top: 9,
+                        left: 9,
+                        child: Container(
+                          padding: const EdgeInsets.symmetric(horizontal: 8, vertical: 3.5),
+                          decoration: BoxDecoration(
+                            color: const Color(0xFFE11D48),
+                            borderRadius: BorderRadius.circular(10),
+                          ),
+                          child: const Text(
+                            'المتجر مغلق',
+                            style: TextStyle(
+                              color: Colors.white,
+                              fontSize: 10,
+                              fontWeight: FontWeight.w900,
+                            ),
+                          ),
+                        ),
+                      ),
                     // Floating Quick Add (+) / Stepper (Bottom-Left in RTL)
                     Positioned(
                       bottom: 9,
@@ -170,7 +198,7 @@ class StorefrontProductCardWidget extends StatelessWidget {
                           ? Container(
                               padding: const EdgeInsets.symmetric(horizontal: 4, vertical: 3.5),
                               decoration: BoxDecoration(
-                                color: const Color(0xFFA92224),
+                                color: isStoreClosed ? const Color(0xFF475569) : const Color(0xFFA92224),
                                 borderRadius: BorderRadius.circular(28),
                                 boxShadow: const [
                                   BoxShadow(
@@ -183,19 +211,20 @@ class StorefrontProductCardWidget extends StatelessWidget {
                               child: Row(
                                 mainAxisSize: MainAxisSize.min,
                                 children: [
-                                  InkWell(
-                                    onTap: onAdd,
-                                    borderRadius: BorderRadius.circular(16),
-                                    child: Container(
-                                      width: 28,
-                                      height: 28,
-                                      decoration: BoxDecoration(
-                                        color: Colors.white.withOpacity(0.2),
-                                        shape: BoxShape.circle,
+                                  if (!isStoreClosed)
+                                    InkWell(
+                                      onTap: onAdd,
+                                      borderRadius: BorderRadius.circular(16),
+                                      child: Container(
+                                        width: 28,
+                                        height: 28,
+                                        decoration: BoxDecoration(
+                                          color: Colors.white.withOpacity(0.2),
+                                          shape: BoxShape.circle,
+                                        ),
+                                        child: const Icon(Icons.add, size: 16, color: Colors.white),
                                       ),
-                                      child: const Icon(Icons.add, size: 16, color: Colors.white),
                                     ),
-                                  ),
                                   Padding(
                                     padding: const EdgeInsets.symmetric(horizontal: 8),
                                     child: Text(
@@ -225,29 +254,46 @@ class StorefrontProductCardWidget extends StatelessWidget {
                                 ],
                               ),
                             )
-                          : Material(
-                              color: Colors.white,
-                              shape: const CircleBorder(),
-                              elevation: 4,
-                              shadowColor: const Color(0x260F172A),
-                              child: InkWell(
-                                customBorder: const CircleBorder(),
-                                onTap: onAdd,
-                                child: Container(
-                                  width: 38,
-                                  height: 38,
+                          : isStoreClosed
+                              ? Container(
+                                  padding: const EdgeInsets.symmetric(horizontal: 9, vertical: 5),
                                   decoration: BoxDecoration(
-                                    shape: BoxShape.circle,
+                                    color: const Color(0xFFF1F5F9),
+                                    borderRadius: BorderRadius.circular(14),
                                     border: Border.all(color: const Color(0xFFE2E8F0)),
                                   ),
-                                  child: const Icon(
-                                    Icons.add_rounded,
-                                    size: 22,
-                                    color: Color(0xFFA92224),
+                                  child: const Text(
+                                    'مغلق حاليًا',
+                                    style: TextStyle(
+                                      color: Color(0xFFBE123C),
+                                      fontSize: 10,
+                                      fontWeight: FontWeight.w800,
+                                    ),
+                                  ),
+                                )
+                              : Material(
+                                  color: Colors.white,
+                                  shape: const CircleBorder(),
+                                  elevation: 4,
+                                  shadowColor: const Color(0x260F172A),
+                                  child: InkWell(
+                                    customBorder: const CircleBorder(),
+                                    onTap: onAdd,
+                                    child: Container(
+                                      width: 38,
+                                      height: 38,
+                                      decoration: BoxDecoration(
+                                        shape: BoxShape.circle,
+                                        border: Border.all(color: const Color(0xFFE2E8F0)),
+                                      ),
+                                      child: const Icon(
+                                        Icons.add_rounded,
+                                        size: 22,
+                                        color: Color(0xFFA92224),
+                                      ),
+                                    ),
                                   ),
                                 ),
-                              ),
-                            ),
                     ),
                   ],
                 ),

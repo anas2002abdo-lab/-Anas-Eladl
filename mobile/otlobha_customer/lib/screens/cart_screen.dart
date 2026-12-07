@@ -71,6 +71,7 @@ class _CartScreenState extends State<CartScreen> {
   Map<String, dynamic> _paymentSettings = const {};
   String? _paymentProofDataUrl;
   Uint8List? _paymentProofBytes;
+  Map<String, bool> _liveOpenStates = const {};
 
   @override
   void initState() {
@@ -81,7 +82,18 @@ class _CartScreenState extends State<CartScreen> {
     }
     if (!Platform.environment.containsKey('FLUTTER_TEST')) {
       _refreshPaymentSettings();
+      _refreshLiveOpenStates();
     }
+  }
+
+  Future<void> _refreshLiveOpenStates() async {
+    try {
+      final live = await widget.api.fetchMerchantOpenStates();
+      if (!mounted || live.isEmpty) return;
+      setState(() {
+        _liveOpenStates = live;
+      });
+    } catch (_) {}
   }
 
   Future<void> _refreshPaymentSettings() async {
@@ -548,6 +560,34 @@ class _CartScreenState extends State<CartScreen> {
     }
   }
 
+  bool _isMerchantOpen(
+    String merchantId,
+    List merchants, {
+    List<Map<String, dynamic>>? items,
+  }) {
+    if (merchantId.isNotEmpty && _liveOpenStates.containsKey(merchantId)) {
+      return _liveOpenStates[merchantId]!;
+    }
+    for (final raw in merchants) {
+      if (raw is Map && (raw['id'] ?? '').toString() == merchantId) {
+        final v = raw.containsKey('is_open_now') ? raw['is_open_now'] : raw['is_open'];
+        return v == true || v == 1 || v == '1' || v == 'true';
+      }
+    }
+    if (items != null) {
+      for (final item in items) {
+        final p = item['product'];
+        if (p is Map && p.containsKey('merchant_is_open')) {
+          final v = p['merchant_is_open'];
+          if (v == false || v == 0 || v == '0' || v == 'false') {
+            return false;
+          }
+        }
+      }
+    }
+    return true;
+  }
+
   String _formatQty(double v) {
     final rounded = double.parse(v.toStringAsFixed(3));
     if (rounded == rounded.roundToDouble()) return rounded.toInt().toString();
@@ -630,6 +670,17 @@ class _CartScreenState extends State<CartScreen> {
     final effectiveSubtotal = widget.orderChannel == 'catalog' ? subtotal : 150.0;
     final totalEstimate = (effectiveSubtotal + deliveryEstimate - widget.appliedDiscount).clamp(0.0, 999999.0).toDouble();
     final showCheckoutBar = widget.orderChannel != 'catalog' || cartItems.isNotEmpty;
+    final closedCatalogMerchants = merchantGroups.values
+        .where((grp) => !_isMerchantOpen(
+              '${grp['merchant_id']}',
+              merchants,
+              items: grp['items'] as List<Map<String, dynamic>>?,
+            ))
+        .toList();
+    final freeTextStoreClosed = widget.orderChannel != 'catalog' &&
+        effectiveMerchantId.isNotEmpty &&
+        !_isMerchantOpen(effectiveMerchantId, merchants);
+    final hasClosedStore = (widget.orderChannel == 'catalog' && closedCatalogMerchants.isNotEmpty) || freeTextStoreClosed;
 
     return Column(
       children: [
@@ -662,15 +713,41 @@ class _CartScreenState extends State<CartScreen> {
             value: effectiveMerchantId,
             decoration: const InputDecoration(border: OutlineInputBorder(), labelText: 'المتجر المستلم للطلب الحر'),
             items: merchants
-                .map((m) => DropdownMenuItem<String>(
-                      value: m['id'] as String,
-                      child: Text('${m['business_name_ar']}'),
-                    ))
+                .map((m) {
+                  final open = _isMerchantOpen('${m['id']}', merchants);
+                  return DropdownMenuItem<String>(
+                    value: m['id'] as String,
+                    child: Text('${m['business_name_ar']}${open ? '' : ' — مغلق حاليًا'}'),
+                  );
+                })
                 .toList(),
             onChanged: (v) {
               if (v != null) widget.onSelectMerchant(v);
             },
           ),
+          if (freeTextStoreClosed) ...[
+            const SizedBox(height: 8),
+            Container(
+              padding: const EdgeInsets.symmetric(horizontal: 12, vertical: 9),
+              decoration: BoxDecoration(
+                color: const Color(0xFFFFF1F2),
+                borderRadius: BorderRadius.circular(10),
+                border: Border.all(color: const Color(0xFFFECDD3)),
+              ),
+              child: const Row(
+                children: [
+                  Icon(Icons.lock_clock_rounded, size: 17, color: Color(0xFFBE123C)),
+                  SizedBox(width: 8),
+                  Expanded(
+                    child: Text(
+                      '⛔ هذا المتجر مغلق حاليًا ولا يستقبل طلبات جديدة حتى يفتح.',
+                      style: TextStyle(fontSize: 11.5, fontWeight: FontWeight.w800, color: Color(0xFF9F1239)),
+                    ),
+                  ),
+                ],
+              ),
+            ),
+          ],
           const SizedBox(height: 10),
         ],
         if (zones.isNotEmpty)
@@ -736,15 +813,47 @@ class _CartScreenState extends State<CartScreen> {
                   ...merchantGroups.values.expand((grp) {
                     final grpItems = grp['items'] as List<Map<String, dynamic>>;
                     final grpSubtotal = grp['subtotal'] as double;
+                    final grpMerchantId = '${grp['merchant_id']}';
+                    final grpClosed = !_isMerchantOpen(grpMerchantId, merchants, items: grpItems);
                     return [
                       Container(
                         width: double.infinity,
-                        color: const Color(0xFFF8FAFC),
+                        color: grpClosed ? const Color(0xFFFFF1F2) : const Color(0xFFF8FAFC),
                         padding: const EdgeInsets.symmetric(horizontal: 14, vertical: 8),
                         child: Row(
                           mainAxisAlignment: MainAxisAlignment.spaceBetween,
                           children: [
-                            Text('${grp['merchant_name']}', style: const TextStyle(fontWeight: FontWeight.bold, fontSize: 12, color: Color(0xFF0F172A))),
+                            Expanded(
+                              child: Row(
+                                children: [
+                                  Flexible(
+                                    child: Text(
+                                      '${grp['merchant_name']}',
+                                      overflow: TextOverflow.ellipsis,
+                                      style: TextStyle(
+                                        fontWeight: FontWeight.bold,
+                                        fontSize: 12,
+                                        color: grpClosed ? const Color(0xFF9F1239) : const Color(0xFF0F172A),
+                                      ),
+                                    ),
+                                  ),
+                                  if (grpClosed) ...[
+                                    const SizedBox(width: 6),
+                                    Container(
+                                      padding: const EdgeInsets.symmetric(horizontal: 6, vertical: 2),
+                                      decoration: BoxDecoration(
+                                        color: const Color(0xFFE11D48),
+                                        borderRadius: BorderRadius.circular(6),
+                                      ),
+                                      child: const Text(
+                                        'مغلق حاليًا',
+                                        style: TextStyle(color: Colors.white, fontSize: 9.5, fontWeight: FontWeight.w900),
+                                      ),
+                                    ),
+                                  ],
+                                ],
+                              ),
+                            ),
                             Text('${grpSubtotal.toStringAsFixed(0)} ج.م', style: const TextStyle(fontWeight: FontWeight.bold, fontSize: 12)),
                           ],
                         ),
@@ -776,8 +885,13 @@ class _CartScreenState extends State<CartScreen> {
                                 style: const TextStyle(fontWeight: FontWeight.bold, fontSize: 12),
                               ),
                               IconButton(
-                                onPressed: () => widget.onAddProduct(p, 1),
-                                icon: const Icon(Icons.add_circle, color: Color(0xFFEA580C)),
+                                onPressed: grpClosed
+                                    ? null
+                                    : () => widget.onAddProduct(p, 1),
+                                icon: Icon(
+                                  Icons.add_circle,
+                                  color: grpClosed ? const Color(0xFFCBD5E1) : const Color(0xFFEA580C),
+                                ),
                               ),
                             ],
                           ),
@@ -1016,7 +1130,35 @@ class _CartScreenState extends State<CartScreen> {
                   mainAxisSize: MainAxisSize.min,
                   crossAxisAlignment: CrossAxisAlignment.stretch,
                   children: [
-                    if (missingTransferProof && !widget.isGuest)
+                    if (hasClosedStore)
+                      Container(
+                        margin: const EdgeInsets.only(bottom: 8),
+                        padding: const EdgeInsets.symmetric(horizontal: 10, vertical: 8),
+                        decoration: BoxDecoration(
+                          color: const Color(0xFFFFF1F2),
+                          borderRadius: BorderRadius.circular(10),
+                          border: Border.all(color: const Color(0xFFFECDD3)),
+                        ),
+                        child: Row(
+                          children: [
+                            const Icon(Icons.lock_clock_rounded, size: 18, color: Color(0xFFBE123C)),
+                            const SizedBox(width: 8),
+                            Expanded(
+                              child: Text(
+                                widget.orderChannel == 'catalog'
+                                    ? '⛔ سلتك تحتوي على منتجات من متجر مغلق حاليًا. أزل منتجات المتجر المغلق أولاً لإتمام الطلب.'
+                                    : '⛔ المتجر المختار مغلق حاليًا ولا يستقبل طلبات جديدة حتى يفتح.',
+                                style: const TextStyle(
+                                  fontSize: 11.5,
+                                  fontWeight: FontWeight.w800,
+                                  color: Color(0xFF9F1239),
+                                ),
+                              ),
+                            ),
+                          ],
+                        ),
+                      ),
+                    if (missingTransferProof && !widget.isGuest && !hasClosedStore)
                       Container(
                         margin: const EdgeInsets.only(bottom: 8),
                         padding: const EdgeInsets.symmetric(horizontal: 10, vertical: 8),
@@ -1051,9 +1193,18 @@ class _CartScreenState extends State<CartScreen> {
                         minimumSize: const Size.fromHeight(48),
                         shape: RoundedRectangleBorder(borderRadius: BorderRadius.circular(14)),
                       ),
-                      onPressed: (_submitting || (!widget.isGuest && missingTransferProof))
+                      onPressed: (_submitting || hasClosedStore || (!widget.isGuest && missingTransferProof))
                           ? null
                           : () async {
+                              if (hasClosedStore) {
+                                ScaffoldMessenger.of(context).showSnackBar(
+                                  const SnackBar(
+                                    backgroundColor: Color(0xFFBE123C),
+                                    content: Text('⛔ لا يمكن إرسال الطلب لأن المتجر مغلق حاليًا'),
+                                  ),
+                                );
+                                return;
+                              }
                               if (widget.orderChannel == 'catalog' && cartItems.isEmpty) {
                                 ScaffoldMessenger.of(context).showSnackBar(const SnackBar(content: Text('أضف منتجًا واحدًا على الأقل للسلة')));
                                 return;
@@ -1175,9 +1326,13 @@ class _CartScreenState extends State<CartScreen> {
                           );
                         }
                       } catch (e) {
+                        _refreshLiveOpenStates();
                         if (mounted) {
                           ScaffoldMessenger.of(context).showSnackBar(
-                            SnackBar(content: Text(e.toString().replaceFirst('Exception: ', ''))),
+                            SnackBar(
+                              backgroundColor: const Color(0xFFBE123C),
+                              content: Text(e.toString().replaceFirst('Exception: ', '')),
+                            ),
                           );
                         }
                       } finally {
@@ -1187,11 +1342,13 @@ class _CartScreenState extends State<CartScreen> {
                       child: Text(
                         _submitting
                             ? 'جاري الإرسال...'
-                            : (widget.isGuest
-                                ? 'سجّل الدخول لإتمام الطلب'
-                                : (missingTransferProof
-                                    ? 'أرفق صورة التحويل أولاً لتأكيد الطلب'
-                                    : 'تأكيد وإرسال الطلب الآن · ${totalEstimate.toStringAsFixed(0)} ج.م')),
+                            : (hasClosedStore
+                                ? (widget.orderChannel == 'catalog' ? 'يوجد متجر مغلق في السلة' : 'المتجر مغلق حاليًا')
+                                : (widget.isGuest
+                                    ? 'سجّل الدخول لإتمام الطلب'
+                                    : (missingTransferProof
+                                        ? 'أرفق صورة التحويل أولاً لتأكيد الطلب'
+                                        : 'تأكيد وإرسال الطلب الآن · ${totalEstimate.toStringAsFixed(0)} ج.م'))),
                         style: const TextStyle(fontWeight: FontWeight.w900, fontSize: 14.5),
                       ),
                     ),

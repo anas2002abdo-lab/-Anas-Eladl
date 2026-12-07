@@ -29,6 +29,8 @@ export const OtlobhaProductCard: React.FC<Props> = ({
       ? Math.round(((product.base_price - effPrice) / product.base_price) * 100)
       : 0;
 
+  const isStoreClosed = product.merchant_is_open === false;
+
   return (
     <article className="bg-white rounded-[22px] border border-slate-200/75 shadow-[0_4px_18px_rgba(15,23,42,0.045)] hover:shadow-[0_12px_28px_rgba(15,23,42,0.09)] transition-all duration-200 flex flex-col overflow-hidden group">
       {/* Large, Crystal-Clear Square Product Showcase */}
@@ -51,7 +53,11 @@ export const OtlobhaProductCard: React.FC<Props> = ({
         )}
 
         {/* Single disciplined top-right discount/offer indicator */}
-        {discountPct > 0 ? (
+        {isStoreClosed ? (
+          <div className="absolute top-2.5 right-2.5 px-2.5 py-1 rounded-xl bg-rose-700 text-white text-[11px] font-extrabold shadow-sm">
+            المتجر مغلق
+          </div>
+        ) : discountPct > 0 ? (
           <div className="absolute top-2.5 right-2.5 px-2.5 py-1 rounded-xl bg-[#A92224] text-white text-[11px] font-extrabold shadow-sm tabular-nums">
             خصم {discountPct}%
           </div>
@@ -66,7 +72,11 @@ export const OtlobhaProductCard: React.FC<Props> = ({
           onClick={(e) => e.stopPropagation()}
           className="absolute bottom-2.5 left-2.5 z-10"
         >
-          {cartQty > 0 ? (
+          {isStoreClosed ? (
+            <span className="px-2.5 py-1 rounded-full bg-slate-200/95 text-slate-600 text-[10.5px] font-bold shadow-xs">
+              مغلق حاليًا
+            </span>
+          ) : cartQty > 0 ? (
             <div className="flex items-center gap-1 bg-[#A92224] text-white rounded-full p-1 shadow-[0_6px_16px_rgba(169,34,36,0.3)]">
               <button
                 type="button"

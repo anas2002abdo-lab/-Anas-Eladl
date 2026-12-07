@@ -57,6 +57,33 @@ class OtlobhaCaptainApi {
           ? {'Authorization': 'Bearer $_accessToken'}
           : const {};
 
+  bool _isJwtNearExpiry(String token, {Duration skew = const Duration(seconds: 90)}) {
+    try {
+      final parts = token.split('.');
+      if (parts.length != 3) return false;
+      final normalized = base64Url.normalize(parts[1]);
+      final payloadMap = jsonDecode(utf8.decode(base64Url.decode(normalized)));
+      if (payloadMap is! Map || payloadMap['exp'] == null) return false;
+      final expSec = num.tryParse(payloadMap['exp'].toString())?.toInt();
+      if (expSec == null || expSec <= 0) return false;
+      final expiresAt = DateTime.fromMillisecondsSinceEpoch(expSec * 1000, isUtc: true);
+      return DateTime.now().toUtc().add(skew).isAfter(expiresAt);
+    } catch (_) {
+      return false;
+    }
+  }
+
+  Future<bool> ensureFreshAccessToken() async {
+    await reloadTokensFromStorage();
+    final cur = _accessToken?.trim() ?? '';
+    if (cur.isEmpty || _isJwtNearExpiry(cur)) {
+      if ((_refreshToken?.trim() ?? '').isNotEmpty) {
+        await _refreshAccessToken();
+      }
+    }
+    return (_accessToken?.trim() ?? '').isNotEmpty;
+  }
+
   /// Normalizes API_BASE_URL by removing trailing slashes and accidental trailing '/api'
   /// so endpoints never resolve to '/api/api/...'.
   static String normalizeBaseUrl(String raw) {

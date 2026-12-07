@@ -277,6 +277,12 @@ class _StoresOrderScreenState extends State<StoresOrderScreen> {
     return sale != null && base != null && sale < base;
   }
 
+  bool _isMerchantOpen(Map? m) {
+    if (m == null) return true;
+    final raw = m.containsKey('is_open_now') ? m['is_open_now'] : m['is_open'];
+    return raw == true || raw == 1 || raw == '1' || raw == 'true';
+  }
+
   @override
   Widget build(BuildContext context) {
     final merchants = ((widget.bootstrap['merchants'] as List?) ?? [])
@@ -300,6 +306,7 @@ class _StoresOrderScreenState extends State<StoresOrderScreen> {
           (m) => m?['id'] == _selectedMerchantId,
           orElse: () => null,
         );
+    final isSelectedClosed = selectedMerchant != null && !_isMerchantOpen(selectedMerchant);
 
     final offersCategoryIds = _getOffersCategoryIds();
 
@@ -421,6 +428,7 @@ class _StoresOrderScreenState extends State<StoresOrderScreen> {
                       final mId = '${m['id']}';
                       final selected = mId == _selectedMerchantId;
                       final flashing = mId == _flashingMerchantId;
+                      final mOpen = _isMerchantOpen(m is Map ? m : null);
                       return GestureDetector(
                         onTap: () => _triggerFlashMerchant(mId),
                         child: SizedBox(
@@ -437,12 +445,14 @@ class _StoresOrderScreenState extends State<StoresOrderScreen> {
                                   decoration: BoxDecoration(
                                     shape: BoxShape.circle,
                                     border: Border.all(
-                                      color: flashing
-                                          ? const Color(0xFFF5A623)
-                                          : selected
-                                              ? const Color(0xFFEA580C)
-                                              : Colors.black12,
-                                      width: selected || flashing ? 2.5 : 1.5,
+                                      color: !mOpen
+                                          ? const Color(0xFFE11D48)
+                                          : flashing
+                                              ? const Color(0xFFF5A623)
+                                              : selected
+                                                  ? const Color(0xFFEA580C)
+                                                  : Colors.black12,
+                                      width: selected || flashing || !mOpen ? 2.5 : 1.5,
                                     ),
                                     boxShadow: [
                                       BoxShadow(
@@ -467,6 +477,20 @@ class _StoresOrderScreenState extends State<StoresOrderScreen> {
                                             child: const Icon(Icons.storefront, color: Color(0xFFEA580C), size: 30),
                                           ),
                                         ),
+                                        if (!mOpen)
+                                          Align(
+                                            alignment: Alignment.bottomCenter,
+                                            child: Container(
+                                              width: double.infinity,
+                                              color: const Color(0xCCE11D48),
+                                              padding: const EdgeInsets.symmetric(vertical: 2),
+                                              child: const Text(
+                                                'مغلق',
+                                                textAlign: TextAlign.center,
+                                                style: TextStyle(color: Colors.white, fontSize: 9, fontWeight: FontWeight.w900),
+                                              ),
+                                            ),
+                                          ),
                                         AnimatedOpacity(
                                           opacity: flashing ? 0.55 : 0.0,
                                           duration: const Duration(milliseconds: 200),
@@ -540,6 +564,29 @@ class _StoresOrderScreenState extends State<StoresOrderScreen> {
                           const Icon(Icons.arrow_back_ios_new_rounded, size: 14, color: Color(0xFFA92224)),
                         ],
                       ),
+                    ),
+                  ),
+                ],
+                if (isSelectedClosed) ...[
+                  const SizedBox(height: 8),
+                  Container(
+                    padding: const EdgeInsets.symmetric(horizontal: 12, vertical: 10),
+                    decoration: BoxDecoration(
+                      color: const Color(0xFFFFF1F2),
+                      borderRadius: BorderRadius.circular(12),
+                      border: Border.all(color: const Color(0xFFFECDD3)),
+                    ),
+                    child: const Row(
+                      children: [
+                        Icon(Icons.lock_clock_rounded, size: 18, color: Color(0xFFBE123C)),
+                        SizedBox(width: 8),
+                        Expanded(
+                          child: Text(
+                            '⛔ هذا المتجر مغلق حاليًا ولا يستقبل طلبات جديدة حتى يفتح.',
+                            style: TextStyle(fontSize: 12, fontWeight: FontWeight.w800, color: Color(0xFF9F1239)),
+                          ),
+                        ),
+                      ],
                     ),
                   ),
                 ],
@@ -803,8 +850,22 @@ class _StoresOrderScreenState extends State<StoresOrderScreen> {
                             ),
                           if (qty > 0) Text('$qty', style: const TextStyle(fontWeight: FontWeight.bold)),
                           IconButton(
-                            icon: const Icon(Icons.add_circle, color: Color(0xFFEA580C)),
-                            onPressed: () => widget.onAddProduct(p, 1),
+                            icon: Icon(
+                              isSelectedClosed ? Icons.lock_clock_rounded : Icons.add_circle,
+                              color: isSelectedClosed ? const Color(0xFF94A3B8) : const Color(0xFFEA580C),
+                            ),
+                            onPressed: isSelectedClosed
+                                ? () {
+                                    ScaffoldMessenger.of(context)
+                                      ..hideCurrentSnackBar()
+                                      ..showSnackBar(
+                                        const SnackBar(
+                                          backgroundColor: Color(0xFFBE123C),
+                                          content: Text('⛔ هذا المتجر مغلق حاليًا ولا يستقبل طلبات جديدة'),
+                                        ),
+                                      );
+                                  }
+                                : () => widget.onAddProduct({...p, 'merchant_is_open': true}, 1),
                           ),
                         ],
                       ),
@@ -899,12 +960,14 @@ class _StoresOrderScreenState extends State<StoresOrderScreen> {
                   const SizedBox(height: 16),
                   ElevatedButton(
                     style: ElevatedButton.styleFrom(
-                      backgroundColor: const Color(0xFFEA580C),
-                      foregroundColor: Colors.white,
+                      backgroundColor: isSelectedClosed ? const Color(0xFFCBD5E1) : const Color(0xFFEA580C),
+                      foregroundColor: isSelectedClosed ? const Color(0xFF475569) : Colors.white,
                       minimumSize: const Size.fromHeight(48),
                     ),
-                    onPressed: _submitting ? null : () => _submitFreeOrder(zones),
-                    child: const Text('إرسال الطلب الحر للتسعير'),
+                    onPressed: (_submitting || isSelectedClosed)
+                        ? null
+                        : () => _submitFreeOrder(zones, isSelectedClosed: isSelectedClosed),
+                    child: Text(isSelectedClosed ? 'المتجر مغلق حاليًا' : 'إرسال الطلب الحر للتسعير'),
                   ),
                 ],
               ),
@@ -927,7 +990,16 @@ class _StoresOrderScreenState extends State<StoresOrderScreen> {
     }
   }
 
-  Future<void> _submitFreeOrder(List zones) async {
+  Future<void> _submitFreeOrder(List zones, {bool isSelectedClosed = false}) async {
+    if (isSelectedClosed) {
+      ScaffoldMessenger.of(context).showSnackBar(
+        const SnackBar(
+          backgroundColor: Color(0xFFBE123C),
+          content: Text('⛔ هذا المتجر مغلق حاليًا ولا يستقبل طلبات جديدة'),
+        ),
+      );
+      return;
+    }
     if (_selectedMerchantId.isEmpty || _freeOrderCtrl.text.trim().isEmpty) return;
 
     final zoneObj = zones.firstWhere((z) => z['id'] == _selectedZoneId, orElse: () => {'name_ar': 'وسط مدينة المنزلة'});

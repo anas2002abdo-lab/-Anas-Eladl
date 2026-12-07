@@ -166,6 +166,8 @@ export interface MerchantRecord {
   terms_accepted?: boolean;
   terms_accepted_at?: string | null;
   image_url?: string;
+  cover_image_url?: string;
+  description_ar?: string;
   commission_rate: number;
   verification_status: 'pending' | 'approved' | 'rejected' | 'suspended';
   supports_free_order: boolean;
@@ -402,6 +404,8 @@ export interface StorefrontProductCard {
   stock_quantity: number;
   min_order_qty: number;
   is_available: boolean;
+  merchant_is_open?: boolean;
+  merchant_image_url?: string;
   requires_prescription?: boolean;
   purchase_count?: number;
   stores_count: number;
