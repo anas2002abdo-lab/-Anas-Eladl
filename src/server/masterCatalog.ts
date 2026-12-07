@@ -3668,6 +3668,7 @@ export function registerMasterCatalogRoutes(app: Express): void {
       searchAssistantCandidateProducts(tokens, preferCheapest, limit);
 
     try {
+      res.setHeader('Cache-Control', 'no-store');
       const norm = normalizeText(message);
       const wantsCheapest = norm.includes('ارخص') || norm.includes('اقل سعر') || norm.includes('سعر');
       const stopWords = new Set([
@@ -3760,10 +3761,14 @@ export function registerMasterCatalogRoutes(app: Express): void {
       });
     } catch (err) {
       if (err instanceof GeminiAssistantError) {
-        console.error(`[OtlobhaAssistant] ${err.code} (${err.statusCode}): ${err.message}`);
+        console.error(
+          `[OtlobhaAssistant] ${err.code} (${err.statusCode}): ${err.message}`,
+          err.attempts ? JSON.stringify(err.attempts) : ''
+        );
         return res.status(err.statusCode).json({
           error: err.message,
           error_code: err.code,
+          retryable: err.statusCode === 503 || err.statusCode === 504 || err.statusCode === 429,
         });
       }
       console.error('[OtlobhaAssistant] Unexpected error:', err);

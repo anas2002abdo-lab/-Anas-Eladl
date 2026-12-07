@@ -387,6 +387,7 @@ export function runSmartDispatch(params: {
   max_location_age_min?: number;
   require_fresh_location?: boolean;
   exclude_captain_ids?: string[];
+  allowed_captain_ids?: string[];
 }) {
   const config = db.prepare('SELECT * FROM dispatch_config WHERE id = ?').get('default') as DispatchConfig & {
     priority_mode?: string;
@@ -411,6 +412,10 @@ export function runSmartDispatch(params: {
     ).map((r) => String(r.captain_id))
   );
   const manualExcludedIds = new Set<string>((params.exclude_captain_ids || []).map((id) => String(id)));
+  const hasAllowedFilter = params.allowed_captain_ids !== undefined;
+  const allowedCaptainIds = hasAllowedFilter
+    ? new Set<string>((params.allowed_captain_ids || []).map((id) => String(id).trim()).filter(Boolean))
+    : null;
   const maxAgeMin = params.max_location_age_min ?? CAPTAIN_GPS_MAX_AGE_MIN;
   const requireFresh = params.require_fresh_location !== false;
 
@@ -434,6 +439,10 @@ export function runSmartDispatch(params: {
   }> = [];
 
   for (const c of rows) {
+    if (allowedCaptainIds && !allowedCaptainIds.has(String(c.id))) {
+      excluded.push({ captain_name: c.full_name, reason: 'المتجر مخصص لطيارين محددين فقط' });
+      continue;
+    }
     if (manualExcludedIds.has(String(c.id))) {
       excluded.push({ captain_name: c.full_name, reason: 'تم استبعاده في محاولة ترشيح سابقة' });
       continue;

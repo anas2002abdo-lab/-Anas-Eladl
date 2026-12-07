@@ -3,6 +3,7 @@ import type { Express, NextFunction, Request, Response } from 'express';
 import {
   ALL_ADMIN_ROLES,
   isAdminAuth,
+  isDedicatedCaptainsMerchantEmail,
   optionalAuth,
   requireAuth,
   requireRole,
@@ -1579,6 +1580,12 @@ export function registerMerchantOnboardingRoutes(app: Express, deps: MerchantOnb
       .get(merchantId) as Record<string, unknown>;
 
     const { password_hash: _pw, ...safeMerchant } = merchant;
+    const canManageDedicated = isDedicatedCaptainsMerchantEmail(
+      merchant.email != null ? String(merchant.email) : ''
+    );
+    const dedicatedIds = canManageDedicated
+      ? safeJsonParse<string[]>(merchant.dedicated_captain_ids_json, []).map((v) => String(v || '').trim()).filter(Boolean)
+      : [];
 
     res.json({
       ok: true,
@@ -1588,6 +1595,9 @@ export function registerMerchantOnboardingRoutes(app: Express, deps: MerchantOnb
         is_open: Boolean(merchant.is_open_now),
         supports_free_order: Boolean(merchant.supports_free_order),
         activity_category: activityProfile.category,
+        can_manage_dedicated_captains: canManageDedicated,
+        dedicated_captains_only: canManageDedicated && Number(merchant.dedicated_captains_only || 0) === 1,
+        dedicated_captain_ids: dedicatedIds,
       },
       activity_profile: activityProfile,
       staff_roles_catalog: Object.values(MERCHANT_STAFF_ROLES),

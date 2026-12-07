@@ -8,6 +8,7 @@ import 'package:firebase_messaging/firebase_messaging.dart';
 import 'package:flutter/material.dart';
 import 'package:flutter/services.dart';
 import 'package:flutter_localizations/flutter_localizations.dart';
+import 'package:geolocator/geolocator.dart';
 import 'package:google_sign_in/google_sign_in.dart';
 import 'package:shared_preferences/shared_preferences.dart';
 import 'package:url_launcher/url_launcher.dart';
@@ -146,6 +147,9 @@ class _CustomerShellState extends State<CustomerShell> with WidgetsBindingObserv
   String _customerEmail = '';
   String _customerPhone = '';
   String _addressLandmark = '';
+  double? _customerLat;
+  double? _customerLng;
+  bool _gpsSyncInFlight = false;
   Timer? _pollTimer;
   WebSocketChannel? _ridesWs;
   StreamSubscription? _ridesSub;
@@ -631,6 +635,7 @@ class _CustomerShellState extends State<CustomerShell> with WidgetsBindingObserv
           _customerName = savedUser['full_name']?.toString() ?? '';
           _customerPhone = savedUser['phone']?.toString() ?? '';
           _addressLandmark = savedUser['address_landmark']?.toString() ?? '';
+          _applyCustomerCoordsFromMap(savedUser);
           final zoneId = savedUser['default_zone_id']?.toString() ?? '';
           if (zoneId.isNotEmpty) _selectedZoneId = zoneId;
           _index = savedTab.clamp(0, 5);
@@ -639,6 +644,7 @@ class _CustomerShellState extends State<CustomerShell> with WidgetsBindingObserv
         });
         if (!needsProfile) {
           _loadData();
+          _syncCustomerGps(requestPermission: false);
           CustomerPushNotificationService.instance.registerForAuthenticatedUser(api);
           _maybeTriggerEmailVerificationNotification();
         }
@@ -1155,6 +1161,7 @@ class _CustomerShellState extends State<CustomerShell> with WidgetsBindingObserv
       if (email.isNotEmpty) _customerEmail = email;
       _customerPhone = phone;
       _addressLandmark = addr;
+      _applyCustomerCoordsFromMap(cust);
       _isEmailVerified = nowVerified;
       if (zoneId.isNotEmpty) _selectedZoneId = zoneId;
       api.persistUserSnapshot(Map<String, dynamic>.from(cust));
@@ -1182,6 +1189,101 @@ class _CustomerShellState extends State<CustomerShell> with WidgetsBindingObserv
       } else if (!nowVerified) {
         _maybeTriggerEmailVerificationNotification();
       }
+    }
+  }
+
+  void _applyCustomerCoordsFromMap(Map? raw) {
+    if (raw == null) return;
+    final lat = (raw['last_lat'] as num?)?.toDouble() ?? double.tryParse('${raw['last_lat'] ?? ''}');
+    final lng = (raw['last_lng'] as num?)?.toDouble() ?? double.tryParse('${raw['last_lng'] ?? ''}');
+    if (lat != null && lng != null && lat.isFinite && lng.isFinite && (lat != 0 || lng != 0)) {
+      _customerLat = lat;
+      _customerLng = lng;
+    }
+  }
+
+  void _onCustomerLocationUpdated(double lat, double lng) {
+    if (!lat.isFinite || !lng.isFinite || (lat == 0 && lng == 0)) return;
+    if (mounted) {
+      setState(() {
+        _customerLat = lat;
+        _customerLng = lng;
+        _currentUserSnapshot = {
+          ..._currentUserSnapshot,
+          'last_lat': lat,
+          'last_lng': lng,
+        };
+      });
+    } else {
+      _customerLat = lat;
+      _customerLng = lng;
+    }
+    if (!_isGuest && _isAuthenticated) {
+      api.persistUserSnapshot(_currentUserSnapshot);
+      api
+          .updateCustomerLocation(
+            lat: lat,
+            lng: lng,
+            addressLandmark: _addressLandmark,
+            defaultZoneId: _selectedZoneId,
+          )
+          .catchError((_) => <String, dynamic>{});
+    }
+  }
+
+  Future<void> _syncCustomerGps({bool requestPermission = false, bool showFeedback = false}) async {
+    if (_isFlutterTest || _gpsSyncInFlight) return;
+    _gpsSyncInFlight = true;
+    try {
+      final enabled = await Geolocator.isLocationServiceEnabled();
+      if (!enabled) {
+        if (showFeedback && mounted) {
+          ScaffoldMessenger.of(context).showSnackBar(
+            const SnackBar(content: Text('يرجى تفعيل خدمة الموقع (GPS) على الهاتف أولاً')),
+          );
+        }
+        return;
+      }
+      var perm = await Geolocator.checkPermission();
+      if (perm == LocationPermission.denied && requestPermission) {
+        perm = await Geolocator.requestPermission();
+      }
+      if (perm != LocationPermission.whileInUse && perm != LocationPermission.always) {
+        if (showFeedback && mounted) {
+          ScaffoldMessenger.of(context).showSnackBar(
+            const SnackBar(content: Text('لم يتم منح صلاحية الموقع لتحديد الإحداثيات')),
+          );
+        }
+        return;
+      }
+      Position? pos;
+      try {
+        pos = await Geolocator.getCurrentPosition(
+          locationSettings: const LocationSettings(accuracy: LocationAccuracy.high, timeLimit: Duration(seconds: 7)),
+        );
+      } catch (_) {
+        pos = await Geolocator.getLastKnownPosition();
+      }
+      if (pos != null) {
+        _onCustomerLocationUpdated(pos.latitude, pos.longitude);
+        if (showFeedback && mounted) {
+          ScaffoldMessenger.of(context).showSnackBar(
+            SnackBar(
+              content: Text(
+                'تم تحديث إحداثيات موقعك (${pos.latitude.toStringAsFixed(5)}, ${pos.longitude.toStringAsFixed(5)}) ✓',
+              ),
+            ),
+          );
+        }
+      }
+    } catch (_) {
+      if (showFeedback && mounted) {
+        ScaffoldMessenger.of(context).showSnackBar(
+          const SnackBar(content: Text('تعذر التقاط موقع GPS حاليًا')),
+        );
+      }
+    } finally {
+      _gpsSyncInFlight = false;
     }
   }
 
@@ -1775,6 +1877,8 @@ class _CustomerShellState extends State<CustomerShell> with WidgetsBindingObserv
       _customerEmail = '';
       _customerPhone = '';
       _addressLandmark = '';
+      _customerLat = null;
+      _customerLng = null;
       _bootstrap = {};
       _quickCart.clear();
       _cartProductsCache.clear();
@@ -2063,6 +2167,8 @@ class _CustomerShellState extends State<CustomerShell> with WidgetsBindingObserv
                                     _customerEmail = '';
                                     _customerPhone = '';
                                     _addressLandmark = '';
+                                    _customerLat = null;
+                                    _customerLng = null;
                                     _bootstrap = {};
                                     _quickCart.clear();
                                     _cartProductsCache.clear();
@@ -2264,17 +2370,60 @@ class _CustomerShellState extends State<CustomerShell> with WidgetsBindingObserv
                   if (zones.isNotEmpty)
                     DropdownButtonFormField<String>(
                       value: zones.any((z) => z['id'] == _selectedZoneId) ? _selectedZoneId : zones.first['id']?.toString(),
-                      decoration: const InputDecoration(
-                        border: OutlineInputBorder(),
-                        labelText: 'منطقة التوصيل في المنزلة',
+                      isExpanded: true,
+                      isDense: true,
+                      itemHeight: null,
+                      menuMaxHeight: 360,
+                      decoration: InputDecoration(
+                        border: OutlineInputBorder(borderRadius: BorderRadius.circular(12)),
+                        labelText: 'منطقة التوصيل',
+                        labelStyle: const TextStyle(fontSize: 12.5, fontWeight: FontWeight.w700),
+                        contentPadding: const EdgeInsets.symmetric(horizontal: 10, vertical: 8),
                         isDense: true,
                       ),
-                      items: zones
-                          .map((z) => DropdownMenuItem<String>(
-                                value: z['id']?.toString(),
-                                child: Text('${z['name_ar']} (+${z['remote_area_fee']} ج.م)', style: const TextStyle(fontSize: 13)),
-                              ))
-                          .toList(),
+                      selectedItemBuilder: (context) => zones.map((z) {
+                        final fee = (z['remote_area_fee'] as num?)?.toDouble() ?? 0.0;
+                        final feeLabel = fee > 0 ? '+${fee.toStringAsFixed(0)} ج.م' : 'توصيل أساسي';
+                        return Align(
+                          alignment: Alignment.centerRight,
+                          child: Text(
+                            '${z['name_ar']} ($feeLabel)',
+                            maxLines: 1,
+                            overflow: TextOverflow.ellipsis,
+                            style: const TextStyle(fontSize: 12.5, fontWeight: FontWeight.w700),
+                          ),
+                        );
+                      }).toList(),
+                      items: zones.map((z) {
+                        final fee = (z['remote_area_fee'] as num?)?.toDouble() ?? 0.0;
+                        final feeLabel = fee > 0 ? '+${fee.toStringAsFixed(0)} ج.م' : 'توصيل أساسي';
+                        return DropdownMenuItem<String>(
+                          value: z['id']?.toString(),
+                          child: Padding(
+                            padding: const EdgeInsets.symmetric(vertical: 6),
+                            child: Row(
+                              children: [
+                                Expanded(
+                                  child: Text(
+                                    '${z['name_ar']}',
+                                    softWrap: true,
+                                    style: const TextStyle(fontSize: 13, fontWeight: FontWeight.w700, height: 1.3),
+                                  ),
+                                ),
+                                const SizedBox(width: 8),
+                                Text(
+                                  feeLabel,
+                                  style: TextStyle(
+                                    fontSize: 11.5,
+                                    fontWeight: FontWeight.w800,
+                                    color: fee > 0 ? const Color(0xFFC2410C) : const Color(0xFF047857),
+                                  ),
+                                ),
+                              ],
+                            ),
+                          ),
+                        );
+                      }).toList(),
                       onChanged: (val) {
                         if (val != null) {
                           setState(() => _selectedZoneId = val);
@@ -2485,6 +2634,7 @@ class _CustomerShellState extends State<CustomerShell> with WidgetsBindingObserv
                 _customerName = user['full_name']?.toString() ?? '';
                 _customerPhone = user['phone']?.toString() ?? '';
                 _addressLandmark = user['address_landmark']?.toString() ?? '';
+                _applyCustomerCoordsFromMap(user);
                 final zoneId = user['default_zone_id']?.toString() ?? '';
                 if (zoneId.isNotEmpty) _selectedZoneId = zoneId;
                 if (!wasGuest) _index = 0;
@@ -2493,6 +2643,7 @@ class _CustomerShellState extends State<CustomerShell> with WidgetsBindingObserv
               _persistNavState(guest: false, tabIndex: _index);
               if (!needsProfile) {
                 _loadData();
+                _syncCustomerGps(requestPermission: false);
                 CustomerPushNotificationService.instance.registerForAuthenticatedUser(api);
                 _maybeTriggerEmailVerificationNotification();
                 if (_pendingPushTap != null) {
@@ -2525,11 +2676,13 @@ class _CustomerShellState extends State<CustomerShell> with WidgetsBindingObserv
             _customerName = updatedUser['full_name']?.toString() ?? _customerName;
             _customerPhone = updatedUser['phone']?.toString() ?? _customerPhone;
             _addressLandmark = updatedUser['address_landmark']?.toString() ?? _addressLandmark;
+            _applyCustomerCoordsFromMap(updatedUser);
             final zoneId = updatedUser['default_zone_id']?.toString() ?? '';
             if (zoneId.isNotEmpty) _selectedZoneId = zoneId;
           });
           api.persistUserSnapshot(updatedUser);
           _loadData();
+          _syncCustomerGps(requestPermission: false);
           CustomerPushNotificationService.instance.registerForAuthenticatedUser(api);
           _maybeTriggerEmailVerificationNotification();
           if (_pendingPushTap != null) {
@@ -2644,6 +2797,9 @@ class _CustomerShellState extends State<CustomerShell> with WidgetsBindingObserv
         customerPhone: _customerPhone,
         selectedZoneId: _selectedZoneId,
         addressLandmark: _addressLandmark,
+        customerLat: _customerLat,
+        customerLng: _customerLng,
+        onLocationUpdated: _onCustomerLocationUpdated,
         onOpenTripChat: _openTripChat,
         onOpenStore: _openStorePage,
       ),
@@ -2657,6 +2813,9 @@ class _CustomerShellState extends State<CustomerShell> with WidgetsBindingObserv
         customerName: _customerName,
         customerPhone: _customerPhone,
         addressLandmark: _addressLandmark,
+        customerLat: _customerLat,
+        customerLng: _customerLng,
+        onLocationUpdated: _onCustomerLocationUpdated,
         orderChannel: _orderChannel,
         couponCode: _couponCode,
         appliedDiscount: _appliedDiscount,
@@ -2686,6 +2845,9 @@ class _CustomerShellState extends State<CustomerShell> with WidgetsBindingObserv
         customerName: _customerName,
         customerPhone: _customerPhone,
         addressLandmark: _addressLandmark,
+        customerLat: _customerLat,
+        customerLng: _customerLng,
+        onCaptureGps: () => _syncCustomerGps(requestPermission: true, showFeedback: true),
         isGuest: _isGuest,
         onRequireAuth: _openAuthFromGuest,
         onSaveProfile: (n, p, a) async {
@@ -2694,6 +2856,8 @@ class _CustomerShellState extends State<CustomerShell> with WidgetsBindingObserv
             phone: p,
             addressLandmark: a,
             defaultZoneId: _selectedZoneId,
+            lastLat: _customerLat,
+            lastLng: _customerLng,
           );
           final updated = res['customer'];
           if (mounted) {
@@ -2702,6 +2866,7 @@ class _CustomerShellState extends State<CustomerShell> with WidgetsBindingObserv
                 _customerName = updated['full_name']?.toString() ?? n;
                 _customerPhone = updated['phone']?.toString() ?? p;
                 _addressLandmark = updated['address_landmark']?.toString() ?? a;
+                _applyCustomerCoordsFromMap(updated);
                 final z = updated['default_zone_id']?.toString() ?? '';
                 if (z.isNotEmpty) _selectedZoneId = z;
               } else {

@@ -274,7 +274,9 @@ export function initDatabase(): void {
       pharmacy_license_no TEXT,
       pharmacist_name TEXT,
       syndicate_no TEXT,
-      orders_count INTEGER NOT NULL DEFAULT 0
+      orders_count INTEGER NOT NULL DEFAULT 0,
+      dedicated_captain_ids_json TEXT NOT NULL DEFAULT '[]',
+      dedicated_captains_only INTEGER NOT NULL DEFAULT 0
     );
 
     CREATE TABLE IF NOT EXISTS orders (
@@ -961,6 +963,8 @@ export function initDatabase(): void {
     ['lng', 'ALTER TABLE merchants ADD COLUMN lng REAL'],
     ['swipe_deck_product_id', "ALTER TABLE merchants ADD COLUMN swipe_deck_product_id TEXT NOT NULL DEFAULT ''"],
     ['swipe_deck_index', 'ALTER TABLE merchants ADD COLUMN swipe_deck_index INTEGER NOT NULL DEFAULT 0'],
+    ['dedicated_captain_ids_json', "ALTER TABLE merchants ADD COLUMN dedicated_captain_ids_json TEXT NOT NULL DEFAULT '[]'"],
+    ['dedicated_captains_only', 'ALTER TABLE merchants ADD COLUMN dedicated_captains_only INTEGER NOT NULL DEFAULT 0'],
   ];
   for (const [col, sql] of merAlterDefs) {
     if (!merCols.some((c) => c.name === col)) {

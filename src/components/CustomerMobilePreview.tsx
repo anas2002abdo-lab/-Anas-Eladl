@@ -6,6 +6,7 @@ import {
   Car,
   CheckCircle2,
   ChefHat,
+  ChevronDown,
   ClipboardList,
   Clock,
   Copy,
@@ -187,6 +188,7 @@ export const CustomerMobilePreview: React.FC<Props> = ({ lang, onNotify, onRefre
   const [customerName, setCustomerName] = useState(customerSession?.full_name || '');
   const [customerPhone, setCustomerPhone] = useState(customerSession?.phone || '');
   const [selectedZoneId, setSelectedZoneId] = useState('zn_city_center');
+  const [checkoutZoneDropdownOpen, setCheckoutZoneDropdownOpen] = useState(false);
   const [addressLandmark, setAddressLandmark] = useState('');
   const [deleteAccountModalOpen, setDeleteAccountModalOpen] = useState(false);
   const [savingProfile, setSavingProfile] = useState(false);
@@ -253,6 +255,9 @@ export const CustomerMobilePreview: React.FC<Props> = ({ lang, onNotify, onRefre
     setSupportTickets([]);
     setPendingRatings([]);
     setWalletBalance(0);
+    setHasExplicitPickupCoords(false);
+    setPickupLat(31.1583);
+    setPickupLng(31.9369);
     setShowInbox(false);
     setTab('home');
     try {
@@ -310,6 +315,7 @@ export const CustomerMobilePreview: React.FC<Props> = ({ lang, onNotify, onRefre
   const [rideVehicle, setRideVehicle] = useState<'moto' | 'tuktuk' | 'car'>('moto');
   const [pickupLat, setPickupLat] = useState<number>(31.1583);
   const [pickupLng, setPickupLng] = useState<number>(31.9369);
+  const [hasExplicitPickupCoords, setHasExplicitPickupCoords] = useState<boolean>(false);
   const [pickupAddress, setPickupAddress] = useState<string>('موقعي الحالي (GPS) — وسط المنزلة');
   const [rideDropoff, setRideDropoff] = useState('موقف المنزلة العمومي');
   const [rideDropoffLat, setRideDropoffLat] = useState<number | null>(31.1645);
@@ -538,8 +544,45 @@ export const CustomerMobilePreview: React.FC<Props> = ({ lang, onNotify, onRefre
       if (boot.customer.address_landmark && !addressLandmark) setAddressLandmark(String(boot.customer.address_landmark));
       if (boot.customer.default_zone_id) setSelectedZoneId(String(boot.customer.default_zone_id));
       if (boot.customer.last_lat && boot.customer.last_lng) {
-        setPickupLat(Number(boot.customer.last_lat));
-        setPickupLng(Number(boot.customer.last_lng));
+        const latNum = Number(boot.customer.last_lat);
+        const lngNum = Number(boot.customer.last_lng);
+        if (Number.isFinite(latNum) && Number.isFinite(lngNum) && (Math.abs(latNum) > 0.0001 || Math.abs(lngNum) > 0.0001)) {
+          setPickupLat(latNum);
+          setPickupLng(lngNum);
+          if (Math.abs(latNum - 31.1583) >= 0.000015 || Math.abs(lngNum - 31.9369) >= 0.000015) {
+            setHasExplicitPickupCoords(true);
+          }
+        }
+      } else if (typeof navigator !== 'undefined' && navigator.geolocation && navigator.permissions?.query) {
+        navigator.permissions
+          .query({ name: 'geolocation' as PermissionName })
+          .then((perm) => {
+            if (perm.state !== 'granted') return;
+            navigator.geolocation.getCurrentPosition(
+              (pos) => {
+                const lat = Number(pos.coords.latitude.toFixed(6));
+                const lng = Number(pos.coords.longitude.toFixed(6));
+                setPickupLat(lat);
+                setPickupLng(lng);
+                setHasExplicitPickupCoords(true);
+                api
+                  .updateCustomerLocation({
+                    customer_id: boot.customer?.id,
+                    email: boot.customer?.email,
+                    phone: boot.customer?.phone || undefined,
+                    full_name: boot.customer?.full_name || undefined,
+                    lat,
+                    lng,
+                    address_landmark: boot.customer?.address_landmark || undefined,
+                    default_zone_id: boot.customer?.default_zone_id || undefined,
+                  })
+                  .catch(() => {});
+              },
+              () => {},
+              { enableHighAccuracy: true, timeout: 6000 }
+            );
+          })
+          .catch(() => {});
       }
     }
 
@@ -1586,8 +1629,7 @@ export const CustomerMobilePreview: React.FC<Props> = ({ lang, onNotify, onRefre
           address_landmark: addressLandmark,
           is_express: isExpress,
           coupon_code: couponCode.trim() || undefined,
-          customer_lat: pickupLat,
-          customer_lng: pickupLng,
+          ...(hasExplicitPickupCoords ? { customer_lat: pickupLat, customer_lng: pickupLng, gps_source: 'explicit' } : { gps_source: 'default' }),
           payment_method: checkoutPaymentMethod,
           payment_proof_image_url:
             (checkoutPaymentMethod === 'vodafone_cash' || checkoutPaymentMethod === 'instapay') && paymentProofImageUrl
@@ -1631,8 +1673,7 @@ export const CustomerMobilePreview: React.FC<Props> = ({ lang, onNotify, onRefre
           subtotal: 150,
           coupon_code: couponCode.trim() || undefined,
           discount_amount: appliedDiscount,
-          customer_lat: pickupLat,
-          customer_lng: pickupLng,
+          ...(hasExplicitPickupCoords ? { customer_lat: pickupLat, customer_lng: pickupLng, gps_source: 'explicit' } : { gps_source: 'default' }),
           payment_method: checkoutPaymentMethod,
           payment_proof_image_url:
             (checkoutPaymentMethod === 'vodafone_cash' || checkoutPaymentMethod === 'instapay') && paymentProofImageUrl
@@ -1777,8 +1818,7 @@ export const CustomerMobilePreview: React.FC<Props> = ({ lang, onNotify, onRefre
       prescription_image_url: rxImageUrl || null,
       is_express: true,
       subtotal: 0,
-      customer_lat: pickupLat,
-      customer_lng: pickupLng,
+      ...(hasExplicitPickupCoords ? { customer_lat: pickupLat, customer_lng: pickupLng, gps_source: 'explicit' } : { gps_source: 'default' }),
       payment_method: 'cash',
     });
     if (res.id) {
@@ -1805,6 +1845,7 @@ export const CustomerMobilePreview: React.FC<Props> = ({ lang, onNotify, onRefre
         const lng = Number(pos.coords.longitude.toFixed(6));
         setPickupLat(lat);
         setPickupLng(lng);
+        setHasExplicitPickupCoords(true);
         setPickupAddress(`موقعي الحالي (GPS: ${lat.toFixed(4)}, ${lng.toFixed(4)})`);
         api
           .updateCustomerLocation({
@@ -2699,11 +2740,11 @@ export const CustomerMobilePreview: React.FC<Props> = ({ lang, onNotify, onRefre
                     <select
                       value={selectedZoneId}
                       onChange={(e) => setSelectedZoneId(e.target.value)}
-                      className="w-full px-3 py-2.5 bg-slate-50 border border-slate-200 rounded-xl text-xs text-slate-900"
+                      className="w-full px-2.5 py-1.5 bg-slate-50 border border-slate-200 rounded-xl text-xs font-semibold text-slate-900"
                     >
                       {zones.map((z) => (
                         <option key={z.id} value={z.id}>
-                          {z.name_ar} (+{z.remote_area_fee} ج.م)
+                          {z.name_ar} ({Number(z.remote_area_fee || 0) > 0 ? `+${z.remote_area_fee} ج.م` : 'توصيل أساسي'})
                         </option>
                       ))}
                     </select>
@@ -4570,29 +4611,87 @@ export const CustomerMobilePreview: React.FC<Props> = ({ lang, onNotify, onRefre
                 </div>
 
                 {/* Zone & Landmark details */}
-                <div className="space-y-1.5">
-                  <div className="flex flex-wrap items-center justify-between gap-1 text-[11px] text-slate-700 bg-white/90 p-2 rounded-lg border border-orange-100">
-                    <span className="font-semibold">{selectedZone?.name_ar || 'وسط مدينة المنزلة'}</span>
-                    <span className="font-mono-num text-orange-700 font-bold" dir="ltr">
-                      {pickupLat.toFixed(4)}, {pickupLng.toFixed(4)}
-                    </span>
+                <div className="space-y-2">
+                  {/* Compact Delivery Zone Selector with Unclipped Full-Text Dropdown */}
+                  <div className="relative">
+                    <button
+                      type="button"
+                      onClick={() => setCheckoutZoneDropdownOpen((v) => !v)}
+                      className="w-full flex items-center justify-between gap-2 px-2.5 py-1.5 bg-white hover:bg-orange-50/50 border border-orange-200 rounded-xl text-right transition-colors cursor-pointer"
+                    >
+                      <div className="min-w-0 flex items-center gap-1.5">
+                        <span className="text-[10px] font-bold text-slate-500 shrink-0">
+                          {isAr ? 'منطقة التوصيل:' : 'Zone:'}
+                        </span>
+                        <span className="text-[11.5px] font-extrabold text-slate-900 truncate">
+                          {selectedZone?.name_ar || 'وسط مدينة المنزلة'}
+                        </span>
+                      </div>
+                      <div className="flex items-center gap-1.5 shrink-0">
+                        <span className="text-[10.5px] font-black px-1.5 py-0.5 rounded-md bg-orange-100 text-orange-800">
+                          {Number(selectedZone?.remote_area_fee || 0) > 0
+                            ? `+${selectedZone?.remote_area_fee} ج.م`
+                            : (isAr ? 'أساسي' : 'Base')}
+                        </span>
+                        <ChevronDown className={`w-3.5 h-3.5 text-slate-500 transition-transform ${checkoutZoneDropdownOpen ? 'rotate-180' : ''}`} />
+                      </div>
+                    </button>
+
+                    {checkoutZoneDropdownOpen && (
+                      <div className="mt-1 bg-white border border-slate-200 rounded-xl shadow-lg max-h-64 overflow-y-auto divide-y divide-slate-100 z-20">
+                        {zones.map((z) => {
+                          const fee = Number(z.remote_area_fee || 0);
+                          const active = z.id === selectedZoneId;
+                          return (
+                            <button
+                              key={z.id}
+                              type="button"
+                              onClick={() => {
+                                setSelectedZoneId(z.id);
+                                setCheckoutZoneDropdownOpen(false);
+                              }}
+                              className={`w-full px-3 py-2 text-right flex items-center justify-between gap-2 transition-colors cursor-pointer ${
+                                active ? 'bg-orange-50 text-orange-900' : 'hover:bg-slate-50 text-slate-800'
+                              }`}
+                            >
+                              <span className="text-xs font-bold leading-snug break-words text-right flex-1">
+                                {z.name_ar}
+                              </span>
+                              <span
+                                className={`shrink-0 text-[11px] font-extrabold px-2 py-0.5 rounded-md border ${
+                                  fee > 0
+                                    ? 'bg-amber-50 text-amber-800 border-amber-200'
+                                    : 'bg-emerald-50 text-emerald-700 border-emerald-200'
+                                }`}
+                              >
+                                {fee > 0 ? `+${fee} ج.م` : 'توصيل أساسي'}
+                              </span>
+                            </button>
+                          );
+                        })}
+                      </div>
+                    )}
                   </div>
 
                   <div>
                     <label className="block text-[11px] font-semibold text-slate-700 mb-1">
-                      {isAr ? 'العلامة المميزة أو رقم العقار/الشقة:' : 'Landmark / Building / Apt:'}
+                      {isAr ? 'اكتب مكان توصيلك أو علامة مميزة (اختياري)' : 'Delivery location or landmark (optional)'}
                     </label>
                     <input
                       type="text"
                       value={addressLandmark}
                       onChange={(e) => setAddressLandmark(e.target.value)}
-                      placeholder="مثال: شارع بورسعيد أمام مسجد الأنصار - الدور الثاني"
+                      placeholder={
+                        isAr
+                          ? 'اكتب مكان توصيلك أو علامة مميزة (اختياري) - مثال: أمام مسجد الأنصار'
+                          : 'Enter your delivery location or landmark (optional)'
+                      }
                       className="w-full px-2.5 py-1.5 bg-white border border-slate-200 rounded-lg text-xs text-slate-800 focus:outline-none focus:border-orange-500"
                     />
                   </div>
 
                   {/* Fast GPS Auto-Locate Button */}
-                  <div className="flex gap-1.5 pt-0.5">
+                  <div className="space-y-1 pt-0.5">
                     <button
                       type="button"
                       onClick={() => {
@@ -4603,10 +4702,25 @@ export const CustomerMobilePreview: React.FC<Props> = ({ lang, onNotify, onRefre
                         setLocatingGps(true);
                         navigator.geolocation.getCurrentPosition(
                           (pos) => {
-                            setPickupLat(Number(pos.coords.latitude.toFixed(6)));
-                            setPickupLng(Number(pos.coords.longitude.toFixed(6)));
+                            const lat = Number(pos.coords.latitude.toFixed(6));
+                            const lng = Number(pos.coords.longitude.toFixed(6));
+                            setPickupLat(lat);
+                            setPickupLng(lng);
+                            setHasExplicitPickupCoords(true);
+                            api
+                              .updateCustomerLocation({
+                                customer_id: customerSession?.id,
+                                email: customerSession?.email,
+                                phone: customerPhone,
+                                full_name: customerName,
+                                lat,
+                                lng,
+                                address_landmark: addressLandmark,
+                                default_zone_id: selectedZoneId,
+                              })
+                              .catch(() => {});
                             setLocatingGps(false);
-                            onNotify(isAr ? 'تم تحديد موقعك بدقة عبر GPS' : 'GPS location pinned');
+                            onNotify(isAr ? 'تم تحديد وإرسال موقعك الحالي بدقة عبر GPS ✓' : 'GPS location pinned');
                           },
                           (err) => {
                             setLocatingGps(false);
@@ -4615,11 +4729,27 @@ export const CustomerMobilePreview: React.FC<Props> = ({ lang, onNotify, onRefre
                           { enableHighAccuracy: true, timeout: 8000 }
                         );
                       }}
-                      className="flex-1 py-1.5 px-2 bg-white hover:bg-slate-50 border border-slate-200 rounded-lg text-[11px] font-bold text-slate-800 flex items-center justify-center gap-1.5 shadow-xs transition-colors"
+                      className={`w-full py-2 px-3 border rounded-xl text-xs font-extrabold flex items-center justify-center gap-1.5 shadow-xs transition-colors cursor-pointer ${
+                        hasExplicitPickupCoords
+                          ? 'bg-emerald-600 hover:bg-emerald-700 text-white border-emerald-700'
+                          : 'bg-teal-700 hover:bg-teal-800 text-white border-teal-800'
+                      }`}
                     >
-                      <Crosshair className="w-3.5 h-3.5 text-orange-600" />
-                      <span>{locatingGps ? (isAr ? 'جاري التحديد...' : 'Locating...') : (isAr ? 'تحديد موقعي الحالي GPS' : 'Locate Me (GPS)')}</span>
+                      <Crosshair className="w-3.5 h-3.5" />
+                      <span>
+                        {locatingGps
+                          ? (isAr ? 'جاري تحديد موقعك بالـ GPS...' : 'Locating...')
+                          : hasExplicitPickupCoords
+                          ? (isAr ? 'تم تحديد موقعك بالـ GPS ✓ (تحديث الموقع)' : 'GPS Pinned ✓ (Update)')
+                          : (isAr ? 'إرسال موقعي الحالي بالـ GPS الآن' : 'Send My Current GPS Location')}
+                      </span>
                     </button>
+                    <div className="flex items-center justify-between text-[10.5px] text-slate-600 px-1">
+                      <span>{hasExplicitPickupCoords ? 'سيصل الطيار إلى إحداثياتك المحددة ✓' : 'اضغط لتحديد موقعك الحالي أو اختر من الخريطة'}</span>
+                      <span className="font-mono-num text-orange-700 font-bold" dir="ltr">
+                        {pickupLat.toFixed(4)}, {pickupLng.toFixed(4)}
+                      </span>
+                    </div>
                   </div>
 
                   {/* Quick Manzala Location Buttons */}
@@ -4642,6 +4772,7 @@ export const CustomerMobilePreview: React.FC<Props> = ({ lang, onNotify, onRefre
                           onClick={() => {
                             setPickupLat(spot.lat);
                             setPickupLng(spot.lng);
+                            setHasExplicitPickupCoords(true);
                             setAddressLandmark((prev) => (prev ? prev : spot.name));
                             onNotify(isAr ? `تم تثبيت الموقع: ${spot.name}` : `Selected ${spot.name}`);
                           }}
@@ -4673,8 +4804,23 @@ export const CustomerMobilePreview: React.FC<Props> = ({ lang, onNotify, onRefre
                         }}
                         pickTarget="pickup"
                         onMapPick={(lat: number, lng: number) => {
-                          setPickupLat(Number(lat.toFixed(6)));
-                          setPickupLng(Number(lng.toFixed(6)));
+                          const fLat = Number(lat.toFixed(6));
+                          const fLng = Number(lng.toFixed(6));
+                          setPickupLat(fLat);
+                          setPickupLng(fLng);
+                          setHasExplicitPickupCoords(true);
+                          api
+                            .updateCustomerLocation({
+                              customer_id: customerSession?.id,
+                              email: customerSession?.email,
+                              phone: customerPhone,
+                              full_name: customerName,
+                              lat: fLat,
+                              lng: fLng,
+                              address_landmark: addressLandmark,
+                              default_zone_id: selectedZoneId,
+                            })
+                            .catch(() => {});
                         }}
                       />
                     </div>

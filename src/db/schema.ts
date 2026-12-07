@@ -346,6 +346,8 @@ export const merchants = pgTable(
     cuisine_type: text('cuisine_type').default(''),
     tax_card_no: text('tax_card_no').default(''),
     health_cert_no: text('health_cert_no').default(''),
+    dedicated_captain_ids_json: text('dedicated_captain_ids_json').notNull().default('[]'),
+    dedicated_captains_only: integer('dedicated_captains_only').notNull().default(0),
   },
   (table) => [index('pg_idx_merchants_status').on(table.verification_status, table.merchant_type)]
 );

@@ -89,23 +89,55 @@ class _StorefrontAssistantSheetBody extends StatefulWidget {
 }
 
 class _StorefrontAssistantSheetBodyState extends State<_StorefrontAssistantSheetBody> {
-  List<String> _quickPrompts = [
+  static final List<_AssistantChatMessage> _sessionMessages = [
+    _AssistantChatMessage(
+      isUser: false,
+      text: 'أهلًا بك في مساعد اطلبها الذكي! أنا على دراية كاملة بكل منظومة اطلبها وتحديثاتها الفورية: المتاجر والعروض والكوبونات، الوصفات الذكية، الصيدليات، المشاوير، الطرود، نقل الأثاث والأغراض، الصنايعية والخدمات المنزلية، السفر بين المحافظات، وسوق اطلبها. اسألني عن أي شيء!',
+    ),
+  ];
+  static List<String> _sessionQuickPrompts = [
     'إيه الجديد في المنصة النهاردة؟',
     'أرخص العروض والكوبونات',
     'عايز صنايعي أو سباك',
     'أسعار المشاوير والسفر ونقل العفش',
   ];
 
+  List<String> get _quickPrompts => _sessionQuickPrompts;
+  set _quickPrompts(List<String> value) => _sessionQuickPrompts = value;
+
   final TextEditingController _inputCtrl = TextEditingController();
   final ScrollController _scrollCtrl = ScrollController();
-  final List<_AssistantChatMessage> _messages = [
-    _AssistantChatMessage(
-      isUser: false,
-      text: 'أهلًا بك في مساعد اطلبها الذكي! أنا على دراية كاملة بكل منظومة اطلبها وتحديثاتها الفورية: المتاجر والعروض والكوبونات، الوصفات الذكية، الصيدليات، المشاوير، الطرود، نقل الأثاث والأغراض، الصنايعية والخدمات المنزلية، السفر بين المحافظات، وسوق اطلبها. اسألني عن أي شيء!',
-    ),
-  ];
+  List<_AssistantChatMessage> get _messages => _sessionMessages;
 
   bool _sending = false;
+
+  void _resetConversation() {
+    if (_sending) return;
+    setState(() {
+      _sessionMessages
+        ..clear()
+        ..add(_AssistantChatMessage(
+          isUser: false,
+          text: 'أهلًا بك في مساعد اطلبها الذكي! أنا على دراية كاملة بكل منظومة اطلبها وتحديثاتها الفورية: المتاجر والعروض والكوبونات، الوصفات الذكية، الصيدليات، المشاوير، الطرود، نقل الأثاث والأغراض، الصنايعية والخدمات المنزلية، السفر بين المحافظات، وسوق اطلبها. اسألني عن أي شيء!',
+        ));
+      _sessionQuickPrompts = [
+        'إيه الجديد في المنصة النهاردة؟',
+        'أرخص العروض والكوبونات',
+        'عايز صنايعي أو سباك',
+        'أسعار المشاوير والسفر ونقل العفش',
+      ];
+    });
+  }
+
+  @override
+  void initState() {
+    super.initState();
+    WidgetsBinding.instance.addPostFrameCallback((_) {
+      if (_scrollCtrl.hasClients && _messages.length > 1) {
+        _scrollCtrl.jumpTo(_scrollCtrl.position.maxScrollExtent);
+      }
+    });
+  }
 
   @override
   void dispose() {
@@ -288,6 +320,11 @@ class _StorefrontAssistantSheetBodyState extends State<_StorefrontAssistantSheet
                               ),
                             ],
                           ),
+                        ),
+                        IconButton(
+                          tooltip: 'محادثة جديدة',
+                          onPressed: _sending ? null : _resetConversation,
+                          icon: const Icon(Icons.refresh_rounded, color: Colors.white, size: 20),
                         ),
                         IconButton(
                           onPressed: () => Navigator.of(context).pop(),

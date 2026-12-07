@@ -1,5 +1,7 @@
+import 'dart:io';
 import 'dart:typed_data';
 import 'package:flutter/material.dart';
+import 'package:geolocator/geolocator.dart';
 import 'package:image_picker/image_picker.dart';
 import '../core/api_client.dart';
 import '../core/safe_camera_picker.dart';
@@ -9,6 +11,9 @@ class PharmacyScreen extends StatefulWidget {
   final Map<String, dynamic> bootstrap;
   final String selectedZoneId;
   final String addressLandmark;
+  final double? customerLat;
+  final double? customerLng;
+  final void Function(double lat, double lng)? onLocationUpdated;
   final Future<void> Function() onRefresh;
 
   const PharmacyScreen({
@@ -17,6 +22,9 @@ class PharmacyScreen extends StatefulWidget {
     required this.bootstrap,
     this.selectedZoneId = 'zn_city_center',
     this.addressLandmark = '',
+    this.customerLat,
+    this.customerLng,
+    this.onLocationUpdated,
     required this.onRefresh,
   });
 
@@ -254,11 +262,42 @@ class _PharmacyScreenState extends State<PharmacyScreen> {
           );
       final resolvedZoneId = zoneObj?['id']?.toString() ?? widget.selectedZoneId;
       final resolvedZoneName = zoneObj?['name_ar']?.toString() ?? 'وسط مدينة المنزلة';
+      double? resolvedLat = widget.customerLat;
+      double? resolvedLng = widget.customerLng;
+      if ((resolvedLat == null || resolvedLng == null) && !Platform.environment.containsKey('FLUTTER_TEST')) {
+        try {
+          final enabled = await Geolocator.isLocationServiceEnabled();
+          if (enabled) {
+            var perm = await Geolocator.checkPermission();
+            if (perm == LocationPermission.denied) {
+              perm = await Geolocator.requestPermission();
+            }
+            if (perm == LocationPermission.whileInUse || perm == LocationPermission.always) {
+              Position? pos;
+              try {
+                pos = await Geolocator.getCurrentPosition(
+                  locationSettings: const LocationSettings(accuracy: LocationAccuracy.high, timeLimit: Duration(seconds: 6)),
+                );
+              } catch (_) {
+                pos = await Geolocator.getLastKnownPosition();
+              }
+              if (pos != null) {
+                resolvedLat = pos.latitude;
+                resolvedLng = pos.longitude;
+                widget.onLocationUpdated?.call(pos.latitude, pos.longitude);
+              }
+            }
+          }
+        } catch (_) {}
+      }
       final res = await widget.api.createOrder({
         'merchant_id': _selectedPharmacyId,
         'zone_id': resolvedZoneId,
         'zone_name': resolvedZoneName,
         'address_landmark': widget.addressLandmark,
+        if (resolvedLat != null) 'customer_lat': resolvedLat,
+        if (resolvedLng != null) 'customer_lng': resolvedLng,
+        if (resolvedLat != null && resolvedLng != null) 'gps_source': 'explicit',
         'order_channel': 'prescription',
         'free_order_text': note,
         'prescription_image_url': _rxImageDataUrl,

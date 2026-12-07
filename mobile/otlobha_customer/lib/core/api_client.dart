@@ -524,6 +524,30 @@ class OtlobhaCustomerApi {
     return data;
   }
 
+  Future<Map<String, dynamic>> updateCustomerLocation({
+    required double lat,
+    required double lng,
+    String? addressLandmark,
+    String? defaultZoneId,
+  }) async {
+    final res = await _sendWithAuth(
+      (h) => http.patch(
+        _apiUri('/api/mobile/customer/location'),
+        headers: h,
+        body: jsonEncode({
+          'lat': lat,
+          'lng': lng,
+          if (addressLandmark != null && addressLandmark.trim().isNotEmpty)
+            'address_landmark': addressLandmark.trim(),
+          if (defaultZoneId != null && defaultZoneId.trim().isNotEmpty)
+            'default_zone_id': defaultZoneId.trim(),
+        }),
+      ),
+      json: true,
+    );
+    return _decode(res, endpointHint: '/api/mobile/customer/location');
+  }
+
   Future<Map<String, dynamic>> signInWithGoogle(String idToken) async {
     final res = await _execute(
       () => http.post(
@@ -1908,18 +1932,29 @@ class OtlobhaCustomerApi {
     String message, {
     List<Map<String, String>> history = const [],
   }) async {
-    final res = await _execute(
-      () => http.post(
-        _apiUri('/api/storefront/assistant'),
-        headers: _headers(json: true, includeAuth: true),
-        body: jsonEncode({
-          'message': message,
-          'prompt': message,
-          if (history.isNotEmpty) 'history': history,
-        }),
-      ),
-      timeout: const Duration(seconds: 45),
-    );
+    final encodedBody = jsonEncode({
+      'message': message,
+      'prompt': message,
+      if (history.isNotEmpty) 'history': history,
+    });
+    late http.Response res;
+    for (int attempt = 0; attempt < 2; attempt++) {
+      res = await _sendWithAuth(
+        (h) => http.post(
+          _apiUri('/api/storefront/assistant'),
+          headers: h,
+          body: encodedBody,
+        ),
+        json: true,
+        timeout: const Duration(seconds: 48),
+      );
+      if (res.statusCode != 502 && res.statusCode != 503 && res.statusCode != 504) {
+        break;
+      }
+      if (attempt == 0) {
+        await Future.delayed(const Duration(milliseconds: 900));
+      }
+    }
     return _decode(res, endpointHint: '/api/storefront/assistant');
   }
 

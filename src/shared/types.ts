@@ -176,6 +176,9 @@ export interface MerchantRecord {
   pharmacist_name: string | null;
   syndicate_no: string | null;
   orders_count: number;
+  can_manage_dedicated_captains?: boolean;
+  dedicated_captains_only?: boolean;
+  dedicated_captain_ids?: string[];
 }
 
 export interface AdminMerchantDetail {

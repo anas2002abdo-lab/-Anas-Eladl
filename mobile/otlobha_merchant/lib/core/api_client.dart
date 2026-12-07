@@ -1038,6 +1038,30 @@ class MerchantApiClient {
     return [];
   }
 
+  Future<Map<String, dynamic>> fetchDedicatedCaptains() async {
+    final uri = Uri.parse('${MerchantAppConfig.normalizedBaseUrl}/api/merchant/dedicated-captains');
+    final res = await _authedRequest(() => http.get(uri, headers: _headers()).timeout(const Duration(seconds: 15)));
+    return Map<String, dynamic>.from(_decode(res) as Map);
+  }
+
+  Future<Map<String, dynamic>> updateDedicatedCaptains({
+    required List<String> captainIds,
+    required bool dedicatedCaptainsOnly,
+  }) async {
+    final uri = Uri.parse('${MerchantAppConfig.normalizedBaseUrl}/api/merchant/dedicated-captains');
+    final res = await _authedRequest(() => http
+        .put(
+          uri,
+          headers: _headers(),
+          body: jsonEncode({
+            'captain_ids': captainIds,
+            'dedicated_captains_only': dedicatedCaptainsOnly,
+          }),
+        )
+        .timeout(const Duration(seconds: 15)));
+    return Map<String, dynamic>.from(_decode(res) as Map);
+  }
+
   Future<Map<String, dynamic>> addStaffMember({
     required String fullName,
     String? phone,

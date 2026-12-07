@@ -62,6 +62,10 @@ class _MerchantHomeScreenState extends State<MerchantHomeScreen> with WidgetsBin
   List<Map<String, dynamic>> _staffMembers = [];
   bool _loadingMenu = false;
   bool _loadingStaff = false;
+  bool _loadingDedicatedCaptains = false;
+  bool _dedicatedCaptainsOnly = false;
+  List<String> _dedicatedCaptainIds = [];
+  List<Map<String, dynamic>> _dedicatedCaptainsCatalog = [];
   final Set<String> _knownOrderIds = {};
   final Map<String, TextEditingController> _quoteControllers = {};
 
@@ -94,6 +98,10 @@ class _MerchantHomeScreenState extends State<MerchantHomeScreen> with WidgetsBin
   }
   bool get _isPharmacy => _activityCategory == 'pharmacy';
   bool get _isRestaurantOrCafe => _activityCategory == 'restaurant_cafe';
+  bool get _canManageDedicatedCaptains {
+    if (widget.merchant['can_manage_dedicated_captains'] == true) return true;
+    return (widget.merchant['email'] ?? '').toString().trim().toLowerCase() == 'anas2002abdo@gmail.com';
+  }
   String get _activitySubtitle {
     if (_isRestaurantOrCafe) return 'بوابة المطعم والكافيه · قائمة الطعام والطلبات';
     if (_isPharmacy) return 'بوابة الصيدلية المعتمدة · الروشتات والتراخيص';
@@ -151,6 +159,15 @@ class _MerchantHomeScreenState extends State<MerchantHomeScreen> with WidgetsBin
       _refreshMenuItems();
     }
     _refreshStaffMembers();
+    if (_canManageDedicatedCaptains) {
+      _dedicatedCaptainsOnly = widget.merchant['dedicated_captains_only'] == true ||
+          widget.merchant['dedicated_captains_only'] == 1;
+      final initialIds = widget.merchant['dedicated_captain_ids'];
+      if (initialIds is List) {
+        _dedicatedCaptainIds = initialIds.map((e) => e.toString()).where((e) => e.isNotEmpty).toList();
+      }
+      _refreshDedicatedCaptains();
+    }
     _syncMerchantProfileFromServer();
     _connectWs();
     _startPollingTimer();
@@ -172,9 +189,44 @@ class _MerchantHomeScreenState extends State<MerchantHomeScreen> with WidgetsBin
         merged['is_open_now'] = openFlag;
         merged['is_open'] = openFlag;
         widget.onMerchantUpdated(merged);
+        final rawIds = merged['dedicated_captain_ids'];
+        if (mounted) {
+          setState(() {
+            _dedicatedCaptainsOnly =
+                merged['dedicated_captains_only'] == true || merged['dedicated_captains_only'] == 1;
+            if (rawIds is List) {
+              _dedicatedCaptainIds = rawIds.map((e) => e.toString()).where((e) => e.isNotEmpty).toList();
+            }
+          });
+        }
+        if (_canManageDedicatedCaptains) {
+          unawaited(_refreshDedicatedCaptains());
+        }
       }
     } catch (_) {
       // ignore transient network errors
+    }
+  }
+
+  Future<void> _refreshDedicatedCaptains() async {
+    if (_merchantId.isEmpty || !_canManageDedicatedCaptains) return;
+    if (mounted) setState(() => _loadingDedicatedCaptains = true);
+    try {
+      final data = await widget.api.fetchDedicatedCaptains();
+      if (!mounted) return;
+      final idsRaw = data['dedicated_captain_ids'];
+      final capsRaw = data['captains'];
+      setState(() {
+        _dedicatedCaptainsOnly = data['dedicated_captains_only'] == true || data['dedicated_captains_only'] == 1;
+        _dedicatedCaptainIds = idsRaw is List ? idsRaw.map((e) => e.toString()).where((e) => e.isNotEmpty).toList() : [];
+        _dedicatedCaptainsCatalog = capsRaw is List
+            ? capsRaw.whereType<Map>().map((e) => Map<String, dynamic>.from(e)).toList()
+            : [];
+      });
+    } catch (_) {
+      // ignore transient errors or non-eligible accounts
+    } finally {
+      if (mounted) setState(() => _loadingDedicatedCaptains = false);
     }
   }
 
@@ -2546,6 +2598,10 @@ class _MerchantHomeScreenState extends State<MerchantHomeScreen> with WidgetsBin
           ),
         ),
         const SizedBox(height: 12),
+        if (_canManageDedicatedCaptains) ...[
+          _buildDedicatedCaptainsCard(),
+          const SizedBox(height: 12),
+        ],
         _buildStaffRolesCard(),
         const SizedBox(height: 12),
         Card(
@@ -2828,6 +2884,355 @@ class _MerchantHomeScreenState extends State<MerchantHomeScreen> with WidgetsBin
     'orders_staff': 'موظف الطلبات',
     'catalog_staff': 'مسؤول المنتجات والمنيو',
   };
+
+  Widget _buildDedicatedCaptainsCard() {
+    final selectedCaptains = _dedicatedCaptainsCatalog
+        .where((c) => _dedicatedCaptainIds.contains((c['id'] ?? '').toString()))
+        .toList();
+
+    return Card(
+      color: Colors.white,
+      shape: RoundedRectangleBorder(
+        borderRadius: BorderRadius.circular(18),
+        side: const BorderSide(color: Color(0xFF99F6E4)),
+      ),
+      child: Padding(
+        padding: const EdgeInsets.all(14),
+        child: Column(
+          crossAxisAlignment: CrossAxisAlignment.start,
+          children: [
+            Row(
+              children: [
+                const Icon(Icons.two_wheeler_rounded, color: MerchantAppConfig.brandTeal, size: 22),
+                const SizedBox(width: 8),
+                const Expanded(
+                  child: Text(
+                    'طيارون مخصصون للمتجر (حصر التوصيل)',
+                    style: TextStyle(fontWeight: FontWeight.w800, fontSize: 14),
+                  ),
+                ),
+                TextButton.icon(
+                  onPressed: _openDedicatedCaptainsSheet,
+                  icon: const Icon(Icons.tune_rounded, size: 17),
+                  label: const Text('إدارة الطيارين'),
+                ),
+              ],
+            ),
+            const Text(
+              'عند التفعيل وتحديد طيارين مخصصين، تذهب جميع طلبات متجرك وإشعاراتها لهؤلاء الطيارين فقط ولا تصل لغيرهم.',
+              style: TextStyle(fontSize: 11, color: Color(0xFF64748B)),
+            ),
+            const SizedBox(height: 8),
+            Wrap(
+              spacing: 8,
+              runSpacing: 6,
+              children: [
+                Chip(
+                  visualDensity: VisualDensity.compact,
+                  backgroundColor: _dedicatedCaptainsOnly ? const Color(0xFFCCFBF1) : const Color(0xFFF1F5F9),
+                  label: Text(
+                    _dedicatedCaptainsOnly ? 'الحصر المخصص مفعّل ✓' : 'الحصر المخصص متوقف',
+                    style: TextStyle(
+                      fontSize: 11,
+                      fontWeight: FontWeight.w800,
+                      color: _dedicatedCaptainsOnly ? const Color(0xFF0F766E) : const Color(0xFF475569),
+                    ),
+                  ),
+                ),
+                Chip(
+                  visualDensity: VisualDensity.compact,
+                  backgroundColor: const Color(0xFFF8FAFC),
+                  label: Text(
+                    'المخصصون: ${_dedicatedCaptainIds.length} طيار',
+                    style: const TextStyle(fontSize: 11, fontWeight: FontWeight.w700),
+                  ),
+                ),
+              ],
+            ),
+            if (_loadingDedicatedCaptains)
+              const Padding(
+                padding: EdgeInsets.all(10),
+                child: Center(child: CircularProgressIndicator(strokeWidth: 2)),
+              )
+            else if (selectedCaptains.isEmpty)
+              const Padding(
+                padding: EdgeInsets.only(top: 6),
+                child: Text(
+                  'لم يتم اختيار طيارين مخصصين بعد — اضغط «إدارة الطيارين» لتخصيص طياري متجرك.',
+                  style: TextStyle(fontSize: 12, color: Color(0xFF64748B)),
+                ),
+              )
+            else ...[
+              const Divider(height: 14),
+              ...selectedCaptains.map((cap) {
+                final available = (cap['availability_status'] ?? '').toString() == 'available';
+                return ListTile(
+                  dense: true,
+                  contentPadding: EdgeInsets.zero,
+                  leading: CircleAvatar(
+                    radius: 16,
+                    backgroundColor: available ? const Color(0xFFCCFBF1) : const Color(0xFFF1F5F9),
+                    child: Icon(
+                      Icons.delivery_dining_rounded,
+                      size: 18,
+                      color: available ? MerchantAppConfig.brandTeal : const Color(0xFF64748B),
+                    ),
+                  ),
+                  title: Text(
+                    (cap['full_name'] ?? '').toString(),
+                    style: const TextStyle(fontWeight: FontWeight.w700, fontSize: 13),
+                  ),
+                  subtitle: Text(
+                    '${cap['phone'] ?? ''} · ${cap['plate_number'] ?? ''}',
+                    style: const TextStyle(fontSize: 11),
+                  ),
+                  trailing: Container(
+                    padding: const EdgeInsets.symmetric(horizontal: 8, vertical: 3),
+                    decoration: BoxDecoration(
+                      color: available ? const Color(0xFFDCFCE7) : const Color(0xFFF1F5F9),
+                      borderRadius: BorderRadius.circular(10),
+                    ),
+                    child: Text(
+                      available ? 'متصل' : 'غير متصل',
+                      style: TextStyle(
+                        fontSize: 10,
+                        fontWeight: FontWeight.w800,
+                        color: available ? const Color(0xFF166534) : const Color(0xFF475569),
+                      ),
+                    ),
+                  ),
+                );
+              }),
+            ],
+          ],
+        ),
+      ),
+    );
+  }
+
+  Future<void> _openDedicatedCaptainsSheet() async {
+    if (_dedicatedCaptainsCatalog.isEmpty) {
+      await _refreshDedicatedCaptains();
+    }
+    if (!mounted) return;
+
+    final selectedIds = Set<String>.from(_dedicatedCaptainIds);
+    bool strictOnly = _dedicatedCaptainsOnly;
+    bool saving = false;
+    String searchQuery = '';
+
+    await showModalBottomSheet<void>(
+      context: context,
+      isScrollControlled: true,
+      backgroundColor: Colors.white,
+      shape: const RoundedRectangleBorder(
+        borderRadius: BorderRadius.vertical(top: Radius.circular(22)),
+      ),
+      builder: (ctx) => StatefulBuilder(
+        builder: (ctx, setSheetState) {
+          final filtered = _dedicatedCaptainsCatalog.where((cap) {
+            final q = searchQuery.trim().toLowerCase();
+            if (q.isEmpty) return true;
+            return (cap['full_name'] ?? '').toString().toLowerCase().contains(q) ||
+                (cap['phone'] ?? '').toString().toLowerCase().contains(q) ||
+                (cap['plate_number'] ?? '').toString().toLowerCase().contains(q);
+          }).toList();
+
+          return Directionality(
+            textDirection: TextDirection.rtl,
+            child: Padding(
+              padding: EdgeInsets.fromLTRB(16, 16, 16, MediaQuery.of(ctx).viewInsets.bottom + 16),
+              child: ConstrainedBox(
+                constraints: BoxConstraints(maxHeight: MediaQuery.of(ctx).size.height * 0.85),
+                child: Column(
+                  mainAxisSize: MainAxisSize.min,
+                  crossAxisAlignment: CrossAxisAlignment.start,
+                  children: [
+                    Row(
+                      children: [
+                        const Icon(Icons.two_wheeler_rounded, color: MerchantAppConfig.brandTeal),
+                        const SizedBox(width: 8),
+                        const Expanded(
+                          child: Text(
+                            'تحديد الطيارين المخصصين للمتجر',
+                            style: TextStyle(fontSize: 16, fontWeight: FontWeight.w900),
+                          ),
+                        ),
+                        IconButton(
+                          onPressed: saving ? null : () => Navigator.pop(ctx),
+                          icon: const Icon(Icons.close),
+                        ),
+                      ],
+                    ),
+                    SwitchListTile(
+                      contentPadding: EdgeInsets.zero,
+                      activeThumbColor: MerchantAppConfig.brandTeal,
+                      title: const Text(
+                        'حصر جميع طلبات المتجر على هذه القائمة فقط',
+                        style: TextStyle(fontWeight: FontWeight.w800, fontSize: 13),
+                      ),
+                      subtitle: const Text(
+                        'لن تصل أي طلبات أو إشعارات من متجرك إلى غير الطيارين المختارين هنا.',
+                        style: TextStyle(fontSize: 11, color: Color(0xFF64748B)),
+                      ),
+                      value: strictOnly,
+                      onChanged: saving ? null : (val) => setSheetState(() => strictOnly = val),
+                    ),
+                    TextField(
+                      decoration: InputDecoration(
+                        prefixIcon: const Icon(Icons.search, size: 19),
+                        hintText: 'ابحث بالاسم أو الهاتف أو رقم اللوحة...',
+                        isDense: true,
+                        border: OutlineInputBorder(borderRadius: BorderRadius.circular(12)),
+                      ),
+                      onChanged: (v) => setSheetState(() => searchQuery = v),
+                    ),
+                    const SizedBox(height: 8),
+                    Text(
+                      'الطيارون المختارون: ${selectedIds.length} من ${_dedicatedCaptainsCatalog.length}',
+                      style: const TextStyle(fontSize: 12, fontWeight: FontWeight.w700, color: Color(0xFF0F766E)),
+                    ),
+                    const SizedBox(height: 6),
+                    Flexible(
+                      child: _dedicatedCaptainsCatalog.isEmpty
+                          ? const Padding(
+                              padding: EdgeInsets.symmetric(vertical: 24),
+                              child: Center(
+                                child: Text(
+                                  'لا يوجد طيارون معتمدون متاحون حاليًا.',
+                                  style: TextStyle(color: Color(0xFF64748B)),
+                                ),
+                              ),
+                            )
+                          : ListView.builder(
+                              shrinkWrap: true,
+                              itemCount: filtered.length,
+                              itemBuilder: (_, idx) {
+                                final cap = filtered[idx];
+                                final cid = (cap['id'] ?? '').toString();
+                                final isChecked = selectedIds.contains(cid);
+                                final isCompat = cap['is_store_compatible'] != false;
+                                final available = (cap['availability_status'] ?? '').toString() == 'available';
+                                return CheckboxListTile(
+                                  contentPadding: EdgeInsets.zero,
+                                  activeColor: MerchantAppConfig.brandTeal,
+                                  value: isChecked,
+                                  onChanged: (saving || (!isCompat && !isChecked))
+                                      ? null
+                                      : (checked) {
+                                          setSheetState(() {
+                                            if (checked == true) {
+                                              selectedIds.add(cid);
+                                              if (!strictOnly && selectedIds.isNotEmpty) {
+                                                strictOnly = true;
+                                              }
+                                            } else {
+                                              selectedIds.remove(cid);
+                                            }
+                                          });
+                                        },
+                                  title: Row(
+                                    children: [
+                                      Expanded(
+                                        child: Text(
+                                          (cap['full_name'] ?? '').toString(),
+                                          style: const TextStyle(fontWeight: FontWeight.w700, fontSize: 13),
+                                        ),
+                                      ),
+                                      Container(
+                                        padding: const EdgeInsets.symmetric(horizontal: 7, vertical: 2),
+                                        decoration: BoxDecoration(
+                                          color: available ? const Color(0xFFDCFCE7) : const Color(0xFFF1F5F9),
+                                          borderRadius: BorderRadius.circular(8),
+                                        ),
+                                        child: Text(
+                                          available ? 'متصل' : 'غير متصل',
+                                          style: TextStyle(
+                                            fontSize: 10,
+                                            fontWeight: FontWeight.w800,
+                                            color: available ? const Color(0xFF166534) : const Color(0xFF475569),
+                                          ),
+                                        ),
+                                      ),
+                                    ],
+                                  ),
+                                  subtitle: Text(
+                                    isCompat
+                                        ? '${cap['phone'] ?? ''} · ${cap['plate_number'] ?? ''}'
+                                        : (cap['compatibility_reason'] ?? 'غير متوافق مع توصيل المتاجر').toString(),
+                                    style: TextStyle(
+                                      fontSize: 11,
+                                      color: isCompat ? const Color(0xFF64748B) : const Color(0xFFBE123C),
+                                    ),
+                                  ),
+                                );
+                              },
+                            ),
+                    ),
+                    const SizedBox(height: 10),
+                    SizedBox(
+                      width: double.infinity,
+                      child: FilledButton.icon(
+                        style: FilledButton.styleFrom(
+                          backgroundColor: MerchantAppConfig.brandTeal,
+                          minimumSize: const Size.fromHeight(46),
+                          shape: RoundedRectangleBorder(borderRadius: BorderRadius.circular(12)),
+                        ),
+                        onPressed: saving
+                            ? null
+                            : () async {
+                                setSheetState(() => saving = true);
+                                try {
+                                  final res = await widget.api.updateDedicatedCaptains(
+                                    captainIds: selectedIds.toList(),
+                                    dedicatedCaptainsOnly: strictOnly,
+                                  );
+                                  if (res['merchant'] is Map) {
+                                    final updated = Map<String, dynamic>.from(widget.merchant)
+                                      ..addAll(Map<String, dynamic>.from(res['merchant'] as Map));
+                                    widget.onMerchantUpdated(updated);
+                                  }
+                                  if (mounted) {
+                                    setState(() {
+                                      _dedicatedCaptainIds = selectedIds.toList();
+                                      _dedicatedCaptainsOnly = res['dedicated_captains_only'] == true ||
+                                          res['dedicated_captains_only'] == 1;
+                                    });
+                                    await _refreshDedicatedCaptains();
+                                  }
+                                  if (ctx.mounted) Navigator.pop(ctx);
+                                  _snack(
+                                    strictOnly
+                                        ? 'تم حفظ ${selectedIds.length} طيار مخصص وحصر طلبات متجرك عليهم فقط ✓'
+                                        : 'تم تحديث قائمة الطيارين المخصصين بنجاح ✓',
+                                  );
+                                } catch (e) {
+                                  setSheetState(() => saving = false);
+                                  _snack(e.toString().replaceFirst('Exception: ', ''), isError: true);
+                                }
+                              },
+                        icon: saving
+                            ? const SizedBox(
+                                width: 16,
+                                height: 16,
+                                child: CircularProgressIndicator(strokeWidth: 2, color: Colors.white),
+                              )
+                            : const Icon(Icons.save_outlined),
+                        label: Text(
+                          saving ? 'جاري الحفظ...' : 'حفظ الطيارين المخصصين',
+                          style: const TextStyle(fontWeight: FontWeight.w800),
+                        ),
+                      ),
+                    ),
+                  ],
+                ),
+              ),
+            ),
+          );
+        },
+      ),
+    );
+  }
 
   Widget _buildStaffRolesCard() {
     return Card(

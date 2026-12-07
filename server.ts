@@ -99,10 +99,12 @@ import {
   ALL_ADMIN_ROLES,
   authenticateWsUpgrade,
   closeSocketsForSession,
+  DEDICATED_CAPTAINS_MERCHANT_EMAIL,
   extractRefreshToken,
   hasAuthPermission,
   isAdminAuth,
   isCustomerAppProductAdmin,
+  isDedicatedCaptainsMerchantEmail,
   isOrderDispatchAdmin,
   issueSessionForUser,
   optionalAuth,
@@ -1041,6 +1043,96 @@ function mapOrderRowWithSections(
   };
 }
 
+function parseDedicatedCaptainIds(raw: unknown): string[] {
+  if (Array.isArray(raw)) {
+    return Array.from(new Set(raw.map((v) => String(v || '').trim()).filter(Boolean)));
+  }
+  if (typeof raw !== 'string' || !raw.trim()) return [];
+  try {
+    const parsed = JSON.parse(raw);
+    if (!Array.isArray(parsed)) return [];
+    return Array.from(new Set(parsed.map((v) => String(v || '').trim()).filter(Boolean)));
+  } catch {
+    return [];
+  }
+}
+
+function getOrderDedicatedCaptainRestriction(params: {
+  orderId?: string | null;
+  merchantId?: string | null;
+  merchantIds?: string[];
+}): { restricted: boolean; allowedCaptainIds: string[]; merchantIds: string[] } {
+  const merIdSet = new Set<string>();
+  for (const mid of params.merchantIds || []) {
+    const clean = String(mid || '').trim();
+    if (clean) merIdSet.add(clean);
+  }
+  if (params.merchantId) {
+    const clean = String(params.merchantId).trim();
+    if (clean) merIdSet.add(clean);
+  }
+  if (params.orderId) {
+    const orderRow = db
+      .prepare('SELECT merchant_id FROM orders WHERE id = ?')
+      .get(String(params.orderId)) as { merchant_id?: string | null } | undefined;
+    if (orderRow?.merchant_id) {
+      const clean = String(orderRow.merchant_id).trim();
+      if (clean) merIdSet.add(clean);
+    }
+    const secRows = db
+      .prepare("SELECT DISTINCT merchant_id FROM order_stores WHERE order_id = ? AND prep_status != 'cancelled'")
+      .all(String(params.orderId)) as Array<{ merchant_id?: string | null }>;
+    for (const s of secRows) {
+      const clean = String(s.merchant_id || '').trim();
+      if (clean) merIdSet.add(clean);
+    }
+  }
+
+  const merIds = Array.from(merIdSet);
+  if (merIds.length === 0) {
+    return { restricted: false, allowedCaptainIds: [], merchantIds: [] };
+  }
+
+  const placeholders = merIds.map(() => '?').join(', ');
+  const merchantRows = db
+    .prepare(
+      `SELECT id, email, dedicated_captain_ids_json, dedicated_captains_only FROM merchants WHERE id IN (${placeholders})`
+    )
+    .all(...merIds) as Array<{
+    id: string;
+    email?: string | null;
+    dedicated_captain_ids_json?: string | null;
+    dedicated_captains_only?: number | null;
+  }>;
+
+  const restrictedMerchants = merchantRows.filter(
+    (m) =>
+      isDedicatedCaptainsMerchantEmail(m.email != null ? String(m.email) : '') &&
+      Number(m.dedicated_captains_only || 0) === 1
+  );
+
+  if (restrictedMerchants.length === 0) {
+    return { restricted: false, allowedCaptainIds: [], merchantIds: [] };
+  }
+
+  let allowed: string[] | null = null;
+  for (const rm of restrictedMerchants) {
+    const list = parseDedicatedCaptainIds(rm.dedicated_captain_ids_json);
+    if (allowed === null) {
+      allowed = list;
+    } else {
+      const set = new Set(list);
+      allowed = allowed.filter((cid) => set.has(cid));
+    }
+  }
+
+  return {
+    restricted: true,
+    allowedCaptainIds: allowed || [],
+    merchantIds: restrictedMerchants.map((rm) => String(rm.id)),
+  };
+}
+
 function reconcileAndDispatchSingleOrder(orderId: string): {
   dispatched: boolean;
   waitingForStores?: boolean;
@@ -1128,6 +1220,7 @@ function reconcileAndDispatchSingleOrder(orderId: string): {
       pickupLng = Number(mRow?.lng || order.customer_lng || 31.9369);
     }
 
+    const dedicatedRestriction = getOrderDedicatedCaptainRestriction({ orderId });
     const serviceType: 'pharmacy' | 'stores' =
       (anchor?.merchant_type || order.merchant_type) === 'pharmacy' ? 'pharmacy' : 'stores';
     const dispatch = runSmartDispatch({
@@ -1135,12 +1228,17 @@ function reconcileAndDispatchSingleOrder(orderId: string): {
       pickup_lat: pickupLat,
       pickup_lng: pickupLng,
       prefer_nearest: true,
+      allowed_captain_ids: dedicatedRestriction.restricted ? dedicatedRestriction.allowedCaptainIds : undefined,
     });
     if (dispatch.stale_captain_ids.length > 0) {
       requestFreshLocationFromCaptains(dispatch.stale_captain_ids, `order_dispatch:${orderId}`);
     }
 
-    if (dispatch.winner) {
+    if (
+      dispatch.winner &&
+      (!dedicatedRestriction.restricted ||
+        dedicatedRestriction.allowedCaptainIds.includes(dispatch.winner.captain_id))
+    ) {
       const winner = dispatch.winner;
       const upd = db
         .prepare('UPDATE orders SET captain_id = ?, captain_name = ? WHERE id = ? AND captain_id IS NULL')
@@ -1225,7 +1323,10 @@ function reconcileAndDispatchSingleOrder(orderId: string): {
   }
 
   broadcastOrderChat(orderId, { type: 'order:status', order_id: orderId, status: 'ready_for_pickup' });
-  const liveCapRoomsReady = Array.from(chatRooms.keys()).filter((k) => k.startsWith('captain:'));
+  const readyRestriction = getOrderDedicatedCaptainRestriction({ orderId });
+  const liveCapRoomsReady = readyRestriction.restricted
+    ? readyRestriction.allowedCaptainIds.map((cid) => `captain:${cid}`)
+    : Array.from(chatRooms.keys()).filter((k) => k.startsWith('captain:'));
   broadcastToRooms(['admins', 'admin:all', ...liveCapRoomsReady], {
     type: 'ORDER_READY_FOR_DISPATCH',
     order_id: orderId,
@@ -2528,6 +2629,7 @@ app.patch('/api/captain-docs/:docId', requireAuth, requirePermission('docs.verif
 function sanitizeMerchantRow(m: Record<string, unknown>) {
   const { password_hash: _pw, ...rest } = m;
   const openFlag = Boolean(m.is_open_now);
+  const canManageDedicated = isDedicatedCaptainsMerchantEmail(m.email != null ? String(m.email) : '');
   return {
     ...rest,
     is_email_verified: Boolean(m.is_email_verified),
@@ -2535,6 +2637,9 @@ function sanitizeMerchantRow(m: Record<string, unknown>) {
     supports_free_order: Boolean(m.supports_free_order),
     is_open_now: openFlag,
     is_open: openFlag,
+    can_manage_dedicated_captains: canManageDedicated,
+    dedicated_captains_only: canManageDedicated && Number(m.dedicated_captains_only || 0) === 1,
+    dedicated_captain_ids: canManageDedicated ? parseDedicatedCaptainIds(m.dedicated_captain_ids_json) : [],
   };
 }
 
@@ -2596,7 +2701,12 @@ function canAccessOrder(auth: AuthContext, order: Record<string, unknown>): bool
       .get(String(order.id), auth.id);
     return Boolean(sec);
   }
-  if (auth.role === 'captain') return Boolean(order.captain_id) && String(order.captain_id) === auth.id;
+  if (auth.role === 'captain') {
+    if (!order.captain_id || String(order.captain_id) !== auth.id) return false;
+    const restriction = getOrderDedicatedCaptainRestriction({ orderId: String(order.id) });
+    if (restriction.restricted && !restriction.allowedCaptainIds.includes(auth.id)) return false;
+    return true;
+  }
   return true;
 }
 
@@ -2829,6 +2939,226 @@ app.patch(
     });
     res.json({
       ok: true,
+      merchant: sanitizeMerchantRow(updated),
+    });
+  }
+);
+
+function resolveDedicatedCaptainsMerchant(req: express.Request):
+  | { ok: true; merchant: Record<string, unknown> }
+  | { ok: false; status: number; error: string } {
+  const auth = req.auth;
+  if (!auth) {
+    return { ok: false, status: 401, error: 'يجب تسجيل الدخول أولاً' };
+  }
+  const isAdmin = isAdminAuth(auth);
+  if (!isAdmin && auth.role !== 'merchant') {
+    return { ok: false, status: 403, error: 'غير مصرح بالوصول لإعدادات الطيارين المخصصين' };
+  }
+
+  const rawRequestedMerId = String(req.query.merchant_id || (req.body as Record<string, unknown> | undefined)?.merchant_id || '').trim();
+  let merchant: Record<string, unknown> | undefined;
+
+  if (auth.role === 'merchant') {
+    if (rawRequestedMerId && rawRequestedMerId !== auth.id) {
+      return { ok: false, status: 403, error: 'لا يمكنك إدارة طيارين مخصصين لمتجر آخر' };
+    }
+    merchant = db.prepare('SELECT * FROM merchants WHERE id = ?').get(auth.id) as Record<string, unknown> | undefined;
+  } else {
+    if (!isDedicatedCaptainsMerchantEmail(auth.email)) {
+      return {
+        ok: false,
+        status: 403,
+        error: `إدارة الطيارين المخصصين متاحة حصريًا للمتجر صاحب البريد ${DEDICATED_CAPTAINS_MERCHANT_EMAIL}`,
+      };
+    }
+    if (rawRequestedMerId) {
+      merchant = db.prepare('SELECT * FROM merchants WHERE id = ?').get(rawRequestedMerId) as Record<string, unknown> | undefined;
+    } else {
+      merchant = db
+        .prepare('SELECT * FROM merchants WHERE LOWER(email) = LOWER(?) LIMIT 1')
+        .get(DEDICATED_CAPTAINS_MERCHANT_EMAIL) as Record<string, unknown> | undefined;
+    }
+  }
+
+  if (!merchant) {
+    return { ok: false, status: 404, error: 'حساب المتجر غير موجود' };
+  }
+  if (!isDedicatedCaptainsMerchantEmail(merchant.email != null ? String(merchant.email) : '')) {
+    return {
+      ok: false,
+      status: 403,
+      error: `هذه الميزة مفعّلة حصريًا للمتجر المسجّل بالبريد الإلكتروني (${DEDICATED_CAPTAINS_MERCHANT_EMAIL})`,
+    };
+  }
+  return { ok: true, merchant };
+}
+
+app.get(
+  '/api/merchant/dedicated-captains',
+  requireAuth,
+  requireRole('merchant', ...ALL_ADMIN_ROLES),
+  (req, res) => {
+    const target = resolveDedicatedCaptainsMerchant(req);
+    if (target.ok === false) {
+      return res.status(target.status).json({ error: target.error });
+    }
+    const { merchant } = target;
+    const selectedIds = parseDedicatedCaptainIds(merchant.dedicated_captain_ids_json);
+    const selectedSet = new Set(selectedIds);
+
+    const captainRows = db
+      .prepare(
+        `SELECT id, full_name, phone, vehicle_type, vehicle_model, plate_number,
+                verification_status, availability_status, is_eligible_for_rides,
+                allowed_services_json, rating_avg, completed_count, zone_name, avatar_url
+         FROM captains
+         WHERE verification_status = 'approved'
+         ORDER BY CASE WHEN availability_status = 'available' THEN 0 ELSE 1 END,
+                  rating_avg DESC,
+                  full_name ASC`
+      )
+      .all() as Array<Record<string, unknown>>;
+
+    const seenIds = new Set(captainRows.map((c) => String(c.id)));
+    const missingSelected = selectedIds.filter((cid) => !seenIds.has(cid));
+    if (missingSelected.length > 0) {
+      const ph = missingSelected.map(() => '?').join(', ');
+      const extraRows = db
+        .prepare(
+          `SELECT id, full_name, phone, vehicle_type, vehicle_model, plate_number,
+                  verification_status, availability_status, is_eligible_for_rides,
+                  allowed_services_json, rating_avg, completed_count, zone_name, avatar_url
+           FROM captains
+           WHERE id IN (${ph})`
+        )
+        .all(...missingSelected) as Array<Record<string, unknown>>;
+      captainRows.push(...extraRows);
+    }
+
+    const mappedCaptains = captainRows.map((c) => {
+      const compat = isCaptainCompatibleWithService(c, 'stores');
+      return {
+        id: String(c.id),
+        full_name: String(c.full_name || ''),
+        phone: String(c.phone || ''),
+        vehicle_type: String(c.vehicle_type || 'moto'),
+        vehicle_model: String(c.vehicle_model || ''),
+        plate_number: String(c.plate_number || ''),
+        verification_status: String(c.verification_status || ''),
+        availability_status: String(c.availability_status || 'offline'),
+        rating_avg: Number(c.rating_avg || 5),
+        completed_count: Number(c.completed_count || 0),
+        zone_name: String(c.zone_name || ''),
+        avatar_url: String(c.avatar_url || ''),
+        is_dedicated: selectedSet.has(String(c.id)),
+        is_store_compatible: compat.compatible,
+        compatibility_reason: compat.reason || null,
+      };
+    });
+
+    res.json({
+      ok: true,
+      can_manage: true,
+      merchant_id: String(merchant.id),
+      dedicated_captains_only: Number(merchant.dedicated_captains_only || 0) === 1,
+      dedicated_captain_ids: selectedIds,
+      captains: mappedCaptains,
+    });
+  }
+);
+
+app.put(
+  '/api/merchant/dedicated-captains',
+  requireAuth,
+  requireRole('merchant', ...ALL_ADMIN_ROLES),
+  (req, res) => {
+    const target = resolveDedicatedCaptainsMerchant(req);
+    if (target.ok === false) {
+      return res.status(target.status).json({ error: target.error });
+    }
+    const { merchant } = target;
+    const merchantId = String(merchant.id);
+    const body = (req.body || {}) as {
+      captain_ids?: unknown;
+      dedicated_captains_only?: unknown;
+    };
+
+    if (!Array.isArray(body.captain_ids)) {
+      return res.status(400).json({ error: 'يرجى إرسال مصفوفة captain_ids صالحة' });
+    }
+
+    const cleanIds = parseDedicatedCaptainIds(body.captain_ids);
+    const validatedNames: string[] = [];
+
+    if (cleanIds.length > 0) {
+      const ph = cleanIds.map(() => '?').join(', ');
+      const capRows = db
+        .prepare(
+          `SELECT id, full_name, verification_status, vehicle_type, allowed_services_json, is_eligible_for_rides
+           FROM captains WHERE id IN (${ph})`
+        )
+        .all(...cleanIds) as Array<Record<string, unknown>>;
+      const capMap = new Map(capRows.map((c) => [String(c.id), c]));
+
+      for (const cid of cleanIds) {
+        const cap = capMap.get(cid);
+        if (!cap) {
+          return res.status(404).json({ error: `الطيار المحدد (${cid}) غير موجود` });
+        }
+        if (String(cap.verification_status || '') !== 'approved') {
+          return res.status(400).json({
+            error: `لا يمكن تخصيص الطيار «${String(cap.full_name || cid)}» قبل اعتماد حسابه من الإدارة`,
+          });
+        }
+        const compat = isCaptainCompatibleWithService(cap, 'stores');
+        if (!compat.compatible) {
+          return res.status(400).json({
+            error: compat.reason || `الطيار «${String(cap.full_name || cid)}» غير متوافق مع توصيل طلبات المتجر`,
+          });
+        }
+        validatedNames.push(String(cap.full_name || cid));
+      }
+    }
+
+    const strictOnly =
+      body.dedicated_captains_only !== undefined
+        ? body.dedicated_captains_only === true ||
+          body.dedicated_captains_only === 1 ||
+          body.dedicated_captains_only === '1' ||
+          body.dedicated_captains_only === 'true'
+        : cleanIds.length > 0;
+
+    db.prepare(
+      'UPDATE merchants SET dedicated_captain_ids_json = ?, dedicated_captains_only = ? WHERE id = ?'
+    ).run(JSON.stringify(cleanIds), strictOnly ? 1 : 0, merchantId);
+
+    const updated = db.prepare('SELECT * FROM merchants WHERE id = ?').get(merchantId) as Record<string, unknown>;
+
+    broadcastToRooms(['admin:all', `merchant:${merchantId}`], {
+      type: 'merchant:updated',
+      merchant_id: merchantId,
+      can_manage_dedicated_captains: true,
+      dedicated_captains_only: strictOnly,
+      dedicated_captain_ids: cleanIds,
+      updated_at: new Date().toISOString(),
+    });
+
+    recordAuditLog({
+      actor_name: req.auth!.fullName,
+      actor_role: req.auth!.role,
+      action: 'MERCHANT_DEDICATED_CAPTAINS_UPDATED',
+      entity_type: 'merchants',
+      entity_id: merchantId,
+      details: `تحديث الطيارين المخصصين لمتجر (${String(merchant.business_name_ar)}): ${cleanIds.length > 0 ? validatedNames.join('، ') : 'بدون طيارين'} | الحصر الحصري: ${strictOnly ? 'مفعّل' : 'متوقف'}`,
+    });
+
+    res.json({
+      ok: true,
+      can_manage: true,
+      merchant_id: merchantId,
+      dedicated_captains_only: strictOnly,
+      dedicated_captain_ids: cleanIds,
       merchant: sanitizeMerchantRow(updated),
     });
   }
@@ -3101,6 +3431,15 @@ app.get('/api/orders/:id/tracking', allowAnyUserOrGuest, (req, res) => {
     )
     .get(id) as Record<string, unknown> | undefined;
   if (!row) return res.status(404).json({ error: 'الطلب غير موجود' });
+  if (req.auth?.role === 'captain') {
+    const capRestriction = getOrderDedicatedCaptainRestriction({ orderId: id });
+    if (
+      String(row.captain_id || '') !== req.auth.id ||
+      (capRestriction.restricted && !capRestriction.allowedCaptainIds.includes(req.auth.id))
+    ) {
+      return res.status(403).json({ error: 'غير مصرح لك بمتابعة هذا الطلب' });
+    }
+  }
   const targetLat = Number(row.customer_lat || 31.1583);
   const targetLng = Number(row.customer_lng || 31.9369);
   const captainId = row.captain_id ? String(row.captain_id) : null;
@@ -3215,6 +3554,15 @@ app.get('/api/orders/:id/chat', allowAnyUserOrGuest, (req, res) => {
     )
     .get(id) as Record<string, unknown> | undefined;
   if (!order) return res.status(404).json({ error: 'الطلب غير موجود' });
+  if (req.auth?.role === 'captain') {
+    const chatRestriction = getOrderDedicatedCaptainRestriction({ orderId: id });
+    if (
+      String(order.captain_id || '') !== req.auth.id ||
+      (chatRestriction.restricted && !chatRestriction.allowedCaptainIds.includes(req.auth.id))
+    ) {
+      return res.status(403).json({ error: 'غير مصرح لك بعرض محادثة هذا الطلب' });
+    }
+  }
   const sections = getOrderStoreSections(id);
   const messages = db
     .prepare('SELECT * FROM order_chat_messages WHERE order_id = ? ORDER BY created_at ASC, rowid ASC')
@@ -3234,6 +3582,15 @@ app.post('/api/orders/:id/chat', allowAnyUserOrGuest, (req, res) => {
   const { message_text, image_url, is_delivery_proof, sender_role, sender_name } = req.body;
   const order = db.prepare('SELECT * FROM orders WHERE id = ?').get(id) as Record<string, unknown> | undefined;
   if (!order) return res.status(404).json({ error: 'الطلب غير موجود' });
+  if (req.auth?.role === 'captain') {
+    const chatRestriction = getOrderDedicatedCaptainRestriction({ orderId: id });
+    if (
+      String(order.captain_id || '') !== req.auth.id ||
+      (chatRestriction.restricted && !chatRestriction.allowedCaptainIds.includes(req.auth.id))
+    ) {
+      return res.status(403).json({ error: 'غير مصرح لك بإرسال رسائل على هذا الطلب' });
+    }
+  }
 
   const cleanText = String(message_text || '').trim();
   const cleanImg = image_url ? String(image_url) : null;
@@ -3388,6 +3745,95 @@ function generateUniqueOrderNumber(): string {
 }
 
 // Idempotency helpers are imported from ./src/server/idempotency.ts (using api_idempotency_keys).
+
+function parseValidGpsCoord(rawLat: unknown, rawLng: unknown): { lat: number; lng: number } | null {
+  if (rawLat === undefined || rawLat === null || rawLng === undefined || rawLng === null) return null;
+  const sLat = String(rawLat).trim();
+  const sLng = String(rawLng).trim();
+  if (!sLat || !sLng) return null;
+  const lat = Number(sLat);
+  const lng = Number(sLng);
+  if (!Number.isFinite(lat) || !Number.isFinite(lng)) return null;
+  if (lat < -90 || lat > 90 || lng < -180 || lng > 180) return null;
+  if (Math.abs(lat) < 0.0001 && Math.abs(lng) < 0.0001) return null;
+  return { lat: Number(lat.toFixed(6)), lng: Number(lng.toFixed(6)) };
+}
+
+function isManzalaDefaultCenter(lat: number, lng: number): boolean {
+  return Math.abs(lat - 31.1583) < 0.000015 && Math.abs(lng - 31.9369) < 0.000015;
+}
+
+function resolveCustomerOrderCoords(params: {
+  reqBody: Record<string, unknown>;
+  customerId: string | null;
+  savedLat?: unknown;
+  savedLng?: unknown;
+  zone?: Record<string, unknown>;
+}): { lat: number; lng: number; hasRealCustomerGps: boolean } {
+  const { reqBody, customerId, savedLat, savedLng, zone } = params;
+  const gpsSource = String(reqBody.gps_source || '').trim().toLowerCase();
+  const explicitFromBody =
+    parseValidGpsCoord(reqBody.customer_lat, reqBody.customer_lng) ||
+    parseValidGpsCoord(reqBody.lat, reqBody.lng) ||
+    parseValidGpsCoord(reqBody.pickup_lat, reqBody.pickup_lng);
+  const savedFromProfile = parseValidGpsCoord(savedLat, savedLng);
+
+  if (explicitFromBody) {
+    const isUntouchedFallback =
+      gpsSource === 'default' ||
+      (gpsSource !== 'explicit' && isManzalaDefaultCenter(explicitFromBody.lat, explicitFromBody.lng));
+    if (!isUntouchedFallback) {
+      return { lat: explicitFromBody.lat, lng: explicitFromBody.lng, hasRealCustomerGps: true };
+    }
+    if (savedFromProfile && !isManzalaDefaultCenter(savedFromProfile.lat, savedFromProfile.lng)) {
+      return { lat: savedFromProfile.lat, lng: savedFromProfile.lng, hasRealCustomerGps: false };
+    }
+  }
+
+  if (savedFromProfile && !isManzalaDefaultCenter(savedFromProfile.lat, savedFromProfile.lng)) {
+    return { lat: savedFromProfile.lat, lng: savedFromProfile.lng, hasRealCustomerGps: false };
+  }
+
+  if (customerId) {
+    const prevOrd = db
+      .prepare(
+        `SELECT customer_lat, customer_lng FROM orders
+         WHERE customer_id = ? AND customer_lat IS NOT NULL AND customer_lng IS NOT NULL
+           AND NOT (ABS(customer_lat - 31.1583) < 0.000015 AND ABS(customer_lng - 31.9369) < 0.000015)
+         ORDER BY created_at DESC LIMIT 1`
+      )
+      .get(customerId) as { customer_lat?: number; customer_lng?: number } | undefined;
+    const prevOrdCoord = parseValidGpsCoord(prevOrd?.customer_lat, prevOrd?.customer_lng);
+    if (prevOrdCoord) {
+      return { lat: prevOrdCoord.lat, lng: prevOrdCoord.lng, hasRealCustomerGps: false };
+    }
+
+    const prevTrip = db
+      .prepare(
+        `SELECT pickup_lat, pickup_lng FROM trips
+         WHERE customer_id = ? AND pickup_lat IS NOT NULL AND pickup_lng IS NOT NULL
+           AND NOT (ABS(pickup_lat - 31.1583) < 0.000015 AND ABS(pickup_lng - 31.9369) < 0.000015)
+         ORDER BY created_at DESC LIMIT 1`
+      )
+      .get(customerId) as { pickup_lat?: number; pickup_lng?: number } | undefined;
+    const prevTripCoord = parseValidGpsCoord(prevTrip?.pickup_lat, prevTrip?.pickup_lng);
+    if (prevTripCoord) {
+      return { lat: prevTripCoord.lat, lng: prevTripCoord.lng, hasRealCustomerGps: false };
+    }
+  }
+
+  if (savedFromProfile) {
+    return { lat: savedFromProfile.lat, lng: savedFromProfile.lng, hasRealCustomerGps: false };
+  }
+  const zoneCoord = parseValidGpsCoord(zone?.center_lat, zone?.center_lng);
+  if (zoneCoord) {
+    return { lat: zoneCoord.lat, lng: zoneCoord.lng, hasRealCustomerGps: false };
+  }
+  if (explicitFromBody) {
+    return { lat: explicitFromBody.lat, lng: explicitFromBody.lng, hasRealCustomerGps: false };
+  }
+  return { lat: 31.1583, lng: 31.9369, hasRealCustomerGps: false };
+}
 
 app.post('/api/orders', allowAnyUserOrGuest, (req, res) => {
   // If multi-store payload is provided, process as a unified bundle order
@@ -3619,29 +4065,47 @@ app.post('/api/orders', allowAnyUserOrGuest, (req, res) => {
   const orderNum = generateUniqueOrderNumber();
   const initialStatus = resolvedChannel === 'free_text' || resolvedChannel === 'prescription' ? 'awaiting_quote' : 'pending_merchant';
 
-  const customerLat = req.body.customer_lat !== undefined ? Number(req.body.customer_lat) : 31.1583;
-  const customerLng = req.body.customer_lng !== undefined ? Number(req.body.customer_lng) : 31.9369;
-  const resolvedLat = Number.isFinite(customerLat) ? customerLat : 31.1583;
-  const resolvedLng = Number.isFinite(customerLng) ? customerLng : 31.9369;
-
   const explicitCustId = String(req.body.customer_id || req.headers['x-otlobha-customer-id'] || '').trim();
   const rawCustId = explicitCustId || (auth.role === 'customer' ? auth.id : null);
   let resolvedCustName = customer_name ? String(customer_name).trim() : '';
   let resolvedCustPhone = customer_phone ? String(customer_phone).trim() : '';
   let resolvedAddressLandmark = address_landmark ? String(address_landmark).trim() : '';
+  let custSavedLat: unknown = null;
+  let custSavedLng: unknown = null;
 
   if (rawCustId) {
     const custRow = db
-      .prepare('SELECT full_name, phone, address_landmark FROM customers WHERE id = ?')
-      .get(rawCustId) as { full_name?: string; phone?: string | null; address_landmark?: string | null } | undefined;
+      .prepare('SELECT full_name, phone, address_landmark, last_lat, last_lng FROM customers WHERE id = ?')
+      .get(rawCustId) as
+      | {
+          full_name?: string;
+          phone?: string | null;
+          address_landmark?: string | null;
+          last_lat?: number | null;
+          last_lng?: number | null;
+        }
+      | undefined;
     if (custRow) {
       if (!resolvedCustName && custRow.full_name) resolvedCustName = String(custRow.full_name).trim();
       if (!resolvedCustPhone && custRow.phone) resolvedCustPhone = String(custRow.phone).trim();
       if (!resolvedAddressLandmark && custRow.address_landmark) {
         resolvedAddressLandmark = String(custRow.address_landmark).trim();
       }
+      custSavedLat = custRow.last_lat;
+      custSavedLng = custRow.last_lng;
     }
   }
+  const coordResolution = resolveCustomerOrderCoords({
+    reqBody: (req.body || {}) as Record<string, unknown>,
+    customerId: rawCustId,
+    savedLat: custSavedLat,
+    savedLng: custSavedLng,
+    zone,
+  });
+  const resolvedLat = coordResolution.lat;
+  const resolvedLng = coordResolution.lng;
+  const shouldSyncCustomerGps = coordResolution.hasRealCustomerGps;
+
   resolvedCustName = resolvedCustName || auth.fullName || 'عميل اطلبها';
   resolvedCustPhone = resolvedCustPhone || String(auth.profile?.phone || '');
   const finalAddressLandmark = resolvedAddressLandmark || 'وسط المنزلة';
@@ -3762,15 +4226,17 @@ app.post('/api/orders', allowAnyUserOrGuest, (req, res) => {
       initialStatus
     );
 
-    syncCustomerGpsSnapshot({
-      customer_id: rawCustId,
-      phone: resolvedCustPhone,
-      full_name: resolvedCustName,
-      lat: resolvedLat,
-      lng: resolvedLng,
-      address_landmark: finalAddressLandmark,
-      default_zone_id: zone_id ? String(zone_id) : null,
-    });
+    if (shouldSyncCustomerGps) {
+      syncCustomerGpsSnapshot({
+        customer_id: rawCustId,
+        phone: resolvedCustPhone,
+        full_name: resolvedCustName,
+        lat: resolvedLat,
+        lng: resolvedLng,
+        address_landmark: finalAddressLandmark,
+        default_zone_id: zone_id ? String(zone_id) : null,
+      });
+    }
 
     recordAuditLog({
       actor_name: auth.fullName,
@@ -3805,7 +4271,12 @@ app.post('/api/orders', allowAnyUserOrGuest, (req, res) => {
     order_id: id,
     status: initialStatus,
   });
-  const liveCapRoomsOrder = Array.from(chatRooms.keys()).filter((k) => k.startsWith('captain:'));
+  const singleOrderRestriction = getOrderDedicatedCaptainRestriction({
+    merchantId: merchant_id ? String(merchant_id) : null,
+  });
+  const liveCapRoomsOrder = singleOrderRestriction.restricted
+    ? singleOrderRestriction.allowedCaptainIds.map((cid) => `captain:${cid}`)
+    : Array.from(chatRooms.keys()).filter((k) => k.startsWith('captain:'));
   broadcastToRooms([`merchant:${String(merchant_id)}`, 'admin:all', ...liveCapRoomsOrder], {
     type: 'order:created',
     order_id: id,
@@ -3831,18 +4302,36 @@ app.post('/api/orders', allowAnyUserOrGuest, (req, res) => {
     });
   }
 
-  enqueueSystemPushNotification({
-    targetApp: 'captain',
-    targetZone: String(zone.name_ar || 'all'),
-    category: 'operational',
-    titleAr: `طلب جديد متاح #${orderNum}`,
-    bodyAr: `طلب جديد بقيمة ${finalTotal} ج.م من ${String(merchant.business_name_ar)} متاح في ${String(zone.name_ar)}.`,
-    deepLink: 'order',
-    orderId: id,
-    status: initialStatus,
-    channelId: 'otlobha_dispatch_channel',
-    sentBy: 'النظام',
-  });
+  if (singleOrderRestriction.restricted) {
+    for (const dedicatedCapId of singleOrderRestriction.allowedCaptainIds) {
+      enqueueSystemPushNotification({
+        targetApp: 'captain',
+        targetZone: String(zone.name_ar || 'all'),
+        recipientId: dedicatedCapId,
+        category: 'operational',
+        titleAr: `طلب مخصص متاح #${orderNum}`,
+        bodyAr: `طلب جديد بقيمة ${finalTotal} ج.م من ${String(merchant.business_name_ar)} متاح لطياري المتجر المخصصين في ${String(zone.name_ar)}.`,
+        deepLink: 'order',
+        orderId: id,
+        status: initialStatus,
+        channelId: 'otlobha_dispatch_channel',
+        sentBy: 'النظام',
+      });
+    }
+  } else {
+    enqueueSystemPushNotification({
+      targetApp: 'captain',
+      targetZone: String(zone.name_ar || 'all'),
+      category: 'operational',
+      titleAr: `طلب جديد متاح #${orderNum}`,
+      bodyAr: `طلب جديد بقيمة ${finalTotal} ج.م من ${String(merchant.business_name_ar)} متاح في ${String(zone.name_ar)}.`,
+      deepLink: 'order',
+      orderId: id,
+      status: initialStatus,
+      channelId: 'otlobha_dispatch_channel',
+      sentBy: 'النظام',
+    });
+  }
 
   if (merchant_id) {
     const storeItemCount = Array.isArray(sanitizedItems) ? sanitizedItems.length : 0;
@@ -3923,29 +4412,47 @@ function handleBundleOrder(req: express.Request, res: express.Response) {
   const zone = db.prepare('SELECT * FROM service_zones WHERE id = ?').get(zone_id) as Record<string, unknown> | undefined;
   if (!zone) return res.status(400).json({ error: 'المنطقة المحددة غير صحيحة' });
 
-  const customerLat = req.body.customer_lat !== undefined ? Number(req.body.customer_lat) : 31.1583;
-  const customerLng = req.body.customer_lng !== undefined ? Number(req.body.customer_lng) : 31.9369;
-  const resolvedLat = Number.isFinite(customerLat) ? customerLat : 31.1583;
-  const resolvedLng = Number.isFinite(customerLng) ? customerLng : 31.9369;
-
   const explicitCustId = String(req.body.customer_id || req.headers['x-otlobha-customer-id'] || '').trim();
   const rawCustId = explicitCustId || (auth.role === 'customer' ? auth.id : null);
   let resolvedCustName = customer_name ? String(customer_name).trim() : '';
   let resolvedCustPhone = customer_phone ? String(customer_phone).trim() : '';
   let resolvedAddressLandmark = address_landmark ? String(address_landmark).trim() : '';
+  let custSavedLat: unknown = null;
+  let custSavedLng: unknown = null;
 
   if (rawCustId) {
     const custRow = db
-      .prepare('SELECT full_name, phone, address_landmark FROM customers WHERE id = ?')
-      .get(rawCustId) as { full_name?: string; phone?: string | null; address_landmark?: string | null } | undefined;
+      .prepare('SELECT full_name, phone, address_landmark, last_lat, last_lng FROM customers WHERE id = ?')
+      .get(rawCustId) as
+      | {
+          full_name?: string;
+          phone?: string | null;
+          address_landmark?: string | null;
+          last_lat?: number | null;
+          last_lng?: number | null;
+        }
+      | undefined;
     if (custRow) {
       if (!resolvedCustName && custRow.full_name) resolvedCustName = String(custRow.full_name).trim();
       if (!resolvedCustPhone && custRow.phone) resolvedCustPhone = String(custRow.phone).trim();
       if (!resolvedAddressLandmark && custRow.address_landmark) {
         resolvedAddressLandmark = String(custRow.address_landmark).trim();
       }
+      custSavedLat = custRow.last_lat;
+      custSavedLng = custRow.last_lng;
     }
   }
+  const coordResolution = resolveCustomerOrderCoords({
+    reqBody: (req.body || {}) as Record<string, unknown>,
+    customerId: rawCustId,
+    savedLat: custSavedLat,
+    savedLng: custSavedLng,
+    zone,
+  });
+  const resolvedLat = coordResolution.lat;
+  const resolvedLng = coordResolution.lng;
+  const shouldSyncCustomerGps = coordResolution.hasRealCustomerGps;
+
   resolvedCustName = resolvedCustName || auth.fullName || 'عميل اطلبها';
   resolvedCustPhone = resolvedCustPhone || String(auth.profile?.phone || '');
   const finalAddressLandmark = resolvedAddressLandmark || 'وسط المنزلة';
@@ -4316,15 +4823,17 @@ function handleBundleOrder(req: express.Request, res: express.Response) {
       );
     }
 
-    syncCustomerGpsSnapshot({
-      customer_id: rawCustId,
-      phone: resolvedCustPhone,
-      full_name: resolvedCustName,
-      lat: resolvedLat,
-      lng: resolvedLng,
-      address_landmark: finalAddressLandmark,
-      default_zone_id: zone_id ? String(zone_id) : null,
-    });
+    if (shouldSyncCustomerGps) {
+      syncCustomerGpsSnapshot({
+        customer_id: rawCustId,
+        phone: resolvedCustPhone,
+        full_name: resolvedCustName,
+        lat: resolvedLat,
+        lng: resolvedLng,
+        address_landmark: finalAddressLandmark,
+        default_zone_id: zone_id ? String(zone_id) : null,
+      });
+    }
 
     recordAuditLog({
       actor_name: auth.fullName,
@@ -4386,7 +4895,12 @@ function handleBundleOrder(req: express.Request, res: express.Response) {
     order_id: orderId,
     status: unifiedStatus,
   });
-  const liveCapRoomsBundle = Array.from(chatRooms.keys()).filter((k) => k.startsWith('captain:'));
+  const bundleRestriction = getOrderDedicatedCaptainRestriction({
+    merchantIds: preparedStores.map((p) => String(p.merchant.id || '')),
+  });
+  const liveCapRoomsBundle = bundleRestriction.restricted
+    ? bundleRestriction.allowedCaptainIds.map((cid) => `captain:${cid}`)
+    : Array.from(chatRooms.keys()).filter((k) => k.startsWith('captain:'));
   const bundleMerchantRooms = preparedStores.map((p) => `merchant:${String(p.merchant.id)}`);
   broadcastToRooms([...bundleMerchantRooms, 'admin:all', ...liveCapRoomsBundle], {
     type: 'order:created',
@@ -4414,20 +4928,40 @@ function handleBundleOrder(req: express.Request, res: express.Response) {
     });
   }
 
-  enqueueSystemPushNotification({
-    targetApp: 'captain',
-    targetZone: String(zone.name_ar || 'all'),
-    category: 'operational',
-    titleAr: isMultiStore ? `طلب مقسم متاح #${orderNum}` : `طلب جديد متاح #${orderNum}`,
-    bodyAr: isMultiStore
-      ? `طلب مقسم (${preparedStores.length} متاجر) بقيمة ${combinedFinalTotal} ج.م متاح للكباتن في ${String(zone.name_ar)}.`
-      : `طلب جديد بقيمة ${combinedFinalTotal} ج.م من ${String(anchorStore.merchant.business_name_ar)} متاح في ${String(zone.name_ar)}.`,
-    deepLink: 'order',
-    orderId: orderId,
-    status: unifiedStatus,
-    channelId: 'otlobha_dispatch_channel',
-    sentBy: 'النظام',
-  });
+  if (bundleRestriction.restricted) {
+    for (const dedicatedCapId of bundleRestriction.allowedCaptainIds) {
+      enqueueSystemPushNotification({
+        targetApp: 'captain',
+        targetZone: String(zone.name_ar || 'all'),
+        recipientId: dedicatedCapId,
+        category: 'operational',
+        titleAr: isMultiStore ? `طلب مخصص مقسم متاح #${orderNum}` : `طلب مخصص متاح #${orderNum}`,
+        bodyAr: isMultiStore
+          ? `طلب مقسم (${preparedStores.length} متاجر) بقيمة ${combinedFinalTotal} ج.م متاح لطياري المتجر المخصصين في ${String(zone.name_ar)}.`
+          : `طلب جديد بقيمة ${combinedFinalTotal} ج.م من ${String(anchorStore.merchant.business_name_ar)} متاح لطياري المتجر المخصصين في ${String(zone.name_ar)}.`,
+        deepLink: 'order',
+        orderId: orderId,
+        status: unifiedStatus,
+        channelId: 'otlobha_dispatch_channel',
+        sentBy: 'النظام',
+      });
+    }
+  } else {
+    enqueueSystemPushNotification({
+      targetApp: 'captain',
+      targetZone: String(zone.name_ar || 'all'),
+      category: 'operational',
+      titleAr: isMultiStore ? `طلب مقسم متاح #${orderNum}` : `طلب جديد متاح #${orderNum}`,
+      bodyAr: isMultiStore
+        ? `طلب مقسم (${preparedStores.length} متاجر) بقيمة ${combinedFinalTotal} ج.م متاح للكباتن في ${String(zone.name_ar)}.`
+        : `طلب جديد بقيمة ${combinedFinalTotal} ج.م من ${String(anchorStore.merchant.business_name_ar)} متاح في ${String(zone.name_ar)}.`,
+      deepLink: 'order',
+      orderId: orderId,
+      status: unifiedStatus,
+      channelId: 'otlobha_dispatch_channel',
+      sentBy: 'النظام',
+    });
+  }
 
   // Notify EACH merchant separately with ONLY their own isolated items count & subtotal (never leaking other stores' items/totals)
   const bundlePaymentSummaryAr =
@@ -4771,6 +5305,12 @@ app.patch(
         if (!storeCompat.compatible) {
           return res.status(400).json({ error: storeCompat.reason || 'مركبة الطيار أو حسابه غير متوافق مع توصيل المنتجات' });
         }
+        const multiSecRestriction = getOrderDedicatedCaptainRestriction({ orderId: id });
+        if (multiSecRestriction.restricted && !multiSecRestriction.allowedCaptainIds.includes(String(cap.id))) {
+          return res.status(403).json({
+            error: 'هذا المتجر مخصص لطيارين محددين فقط ولا يمكن إسناد الطلب لطيار خارج القائمة المخصصة',
+          });
+        }
         captainId = String(cap.id);
         captainName = String(cap.full_name);
       }
@@ -5003,6 +5543,12 @@ app.patch(
       if (!storeCompat.compatible) {
         return res.status(400).json({ error: storeCompat.reason || 'مركبة الطيار أو حسابه غير متوافق مع توصيل المنتجات' });
       }
+      const singleRestriction = getOrderDedicatedCaptainRestriction({ orderId: id });
+      if (singleRestriction.restricted && !singleRestriction.allowedCaptainIds.includes(String(cap.id))) {
+        return res.status(403).json({
+          error: 'هذا المتجر مخصص لطيارين محددين فقط ولا يمكن إسناد الطلب لطيار خارج القائمة المخصصة',
+        });
+      }
       captainId = String(cap.id);
       captainName = String(cap.full_name);
     }
@@ -5018,11 +5564,13 @@ app.patch(
       const merchantRow = db
         .prepare('SELECT lat, lng FROM merchants WHERE id = ?')
         .get(order.merchant_id) as { lat?: number | null; lng?: number | null } | undefined;
+      const singleRestriction = getOrderDedicatedCaptainRestriction({ orderId: id });
       const dispatch = runSmartDispatch({
         service_type: order.merchant_type === 'pharmacy' ? 'pharmacy' : 'stores',
         pickup_lat: Number(merchantRow?.lat || order.customer_lat || 31.1583),
         pickup_lng: Number(merchantRow?.lng || order.customer_lng || 31.9369),
         prefer_nearest: true,
+        allowed_captain_ids: singleRestriction.restricted ? singleRestriction.allowedCaptainIds : undefined,
       });
       if (dispatch.stale_captain_ids.length > 0) {
         requestFreshLocationFromCaptains(dispatch.stale_captain_ids, `order_ready_dispatch:${id}`);
@@ -5195,14 +5743,22 @@ app.patch('/api/admin/orders/:id', requireAuth, requireRole(...ALL_ADMIN_ROLES),
     if (!storeCompat.compatible) {
       return res.status(400).json({ error: storeCompat.reason || 'مركبة الطيار أو حسابه غير متوافق مع توصيل المنتجات' });
     }
+    const adminRestriction = getOrderDedicatedCaptainRestriction({ orderId: id });
+    if (adminRestriction.restricted && !adminRestriction.allowedCaptainIds.includes(String(cap.id))) {
+      return res.status(403).json({
+        error: 'هذا المتجر مخصص لطيارين محددين فقط ولا يمكن إسناد الطلب لطيار خارج القائمة المخصصة',
+      });
+    }
     nextCaptainId = String(cap.id);
     nextCaptainName = String(cap.full_name);
   } else if (assign_best_captain) {
     const anchor = getAnchorStoreSection(sections);
+    const adminRestriction = getOrderDedicatedCaptainRestriction({ orderId: id });
     const dispatch = runSmartDispatch({
       service_type: (anchor?.merchant_type || order.merchant_type) === 'pharmacy' ? 'pharmacy' : 'stores',
       pickup_lat: Number(anchor?.merchant_lat || order.customer_lat || 31.1583),
       pickup_lng: Number(anchor?.merchant_lng || order.customer_lng || 31.9369),
+      allowed_captain_ids: adminRestriction.restricted ? adminRestriction.allowedCaptainIds : undefined,
     });
     if (dispatch.stale_captain_ids.length > 0) {
       requestFreshLocationFromCaptains(dispatch.stale_captain_ids, `order_admin_dispatch:${id}`);
@@ -9957,14 +10513,17 @@ app.post('/api/mobile/rides', requireAuth, requireRole('customer', ...ALL_ADMIN_
     preferredCapName
   );
 
-  syncCustomerGpsSnapshot({
-    customer_id: rawCustId,
-    phone: resolvedCustPhone,
-    full_name: resolvedCustName,
-    lat: pLat,
-    lng: pLng,
-    address_landmark: pickup_address ? String(pickup_address) : null,
-  });
+  const explicitRideCoord = parseValidGpsCoord(pickup_lat, pickup_lng);
+  if (explicitRideCoord && (!isManzalaDefaultCenter(explicitRideCoord.lat, explicitRideCoord.lng) || String(req.body.gps_source || '') === 'explicit')) {
+    syncCustomerGpsSnapshot({
+      customer_id: rawCustId,
+      phone: resolvedCustPhone,
+      full_name: resolvedCustName,
+      lat: pLat,
+      lng: pLng,
+      address_landmark: pickup_address ? String(pickup_address) : null,
+    });
+  }
 
   const createdTrip = db.prepare('SELECT * FROM trips WHERE id = ?').get(id) as Record<string, unknown>;
   const liveCapRoomsTrip = !preferredCapId
@@ -13641,6 +14200,12 @@ app.patch(
   } else if ((!order.captain_id || String(order.captain_id) !== id) && !isOrderDispatchAdmin(auth)) {
     return res.status(403).json({
       error: 'التحكم في تعيين أو تغيير طيار التوصيل متاح حصريًا لحساب الإدارة الرئيسي (anas2002abdo@gmail.com)',
+    });
+  }
+  const statusCapRestriction = getOrderDedicatedCaptainRestriction({ orderId: order_id });
+  if (!isAdminAuth(auth) && statusCapRestriction.restricted && !statusCapRestriction.allowedCaptainIds.includes(id)) {
+    return res.status(403).json({
+      error: 'هذا الطلب يخص متجرًا بطيارين مخصصين فقط ولا يمكنك تنفيذ إجراءات عليه',
     });
   }
   if (String(order.status) === 'delivered' || String(order.status) === 'cancelled') {

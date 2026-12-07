@@ -23,6 +23,9 @@ class ServicesHubScreen extends StatelessWidget {
   final String customerPhone;
   final String selectedZoneId;
   final String addressLandmark;
+  final double? customerLat;
+  final double? customerLng;
+  final void Function(double lat, double lng)? onLocationUpdated;
   final void Function(String tripId) onOpenTripChat;
   final void Function(String merchantId, String merchantName)? onOpenStore;
 
@@ -42,6 +45,9 @@ class ServicesHubScreen extends StatelessWidget {
     required this.customerPhone,
     this.selectedZoneId = 'zn_city_center',
     this.addressLandmark = '',
+    this.customerLat,
+    this.customerLng,
+    this.onLocationUpdated,
     required this.onOpenTripChat,
     this.onOpenStore,
   });
@@ -62,6 +68,9 @@ class ServicesHubScreen extends StatelessWidget {
             cartProductsCache: cartProductsCache,
             selectedZoneId: selectedZoneId,
             addressLandmark: addressLandmark,
+            customerLat: customerLat,
+            customerLng: customerLng,
+            onLocationUpdated: onLocationUpdated,
             onAddProduct: onAddProduct,
             onOpenCart: onOpenCart,
             onRefresh: onRefresh,
@@ -74,6 +83,9 @@ class ServicesHubScreen extends StatelessWidget {
             bootstrap: bootstrap,
             selectedZoneId: selectedZoneId,
             addressLandmark: addressLandmark,
+            customerLat: customerLat,
+            customerLng: customerLng,
+            onLocationUpdated: onLocationUpdated,
             onRefresh: onRefresh,
           );
           break;

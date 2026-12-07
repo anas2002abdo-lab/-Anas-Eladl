@@ -1,6 +1,8 @@
 import 'dart:async';
 import 'dart:convert';
+import 'dart:io';
 import 'package:flutter/material.dart';
+import 'package:geolocator/geolocator.dart';
 import '../core/api_client.dart';
 import '../core/cart_addons_helper.dart';
 
@@ -11,6 +13,9 @@ class StoresOrderScreen extends StatefulWidget {
   final Map<String, Map<String, dynamic>> cartProductsCache;
   final String selectedZoneId;
   final String addressLandmark;
+  final double? customerLat;
+  final double? customerLng;
+  final void Function(double lat, double lng)? onLocationUpdated;
   final void Function(Map<String, dynamic> product, int delta) onAddProduct;
   final VoidCallback onOpenCart;
   final Future<void> Function() onRefresh;
@@ -24,6 +29,9 @@ class StoresOrderScreen extends StatefulWidget {
     this.cartProductsCache = const {},
     this.selectedZoneId = 'zn_city_center',
     this.addressLandmark = '',
+    this.customerLat,
+    this.customerLng,
+    this.onLocationUpdated,
     required this.onAddProduct,
     required this.onOpenCart,
     required this.onRefresh,
@@ -45,6 +53,7 @@ class _StoresOrderScreenState extends State<StoresOrderScreen> {
   double _discount = 0;
 
   final TextEditingController _freeOrderCtrl = TextEditingController();
+  late final TextEditingController _landmarkCtrl = TextEditingController(text: widget.addressLandmark);
   final TextEditingController _couponCtrl = TextEditingController();
   final TextEditingController _searchCtrl = TextEditingController();
   final ScrollController _scrollCtrl = ScrollController();
@@ -52,6 +61,9 @@ class _StoresOrderScreenState extends State<StoresOrderScreen> {
   Timer? _searchDebounce;
   String _searchQuery = '';
   bool _submitting = false;
+  late double? _freeOrderLat = widget.customerLat;
+  late double? _freeOrderLng = widget.customerLng;
+  bool _locatingFreeOrderGps = false;
 
   // High-scale server-side paginated catalog state (handles 500,000+ products at 60 FPS)
   final List<Map<String, dynamic>> _pagedProducts = [];
@@ -78,6 +90,7 @@ class _StoresOrderScreenState extends State<StoresOrderScreen> {
     _scrollCtrl.dispose();
     _searchCtrl.dispose();
     _freeOrderCtrl.dispose();
+    _landmarkCtrl.dispose();
     _couponCtrl.dispose();
     super.dispose();
   }
@@ -409,13 +422,76 @@ class _StoresOrderScreenState extends State<StoresOrderScreen> {
                 if (zones.isNotEmpty)
                   DropdownButtonFormField<String>(
                     value: zones.any((z) => z['id'] == _selectedZoneId) ? _selectedZoneId : zones.first['id'],
-                    decoration: const InputDecoration(border: OutlineInputBorder(), labelText: 'منطقة التوصيل'),
-                    items: zones
-                        .map((z) => DropdownMenuItem<String>(
-                              value: z['id'],
-                              child: Text('${z['name_ar']} (+${z['remote_area_fee']} ج.م)'),
-                            ))
-                        .toList(),
+                    isExpanded: true,
+                    isDense: true,
+                    itemHeight: null,
+                    menuMaxHeight: 380,
+                    decoration: InputDecoration(
+                      border: OutlineInputBorder(borderRadius: BorderRadius.circular(12)),
+                      enabledBorder: OutlineInputBorder(
+                        borderRadius: BorderRadius.circular(12),
+                        borderSide: const BorderSide(color: Color(0xFFCBD5E1)),
+                      ),
+                      labelText: 'منطقة التوصيل',
+                      labelStyle: const TextStyle(fontSize: 12.5, fontWeight: FontWeight.w700),
+                      prefixIcon: const Icon(Icons.map_outlined, size: 18, color: Color(0xFFA92224)),
+                      contentPadding: const EdgeInsets.symmetric(horizontal: 10, vertical: 8),
+                      filled: true,
+                      fillColor: Colors.white,
+                    ),
+                    selectedItemBuilder: (context) => zones.map((z) {
+                      final fee = (z['remote_area_fee'] as num?)?.toDouble() ?? 0.0;
+                      final feeLabel = fee > 0 ? '+${fee.toStringAsFixed(0)} ج.م' : 'توصيل أساسي';
+                      return Align(
+                        alignment: Alignment.centerRight,
+                        child: Text(
+                          '${z['name_ar']} ($feeLabel)',
+                          maxLines: 1,
+                          overflow: TextOverflow.ellipsis,
+                          style: const TextStyle(fontSize: 12.5, fontWeight: FontWeight.w700, color: Color(0xFF0F172A)),
+                        ),
+                      );
+                    }).toList(),
+                    items: zones.map((z) {
+                      final fee = (z['remote_area_fee'] as num?)?.toDouble() ?? 0.0;
+                      final feeLabel = fee > 0 ? '+${fee.toStringAsFixed(0)} ج.م' : 'توصيل أساسي';
+                      return DropdownMenuItem<String>(
+                        value: z['id'] as String,
+                        child: Padding(
+                          padding: const EdgeInsets.symmetric(vertical: 6),
+                          child: Row(
+                            children: [
+                              Expanded(
+                                child: Text(
+                                  '${z['name_ar']}',
+                                  softWrap: true,
+                                  style: const TextStyle(fontSize: 13, fontWeight: FontWeight.w700, color: Color(0xFF0F172A), height: 1.35),
+                                ),
+                              ),
+                              const SizedBox(width: 8),
+                              Container(
+                                padding: const EdgeInsets.symmetric(horizontal: 8, vertical: 3),
+                                decoration: BoxDecoration(
+                                  color: fee > 0 ? const Color(0xFFFFF7ED) : const Color(0xFFECFDF5),
+                                  borderRadius: BorderRadius.circular(8),
+                                  border: Border.all(
+                                    color: fee > 0 ? const Color(0xFFFED7AA) : const Color(0xFFA7F3D0),
+                                  ),
+                                ),
+                                child: Text(
+                                  feeLabel,
+                                  style: TextStyle(
+                                    fontSize: 11.5,
+                                    fontWeight: FontWeight.w800,
+                                    color: fee > 0 ? const Color(0xFFC2410C) : const Color(0xFF047857),
+                                  ),
+                                ),
+                              ),
+                            ],
+                          ),
+                        ),
+                      );
+                    }).toList(),
                     onChanged: (v) => setState(() => _selectedZoneId = v ?? 'zn_city_center'),
                   ),
                 const SizedBox(height: 12),
@@ -960,7 +1036,42 @@ class _StoresOrderScreenState extends State<StoresOrderScreen> {
                       style: const TextStyle(color: Color(0xFF0D9488), fontWeight: FontWeight.bold),
                     ),
                   ],
-                  const SizedBox(height: 16),
+                  const SizedBox(height: 10),
+                  TextField(
+                    controller: _landmarkCtrl,
+                    decoration: InputDecoration(
+                      border: OutlineInputBorder(borderRadius: BorderRadius.circular(12)),
+                      labelText: 'اكتب مكان توصيلك أو علامة مميزة (اختياري)',
+                      hintText: 'مثال: بجوار مسجد الأنصار - الدور الثاني (اختياري)',
+                      prefixIcon: const Icon(Icons.place_outlined, color: Color(0xFFA92224)),
+                      isDense: true,
+                      filled: true,
+                      fillColor: Colors.white,
+                    ),
+                  ),
+                  const SizedBox(height: 10),
+                  OutlinedButton.icon(
+                    style: OutlinedButton.styleFrom(
+                      foregroundColor: const Color(0xFF047857),
+                      side: BorderSide(color: _freeOrderLat != null ? const Color(0xFF047857) : const Color(0xFF0F766E)),
+                      backgroundColor: _freeOrderLat != null ? const Color(0xFFECFDF5) : Colors.white,
+                      minimumSize: const Size.fromHeight(42),
+                      shape: RoundedRectangleBorder(borderRadius: BorderRadius.circular(12)),
+                    ),
+                    onPressed: _locatingFreeOrderGps ? null : _detectFreeOrderGps,
+                    icon: _locatingFreeOrderGps
+                        ? const SizedBox(width: 15, height: 15, child: CircularProgressIndicator(strokeWidth: 2))
+                        : Icon(_freeOrderLat != null ? Icons.gps_fixed_rounded : Icons.my_location_rounded, size: 17),
+                    label: Text(
+                      _locatingFreeOrderGps
+                          ? 'جاري تحديد موقعك بالـ GPS...'
+                          : (_freeOrderLat != null && _freeOrderLng != null
+                              ? 'تم تثبيت موقعك بالـ GPS (${_freeOrderLat!.toStringAsFixed(4)}, ${_freeOrderLng!.toStringAsFixed(4)}) · تحديث'
+                              : 'إرسال موقعي الحالي بالـ GPS'),
+                      style: const TextStyle(fontSize: 12, fontWeight: FontWeight.w800),
+                    ),
+                  ),
+                  const SizedBox(height: 12),
                   ElevatedButton(
                     style: ElevatedButton.styleFrom(
                       backgroundColor: isSelectedClosed ? const Color(0xFFCBD5E1) : const Color(0xFFEA580C),
@@ -993,6 +1104,54 @@ class _StoresOrderScreenState extends State<StoresOrderScreen> {
     }
   }
 
+  Future<void> _detectFreeOrderGps() async {
+    if (Platform.environment.containsKey('FLUTTER_TEST')) return;
+    setState(() => _locatingFreeOrderGps = true);
+    try {
+      final enabled = await Geolocator.isLocationServiceEnabled();
+      if (!enabled) {
+        if (mounted) {
+          ScaffoldMessenger.of(context).showSnackBar(
+            const SnackBar(content: Text('يرجى تفعيل خدمة الموقع (GPS) على الهاتف أولاً')),
+          );
+        }
+        return;
+      }
+      var perm = await Geolocator.checkPermission();
+      if (perm == LocationPermission.denied) {
+        perm = await Geolocator.requestPermission();
+      }
+      if (perm == LocationPermission.denied || perm == LocationPermission.deniedForever) {
+        if (mounted) {
+          ScaffoldMessenger.of(context).showSnackBar(
+            const SnackBar(content: Text('لم يتم منح صلاحية الموقع لتحديد الإحداثيات')),
+          );
+        }
+        return;
+      }
+      Position? pos;
+      try {
+        pos = await Geolocator.getCurrentPosition(
+          locationSettings: const LocationSettings(accuracy: LocationAccuracy.high, timeLimit: Duration(seconds: 7)),
+        );
+      } catch (_) {
+        pos = await Geolocator.getLastKnownPosition();
+      }
+      if (pos != null && mounted) {
+        setState(() {
+          _freeOrderLat = pos!.latitude;
+          _freeOrderLng = pos.longitude;
+        });
+        widget.onLocationUpdated?.call(pos.latitude, pos.longitude);
+        ScaffoldMessenger.of(context).showSnackBar(
+          SnackBar(content: Text('تم تثبيت موقعك بالـ GPS (${pos.latitude.toStringAsFixed(5)}, ${pos.longitude.toStringAsFixed(5)}) ✓')),
+        );
+      }
+    } finally {
+      if (mounted) setState(() => _locatingFreeOrderGps = false);
+    }
+  }
+
   Future<void> _submitFreeOrder(List zones, {bool isSelectedClosed = false}) async {
     if (isSelectedClosed) {
       ScaffoldMessenger.of(context).showSnackBar(
@@ -1008,11 +1167,45 @@ class _StoresOrderScreenState extends State<StoresOrderScreen> {
     final zoneObj = zones.firstWhere((z) => z['id'] == _selectedZoneId, orElse: () => {'name_ar': 'وسط مدينة المنزلة'});
     setState(() => _submitting = true);
     try {
+      double? resolvedLat = _freeOrderLat ?? widget.customerLat;
+      double? resolvedLng = _freeOrderLng ?? widget.customerLng;
+      if ((resolvedLat == null || resolvedLng == null) && !Platform.environment.containsKey('FLUTTER_TEST')) {
+        try {
+          final enabled = await Geolocator.isLocationServiceEnabled();
+          if (enabled) {
+            var perm = await Geolocator.checkPermission();
+            if (perm == LocationPermission.denied) {
+              perm = await Geolocator.requestPermission();
+            }
+            if (perm == LocationPermission.whileInUse || perm == LocationPermission.always) {
+              Position? pos;
+              try {
+                pos = await Geolocator.getCurrentPosition(
+                  locationSettings: const LocationSettings(accuracy: LocationAccuracy.high, timeLimit: Duration(seconds: 6)),
+                );
+              } catch (_) {
+                pos = await Geolocator.getLastKnownPosition();
+              }
+              if (pos != null) {
+                resolvedLat = pos.latitude;
+                resolvedLng = pos.longitude;
+                _freeOrderLat = pos.latitude;
+                _freeOrderLng = pos.longitude;
+                widget.onLocationUpdated?.call(pos.latitude, pos.longitude);
+              }
+            }
+          }
+        } catch (_) {}
+      }
+      final landmarkText = _landmarkCtrl.text.trim();
       final res = await widget.api.createOrder({
         'merchant_id': _selectedMerchantId,
         'zone_id': _selectedZoneId,
         'zone_name': zoneObj['name_ar'],
-        'address_landmark': widget.addressLandmark,
+        if (landmarkText.isNotEmpty) 'address_landmark': landmarkText,
+        if (resolvedLat != null) 'customer_lat': resolvedLat,
+        if (resolvedLng != null) 'customer_lng': resolvedLng,
+        if (resolvedLat != null && resolvedLng != null) 'gps_source': 'explicit',
         'order_channel': _channel,
         'free_order_text': _freeOrderCtrl.text.trim(),
         'is_express': _isExpress,

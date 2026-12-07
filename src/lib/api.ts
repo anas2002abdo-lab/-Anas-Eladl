@@ -1058,11 +1058,11 @@ export const api = {
   },
   getStorefrontProductDetails: (productId: string) =>
     request<any>(`/api/storefront/products/${encodeURIComponent(productId)}/details`),
-  askStorefrontAssistant: (
+  askStorefrontAssistant: async (
     message: string,
     history?: Array<{ role: 'user' | 'assistant'; text: string }>
-  ) =>
-    request<{
+  ) => {
+    type AssistantResp = {
       reply_ar: string;
       suggested_products: any[];
       quick_prompts: string[];
@@ -1082,10 +1082,32 @@ export const api = {
         | 'wallet'
         | 'orders'
         | 'support';
-    }>('/api/storefront/assistant', {
-      method: 'POST',
-      body: JSON.stringify({ message, history: history || [] }),
-    }),
+    };
+    const body = JSON.stringify({ message, history: history || [] });
+    let lastErr: unknown = null;
+    for (let attempt = 1; attempt <= 2; attempt++) {
+      try {
+        return await request<AssistantResp>('/api/storefront/assistant', {
+          method: 'POST',
+          cache: 'no-store',
+          body,
+        });
+      } catch (err: any) {
+        lastErr = err;
+        const msg = String(err?.message || '');
+        const isTransient =
+          attempt === 1 &&
+          (msg.includes('ضغط') ||
+            msg.includes('تعذر الاتصال') ||
+            msg.includes('مؤقت') ||
+            msg.includes('وقتًا أطول') ||
+            msg.includes('Failed to fetch'));
+        if (!isTransient) throw err;
+        await new Promise((r) => setTimeout(r, 900));
+      }
+    }
+    throw lastErr instanceof Error ? lastErr : new Error('تعذر الاتصال بالمساعد الذكي حاليًا.');
+  },
 
   // =========================================================================
   // Merchant Master Catalog Matching, Linking & Savings Deals
@@ -1900,6 +1922,49 @@ export const api = {
   deleteMerchantStaffMember: (staffId: string) =>
     request<{ ok: boolean }>(`/api/merchant/staff/${encodeURIComponent(staffId)}`, {
       method: 'DELETE',
+    }),
+  getMerchantDedicatedCaptains: (merchantId?: string) => {
+    const qs = merchantId ? `?merchant_id=${encodeURIComponent(merchantId)}` : '';
+    return request<{
+      ok: boolean;
+      can_manage: boolean;
+      merchant_id: string;
+      dedicated_captains_only: boolean;
+      dedicated_captain_ids: string[];
+      captains: Array<{
+        id: string;
+        full_name: string;
+        phone: string;
+        vehicle_type: string;
+        vehicle_model: string;
+        plate_number: string;
+        verification_status: string;
+        availability_status: string;
+        rating_avg: number;
+        completed_count: number;
+        zone_name: string;
+        avatar_url: string;
+        is_dedicated: boolean;
+        is_store_compatible: boolean;
+        compatibility_reason: string | null;
+      }>;
+    }>(`/api/merchant/dedicated-captains${qs}`, { cache: 'no-store' });
+  },
+  updateMerchantDedicatedCaptains: (body: {
+    merchant_id?: string;
+    captain_ids: string[];
+    dedicated_captains_only: boolean;
+  }) =>
+    request<{
+      ok: boolean;
+      can_manage: boolean;
+      merchant_id: string;
+      dedicated_captains_only: boolean;
+      dedicated_captain_ids: string[];
+      merchant: any;
+    }>('/api/merchant/dedicated-captains', {
+      method: 'PUT',
+      body: JSON.stringify(body),
     }),
 
   // =========================================================================

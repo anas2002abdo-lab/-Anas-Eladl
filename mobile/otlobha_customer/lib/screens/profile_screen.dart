@@ -6,6 +6,9 @@ class ProfileScreen extends StatefulWidget {
   final String customerName;
   final String customerPhone;
   final String addressLandmark;
+  final double? customerLat;
+  final double? customerLng;
+  final Future<void> Function()? onCaptureGps;
   final Future<void> Function(String name, String phone, String address) onSaveProfile;
   final VoidCallback onOpenNotifications;
   final VoidCallback onOpenOffers;
@@ -25,6 +28,9 @@ class ProfileScreen extends StatefulWidget {
     required this.customerName,
     required this.customerPhone,
     required this.addressLandmark,
+    this.customerLat,
+    this.customerLng,
+    this.onCaptureGps,
     required this.onSaveProfile,
     required this.onOpenNotifications,
     required this.onOpenOffers,
@@ -47,6 +53,7 @@ class _ProfileScreenState extends State<ProfileScreen> {
   late final TextEditingController _phoneCtrl = TextEditingController(text: widget.customerPhone);
   late final TextEditingController _addrCtrl = TextEditingController(text: widget.addressLandmark);
   bool _savingProfile = false;
+  bool _capturingGps = false;
 
   @override
   void didUpdateWidget(covariant ProfileScreen oldWidget) {
@@ -216,6 +223,39 @@ class _ProfileScreenState extends State<ProfileScreen> {
                   controller: _addrCtrl,
                   decoration: const InputDecoration(border: OutlineInputBorder(), labelText: 'العنوان في المنزلة'),
                 ),
+                if (widget.onCaptureGps != null) ...[
+                  const SizedBox(height: 8),
+                  Align(
+                    alignment: Alignment.centerRight,
+                    child: OutlinedButton.icon(
+                      onPressed: _capturingGps
+                          ? null
+                          : () async {
+                              setState(() => _capturingGps = true);
+                              try {
+                                await widget.onCaptureGps!();
+                              } finally {
+                                if (mounted) setState(() => _capturingGps = false);
+                              }
+                            },
+                      icon: Icon(
+                        widget.customerLat != null && widget.customerLng != null
+                            ? Icons.gps_fixed_rounded
+                            : Icons.my_location_rounded,
+                        size: 17,
+                        color: const Color(0xFF0F766E),
+                      ),
+                      label: Text(
+                        _capturingGps
+                            ? 'جاري التقاط موقعك عبر GPS...'
+                            : (widget.customerLat != null && widget.customerLng != null)
+                                ? 'تحديث موقعي GPS (${widget.customerLat!.toStringAsFixed(5)}, ${widget.customerLng!.toStringAsFixed(5)})'
+                                : 'تحديد موقعي الحالي للتوصيل (GPS)',
+                        style: const TextStyle(fontSize: 12, fontWeight: FontWeight.w700, color: Color(0xFF0F766E)),
+                      ),
+                    ),
+                  ),
+                ],
                 const SizedBox(height: 10),
                 SizedBox(
                   width: double.infinity,

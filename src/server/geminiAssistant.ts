@@ -1,13 +1,13 @@
 import { GoogleGenAI, ThinkingLevel, Type } from '@google/genai';
 import type { AssistantEcosystemContext } from './assistantKnowledge.ts';
 
-export const OTLOBHA_ASSISTANT_MODEL = 'gemini-3.1-flash-lite';
-export const OTLOBHA_ASSISTANT_FALLBACK_MODEL = 'gemini-4-hydrogen';
+export const OTLOBHA_ASSISTANT_MODEL = 'gemini-4-hydrogen';
+export const OTLOBHA_ASSISTANT_FALLBACK_MODEL = 'gemini-3.1-flash-lite';
 
-const PER_ATTEMPT_TIMEOUT_MS = 10_000;
-const TOTAL_REQUEST_BUDGET_MS = 18_000;
-const MODEL_OVERLOAD_COOLDOWN_MS = 45_000;
-const MODEL_QUOTA_COOLDOWN_MS = 120_000;
+const PER_ATTEMPT_TIMEOUT_MS = 14_000;
+const TOTAL_REQUEST_BUDGET_MS = 32_000;
+const MODEL_OVERLOAD_COOLDOWN_MS = 15_000;
+const MODEL_QUOTA_COOLDOWN_MS = 90_000;
 
 interface ModelCandidate {
   model: string;
@@ -15,11 +15,11 @@ interface ModelCandidate {
 }
 
 const ASSISTANT_MODEL_CANDIDATES: ModelCandidate[] = [
-  { model: OTLOBHA_ASSISTANT_MODEL, thinkingLevel: ThinkingLevel.MINIMAL },
-  { model: OTLOBHA_ASSISTANT_FALLBACK_MODEL, thinkingLevel: ThinkingLevel.LOW },
+  { model: OTLOBHA_ASSISTANT_MODEL, thinkingLevel: ThinkingLevel.LOW },
+  { model: OTLOBHA_ASSISTANT_FALLBACK_MODEL, thinkingLevel: ThinkingLevel.MINIMAL },
 ];
 
-// Circuit breaker: deprioritize models returning 503 (45s), 429 (2m), or 404 (10m)
+// Circuit breaker: deprioritize models returning 503 (15s), 429 (90s), or 404 (10m)
 const modelCooldownUntil = new Map<string, number>();
 
 export type AssistantSuggestedService =
@@ -478,17 +478,23 @@ export async function runOtlobhaGeminiAssistant(
 
   const invokeCandidate = async (
     candidate: ModelCandidate,
-    timeoutMs: number
+    timeoutMs: number,
+    options: { strictSchema?: boolean } = {}
   ): Promise<AssistantRunOutput> => {
+    const strictSchema = options.strictSchema !== false;
     const t0 = Date.now();
     try {
       const config: Record<string, unknown> = {
-        systemInstruction,
+        systemInstruction: strictSchema
+          ? systemInstruction
+          : `${systemInstruction}\n\nأعد النتيجة بصيغة JSON فقط يحتوي على: reply_ar (نص عربي)، search_keywords (مصفوفة كلمات)، suggested_product_ids (مصفوفة معرفات)، suggested_service، quick_prompts (مصفوفة 3-4 اقتراحات).`,
         responseMimeType: 'application/json',
-        responseSchema,
       };
-      if (candidate.thinkingLevel) {
-        config.thinkingConfig = { thinkingLevel: candidate.thinkingLevel };
+      if (strictSchema) {
+        config.responseSchema = responseSchema;
+        if (candidate.thinkingLevel) {
+          config.thinkingConfig = { thinkingLevel: candidate.thinkingLevel };
+        }
       }
 
       const response = await withTimeout(
@@ -555,13 +561,13 @@ export async function runOtlobhaGeminiAssistant(
       const elapsed = Date.now() - t0;
 
       attempts.push({
-        model: candidate.model,
+        model: `${candidate.model}${strictSchema ? '' : ':json-fallback'}`,
         status: errStatus,
         ms: elapsed,
-        reason: errMsg.slice(0, 200),
+        reason: errMsg.slice(0, 220),
       });
       console.error(
-        `[OtlobhaAssistant] model=${candidate.model} failed (status=${errStatus}, ${elapsed}ms): ${errMsg.slice(0, 220)}`
+        `[OtlobhaAssistant] model=${candidate.model} (strict=${strictSchema}) failed (status=${errStatus}, ${elapsed}ms): ${errMsg.slice(0, 240)}`
       );
 
       if (errStatus === 401 || errStatus === 403 || upper.includes('API_KEY_INVALID') || upper.includes('PERMISSION_DENIED')) {
@@ -575,7 +581,9 @@ export async function runOtlobhaGeminiAssistant(
         upper.includes('HIGH DEMAND') ||
         upper.includes('UNAVAILABLE') ||
         upper.includes('OVERLOADED') ||
-        upper.includes('TIMEOUT')
+        upper.includes('TIMEOUT') ||
+        upper.includes('FETCH') ||
+        upper.includes('ECONNRESET')
       ) {
         lastTransientErr = err;
         modelCooldownUntil.set(candidate.model, Date.now() + MODEL_OVERLOAD_COOLDOWN_MS);
@@ -585,11 +593,11 @@ export async function runOtlobhaGeminiAssistant(
   };
 
   /**
-   * Clean single-in-flight sequential failover with exponential backoff:
+   * Single-in-flight sequential failover with multi-wave exponential backoff:
    * - Never fires concurrent requests (protects RPM/quota from self-inflicted 429s).
-   * - Tries each healthy model once (fast failover on 503/429/404).
-   * - If a brief 503 demand spike hits all models, performs polite exponential-backoff
-   *   recovery retries within the 36s total request budget.
+   * - Wave 1 tries each healthy model in priority order (fast failover on 503/429/404).
+   * - If a model rejects strict schema/thinking (400), retries it in plain JSON mode.
+   * - Waves 2 & 3 perform exponential-backoff recovery retries within the 32s budget.
    */
   const ready = ASSISTANT_MODEL_CANDIDATES.filter(
     (c) => (modelCooldownUntil.get(c.model) ?? 0) <= startedAt
@@ -603,7 +611,15 @@ export async function runOtlobhaGeminiAssistant(
   const steps: Array<{ candidate: ModelCandidate; waitBeforeMs: number }> = [
     ...round1.map((candidate, idx) => ({
       candidate,
-      waitBeforeMs: idx === 0 ? 0 : 120,
+      waitBeforeMs: idx === 0 ? 0 : 150,
+    })),
+    ...round1.map((candidate, idx) => ({
+      candidate,
+      waitBeforeMs: idx === 0 ? 1000 : 400,
+    })),
+    ...round1.map((candidate, idx) => ({
+      candidate,
+      waitBeforeMs: idx === 0 ? 2200 : 600,
     })),
   ];
 
@@ -623,13 +639,25 @@ export async function runOtlobhaGeminiAssistant(
     const remaining = TOTAL_REQUEST_BUDGET_MS - (Date.now() - startedAt);
     const effTimeout = Math.min(PER_ATTEMPT_TIMEOUT_MS, Math.max(3_500, remaining));
     try {
-      return await invokeCandidate(candidate, effTimeout);
+      return await invokeCandidate(candidate, effTimeout, { strictSchema: true });
     } catch (err) {
       if (fatalAuthErr) {
         throw classifyGeminiError(fatalAuthErr, attempts);
       }
       const errStatus = Number((err as any)?.status || (err as any)?.statusCode || 0);
       const errMsg = String((err as any)?.message || err || '').toUpperCase();
+      if (errStatus === 400 || errMsg.includes('INVALID_ARGUMENT')) {
+        const remAfter400 = TOTAL_REQUEST_BUDGET_MS - (Date.now() - startedAt);
+        if (remAfter400 >= 3_500) {
+          try {
+            return await invokeCandidate(candidate, Math.min(PER_ATTEMPT_TIMEOUT_MS, remAfter400), {
+              strictSchema: false,
+            });
+          } catch {
+            // Fall through to next candidate/wave
+          }
+        }
+      }
       if (errStatus === 429 || errMsg.includes('RESOURCE_EXHAUSTED') || errMsg.includes('QUOTA')) {
         rateLimitedInRequest.add(candidate.model);
         modelCooldownUntil.set(candidate.model, Date.now() + MODEL_QUOTA_COOLDOWN_MS);

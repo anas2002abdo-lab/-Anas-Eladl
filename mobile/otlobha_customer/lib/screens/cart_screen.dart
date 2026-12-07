@@ -3,6 +3,7 @@ import 'dart:io';
 import 'dart:typed_data';
 import 'package:flutter/material.dart';
 import 'package:flutter/services.dart';
+import 'package:geolocator/geolocator.dart';
 import 'package:image_picker/image_picker.dart';
 import '../core/api_client.dart';
 import '../core/cart_addons_helper.dart';
@@ -17,6 +18,9 @@ class CartScreen extends StatefulWidget {
   final String customerName;
   final String customerPhone;
   final String addressLandmark;
+  final double? customerLat;
+  final double? customerLng;
+  final void Function(double lat, double lng)? onLocationUpdated;
   final String orderChannel; // 'catalog' | 'free_text'
   final String couponCode;
   final double appliedDiscount;
@@ -42,6 +46,9 @@ class CartScreen extends StatefulWidget {
     required this.customerName,
     required this.customerPhone,
     required this.addressLandmark,
+    this.customerLat,
+    this.customerLng,
+    this.onLocationUpdated,
     required this.orderChannel,
     required this.couponCode,
     required this.appliedDiscount,
@@ -64,6 +71,7 @@ class CartScreen extends StatefulWidget {
 class _CartScreenState extends State<CartScreen> {
   final TextEditingController _freeTextCtrl = TextEditingController();
   final TextEditingController _orderNotesCtrl = TextEditingController();
+  late final TextEditingController _deliveryLandmarkCtrl = TextEditingController(text: widget.addressLandmark);
   late final TextEditingController _couponCtrl = TextEditingController(text: widget.couponCode);
   final ImagePicker _imagePicker = ImagePicker();
   bool _isExpress = false;
@@ -73,10 +81,15 @@ class _CartScreenState extends State<CartScreen> {
   String? _paymentProofDataUrl;
   Uint8List? _paymentProofBytes;
   Map<String, bool> _liveOpenStates = const {};
+  double? _deliveryLat;
+  double? _deliveryLng;
+  bool _locatingGps = false;
 
   @override
   void initState() {
     super.initState();
+    _deliveryLat = widget.customerLat;
+    _deliveryLng = widget.customerLng;
     final bootPay = widget.bootstrap['payment_settings'];
     if (bootPay is Map) {
       _paymentSettings = Map<String, dynamic>.from(bootPay);
@@ -84,7 +97,103 @@ class _CartScreenState extends State<CartScreen> {
     if (!Platform.environment.containsKey('FLUTTER_TEST')) {
       _refreshPaymentSettings();
       _refreshLiveOpenStates();
+      _trySilentGpsFetch();
     }
+  }
+
+  Future<void> _trySilentGpsFetch() async {
+    try {
+      final enabled = await Geolocator.isLocationServiceEnabled();
+      if (!enabled) return;
+      final perm = await Geolocator.checkPermission();
+      if (perm != LocationPermission.whileInUse && perm != LocationPermission.always) return;
+      final pos = await Geolocator.getCurrentPosition(
+        locationSettings: const LocationSettings(accuracy: LocationAccuracy.high, timeLimit: Duration(seconds: 6)),
+      );
+      if (!mounted) return;
+      setState(() {
+        _deliveryLat = pos.latitude;
+        _deliveryLng = pos.longitude;
+      });
+      widget.onLocationUpdated?.call(pos.latitude, pos.longitude);
+    } catch (_) {
+      try {
+        final last = await Geolocator.getLastKnownPosition();
+        if (last != null && mounted && _deliveryLat == null) {
+          setState(() {
+            _deliveryLat = last.latitude;
+            _deliveryLng = last.longitude;
+          });
+          widget.onLocationUpdated?.call(last.latitude, last.longitude);
+        }
+      } catch (_) {}
+    }
+  }
+
+  Future<({double? lat, double? lng})> _detectDeliveryGps({bool showFeedback = false}) async {
+    if (Platform.environment.containsKey('FLUTTER_TEST')) {
+      return (lat: _deliveryLat, lng: _deliveryLng);
+    }
+    if (mounted) setState(() => _locatingGps = true);
+    try {
+      final enabled = await Geolocator.isLocationServiceEnabled();
+      if (!enabled) {
+        if (showFeedback && mounted) {
+          ScaffoldMessenger.of(context).showSnackBar(
+            const SnackBar(content: Text('يرجى تفعيل خدمة الموقع (GPS) على الهاتف أولاً')),
+          );
+        }
+        return (lat: _deliveryLat, lng: _deliveryLng);
+      }
+      var perm = await Geolocator.checkPermission();
+      if (perm == LocationPermission.denied) {
+        perm = await Geolocator.requestPermission();
+      }
+      if (perm == LocationPermission.denied || perm == LocationPermission.deniedForever) {
+        if (showFeedback && mounted) {
+          ScaffoldMessenger.of(context).showSnackBar(
+            const SnackBar(content: Text('لم يتم منح صلاحية الموقع لتحديد الإحداثيات')),
+          );
+        }
+        return (lat: _deliveryLat, lng: _deliveryLng);
+      }
+      Position? pos;
+      try {
+        pos = await Geolocator.getCurrentPosition(
+          locationSettings: const LocationSettings(accuracy: LocationAccuracy.high, timeLimit: Duration(seconds: 7)),
+        );
+      } catch (_) {
+        pos = await Geolocator.getLastKnownPosition();
+      }
+      if (pos != null) {
+        if (mounted) {
+          setState(() {
+            _deliveryLat = pos!.latitude;
+            _deliveryLng = pos.longitude;
+          });
+        }
+        widget.onLocationUpdated?.call(pos.latitude, pos.longitude);
+        if (showFeedback && mounted) {
+          ScaffoldMessenger.of(context).showSnackBar(
+            SnackBar(
+              content: Text(
+                'تم تحديد موقع التوصيل بدقة (${pos.latitude.toStringAsFixed(5)}, ${pos.longitude.toStringAsFixed(5)}) ✓',
+              ),
+            ),
+          );
+        }
+        return (lat: pos.latitude, lng: pos.longitude);
+      }
+    } catch (_) {
+      if (showFeedback && mounted) {
+        ScaffoldMessenger.of(context).showSnackBar(
+          const SnackBar(content: Text('تعذر التقاط موقع GPS حاليًا')),
+        );
+      }
+    } finally {
+      if (mounted) setState(() => _locatingGps = false);
+    }
+    return (lat: _deliveryLat, lng: _deliveryLng);
   }
 
   Future<void> _refreshLiveOpenStates() async {
@@ -113,6 +222,7 @@ class _CartScreenState extends State<CartScreen> {
   void dispose() {
     _freeTextCtrl.dispose();
     _orderNotesCtrl.dispose();
+    _deliveryLandmarkCtrl.dispose();
     _couponCtrl.dispose();
     super.dispose();
   }
@@ -559,6 +669,12 @@ class _CartScreenState extends State<CartScreen> {
         widget.bootstrap['payment_settings'] is Map) {
       _paymentSettings = Map<String, dynamic>.from(widget.bootstrap['payment_settings'] as Map);
     }
+    if (_deliveryLat == null && widget.customerLat != null) {
+      _deliveryLat = widget.customerLat;
+    }
+    if (_deliveryLng == null && widget.customerLng != null) {
+      _deliveryLng = widget.customerLng;
+    }
   }
 
   bool _isMerchantOpen(
@@ -764,13 +880,86 @@ class _CartScreenState extends State<CartScreen> {
         if (zones.isNotEmpty)
           DropdownButtonFormField<String>(
             value: effectiveZoneId,
-            decoration: const InputDecoration(border: OutlineInputBorder(), labelText: 'منطقة التوصيل'),
-            items: zones
-                .map((z) => DropdownMenuItem<String>(
-                      value: z['id'] as String,
-                      child: Text('${z['name_ar']} (+${z['remote_area_fee']} ج.م)'),
-                    ))
-                .toList(),
+            isExpanded: true,
+            isDense: true,
+            itemHeight: null,
+            menuMaxHeight: 380,
+            decoration: InputDecoration(
+              border: OutlineInputBorder(borderRadius: BorderRadius.circular(12)),
+              enabledBorder: OutlineInputBorder(
+                borderRadius: BorderRadius.circular(12),
+                borderSide: const BorderSide(color: Color(0xFFCBD5E1)),
+              ),
+              focusedBorder: OutlineInputBorder(
+                borderRadius: BorderRadius.circular(12),
+                borderSide: const BorderSide(color: Color(0xFFA92224), width: 1.4),
+              ),
+              labelText: 'منطقة التوصيل',
+              labelStyle: const TextStyle(fontSize: 12.5, fontWeight: FontWeight.w700),
+              prefixIcon: const Icon(Icons.map_outlined, size: 18, color: Color(0xFFA92224)),
+              contentPadding: const EdgeInsets.symmetric(horizontal: 10, vertical: 8),
+              filled: true,
+              fillColor: Colors.white,
+            ),
+            selectedItemBuilder: (context) => zones.map((z) {
+              final fee = (z['remote_area_fee'] as num?)?.toDouble() ?? 0.0;
+              final feeLabel = fee > 0 ? '+${fee.toStringAsFixed(0)} ج.م' : 'توصيل أساسي';
+              return Align(
+                alignment: Alignment.centerRight,
+                child: Text(
+                  '${z['name_ar']} ($feeLabel)',
+                  maxLines: 1,
+                  overflow: TextOverflow.ellipsis,
+                  style: const TextStyle(fontSize: 12.5, fontWeight: FontWeight.w700, color: Color(0xFF0F172A)),
+                ),
+              );
+            }).toList(),
+            items: zones.map((z) {
+              final fee = (z['remote_area_fee'] as num?)?.toDouble() ?? 0.0;
+              final feeLabel = fee > 0 ? '+${fee.toStringAsFixed(0)} ج.م' : 'توصيل أساسي';
+              return DropdownMenuItem<String>(
+                value: z['id'] as String,
+                child: Padding(
+                  padding: const EdgeInsets.symmetric(vertical: 6),
+                  child: Row(
+                    crossAxisAlignment: CrossAxisAlignment.center,
+                    children: [
+                      Expanded(
+                        child: Text(
+                          '${z['name_ar']}',
+                          softWrap: true,
+                          style: const TextStyle(
+                            fontSize: 13,
+                            fontWeight: FontWeight.w700,
+                            color: Color(0xFF0F172A),
+                            height: 1.35,
+                          ),
+                        ),
+                      ),
+                      const SizedBox(width: 8),
+                      Container(
+                        padding: const EdgeInsets.symmetric(horizontal: 8, vertical: 3),
+                        decoration: BoxDecoration(
+                          color: fee > 0 ? const Color(0xFFFFF7ED) : const Color(0xFFECFDF5),
+                          borderRadius: BorderRadius.circular(8),
+                          border: Border.all(
+                            color: fee > 0 ? const Color(0xFFFED7AA) : const Color(0xFFA7F3D0),
+                          ),
+                        ),
+                        child: Text(
+                          feeLabel,
+                          style: TextStyle(
+                            fontSize: 11.5,
+                            fontWeight: FontWeight.w800,
+                            color: fee > 0 ? const Color(0xFFC2410C) : const Color(0xFF047857),
+                          ),
+                        ),
+                      ),
+                    ],
+                  ),
+                ),
+              );
+            }).toList(),
             onChanged: (v) {
               if (v != null) widget.onSelectZone(v);
             },
@@ -960,11 +1149,11 @@ class _CartScreenState extends State<CartScreen> {
             controller: _orderNotesCtrl,
             maxLines: 3,
             minLines: 2,
-            decoration: const InputDecoration(
-              border: OutlineInputBorder(),
-              labelText: 'إضافة طلب نصي أو ملاحظة مع المنتجات (اختياري)',
+            decoration: InputDecoration(
+              border: OutlineInputBorder(borderRadius: BorderRadius.circular(12)),
+              labelText: 'ملاحظات أو طلب إضافي مع المنتجات (اختياري)',
               hintText: 'مثال: أضف مع الطلب عيش بلدي أو أي ملاحظة للمتجر والطيار...',
-              prefixIcon: Icon(Icons.edit_note_rounded),
+              prefixIcon: const Icon(Icons.edit_note_rounded),
               filled: true,
               fillColor: Colors.white,
             ),
@@ -1016,7 +1205,121 @@ class _CartScreenState extends State<CartScreen> {
             ),
           ],
         ),
-        const SizedBox(height: 14),
+        const SizedBox(height: 12),
+        TextField(
+          controller: _deliveryLandmarkCtrl,
+          maxLines: 2,
+          minLines: 1,
+          decoration: InputDecoration(
+            border: OutlineInputBorder(borderRadius: BorderRadius.circular(12)),
+            labelText: 'اكتب مكان توصيلك أو علامة مميزة (اختياري)',
+            hintText: 'مثال: شارع بورسعيد أمام مسجد الأنصار - الدور الثاني (اختياري)',
+            prefixIcon: const Icon(Icons.place_outlined, color: Color(0xFFA92224)),
+            filled: true,
+            fillColor: Colors.white,
+            contentPadding: const EdgeInsets.symmetric(horizontal: 12, vertical: 10),
+          ),
+        ),
+        const SizedBox(height: 10),
+        Container(
+          padding: const EdgeInsets.all(12),
+          decoration: BoxDecoration(
+            color: _deliveryLat != null && _deliveryLng != null
+                ? const Color(0xFFECFDF5)
+                : const Color(0xFFFFFBEB),
+            borderRadius: BorderRadius.circular(14),
+            border: Border.all(
+              color: _deliveryLat != null && _deliveryLng != null
+                  ? const Color(0xFF6EE7B7)
+                  : const Color(0xFFFCD34D),
+              width: 1.2,
+            ),
+          ),
+          child: Column(
+            crossAxisAlignment: CrossAxisAlignment.stretch,
+            children: [
+              Row(
+                children: [
+                  Container(
+                    width: 36,
+                    height: 36,
+                    decoration: BoxDecoration(
+                      color: _deliveryLat != null && _deliveryLng != null
+                          ? const Color(0xFF047857)
+                          : const Color(0xFFD97706),
+                      borderRadius: BorderRadius.circular(10),
+                    ),
+                    child: Icon(
+                      _deliveryLat != null && _deliveryLng != null
+                          ? Icons.gps_fixed_rounded
+                          : Icons.my_location_rounded,
+                      size: 20,
+                      color: Colors.white,
+                    ),
+                  ),
+                  const SizedBox(width: 10),
+                  Expanded(
+                    child: Column(
+                      crossAxisAlignment: CrossAxisAlignment.start,
+                      children: [
+                        Text(
+                          _deliveryLat != null && _deliveryLng != null
+                              ? 'تم التقاط موقعك بالـ GPS وسيصل الطلب إليه ✓'
+                              : 'تحديد موقع التوصيل بالـ GPS',
+                          style: TextStyle(
+                            fontSize: 12.5,
+                            fontWeight: FontWeight.w900,
+                            color: _deliveryLat != null && _deliveryLng != null
+                                ? const Color(0xFF065F46)
+                                : const Color(0xFF92400E),
+                          ),
+                        ),
+                        const SizedBox(height: 2),
+                        Text(
+                          _deliveryLat != null && _deliveryLng != null
+                              ? 'الإحداثيات: ${_deliveryLat!.toStringAsFixed(5)}, ${_deliveryLng!.toStringAsFixed(5)}'
+                              : 'اضغط بالأسفل لإرسال موقعك الحالي بدقة للطيار',
+                          textDirection: TextDirection.ltr,
+                          textAlign: TextAlign.right,
+                          style: const TextStyle(fontSize: 11, color: Color(0xFF475569), fontWeight: FontWeight.w600),
+                        ),
+                      ],
+                    ),
+                  ),
+                ],
+              ),
+              const SizedBox(height: 10),
+              ElevatedButton.icon(
+                style: ElevatedButton.styleFrom(
+                  backgroundColor: _deliveryLat != null && _deliveryLng != null
+                      ? const Color(0xFF047857)
+                      : const Color(0xFF0F766E),
+                  foregroundColor: Colors.white,
+                  minimumSize: const Size.fromHeight(40),
+                  shape: RoundedRectangleBorder(borderRadius: BorderRadius.circular(10)),
+                  elevation: 0,
+                ),
+                onPressed: _locatingGps ? null : () => _detectDeliveryGps(showFeedback: true),
+                icon: _locatingGps
+                    ? const SizedBox(
+                        width: 15,
+                        height: 15,
+                        child: CircularProgressIndicator(strokeWidth: 2, color: Colors.white),
+                      )
+                    : const Icon(Icons.my_location_rounded, size: 17),
+                label: Text(
+                  _locatingGps
+                      ? 'جاري تحديد موقعك بالـ GPS...'
+                      : (_deliveryLat != null && _deliveryLng != null
+                          ? 'تحديث وإرسال موقعي الحالي (GPS)'
+                          : 'إرسال موقعي الحالي بالـ GPS الآن'),
+                  style: const TextStyle(fontSize: 12.5, fontWeight: FontWeight.w900),
+                ),
+              ),
+            ],
+          ),
+        ),
+        const SizedBox(height: 12),
         Card(
           child: Padding(
             padding: const EdgeInsets.all(12),
@@ -1237,6 +1540,54 @@ class _CartScreenState extends State<CartScreen> {
                           ],
                         ),
                       ),
+                    InkWell(
+                      onTap: _locatingGps ? null : () => _detectDeliveryGps(showFeedback: true),
+                      borderRadius: BorderRadius.circular(10),
+                      child: Container(
+                        margin: const EdgeInsets.only(bottom: 8),
+                        padding: const EdgeInsets.symmetric(horizontal: 10, vertical: 7),
+                        decoration: BoxDecoration(
+                          color: _deliveryLat != null && _deliveryLng != null
+                              ? const Color(0xFFECFDF5)
+                              : const Color(0xFFF0FDFA),
+                          borderRadius: BorderRadius.circular(10),
+                          border: Border.all(
+                            color: _deliveryLat != null && _deliveryLng != null
+                                ? const Color(0xFFA7F3D0)
+                                : const Color(0xFF99F6E4),
+                          ),
+                        ),
+                        child: Row(
+                          children: [
+                            Icon(
+                              _deliveryLat != null && _deliveryLng != null
+                                  ? Icons.gps_fixed_rounded
+                                  : Icons.my_location_rounded,
+                              size: 16,
+                              color: const Color(0xFF047857),
+                            ),
+                            const SizedBox(width: 7),
+                            Expanded(
+                              child: Text(
+                                _locatingGps
+                                    ? 'جاري التقاط موقعك الحالي بالـ GPS...'
+                                    : (_deliveryLat != null && _deliveryLng != null
+                                        ? 'موقع التوصيل بالـ GPS جاهز (${_deliveryLat!.toStringAsFixed(4)}, ${_deliveryLng!.toStringAsFixed(4)}) · تحديث'
+                                        : 'اضغط لتحديد وإرسال موقعك الحالي (GPS) لتوصيل الطلب عليه'),
+                                maxLines: 1,
+                                overflow: TextOverflow.ellipsis,
+                                style: const TextStyle(
+                                  fontSize: 11,
+                                  fontWeight: FontWeight.w800,
+                                  color: Color(0xFF065F46),
+                                ),
+                              ),
+                            ),
+                            const Icon(Icons.chevron_left_rounded, size: 17, color: Color(0xFF047857)),
+                          ],
+                        ),
+                      ),
+                    ),
                     ElevatedButton(
                       style: ElevatedButton.styleFrom(
                         backgroundColor: const Color(0xFFEA580C),
@@ -1288,6 +1639,13 @@ class _CartScreenState extends State<CartScreen> {
                               }
                               setState(() => _submitting = true);
                       try {
+                        double? resolvedOrderLat = _deliveryLat;
+                        double? resolvedOrderLng = _deliveryLng;
+                        if (resolvedOrderLat == null || resolvedOrderLng == null) {
+                          final detected = await _detectDeliveryGps(showFeedback: false);
+                          resolvedOrderLat = detected.lat;
+                          resolvedOrderLng = detected.lng;
+                        }
                         String createdOrderNumber = '';
                         int storeCount = 1;
                         if (widget.orderChannel == 'catalog') {
@@ -1325,11 +1683,15 @@ class _CartScreenState extends State<CartScreen> {
                             });
                           }
                           storeCount = storesPayload.length;
+                          final landmarkText = _deliveryLandmarkCtrl.text.trim();
                           final res = await widget.api.createBundleOrder({
                             'customer_name': widget.customerName,
                             'customer_phone': widget.customerPhone,
                             'zone_id': effectiveZoneId,
-                            'address_landmark': widget.addressLandmark,
+                            if (landmarkText.isNotEmpty) 'address_landmark': landmarkText,
+                            if (resolvedOrderLat != null) 'customer_lat': resolvedOrderLat,
+                            if (resolvedOrderLng != null) 'customer_lng': resolvedOrderLng,
+                            if (resolvedOrderLat != null && resolvedOrderLng != null) 'gps_source': 'explicit',
                             'is_express': _isExpress,
                             if (widget.couponCode.trim().isNotEmpty) 'coupon_code': widget.couponCode.trim(),
                             if (extraNote.isNotEmpty) 'customer_notes': extraNote,
@@ -1342,13 +1704,17 @@ class _CartScreenState extends State<CartScreen> {
                           });
                           createdOrderNumber = '${res['order_number'] ?? res['id']}';
                         } else {
+                          final landmarkText = _deliveryLandmarkCtrl.text.trim();
                           final res = await widget.api.createOrder({
                             'customer_name': widget.customerName,
                             'customer_phone': widget.customerPhone,
                             'merchant_id': effectiveMerchantId,
                             'zone_id': effectiveZoneId,
                             'zone_name': selectedZone['name_ar'],
-                            'address_landmark': widget.addressLandmark,
+                            if (landmarkText.isNotEmpty) 'address_landmark': landmarkText,
+                            if (resolvedOrderLat != null) 'customer_lat': resolvedOrderLat,
+                            if (resolvedOrderLng != null) 'customer_lng': resolvedOrderLng,
+                            if (resolvedOrderLat != null && resolvedOrderLng != null) 'gps_source': 'explicit',
                             'order_channel': widget.orderChannel,
                             'free_order_text': _freeTextCtrl.text.trim(),
                             'is_express': _isExpress,

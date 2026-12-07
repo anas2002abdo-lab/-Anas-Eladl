@@ -24,6 +24,11 @@ export const ALL_ADMIN_ROLES = [
 
 export const CUSTOMER_APP_PRODUCT_ADMIN_EMAIL = 'anas2002abdo@gmail.com';
 export const ORDER_DISPATCH_ADMIN_EMAIL = 'anas2002abdo@gmail.com';
+export const DEDICATED_CAPTAINS_MERCHANT_EMAIL = 'anas2002abdo@gmail.com';
+
+export function isDedicatedCaptainsMerchantEmail(email?: string | null): boolean {
+  return String(email || '').trim().toLowerCase() === DEDICATED_CAPTAINS_MERCHANT_EMAIL;
+}
 
 export function isOrderDispatchAdmin(auth?: AuthContext | null): boolean {
   if (!auth) return false;

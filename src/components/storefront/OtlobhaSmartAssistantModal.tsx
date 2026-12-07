@@ -191,14 +191,34 @@ export const OtlobhaSmartAssistantModal: React.FC<Props> = ({
               <p className="text-[11px] text-white/85">مقارنة الأسعار الفورية + الوصول السريع لكل خدمات اطلبها</p>
             </div>
           </div>
-          <button
-            type="button"
-            onClick={onClose}
-            aria-label="إغلاق المساعد الذكي"
-            className="w-9 h-9 rounded-full bg-white/15 hover:bg-white/25 flex items-center justify-center cursor-pointer"
-          >
-            <X className="w-5 h-5" />
-          </button>
+          <div className="flex items-center gap-1.5">
+            <button
+              type="button"
+              disabled={busy}
+              onClick={() => {
+                setMessages([
+                  {
+                    role: 'assistant',
+                    text: 'أهلاً بك في مساعد اطلبها الذكي! أنا مطّلع لحظيًا على كل خدمات وتحديثات اطلبها: المتاجر والعروض والكوبونات، الوصفات الذكية، الصيدلية، المشاوير، الطرود، نقل الأثاث والأغراض، الصنايعية والخدمات المنزلية، السفر بين المحافظات، وسوق اطلبها. اسألني عن أي شيء!',
+                  },
+                ]);
+                setQuickPrompts(DEFAULT_QUICK_PROMPTS);
+              }}
+              aria-label="محادثة جديدة"
+              title="محادثة جديدة"
+              className="w-9 h-9 rounded-full bg-white/15 hover:bg-white/25 disabled:opacity-40 flex items-center justify-center cursor-pointer"
+            >
+              <RotateCcw className="w-4 h-4" />
+            </button>
+            <button
+              type="button"
+              onClick={onClose}
+              aria-label="إغلاق المساعد الذكي"
+              className="w-9 h-9 rounded-full bg-white/15 hover:bg-white/25 flex items-center justify-center cursor-pointer"
+            >
+              <X className="w-5 h-5" />
+            </button>
+          </div>
         </div>
 
         {/* Quick Otlobha Services Launcher */}

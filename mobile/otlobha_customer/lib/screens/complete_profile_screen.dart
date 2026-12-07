@@ -1,3 +1,4 @@
+import 'dart:io';
 import 'package:flutter/material.dart';
 import 'package:geolocator/geolocator.dart';
 import '../core/api_client.dart';
@@ -49,6 +50,33 @@ class _CompleteProfileScreenState extends State<CompleteProfileScreen> {
     _addressCtrl = TextEditingController(text: (u['address_landmark'] ?? '').toString());
     _phoneCtrl = TextEditingController(text: (u['phone'] ?? '').toString());
     _secondaryPhoneCtrl = TextEditingController(text: (u['secondary_phone'] ?? '').toString());
+    final savedLat = (u['last_lat'] as num?)?.toDouble() ?? double.tryParse('${u['last_lat'] ?? ''}');
+    final savedLng = (u['last_lng'] as num?)?.toDouble() ?? double.tryParse('${u['last_lng'] ?? ''}');
+    if (savedLat != null && savedLng != null && (savedLat != 0 || savedLng != 0)) {
+      _lat = savedLat;
+      _lng = savedLng;
+    } else if (!Platform.environment.containsKey('FLUTTER_TEST')) {
+      _trySilentPrefillGps();
+    }
+  }
+
+  Future<void> _trySilentPrefillGps() async {
+    if (Platform.environment.containsKey('FLUTTER_TEST')) return;
+    try {
+      final enabled = await Geolocator.isLocationServiceEnabled();
+      if (!enabled) return;
+      final perm = await Geolocator.checkPermission();
+      if (perm != LocationPermission.whileInUse && perm != LocationPermission.always) return;
+      final pos = await Geolocator.getCurrentPosition(
+        locationSettings: const LocationSettings(accuracy: LocationAccuracy.high, timeLimit: Duration(seconds: 6)),
+      );
+      if (mounted && _lat == null) {
+        setState(() {
+          _lat = pos.latitude;
+          _lng = pos.longitude;
+        });
+      }
+    } catch (_) {}
   }
 
   @override
@@ -156,6 +184,8 @@ class _CompleteProfileScreenState extends State<CompleteProfileScreen> {
               'address_landmark': address,
               'phone': phone,
               'secondary_phone': secondaryPhone,
+              if (_lat != null) 'last_lat': _lat,
+              if (_lng != null) 'last_lng': _lng,
               'profile_completed': true,
               'needs_profile_completion': false,
             };
