@@ -2,6 +2,7 @@ import 'dart:async';
 import 'dart:convert';
 import 'package:flutter/material.dart';
 import 'package:image_picker/image_picker.dart';
+import 'package:url_launcher/url_launcher.dart';
 import 'package:web_socket_channel/io.dart';
 import 'package:web_socket_channel/web_socket_channel.dart';
 import '../core/api_client.dart';
@@ -39,6 +40,8 @@ class _CaptainOrderChatScreenState extends State<CaptainOrderChatScreen> {
   bool _confirmingDelivery = false;
   bool _wsConnected = false;
   bool _disposed = false;
+  final Map<String, String> _localPollVotes = {};
+  String? _votingMsgId;
   WebSocketChannel? _channel;
   StreamSubscription? _wsSub;
   final WsBackoffController _wsBackoff = WsBackoffController();
@@ -112,17 +115,27 @@ class _CaptainOrderChatScreenState extends State<CaptainOrderChatScreen> {
             final payload = jsonDecode(raw.toString()) as Map<String, dynamic>;
             if (payload['order_id'] != null && payload['order_id'] != widget.orderId) return;
 
-            if (payload['type'] == 'chat:message' && payload['message'] is Map) {
+            if ((payload['type'] == 'chat:message' || payload['type'] == 'chat:message_updated') &&
+                payload['message'] is Map) {
               final incoming = Map<String, dynamic>.from(payload['message'] as Map);
               if (!mounted) return;
               setState(() {
-                final exists = _messages.any((m) => m['id'] == incoming['id']);
-                if (!exists) _messages.add(incoming);
+                final idx = _messages.indexWhere((m) => m['id'] == incoming['id']);
+                if (idx >= 0) {
+                  if (incoming['my_poll_vote'] == null && _messages[idx]['my_poll_vote'] != null) {
+                    incoming['my_poll_vote'] = _messages[idx]['my_poll_vote'];
+                  }
+                  _messages[idx] = incoming;
+                } else {
+                  _messages.add(incoming);
+                }
                 if (payload['delivery_proof_image_url'] != null && _order != null) {
                   _order!['delivery_proof_image_url'] = payload['delivery_proof_image_url'];
                 }
               });
-              _scrollToBottom();
+              if (payload['type'] == 'chat:message') {
+                _scrollToBottom();
+              }
             } else if (payload['type'] == 'order:status' && payload['status'] != null) {
               if (mounted && _order != null) {
                 setState(() => _order!['status'] = payload['status']);
@@ -287,6 +300,316 @@ class _CaptainOrderChatScreenState extends State<CaptainOrderChatScreen> {
     );
   }
 
+  Map<String, dynamic>? _parseRichContent(Map<String, dynamic> m) {
+    dynamic candidate = m['rich_content'];
+    if (candidate is! Map) {
+      final rawText = (m['message_text']?.toString() ?? '').trim();
+      if (!rawText.startsWith('{') || !rawText.endsWith('}')) return null;
+      try {
+        final decoded = jsonDecode(rawText);
+        if (decoded is Map) {
+          candidate = decoded;
+        }
+      } catch (_) {
+        return null;
+      }
+    }
+    if (candidate is! Map) return null;
+    final map = Map<String, dynamic>.from(candidate);
+    final rawType = (map['type']?.toString() ?? '').trim();
+    final hasMarker = map.containsKey('poll_options') ||
+        map.containsKey('votes') ||
+        map.containsKey('media_url') ||
+        rawType == 'text' ||
+        rawType == 'image' ||
+        rawType == 'video' ||
+        rawType == 'poll';
+    if (!hasMarker) return null;
+
+    final type = (rawType == 'image' || rawType == 'video' || rawType == 'poll') ? rawType : 'text';
+    final text = (map['text']?.toString() ?? '').trim();
+    final mediaUrl = (map['media_url']?.toString() ?? '').trim();
+    final opts = <String>[];
+    if (map['poll_options'] is List) {
+      for (final o in (map['poll_options'] as List)) {
+        final s = (o?.toString() ?? '').trim();
+        if (s.isNotEmpty) opts.add(s);
+      }
+    }
+    final votes = <String, dynamic>{};
+    if (map['votes'] is Map) {
+      (map['votes'] as Map).forEach((k, v) {
+        final cleanKey = k.toString().trim();
+        if (cleanKey.isNotEmpty) votes[cleanKey] = v;
+      });
+    }
+    return {
+      'type': type,
+      'text': text,
+      'media_url': mediaUrl,
+      'poll_options': opts,
+      'votes': votes,
+    };
+  }
+
+  int _countVotes(Map<String, dynamic> votes, String option) {
+    final target = option.trim();
+    dynamic val;
+    votes.forEach((k, v) {
+      if (k.trim() == target) val = v;
+    });
+    if (val is List) return val.length;
+    if (val is num) return val.toInt();
+    return 0;
+  }
+
+  String? _selectedPollOption(Map<String, dynamic> m, Map<String, dynamic> rich) {
+    final msgId = m['id']?.toString() ?? '';
+    final localOpt = _localPollVotes[msgId];
+    final opts = (rich['poll_options'] as List<String>);
+    if (localOpt != null && opts.contains(localOpt)) return localOpt;
+
+    final voterKey = widget.captainId.isNotEmpty ? 'captain:${widget.captainId}' : '';
+    final votes = rich['votes'] as Map<String, dynamic>;
+    if (voterKey.isNotEmpty) {
+      for (final entry in votes.entries) {
+        if (entry.value is List && (entry.value as List).map((e) => e.toString()).contains(voterKey)) {
+          return entry.key.trim();
+        }
+      }
+    }
+    final serverOpt = m['my_poll_vote']?.toString();
+    if (serverOpt != null && serverOpt.isNotEmpty) return serverOpt;
+    return null;
+  }
+
+  String? _safeMediaUrl(String raw, {bool allowDataImage = false}) {
+    final s = raw.trim();
+    if (s.isEmpty) return null;
+    if (allowDataImage && s.startsWith('data:image/')) return s;
+    final uri = Uri.tryParse(s);
+    if (uri != null && (uri.scheme == 'https' || uri.scheme == 'http')) return s;
+    return null;
+  }
+
+  Future<void> _openVideoUrl(String url) async {
+    final uri = Uri.tryParse(url);
+    if (uri == null) return;
+    try {
+      await launchUrl(uri, mode: LaunchMode.externalApplication);
+    } catch (_) {
+      if (mounted) {
+        ScaffoldMessenger.of(context).showSnackBar(
+          const SnackBar(content: Text('تعذر فتح رابط الفيديو')),
+        );
+      }
+    }
+  }
+
+  Future<void> _votePoll(String msgId, String option) async {
+    if (_votingMsgId != null || msgId.isEmpty) return;
+    setState(() {
+      _votingMsgId = msgId;
+      _localPollVotes[msgId] = option;
+    });
+    try {
+      final res = await widget.api.voteOrderChatPoll(widget.orderId, msgId, option);
+      if (!mounted) return;
+      if (res['message'] is Map) {
+        final updated = Map<String, dynamic>.from(res['message'] as Map);
+        setState(() {
+          final idx = _messages.indexWhere((m) => m['id'] == msgId);
+          if (idx >= 0) _messages[idx] = updated;
+        });
+      }
+    } catch (e) {
+      if (mounted) {
+        ScaffoldMessenger.of(context).showSnackBar(SnackBar(content: Text('$e')));
+      }
+    } finally {
+      if (mounted) setState(() => _votingMsgId = null);
+    }
+  }
+
+  Widget _buildRichMessageContent(Map<String, dynamic> m, {bool isSystem = false}) {
+    final rich = _parseRichContent(m);
+    if (rich == null) {
+      final rawText = m['message_text']?.toString() ?? '';
+      if (rawText.isEmpty) return const SizedBox.shrink();
+      return Text(
+        rawText,
+        textAlign: isSystem ? TextAlign.center : TextAlign.start,
+        style: TextStyle(fontSize: isSystem ? 11 : 13, color: isSystem ? Colors.black54 : null),
+      );
+    }
+
+    final type = rich['type'] as String;
+    final text = rich['text'] as String;
+    final mediaUrl = rich['media_url'] as String;
+    final pollOptions = rich['poll_options'] as List<String>;
+    final votes = rich['votes'] as Map<String, dynamic>;
+    final msgId = m['id']?.toString() ?? '';
+    final existingImgUrl = (m['image_url']?.toString() ?? '').trim();
+    final safeImage = type == 'image' ? _safeMediaUrl(mediaUrl, allowDataImage: true) : null;
+    final showExtraImage = safeImage != null && safeImage != existingImgUrl;
+    final safeVideo = type == 'video' ? _safeMediaUrl(mediaUrl) : null;
+
+    int totalVotes = 0;
+    if (type == 'poll') {
+      for (final opt in pollOptions) {
+        totalVotes += _countVotes(votes, opt);
+      }
+    }
+    final selectedOpt = type == 'poll' ? _selectedPollOption(m, rich) : null;
+    final isVotingThis = _votingMsgId == msgId;
+
+    return Column(
+      crossAxisAlignment: isSystem ? CrossAxisAlignment.center : CrossAxisAlignment.start,
+      children: [
+        if (text.isNotEmpty)
+          Text(
+            text,
+            textAlign: isSystem ? TextAlign.center : TextAlign.start,
+            style: const TextStyle(fontSize: 13, fontWeight: FontWeight.w600, color: Color(0xFF0F172A)),
+          ),
+        if (showExtraImage) ...[
+          const SizedBox(height: 6),
+          _buildChatImage(safeImage),
+        ],
+        if (safeVideo != null) ...[
+          const SizedBox(height: 8),
+          InkWell(
+            onTap: () => _openVideoUrl(safeVideo),
+            borderRadius: BorderRadius.circular(10),
+            child: Container(
+              padding: const EdgeInsets.symmetric(horizontal: 12, vertical: 10),
+              decoration: BoxDecoration(
+                color: const Color(0xFF0F172A),
+                borderRadius: BorderRadius.circular(10),
+              ),
+              child: const Row(
+                children: [
+                  Icon(Icons.play_circle_fill, color: Color(0xFFFB923C), size: 24),
+                  SizedBox(width: 8),
+                  Expanded(
+                    child: Text(
+                      'مشاهدة الفيديو المرفق',
+                      style: TextStyle(color: Colors.white, fontSize: 12, fontWeight: FontWeight.bold),
+                    ),
+                  ),
+                  Icon(Icons.open_in_new, color: Colors.white70, size: 16),
+                ],
+              ),
+            ),
+          ),
+        ],
+        if (type == 'poll' && pollOptions.isNotEmpty) ...[
+          const SizedBox(height: 8),
+          Container(
+            padding: const EdgeInsets.all(10),
+            decoration: BoxDecoration(
+              color: Colors.white,
+              borderRadius: BorderRadius.circular(12),
+              border: Border.all(color: const Color(0xFFC7D2FE)),
+            ),
+            child: Column(
+              crossAxisAlignment: CrossAxisAlignment.start,
+              children: [
+                Row(
+                  mainAxisAlignment: MainAxisAlignment.spaceBetween,
+                  children: [
+                    const Row(
+                      children: [
+                        Icon(Icons.bar_chart, size: 15, color: Color(0xFF4338CA)),
+                        SizedBox(width: 4),
+                        Text(
+                          'نتائج الاستفتاء',
+                          style: TextStyle(fontSize: 11, fontWeight: FontWeight.bold, color: Color(0xFF3730A3)),
+                        ),
+                      ],
+                    ),
+                    Text(
+                      '$totalVotes صوت',
+                      style: const TextStyle(fontSize: 10.5, color: Color(0xFF64748B)),
+                    ),
+                  ],
+                ),
+                const SizedBox(height: 8),
+                ...pollOptions.map((opt) {
+                  final count = _countVotes(votes, opt);
+                  final ratio = totalVotes > 0 ? count / totalVotes : 0.0;
+                  final pct = (ratio * 100).round();
+                  final isSelected = selectedOpt == opt;
+
+                  return Padding(
+                    padding: const EdgeInsets.only(bottom: 6),
+                    child: InkWell(
+                      onTap: isVotingThis || msgId.isEmpty ? null : () => _votePoll(msgId, opt),
+                      borderRadius: BorderRadius.circular(8),
+                      child: Container(
+                        decoration: BoxDecoration(
+                          color: isSelected ? const Color(0xFFEEF2FF) : const Color(0xFFF8FAFC),
+                          borderRadius: BorderRadius.circular(8),
+                          border: Border.all(
+                            color: isSelected ? const Color(0xFF4F46E5) : const Color(0xFFE2E8F0),
+                            width: isSelected ? 1.4 : 1,
+                          ),
+                        ),
+                        child: ClipRRect(
+                          borderRadius: BorderRadius.circular(7),
+                          child: Stack(
+                            children: [
+                              Positioned.fill(
+                                child: FractionallySizedBox(
+                                  alignment: AlignmentDirectional.centerStart,
+                                  widthFactor: ratio.clamp(0.0, 1.0),
+                                  child: Container(
+                                    color: isSelected
+                                        ? const Color(0xFFC7D2FE).withOpacity(0.55)
+                                        : const Color(0xFFE2E8F0).withOpacity(0.6),
+                                  ),
+                                ),
+                              ),
+                              Padding(
+                                padding: const EdgeInsets.symmetric(horizontal: 10, vertical: 8),
+                                child: Row(
+                                  children: [
+                                    if (isSelected) ...[
+                                      const Icon(Icons.check_circle, size: 15, color: Color(0xFF4F46E5)),
+                                      const SizedBox(width: 6),
+                                    ],
+                                    Expanded(
+                                      child: Text(
+                                        opt,
+                                        style: TextStyle(
+                                          fontSize: 12,
+                                          fontWeight: isSelected ? FontWeight.bold : FontWeight.w600,
+                                          color: isSelected ? const Color(0xFF1E1B4B) : const Color(0xFF1E293B),
+                                        ),
+                                      ),
+                                    ),
+                                    Text(
+                                      '$count ($pct%)',
+                                      style: const TextStyle(fontSize: 10.5, color: Color(0xFF475569)),
+                                    ),
+                                  ],
+                                ),
+                              ),
+                            ],
+                          ),
+                        ),
+                      ),
+                    ),
+                  );
+                }),
+              ],
+            ),
+          ),
+        ],
+      ],
+    );
+  }
+
   @override
   Widget build(BuildContext context) {
     final proofUrl = _order?['delivery_proof_image_url']?.toString();
@@ -374,11 +697,7 @@ class _CaptainOrderChatScreenState extends State<CaptainOrderChatScreen> {
                                 borderRadius: BorderRadius.circular(10),
                                 border: Border.all(color: Colors.grey.shade300),
                               ),
-                              child: Text(
-                                m['message_text']?.toString() ?? '',
-                                textAlign: TextAlign.center,
-                                style: const TextStyle(fontSize: 11, color: Colors.black54),
-                              ),
+                              child: _buildRichMessageContent(m, isSystem: true),
                             ),
                           );
                         }
@@ -433,9 +752,9 @@ class _CaptainOrderChatScreenState extends State<CaptainOrderChatScreen> {
                                   const SizedBox(height: 6),
                                   _buildChatImage(imgUrl),
                                 ],
-                                if ((m['message_text']?.toString() ?? '').isNotEmpty) ...[
+                                if ((m['message_text']?.toString() ?? '').isNotEmpty || m['rich_content'] is Map) ...[
                                   const SizedBox(height: 4),
-                                  Text(m['message_text'].toString(), style: const TextStyle(fontSize: 13)),
+                                  _buildRichMessageContent(m),
                                 ],
                               ],
                             ),

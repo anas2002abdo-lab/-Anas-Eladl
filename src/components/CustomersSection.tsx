@@ -26,6 +26,7 @@ import {
 import { api } from '../lib/api.ts';
 import { parseLocalizedNumber, sanitizeDecimalInput } from '../lib/num.ts';
 import { GpsMapPicker } from './GpsMapPicker.tsx';
+import { RichOrderChatBody } from './RichOrderChatBody.tsx';
 import type {
   AdminCustomerDetail,
   AdminCustomerSummary,
@@ -273,9 +274,17 @@ export const CustomersSection: React.FC<Props> = ({ lang, adminEmail = '', capta
         try {
           const payload = JSON.parse(String(evt.data || '{}'));
           if (payload.order_id && payload.order_id !== orderId) return;
-          if (payload.type === 'chat:message' && payload.message) {
+          if ((payload.type === 'chat:message' || payload.type === 'chat:message_updated') && payload.message) {
             const incoming = payload.message as OrderChatMessage;
-            setOrderChatMessages((prev) => (prev.some((m) => m.id === incoming.id) ? prev : [...prev, incoming]));
+            setOrderChatMessages((prev) => {
+              const idx = prev.findIndex((m) => m.id === incoming.id);
+              if (idx >= 0) {
+                const next = [...prev];
+                next[idx] = { ...prev[idx], ...incoming };
+                return next;
+              }
+              return [...prev, incoming];
+            });
           } else if (payload.type === 'order:status' && selectedCustomerId) {
             loadCustomerDetail(selectedCustomerId).catch(() => {});
           }
@@ -1268,7 +1277,12 @@ export const CustomersSection: React.FC<Props> = ({ lang, adminEmail = '', capta
                                           />
                                         </button>
                                       )}
-                                      {m.message_text && <p className="leading-relaxed whitespace-pre-wrap">{m.message_text}</p>}
+                                      <RichOrderChatBody
+                                        message={m}
+                                        isAr={isAr}
+                                        canVote={false}
+                                        onPreviewImage={(url) => setPreviewImageUrl(url)}
+                                      />
                                     </div>
                                   ))
                                 )}

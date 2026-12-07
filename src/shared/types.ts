@@ -528,6 +528,7 @@ export interface OrderStoreSectionRecord {
 export interface OrderRecord {
   id: string;
   order_number: string;
+  customer_id?: string | null;
   customer_name: string;
   customer_phone: string;
   merchant_id: string;
@@ -727,6 +728,14 @@ export interface NotificationRecord {
   created_at: string;
 }
 
+export interface RichChatContent {
+  text: string;
+  type: 'text' | 'image' | 'video' | 'poll';
+  media_url: string;
+  poll_options: string[];
+  votes: Record<string, string[] | number>;
+}
+
 export interface OrderChatMessage {
   id: string;
   order_id: string;
@@ -736,6 +745,8 @@ export interface OrderChatMessage {
   image_url: string | null;
   is_delivery_proof: boolean;
   created_at: string;
+  rich_content?: RichChatContent;
+  my_poll_vote?: string | null;
 }
 
 export interface TripRecord {

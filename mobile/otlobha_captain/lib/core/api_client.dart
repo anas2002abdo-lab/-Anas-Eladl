@@ -809,6 +809,18 @@ class OtlobhaCaptainApi {
     return _decode(res, endpointHint: '/api/orders/$orderId/chat');
   }
 
+  Future<Map<String, dynamic>> voteOrderChatPoll(String orderId, String msgId, String option) async {
+    final res = await _sendWithAuth(
+      (h) => http.post(
+        _apiUri('/api/orders/${Uri.encodeComponent(orderId)}/chat/${Uri.encodeComponent(msgId)}/vote'),
+        headers: h,
+        body: jsonEncode({'option': option}),
+      ),
+      json: true,
+    );
+    return _decode(res, endpointHint: '/api/orders/$orderId/chat/$msgId/vote');
+  }
+
   Future<Map<String, dynamic>> getRideTracking(String tripId) async {
     final res = await _sendWithAuth(
       (h) => http.get(_apiUri('/api/mobile/rides/${Uri.encodeComponent(tripId)}/tracking'), headers: h),

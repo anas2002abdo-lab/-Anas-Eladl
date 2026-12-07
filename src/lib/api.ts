@@ -728,6 +728,14 @@ export const api = {
       method: 'POST',
       body: JSON.stringify(body),
     }),
+  voteOrderChatPoll: (orderId: string, msgId: string, option: string) =>
+    request<{ ok: boolean; selected_option: string; message: any }>(
+      '/api/orders/' + encodeURIComponent(orderId) + '/chat/' + encodeURIComponent(msgId) + '/vote',
+      {
+        method: 'POST',
+        body: JSON.stringify({ option }),
+      }
+    ),
   getTrips: () => request<any[]>('/api/trips'),
   getNearbyCaptains: (lat: number, lng: number, vehicleType?: string) =>
     request<any[]>(

@@ -26,7 +26,10 @@ export function AdminAutoChatConfigSection({ isAr, onNotify }: Props) {
   const loadConfig = async () => {
     try {
       setLoading(true);
-      const res = await fetch('/api/admin/auto-chat-config').then(r => r.json());
+      const token = localStorage.getItem('otlobha_access_token');
+      const res = await fetch('/api/admin/auto-chat-config', {
+        headers: token ? { Authorization: `Bearer ${token}` } : {},
+      }).then((r) => r.json());
       if (res && res.config) {
         setConfig({
           enabled: Boolean(res.config.enabled),

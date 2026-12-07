@@ -830,38 +830,136 @@ function initAdminAutoChatSchema() {
 }
 initAdminAutoChatSchema();
 
+interface ParsedAutoChatPayload {
+  text: string;
+  type: 'text' | 'image' | 'video' | 'poll';
+  media_url: string;
+  poll_options: string[];
+  votes: Record<string, string[]>;
+}
+
+function parseAutoChatPayload(rawText: unknown): ParsedAutoChatPayload | null {
+  const s = String(rawText || '').trim();
+  if (!s.startsWith('{') || !s.endsWith('}')) return null;
+  try {
+    const parsed = JSON.parse(s) as Record<string, unknown>;
+    if (!parsed || typeof parsed !== 'object' || Array.isArray(parsed)) return null;
+    const rawType = String(parsed.type || '').trim();
+    const hasRichKeys =
+      'poll_options' in parsed ||
+      'votes' in parsed ||
+      'media_url' in parsed ||
+      ['text', 'image', 'video', 'poll'].includes(rawType);
+    if (!hasRichKeys) return null;
+
+    const type: ParsedAutoChatPayload['type'] =
+      rawType === 'image' || rawType === 'video' || rawType === 'poll' ? rawType : 'text';
+    const text = String(parsed.text ?? '');
+    const media_url = String(parsed.media_url ?? '').trim();
+    const poll_options = Array.isArray(parsed.poll_options)
+      ? parsed.poll_options.map((o) => String(o ?? '').trim()).filter(Boolean)
+      : [];
+    const votes: Record<string, string[]> = {};
+    for (const opt of poll_options) {
+      votes[opt] = [];
+    }
+    if (parsed.votes && typeof parsed.votes === 'object' && !Array.isArray(parsed.votes)) {
+      for (const [k, v] of Object.entries(parsed.votes as Record<string, unknown>)) {
+        const cleanKey = String(k || '').trim();
+        const targetKey = poll_options.find((o) => o === cleanKey) || cleanKey;
+        if (!targetKey) continue;
+        if (!votes[targetKey]) votes[targetKey] = [];
+        if (Array.isArray(v)) {
+          for (const entry of v) {
+            const voter = String(entry || '').trim();
+            if (voter && !votes[targetKey].includes(voter)) {
+              votes[targetKey].push(voter);
+            }
+          }
+        } else if (typeof v === 'number' && Number.isFinite(v) && v > 0) {
+          for (let idx = 0; idx < Math.floor(v); idx++) {
+            votes[targetKey].push(`legacy_${idx}`);
+          }
+        }
+      }
+    }
+    return { text, type, media_url, poll_options, votes };
+  } catch {
+    return null;
+  }
+}
+
+function getVoterKeyFromAuth(auth?: { id?: string; role?: string }): string {
+  if (!auth?.id || !auth?.role) return '';
+  return `${auth.role}:${auth.id}`;
+}
+
+function formatOrderChatMessageRow(row: Record<string, unknown>, voterKey?: string) {
+  const payload = parseAutoChatPayload(row.message_text);
+  let my_poll_vote: string | null = null;
+  if (payload && payload.type === 'poll' && voterKey) {
+    for (const [opt, voters] of Object.entries(payload.votes)) {
+      if (voters.includes(voterKey)) {
+        my_poll_vote = opt;
+        break;
+      }
+    }
+  }
+  return {
+    ...row,
+    is_delivery_proof: Boolean(row.is_delivery_proof),
+    ...(payload ? { rich_content: payload, my_poll_vote } : {}),
+  };
+}
+
 function injectAdminAutoChatMessage(orderId: string, statusTrigger: string) {
   const config = db.prepare('SELECT * FROM admin_auto_chat_config WHERE id = 1').get() as Record<string, any> | undefined;
   if (!config || Number(config.enabled) !== 1) return;
   if (String(config.trigger_status || 'delivered') !== statusTrigger) return;
 
-  const msgId = uid('msg');
-  const text = String(config.message_text || '');
-  const mediaUrl = String(config.media_url || '');
-  const msgType = String(config.message_type || 'text');
+  const text = String(config.message_text || '').trim();
+  const mediaUrl = String(config.media_url || '').trim();
+  const rawType = String(config.message_type || 'text').trim();
+  const msgType = rawType === 'image' || rawType === 'video' || rawType === 'poll' ? rawType : 'text';
   const pollOpts = String(config.poll_options || '');
+  const cleanPollOptions = pollOpts
+    ? pollOpts
+        .split(/[,،\n]+/)
+        .map((s: string) => s.trim())
+        .filter(Boolean)
+    : [];
 
+  const payloadJson = JSON.stringify({
+    text,
+    type: msgType,
+    media_url: mediaUrl,
+    poll_options: cleanPollOptions,
+    votes: {},
+  });
+
+  const existingDuplicate = db
+    .prepare(
+      "SELECT id FROM order_chat_messages WHERE order_id = ? AND sender_role = 'admin' AND message_text = ? LIMIT 1"
+    )
+    .get(orderId, payloadJson) as { id: string } | undefined;
+  if (existingDuplicate) return;
+
+  const msgId = uid('msg');
   db.prepare(`
     INSERT INTO order_chat_messages (id, order_id, sender_role, sender_name, message_text, image_url, is_delivery_proof)
     VALUES (?, ?, 'admin', 'إدارة اطلبها', ?, ?, 0)
   `).run(
     msgId,
     orderId,
-    JSON.stringify({
-      text,
-      type: msgType,
-      media_url: mediaUrl,
-      poll_options: pollOpts ? pollOpts.split(',').map((s: string) => s.trim()).filter(Boolean) : [],
-      votes: {},
-    }),
-    msgType === 'image' ? mediaUrl : null
+    payloadJson,
+    msgType === 'image' && mediaUrl ? mediaUrl : null
   );
 
   const created = db.prepare('SELECT * FROM order_chat_messages WHERE id = ?').get(msgId) as Record<string, unknown>;
   broadcastOrderChat(orderId, {
     type: 'chat:message',
     order_id: orderId,
-    message: { ...created, is_delivery_proof: Boolean(created.is_delivery_proof) },
+    message: formatOrderChatMessageRow(created),
   });
 }
 
@@ -3571,9 +3669,10 @@ app.get('/api/orders/:id/chat', allowAnyUserOrGuest, (req, res) => {
     req.auth?.role === 'merchant'
       ? req.auth
       : { ...req.auth!, role: 'super_admin' as const, permissions: ['*'] };
+  const voterKey = getVoterKeyFromAuth(req.auth);
   res.json({
     order: mapOrderRowWithSections(order, sections, chatOrderAuth),
-    messages: messages.map((m) => ({ ...m, is_delivery_proof: Boolean(m.is_delivery_proof) })),
+    messages: messages.map((m) => formatOrderChatMessageRow(m, voterKey)),
   });
 });
 
@@ -3653,7 +3752,7 @@ app.post('/api/orders/:id/chat', allowAnyUserOrGuest, (req, res) => {
   }
 
   const saved = db.prepare('SELECT * FROM order_chat_messages WHERE id = ?').get(msgId) as Record<string, unknown>;
-  const msgObj = { ...saved, is_delivery_proof: Boolean(saved.is_delivery_proof) };
+  const msgObj = formatOrderChatMessageRow(saved, getVoterKeyFromAuth(req.auth));
   broadcastOrderChat(id, {
     type: 'chat:message',
     order_id: id,
@@ -3693,6 +3792,80 @@ app.post('/api/orders/:id/chat', allowAnyUserOrGuest, (req, res) => {
   }
 
   res.status(201).json({ message: msgObj, delivery_proof_image_url: proofUrl });
+});
+
+app.post('/api/orders/:id/chat/:msgId/vote', allowAnyUserOrGuest, (req, res) => {
+  const { id, msgId } = req.params;
+  const auth = req.auth!;
+  const order = db.prepare('SELECT * FROM orders WHERE id = ?').get(id) as Record<string, unknown> | undefined;
+  if (!order) return res.status(404).json({ error: 'الطلب غير موجود' });
+
+  if (auth.role === 'captain') {
+    const chatRestriction = getOrderDedicatedCaptainRestriction({ orderId: id });
+    if (
+      String(order.captain_id || '') !== auth.id ||
+      (chatRestriction.restricted && !chatRestriction.allowedCaptainIds.includes(auth.id))
+    ) {
+      return res.status(403).json({ error: 'غير مصرح لك بالتصويت على هذا الطلب' });
+    }
+  } else if (auth.role === 'customer' && order.customer_id && String(order.customer_id) !== auth.id) {
+    return res.status(403).json({ error: 'غير مصرح لك بالتصويت على هذا الطلب' });
+  }
+
+  const msgRow = db
+    .prepare('SELECT * FROM order_chat_messages WHERE id = ? AND order_id = ?')
+    .get(msgId, id) as Record<string, unknown> | undefined;
+  if (!msgRow) return res.status(404).json({ error: 'الرسالة غير موجودة في هذا الطلب' });
+
+  const payload = parseAutoChatPayload(msgRow.message_text);
+  if (!payload || payload.type !== 'poll' || payload.poll_options.length === 0) {
+    return res.status(400).json({ error: 'هذه الرسالة لا تحتوي على استفتاء صالح للتصويت' });
+  }
+
+  const chosenRaw = String(req.body?.option || '').trim();
+  const matchedOption = payload.poll_options.find((opt) => opt.trim() === chosenRaw);
+  if (!matchedOption) {
+    return res.status(400).json({ error: 'خيار التصويت غير موجود ضمن خيارات الاستفتاء' });
+  }
+
+  const voterKey = getVoterKeyFromAuth(auth);
+  if (!voterKey) {
+    return res.status(401).json({ error: 'يرجى تسجيل الدخول لإتمام التصويت' });
+  }
+
+  const updatedVotes: Record<string, string[]> = {};
+  for (const opt of payload.poll_options) {
+    const existing = Array.isArray(payload.votes[opt]) ? payload.votes[opt] : [];
+    updatedVotes[opt] = existing.filter((v) => v !== voterKey);
+  }
+  if (!updatedVotes[matchedOption].includes(voterKey)) {
+    updatedVotes[matchedOption].push(voterKey);
+  }
+
+  const updatedPayload: ParsedAutoChatPayload = {
+    ...payload,
+    votes: updatedVotes,
+  };
+
+  db.prepare('UPDATE order_chat_messages SET message_text = ? WHERE id = ? AND order_id = ?').run(
+    JSON.stringify(updatedPayload),
+    msgId,
+    id
+  );
+
+  const updatedRow = db.prepare('SELECT * FROM order_chat_messages WHERE id = ?').get(msgId) as Record<string, unknown>;
+  const broadcastMsg = formatOrderChatMessageRow(updatedRow);
+  broadcastOrderChat(id, {
+    type: 'chat:message_updated',
+    order_id: id,
+    message: broadcastMsg,
+  });
+
+  res.json({
+    ok: true,
+    selected_option: matchedOption,
+    message: formatOrderChatMessageRow(updatedRow, voterKey),
+  });
 });
 
 function allowAnyUserOrGuest(req: any, res: any, next: any) {

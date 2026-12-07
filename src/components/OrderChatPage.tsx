@@ -34,6 +34,7 @@ import {
   type PrintablePosInvoice,
 } from '../lib/bluetoothPrinter.ts';
 import { GpsMapPicker } from './GpsMapPicker.tsx';
+import { RichOrderChatBody } from './RichOrderChatBody.tsx';
 import type { Language, OrderChatMessage, OrderRecord, PosInvoiceRecord, PosPrefillReceipt } from '../shared/types.ts';
 
 interface Props {
@@ -112,6 +113,8 @@ export const OrderChatPage: React.FC<Props> = ({
     plate_number?: string | null;
     phone?: string | null;
   } | null>(null);
+  const [votingMsgId, setVotingMsgId] = useState<string | null>(null);
+  const [localPollVotes, setLocalPollVotes] = useState<Record<string, string>>({});
   const listEndRef = useRef<HTMLDivElement | null>(null);
 
   const loadChat = async () => {
@@ -165,9 +168,17 @@ export const OrderChatPage: React.FC<Props> = ({
           const payload = JSON.parse(String(evt.data || '{}'));
           if (payload.order_id && payload.order_id !== orderId) return;
 
-          if (payload.type === 'chat:message' && payload.message) {
+          if ((payload.type === 'chat:message' || payload.type === 'chat:message_updated') && payload.message) {
             const incoming = payload.message as OrderChatMessage;
-            setMessages((prev) => (prev.some((m) => m.id === incoming.id) ? prev : [...prev, incoming]));
+            setMessages((prev) => {
+              const idx = prev.findIndex((m) => m.id === incoming.id);
+              if (idx >= 0) {
+                const next = [...prev];
+                next[idx] = { ...prev[idx], ...incoming, my_poll_vote: incoming.my_poll_vote ?? prev[idx].my_poll_vote };
+                return next;
+              }
+              return [...prev, incoming];
+            });
             if (payload.delivery_proof_image_url) {
               setOrder((prev) =>
                 prev ? { ...prev, delivery_proof_image_url: String(payload.delivery_proof_image_url) } : prev
@@ -224,6 +235,25 @@ export const OrderChatPage: React.FC<Props> = ({
       onNotify?.((err as Error).message);
     } finally {
       setSending(false);
+    }
+  };
+
+  const handlePollVote = async (msgId: string, option: string) => {
+    if (votingMsgId) return;
+    setVotingMsgId(msgId);
+    setLocalPollVotes((prev) => ({ ...prev, [msgId]: option }));
+    try {
+      const res = await api.voteOrderChatPoll(orderId, msgId, option);
+      if (res.message) {
+        const updated = res.message as OrderChatMessage;
+        setMessages((prev) =>
+          prev.map((m) => (m.id === msgId ? { ...m, ...updated, my_poll_vote: res.selected_option } : m))
+        );
+      }
+    } catch (err) {
+      onNotify?.((err as Error).message);
+    } finally {
+      setVotingMsgId(null);
     }
   };
 
@@ -700,11 +730,26 @@ export const OrderChatPage: React.FC<Props> = ({
               m.sender_role === 'system' &&
               (!m.sender_name || m.sender_name === 'النظام' || m.sender_name === 'System');
 
+            const voterKeyCandidates = [
+              order?.customer_id && senderRole === 'customer' ? `customer:${order.customer_id}` : '',
+              captainId && senderRole === 'captain' ? `captain:${captainId}` : '',
+              order?.captain_id && senderRole === 'captain' ? `captain:${order.captain_id}` : '',
+            ].filter(Boolean);
+
             if (isAutomatedSystemNote) {
               return (
                 <div key={m.id} className="flex justify-center">
                   <div className="max-w-[90%] bg-white border border-slate-200 rounded-xl px-3.5 py-2 text-center text-[11px] text-slate-600 shadow-xs">
-                    <p>{m.message_text}</p>
+                    <RichOrderChatBody
+                      message={m}
+                      isAr={isAr}
+                      canVote
+                      voting={votingMsgId === m.id}
+                      localSelectedOption={localPollVotes[m.id] ?? null}
+                      voterKeyCandidates={voterKeyCandidates}
+                      onVote={(opt) => handlePollVote(m.id, opt)}
+                      onPreviewImage={(url) => setPreviewImg(url)}
+                    />
                   </div>
                 </div>
               );
@@ -788,7 +833,16 @@ export const OrderChatPage: React.FC<Props> = ({
                     </button>
                   )}
 
-                  {m.message_text && <p className="text-xs leading-relaxed whitespace-pre-wrap">{m.message_text}</p>}
+                  <RichOrderChatBody
+                    message={m}
+                    isAr={isAr}
+                    canVote
+                    voting={votingMsgId === m.id}
+                    localSelectedOption={localPollVotes[m.id] ?? null}
+                    voterKeyCandidates={voterKeyCandidates}
+                    onVote={(opt) => handlePollVote(m.id, opt)}
+                    onPreviewImage={(url) => setPreviewImg(url)}
+                  />
                 </div>
               </div>
             );
