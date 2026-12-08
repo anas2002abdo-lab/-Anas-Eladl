@@ -400,8 +400,13 @@ if manifest_path.exists():
     cwd_name = Path.cwd().name.lower()
     is_captain_app = "captain" in expected_pkg or "captain" in cwd_name
     is_merchant_app = "merchant" in expected_pkg or "merchant" in cwd_name
+    is_admin_app = "admin" in expected_pkg or "admin" in cwd_name
     is_driver_or_merchant = is_captain_app or is_merchant_app
-    default_channel = "otlobha_dispatch_channel" if is_driver_or_merchant else "otlobha_orders_channel"
+    default_channel = (
+        "otlobha_dispatch_channel"
+        if is_driver_or_merchant
+        else ("otlobha_admin_channel" if is_admin_app else "otlobha_orders_channel")
+    )
 
     if is_driver_or_merchant:
         required_permissions = [
@@ -471,7 +476,7 @@ if manifest_path.exists():
         )
         m_text = m_text.replace("</activity>", click_filter, 1)
 
-    if (not is_captain_app and not is_merchant_app) and "</activity>" in m_text:
+    if (not is_captain_app and not is_merchant_app and not is_admin_app) and "</activity>" in m_text:
         from urllib.parse import urlparse
         parsed_base = urlparse(os.environ.get("BG_API_BASE_URL", "https://ais-dev-xcfo2sxsvz6eimo6tdzhrg-565346403151.europe-west2.run.app"))
         store_host = parsed_base.hostname or "otlobha.app"
@@ -543,40 +548,41 @@ if manifest_path.exists():
     if is_driver_or_merchant:
         print(f"[FCM Android Setup] Patched AndroidManifest.xml with ForegroundService, ExactAlarm, JobService, BootReceiver, channel '{default_channel}', and FLUTTER_NOTIFICATION_CLICK.")
     else:
-        print(f"[FCM Android Setup] Patched Customer AndroidManifest.xml (Google Play compliant FCM-only mode, channel '{default_channel}', deep links enabled).")
+        print(f"[FCM Android Setup] Patched AndroidManifest.xml (FCM-only mode, channel '{default_channel}').")
 
 # --- 4. Generate Zero-Dependency Native Android Background Notification Engine (OS JobScheduler + BootReceiver + MainActivity Bridge) ---
 expected_pkg_raw = os.environ.get("EXPECTED_PKG", "").strip()
 cwd_name_lower = Path.cwd().name.lower()
 is_captain = "captain" in expected_pkg_raw.lower() or "captain" in cwd_name_lower
 is_merchant = "merchant" in expected_pkg_raw.lower() or "merchant" in cwd_name_lower
-app_role = "captain" if is_captain else ("merchant" if is_merchant else "customer")
+is_admin = "admin" in expected_pkg_raw.lower() or "admin" in cwd_name_lower
+app_role = "captain" if is_captain else ("merchant" if is_merchant else ("admin" if is_admin else "customer"))
 default_channel_bg = "otlobha_dispatch_channel" if (is_captain or is_merchant) else "otlobha_admin_channel"
 access_token_key = (
     "flutter.otlobha_cap_access_token"
     if is_captain
-    else ("flutter.otlobha_merchant_access_token" if is_merchant else "flutter.otlobha_cust_access_token")
+    else ("flutter.otlobha_merchant_access_token" if is_merchant else ("flutter.otlobha_admin_access_token" if is_admin else "flutter.otlobha_cust_access_token"))
 )
 refresh_token_key = (
     "flutter.otlobha_cap_refresh_token"
     if is_captain
-    else ("flutter.otlobha_merchant_refresh_token" if is_merchant else "flutter.otlobha_cust_refresh_token")
+    else ("flutter.otlobha_merchant_refresh_token" if is_merchant else ("flutter.otlobha_admin_refresh_token" if is_admin else "flutter.otlobha_cust_refresh_token"))
 )
 sound_pref_key = (
     "flutter.otlobha_captain_push_sound_v1"
     if is_captain
-    else ("flutter.otlobha_merchant_push_sound_v1" if is_merchant else "flutter.otlobha_customer_push_sound_v1")
+    else ("flutter.otlobha_merchant_push_sound_v1" if is_merchant else ("flutter.otlobha_admin_push_sound_v1" if is_admin else "flutter.otlobha_customer_push_sound_v1"))
 )
 vib_pref_key = (
     "flutter.otlobha_captain_push_vibration_v1"
     if is_captain
-    else ("flutter.otlobha_merchant_push_vibration_v1" if is_merchant else "flutter.otlobha_customer_push_vibration_v1")
+    else ("flutter.otlobha_merchant_push_vibration_v1" if is_merchant else ("flutter.otlobha_admin_push_vibration_v1" if is_admin else "flutter.otlobha_customer_push_vibration_v1"))
 )
-default_app_title = "اطلبها كابتن" if is_captain else ("اطلبها للتجار" if is_merchant else "اطلبها")
+default_app_title = "اطلبها كابتن" if is_captain else ("اطلبها للتجار" if is_merchant else ("اطلبها الإدارة" if is_admin else "اطلبها"))
 fallback_pkg = (
     "com.otlobha.otlobha_captain"
     if is_captain
-    else ("com.otlobha.otlobha_merchant" if is_merchant else "com.otlobha.otlobha_customer")
+    else ("com.otlobha.otlobha_merchant" if is_merchant else ("com.otlobha.otlobha_admin" if is_admin else "com.otlobha.otlobha_customer"))
 )
 
 kotlin_root = Path("android/app/src/main/kotlin")

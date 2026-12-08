@@ -368,6 +368,59 @@ jobs:
           ls -lh build/app/outputs/flutter-apk/app-release.apk
           if [ -x android/gradlew ]; then (cd android && ./gradlew --stop) || true; fi
 
+      - name: Prepare & Build Otlobha Admin APK & AAB
+        env:
+          FIREBASE_GOOGLE_SERVICES_JSON_B64: ${{ secrets.FIREBASE_ADMIN_GOOGLE_SERVICES_JSON_B64 }}
+          FIREBASE_SECRET_NAME: "FIREBASE_ADMIN_GOOGLE_SERVICES_JSON_B64"
+          EXPECTED_ANDROID_PACKAGE: "com.otlobha.otlobha_admin"
+          REQUIRE_GOOGLE_SERVICES: "0"
+          OTLOBHA_BG_API_BASE_URL: ${{ github.event.inputs.api_base_url || vars.OTLOBHA_API_BASE_URL || 'https://ais-dev-xcfo2sxsvz6eimo6tdzhrg-565346403151.europe-west2.run.app' }}
+        run: |
+          set -euo pipefail
+          cd mobile/otlobha_admin
+
+          if [ ! -f android/settings.gradle ] && [ ! -f android/settings.gradle.kts ]; then
+            if [ -f android/app/src/main/AndroidManifest.xml ]; then cp android/app/src/main/AndroidManifest.xml /tmp/adm_manifest.xml; fi
+            if [ -f android/app/google-services.json ]; then cp android/app/google-services.json /tmp/adm_google_services.json; fi
+            if [ -f ios/Runner/Info.plist ]; then cp ios/Runner/Info.plist /tmp/adm_info.plist; fi
+            if [ -d test ]; then rm -rf /tmp/adm_test && cp -r test /tmp/adm_test; fi
+            if [ -f analysis_options.yaml ]; then cp analysis_options.yaml /tmp/adm_analysis_options.yaml; fi
+
+            flutter create . --project-name otlobha_admin --org com.otlobha --platforms=android,ios
+
+            if [ -f /tmp/adm_manifest.xml ]; then cp /tmp/adm_manifest.xml android/app/src/main/AndroidManifest.xml; fi
+            if [ -f /tmp/adm_google_services.json ]; then cp /tmp/adm_google_services.json android/app/google-services.json; fi
+            if [ -f /tmp/adm_info.plist ]; then cp /tmp/adm_info.plist ios/Runner/Info.plist; fi
+            if [ -d /tmp/adm_test ]; then
+              rm -rf test
+              cp -r /tmp/adm_test test
+            fi
+            if [ -f /tmp/adm_analysis_options.yaml ]; then cp /tmp/adm_analysis_options.yaml analysis_options.yaml; fi
+          fi
+
+          bash ../configure_firebase_android.sh .
+
+          if [ -f android/gradle.properties ] && ! grep -q '^org\.gradle\.vfs\.watch=' android/gradle.properties; then
+            printf '\norg.gradle.vfs.watch=false\n' >> android/gradle.properties
+          fi
+
+          flutter pub get
+          dart run flutter_launcher_icons
+          flutter analyze --no-fatal-infos --no-fatal-warnings
+          flutter test
+
+          RESOLVED_API_URL="${{ github.event.inputs.api_base_url || vars.OTLOBHA_API_BASE_URL || 'https://ais-dev-xcfo2sxsvz6eimo6tdzhrg-565346403151.europe-west2.run.app' }}"
+          echo "Using Admin API_BASE_URL=$RESOLVED_API_URL"
+
+          flutter build apk --release --dart-define="API_BASE_URL=$RESOLVED_API_URL"
+          test -s build/app/outputs/flutter-apk/app-release.apk
+          ls -lh build/app/outputs/flutter-apk/app-release.apk
+
+          flutter build appbundle --release --dart-define="API_BASE_URL=$RESOLVED_API_URL"
+          test -s build/app/outputs/bundle/release/app-release.aab
+          ls -lh build/app/outputs/bundle/release/app-release.aab
+          if [ -x android/gradlew ]; then (cd android && ./gradlew --stop) || true; fi
+
       - name: Upload Customer APK
         uses: actions/upload-artifact@v4
         with:
@@ -396,6 +449,20 @@ jobs:
           path: mobile/otlobha_merchant/build/app/outputs/flutter-apk/app-release.apk
           if-no-files-found: error
 
+      - name: Upload Admin APK
+        uses: actions/upload-artifact@v4
+        with:
+          name: otlobha-admin-apk
+          path: mobile/otlobha_admin/build/app/outputs/flutter-apk/app-release.apk
+          if-no-files-found: error
+
+      - name: Upload Admin AAB
+        uses: actions/upload-artifact@v4
+        with:
+          name: otlobha-admin-aab
+          path: mobile/otlobha_admin/build/app/outputs/bundle/release/app-release.aab
+          if-no-files-found: error
+
   build_ios_unsigned:
     runs-on: macos-latest
     if: github.event_name == 'workflow_dispatch'
@@ -410,7 +477,7 @@ jobs:
       - name: Build Unsigned iOS Runners
         run: |
           set -euo pipefail
-          for app in otlobha_customer otlobha_captain otlobha_merchant; do
+          for app in otlobha_customer otlobha_captain otlobha_merchant otlobha_admin; do
             cd "$GITHUB_WORKSPACE/mobile/$app"
             if [ ! -d ios/Runner.xcodeproj ]; then
               if [ -f ios/Runner/Info.plist ]; then cp ios/Runner/Info.plist /tmp/info.plist; fi

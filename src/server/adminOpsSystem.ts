@@ -1,0 +1,1582 @@
+import type { Express, Request, Response } from 'express';
+import * as XLSX from 'xlsx';
+import { db, recordAuditLog, uid } from './db.ts';
+import {
+  ADMIN_RBAC_ROLE_DEFINITIONS,
+  ALL_ADMIN_ROLES,
+  CANONICAL_ADMIN_ROLES,
+  canAssignOrReassignOrders,
+  hasAuthPermission,
+  isAdminAuth,
+  requireAuth,
+  requirePermission,
+  requireRole,
+  type AuthContext,
+} from './auth.ts';
+import { enqueueSystemPushNotification, sendPushToTokens } from './pushService.ts';
+import {
+  extractIdempotencyKey,
+  readIdempotentReplay,
+  saveIdempotentResponse,
+} from './idempotency.ts';
+
+export type AlertSeverity = 'normal' | 'important' | 'urgent';
+export type AlertStatus = 'open' | 'acknowledged' | 'escalated' | 'resolved';
+
+export interface AdminOpsDeps {
+  broadcastAdminEvent: (payload: Record<string, unknown>) => void;
+  broadcastOrderChat: (orderId: string, payload: Record<string, unknown>) => void;
+  ensureOrderChatStarter: (orderId: string, captainName: string) => void;
+  getOrderStoreSections: (orderId: string) => Array<any>;
+  getOrderDedicatedCaptainRestriction: (params: { orderId?: string }) => {
+    restricted: boolean;
+    allowedCaptainIds: string[];
+  };
+  isCaptainCompatibleWithService: (
+    captain: Record<string, unknown>,
+    serviceType: string
+  ) => { compatible: boolean; reason?: string };
+  mapOrderRowWithSections: (
+    row: Record<string, unknown>,
+    sections: Array<any>,
+    auth?: AuthContext | null
+  ) => Record<string, unknown>;
+}
+
+let alertMonitorTimer: ReturnType<typeof setInterval> | null = null;
+let sweepInFlight = false;
+
+export function initAdminOpsSchema(): void {
+  db.exec(`
+    CREATE TABLE IF NOT EXISTS admin_alert_settings (
+      id INTEGER PRIMARY KEY CHECK (id = 1),
+      enabled INTEGER NOT NULL DEFAULT 1,
+      unassigned_alert_min INTEGER NOT NULL DEFAULT 5,
+      unassigned_urgent_min INTEGER NOT NULL DEFAULT 10,
+      max_assign_attempts_urgent INTEGER NOT NULL DEFAULT 3,
+      merchant_accept_delay_min INTEGER NOT NULL DEFAULT 5,
+      merchant_prep_delay_min INTEGER NOT NULL DEFAULT 15,
+      captain_stalled_min INTEGER NOT NULL DEFAULT 7,
+      delivery_delay_min INTEGER NOT NULL DEFAULT 35,
+      escalation_interval_min INTEGER NOT NULL DEFAULT 5,
+      updated_by TEXT,
+      updated_at TEXT NOT NULL DEFAULT (datetime('now'))
+    );
+
+    INSERT OR IGNORE INTO admin_alert_settings (
+      id, enabled, unassigned_alert_min, unassigned_urgent_min, max_assign_attempts_urgent,
+      merchant_accept_delay_min, merchant_prep_delay_min, captain_stalled_min,
+      delivery_delay_min, escalation_interval_min
+    ) VALUES (1, 1, 5, 10, 3, 5, 15, 7, 35, 5);
+
+    CREATE TABLE IF NOT EXISTS admin_alerts (
+      id TEXT PRIMARY KEY,
+      alert_type TEXT NOT NULL,
+      severity TEXT NOT NULL DEFAULT 'important',
+      target_role TEXT NOT NULL DEFAULT 'operations_manager',
+      entity_type TEXT NOT NULL,
+      entity_id TEXT NOT NULL,
+      order_id TEXT,
+      title_ar TEXT NOT NULL,
+      body_ar TEXT NOT NULL,
+      dedupe_key TEXT UNIQUE NOT NULL,
+      occurred_at TEXT NOT NULL,
+      first_notified_at TEXT,
+      last_notified_at TEXT,
+      escalation_level INTEGER NOT NULL DEFAULT 0,
+      status TEXT NOT NULL DEFAULT 'open',
+      assigned_admin_id TEXT,
+      assigned_admin_name TEXT,
+      action_taken TEXT,
+      resolved_by_id TEXT,
+      resolved_by_name TEXT,
+      resolved_at TEXT,
+      metadata_json TEXT NOT NULL DEFAULT '{}',
+      created_at TEXT NOT NULL DEFAULT (datetime('now')),
+      updated_at TEXT NOT NULL DEFAULT (datetime('now'))
+    );
+    CREATE INDEX IF NOT EXISTS idx_admin_alerts_status_role ON admin_alerts(status, target_role, severity);
+    CREATE INDEX IF NOT EXISTS idx_admin_alerts_order ON admin_alerts(order_id, status);
+
+    CREATE TABLE IF NOT EXISTS order_dispatch_attempts (
+      id TEXT PRIMARY KEY,
+      order_id TEXT NOT NULL,
+      captain_id TEXT,
+      captain_name TEXT,
+      attempt_number INTEGER NOT NULL DEFAULT 1,
+      status TEXT NOT NULL DEFAULT 'offered',
+      reason TEXT,
+      triggered_by TEXT NOT NULL DEFAULT 'system',
+      created_at TEXT NOT NULL DEFAULT (datetime('now')),
+      responded_at TEXT
+    );
+    CREATE INDEX IF NOT EXISTS idx_dispatch_attempts_order ON order_dispatch_attempts(order_id, created_at);
+  `);
+}
+
+function parseSqlDateMs(raw: unknown): number | null {
+  if (!raw) return null;
+  const s = String(raw).trim();
+  if (!s) return null;
+  const iso = s.includes('T') ? s : `${s.replace(' ', 'T')}Z`;
+  const ms = Date.parse(iso);
+  return Number.isFinite(ms) ? ms : null;
+}
+
+export interface AlertSettingsRecord {
+  enabled: boolean;
+  unassigned_alert_min: number;
+  unassigned_urgent_min: number;
+  max_assign_attempts_urgent: number;
+  merchant_accept_delay_min: number;
+  merchant_prep_delay_min: number;
+  captain_stalled_min: number;
+  delivery_delay_min: number;
+  escalation_interval_min: number;
+  updated_by: string | null;
+  updated_at: string;
+}
+
+export function getAdminAlertSettings(): AlertSettingsRecord {
+  const row = db.prepare('SELECT * FROM admin_alert_settings WHERE id = 1').get() as
+    | Record<string, unknown>
+    | undefined;
+  return {
+    enabled: row ? Number(row.enabled ?? 1) === 1 : true,
+    unassigned_alert_min: Number(row?.unassigned_alert_min ?? 5),
+    unassigned_urgent_min: Number(row?.unassigned_urgent_min ?? 10),
+    max_assign_attempts_urgent: Number(row?.max_assign_attempts_urgent ?? 3),
+    merchant_accept_delay_min: Number(row?.merchant_accept_delay_min ?? 5),
+    merchant_prep_delay_min: Number(row?.merchant_prep_delay_min ?? 15),
+    captain_stalled_min: Number(row?.captain_stalled_min ?? 7),
+    delivery_delay_min: Number(row?.delivery_delay_min ?? 35),
+    escalation_interval_min: Number(row?.escalation_interval_min ?? 5),
+    updated_by: row?.updated_by ? String(row.updated_by) : null,
+    updated_at: row?.updated_at ? String(row.updated_at) : new Date().toISOString(),
+  };
+}
+
+export function recordOrderDispatchAttempt(params: {
+  orderId: string;
+  captainId?: string | null;
+  captainName?: string | null;
+  status?: 'offered' | 'accepted' | 'rejected' | 'timeout' | 'reassigned' | 'cancelled' | 'assigned' | 'no_captain';
+  reason?: string | null;
+  triggeredBy?: string;
+}): string {
+  const countRow = db
+    .prepare('SELECT COUNT(*) as c FROM order_dispatch_attempts WHERE order_id = ?')
+    .get(params.orderId) as { c: number };
+  const attemptNumber = Number(countRow?.c || 0) + 1;
+  const id = uid('att');
+  db.prepare(`
+    INSERT INTO order_dispatch_attempts (
+      id, order_id, captain_id, captain_name, attempt_number, status, reason, triggered_by, responded_at
+    ) VALUES (?, ?, ?, ?, ?, ?, ?, ?, CASE WHEN ? IN ('accepted','rejected','timeout','reassigned') THEN datetime('now') ELSE NULL END)
+  `).run(
+    id,
+    params.orderId,
+    params.captainId || null,
+    params.captainName || null,
+    attemptNumber,
+    params.status || 'offered',
+    params.reason || null,
+    params.triggeredBy || 'system',
+    params.status || 'offered'
+  );
+  return id;
+}
+
+function getAdminTokensForRoles(targetRoles: string[]): string[] {
+  const roleList = Array.from(new Set([...targetRoles, 'super_admin']));
+  const placeholders = roleList.map(() => '?').join(', ');
+  const rows = db
+    .prepare(
+      `SELECT DISTINCT t.fcm_token
+       FROM push_device_tokens t
+       JOIN admin_users a ON a.id = t.user_id
+       WHERE t.is_active = 1
+         AND t.user_role = 'admin'
+         AND a.is_active = 1
+         AND a.role_code IN (${placeholders})`
+    )
+    .all(...roleList) as Array<{ fcm_token: string }>;
+  return rows.map((r) => r.fcm_token);
+}
+
+function dispatchAdminAlertPushAndWs(
+  alertRow: Record<string, unknown>,
+  deps?: Pick<AdminOpsDeps, 'broadcastAdminEvent'>
+): void {
+  const targetRole = String(alertRow.target_role || 'operations_manager');
+  const tokens = getAdminTokensForRoles([targetRole]);
+  const orderId = alertRow.order_id ? String(alertRow.order_id) : null;
+  const severity = String(alertRow.severity || 'important');
+
+  if (tokens.length > 0) {
+    void sendPushToTokens(tokens, {
+      title: String(alertRow.title_ar || 'تنبيه إداري – اطلبها'),
+      body: String(alertRow.body_ar || ''),
+      channelId: severity === 'urgent' ? 'otlobha_dispatch_channel' : 'otlobha_admin_channel',
+      category: 'alert',
+      deepLink: orderId ? 'order' : 'alerts',
+      notificationId: String(alertRow.id),
+      orderId,
+      targetApp: 'admin',
+      extraData: {
+        alert_id: String(alertRow.id),
+        alert_type: String(alertRow.alert_type || ''),
+        severity,
+        target_role: targetRole,
+        escalation_level: String(alertRow.escalation_level ?? 0),
+      },
+    }).catch(() => undefined);
+  }
+
+  deps?.broadcastAdminEvent({
+    type: 'admin:alert',
+    alert: alertRow,
+  });
+}
+
+export function createOrUpdateAdminAlert(
+  params: {
+    alertType: string;
+    severity: AlertSeverity;
+    targetRole: 'operations_manager' | 'customer_support' | 'finance_manager' | 'super_admin';
+    entityType: string;
+    entityId: string;
+    orderId?: string | null;
+    titleAr: string;
+    bodyAr: string;
+    dedupeKey: string;
+    occurredAt?: string;
+    escalationIntervalMin?: number;
+    metadata?: Record<string, unknown>;
+    nowMs?: number;
+  },
+  deps?: Pick<AdminOpsDeps, 'broadcastAdminEvent'>
+): { created: boolean; escalated: boolean; alert: Record<string, unknown> } {
+  const nowMs = params.nowMs ?? Date.now();
+  const nowIso = new Date(nowMs).toISOString();
+  const occurredAt = params.occurredAt || nowIso;
+  const existing = db
+    .prepare('SELECT * FROM admin_alerts WHERE dedupe_key = ? LIMIT 1')
+    .get(params.dedupeKey) as Record<string, unknown> | undefined;
+
+  if (!existing) {
+    const id = uid('alt');
+    db.prepare(`
+      INSERT INTO admin_alerts (
+        id, alert_type, severity, target_role, entity_type, entity_id, order_id,
+        title_ar, body_ar, dedupe_key, occurred_at, first_notified_at, last_notified_at,
+        escalation_level, status, metadata_json, created_at, updated_at
+      ) VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, 0, 'open', ?, ?, ?)
+    `).run(
+      id,
+      params.alertType,
+      params.severity,
+      params.targetRole,
+      params.entityType,
+      params.entityId,
+      params.orderId || null,
+      params.titleAr,
+      params.bodyAr,
+      params.dedupeKey,
+      occurredAt,
+      nowIso,
+      nowIso,
+      JSON.stringify(params.metadata || {}),
+      nowIso,
+      nowIso
+    );
+    const saved = db.prepare('SELECT * FROM admin_alerts WHERE id = ?').get(id) as Record<string, unknown>;
+    dispatchAdminAlertPushAndWs(saved, deps);
+    return { created: true, escalated: false, alert: saved };
+  }
+
+  // Stop escalation or duplicate notifications once resolved
+  if (String(existing.status) === 'resolved') {
+    return { created: false, escalated: false, alert: existing };
+  }
+
+  const intervalMin = Math.max(1, params.escalationIntervalMin ?? 5);
+  const lastNotifiedMs = parseSqlDateMs(existing.last_notified_at) ?? nowMs;
+  const elapsedMin = (nowMs - lastNotifiedMs) / 60000;
+
+  if (elapsedMin >= intervalMin) {
+    const nextEscLevel = Number(existing.escalation_level || 0) + 1;
+    const nextSeverity: AlertSeverity =
+      existing.severity === 'normal'
+        ? 'important'
+        : 'urgent';
+    const nextRole = nextEscLevel >= 2 ? 'super_admin' : String(existing.target_role);
+    db.prepare(`
+      UPDATE admin_alerts
+      SET escalation_level = ?,
+          severity = ?,
+          target_role = ?,
+          status = 'escalated',
+          last_notified_at = ?,
+          body_ar = ?,
+          metadata_json = ?,
+          updated_at = ?
+      WHERE id = ?
+    `).run(
+      nextEscLevel,
+      nextSeverity,
+      nextRole,
+      nowIso,
+      `${params.bodyAr} (تصعيد تلقائي مستوى ${nextEscLevel})`,
+      JSON.stringify(params.metadata || {}),
+      nowIso,
+      String(existing.id)
+    );
+    const updated = db.prepare('SELECT * FROM admin_alerts WHERE id = ?').get(String(existing.id)) as Record<string, unknown>;
+    dispatchAdminAlertPushAndWs(updated, deps);
+    recordAuditLog({
+      actor_name: 'محرك التصعيد الذكي',
+      actor_role: 'system',
+      action: 'ADMIN_ALERT_ESCALATED',
+      entity_type: 'admin_alerts',
+      entity_id: String(existing.id),
+      details: `تصعيد تلقائي للتنبيه (${String(existing.title_ar)}) إلى المستوى ${nextEscLevel}`,
+    });
+    return { created: false, escalated: true, alert: updated };
+  }
+
+  return { created: false, escalated: false, alert: existing };
+}
+
+export function autoResolveAdminAlerts(
+  params: {
+    orderId?: string;
+    entityType?: string;
+    entityId?: string;
+    alertTypes?: string[];
+    actionTaken?: string;
+    resolvedById?: string;
+    resolvedByName?: string;
+  },
+  deps?: Pick<AdminOpsDeps, 'broadcastAdminEvent'>
+): number {
+  const nowIso = new Date().toISOString();
+  const clauses: string[] = ["status != 'resolved'"];
+  const args: unknown[] = [];
+
+  if (params.orderId) {
+    clauses.push('order_id = ?');
+    args.push(params.orderId);
+  }
+  if (params.entityType && params.entityId) {
+    clauses.push('(entity_type = ? AND entity_id = ?)');
+    args.push(params.entityType, params.entityId);
+  }
+  if (params.alertTypes && params.alertTypes.length > 0) {
+    clauses.push(`alert_type IN (${params.alertTypes.map(() => '?').join(', ')})`);
+    args.push(...params.alertTypes);
+  }
+
+  const rows = db
+    .prepare(`SELECT id FROM admin_alerts WHERE ${clauses.join(' AND ')}`)
+    .all(...args) as Array<{ id: string }>;
+  if (rows.length === 0) return 0;
+
+  db.prepare(`
+    UPDATE admin_alerts
+    SET status = 'resolved',
+        action_taken = COALESCE(action_taken, ?),
+        resolved_by_id = COALESCE(resolved_by_id, ?),
+        resolved_by_name = COALESCE(resolved_by_name, ?),
+        resolved_at = COALESCE(resolved_at, ?),
+        updated_at = ?
+    WHERE ${clauses.join(' AND ')}
+  `).run(
+    params.actionTaken || 'تم حل المشكلة تلقائيًا وإيقاف التصعيد',
+    params.resolvedById || null,
+    params.resolvedByName || 'النظام (إغلاق تلقائي)',
+    nowIso,
+    nowIso,
+    ...args
+  );
+
+  for (const r of rows) {
+    const resolved = db.prepare('SELECT * FROM admin_alerts WHERE id = ?').get(r.id) as Record<string, unknown>;
+    deps?.broadcastAdminEvent({ type: 'admin:alert_resolved', alert: resolved });
+  }
+  return rows.length;
+}
+
+export function reportTechnicalOpsAlert(
+  params: { key: string; titleAr: string; bodyAr: string; metadata?: Record<string, unknown> },
+  deps?: Pick<AdminOpsDeps, 'broadcastAdminEvent'>
+): void {
+  const settings = getAdminAlertSettings();
+  if (!settings.enabled) return;
+  createOrUpdateAdminAlert(
+    {
+      alertType: 'technical_fault',
+      severity: 'urgent',
+      targetRole: 'super_admin',
+      entityType: 'system',
+      entityId: params.key,
+      titleAr: params.titleAr,
+      bodyAr: params.bodyAr,
+      dedupeKey: `tech:${params.key}:${new Date().toISOString().slice(0, 13)}`,
+      escalationIntervalMin: settings.escalation_interval_min,
+      metadata: params.metadata,
+    },
+    deps
+  );
+}
+
+export function runAdminOpsAlertSweep(
+  options?: { nowMs?: number },
+  deps?: Pick<AdminOpsDeps, 'broadcastAdminEvent'>
+): {
+  created: number;
+  escalated: number;
+  auto_resolved: number;
+} {
+  const settings = getAdminAlertSettings();
+  if (!settings.enabled) {
+    return { created: 0, escalated: 0, auto_resolved: 0 };
+  }
+
+  const nowMs = options?.nowMs ?? Date.now();
+  let created = 0;
+  let escalated = 0;
+  let autoResolved = 0;
+
+  // 1. Auto-resolve order alerts for completed or cancelled orders
+  const finishedOrders = db
+    .prepare(
+      `SELECT DISTINCT a.order_id
+       FROM admin_alerts a
+       JOIN orders o ON o.id = a.order_id
+       WHERE a.status != 'resolved' AND o.status IN ('delivered', 'cancelled', 'refunded')`
+    )
+    .all() as Array<{ order_id: string }>;
+  for (const row of finishedOrders) {
+    autoResolved += autoResolveAdminAlerts(
+      { orderId: row.order_id, actionTaken: 'اكتمل الطلب أو تم إلغاؤه' },
+      deps
+    );
+  }
+
+  // 2. Monitor active orders (unassigned 5m, unassigned urgent 10m + >=3 attempts, merchant delay, captain stall, delivery delay)
+  const activeOrders = db
+    .prepare(
+      `SELECT o.*, c.location_updated_at as captain_location_updated_at
+       FROM orders o
+       LEFT JOIN captains c ON c.id = o.captain_id
+       WHERE o.status NOT IN ('delivered', 'cancelled', 'refunded')`
+    )
+    .all() as Array<Record<string, unknown>>;
+
+  for (const order of activeOrders) {
+    const orderId = String(order.id);
+    const orderNum = String(order.order_number || orderId);
+    const status = String(order.status || '');
+    const createdMs = parseSqlDateMs(order.created_at) ?? nowMs;
+    const readyMs = parseSqlDateMs(order.ready_at);
+    const pickedMs = parseSqlDateMs(order.picked_up_at);
+    const waitingMin = Math.max(0, Math.floor((nowMs - createdMs) / 60000));
+
+    const attemptsCount = (
+      db.prepare('SELECT COUNT(*) as c FROM order_dispatch_attempts WHERE order_id = ?').get(orderId) as { c: number }
+    ).c;
+
+    if (!order.captain_id) {
+      // Unassigned 10+ minutes AND >= 3 attempts => URGENT
+      if (waitingMin >= settings.unassigned_urgent_min && attemptsCount >= settings.max_assign_attempts_urgent) {
+        const res = createOrUpdateAdminAlert(
+          {
+            alertType: 'order_unassigned_urgent',
+            severity: 'urgent',
+            targetRole: 'operations_manager',
+            entityType: 'orders',
+            entityId: orderId,
+            orderId,
+            titleAr: `تنبيه عاجل: تعذر إسناد الطلب #${orderNum}`,
+            bodyAr: `مرّت ${waitingMin} دقيقة وتمت ${attemptsCount} محاولات إسناد للطلب #${orderNum} (${String(order.merchant_name || '')}) دون استجابة.`,
+            dedupeKey: `order_unassigned_urgent:${orderId}`,
+            occurredAt: String(order.created_at || new Date(nowMs).toISOString()),
+            escalationIntervalMin: settings.escalation_interval_min,
+            metadata: { waiting_min: waitingMin, attempts_count: attemptsCount, status },
+            nowMs,
+          },
+          deps
+        );
+        if (res.created) created++;
+        if (res.escalated) escalated++;
+      } else if (waitingMin >= settings.unassigned_alert_min) {
+        const res = createOrUpdateAdminAlert(
+          {
+            alertType: 'order_unassigned_5m',
+            severity: 'important',
+            targetRole: 'operations_manager',
+            entityType: 'orders',
+            entityId: orderId,
+            orderId,
+            titleAr: `طلب بدون كابتن منذ ${waitingMin} دقيقة #${orderNum}`,
+            bodyAr: `الطلب #${orderNum} (${String(order.merchant_name || '')}) لم يُسند لكابتن بعد مرور ${waitingMin} دقيقة.`,
+            dedupeKey: `order_unassigned_5m:${orderId}`,
+            occurredAt: String(order.created_at || new Date(nowMs).toISOString()),
+            escalationIntervalMin: settings.escalation_interval_min,
+            metadata: { waiting_min: waitingMin, attempts_count: attemptsCount, status },
+            nowMs,
+          },
+          deps
+        );
+        if (res.created) created++;
+        if (res.escalated) escalated++;
+      }
+    } else {
+      // Captain assigned -> auto-resolve unassigned alerts
+      autoResolved += autoResolveAdminAlerts(
+        {
+          orderId,
+          alertTypes: ['order_unassigned_5m', 'order_unassigned_urgent'],
+          actionTaken: `تم إسناد الطلب للكابتن ${String(order.captain_name || '')}`,
+        },
+        deps
+      );
+    }
+
+    // Merchant acceptance / preparation delay
+    if (
+      (status === 'pending_merchant' || status === 'awaiting_quote') &&
+      waitingMin >= settings.merchant_accept_delay_min
+    ) {
+      const res = createOrUpdateAdminAlert(
+        {
+          alertType: 'merchant_accept_delay',
+          severity: 'important',
+          targetRole: 'operations_manager',
+          entityType: 'orders',
+          entityId: orderId,
+          orderId,
+          titleAr: `تأخر المتجر في قبول الطلب #${orderNum}`,
+          bodyAr: `متجر "${String(order.merchant_name || '')}" لم يقبل الطلب #${orderNum} منذ ${waitingMin} دقيقة.`,
+          dedupeKey: `merchant_accept_delay:${orderId}`,
+          occurredAt: String(order.created_at || new Date(nowMs).toISOString()),
+          escalationIntervalMin: settings.escalation_interval_min,
+          metadata: { waiting_min: waitingMin, merchant_id: order.merchant_id },
+          nowMs,
+        },
+        deps
+      );
+      if (res.created) created++;
+      if (res.escalated) escalated++;
+    } else if (status === 'preparing' && waitingMin >= settings.merchant_prep_delay_min) {
+      const res = createOrUpdateAdminAlert(
+        {
+          alertType: 'merchant_prep_delay',
+          severity: 'important',
+          targetRole: 'operations_manager',
+          entityType: 'orders',
+          entityId: orderId,
+          orderId,
+          titleAr: `تأخر تجهيز الطلب #${orderNum}`,
+          bodyAr: `متجر "${String(order.merchant_name || '')}" لا يزال يجهز الطلب #${orderNum} منذ ${waitingMin} دقيقة.`,
+          dedupeKey: `merchant_prep_delay:${orderId}`,
+          occurredAt: String(order.created_at || new Date(nowMs).toISOString()),
+          escalationIntervalMin: settings.escalation_interval_min,
+          metadata: { waiting_min: waitingMin, merchant_id: order.merchant_id },
+          nowMs,
+        },
+        deps
+      );
+      if (res.created) created++;
+      if (res.escalated) escalated++;
+    }
+
+    // Captain stalled after assignment / pickup
+    if (order.captain_id && (status === 'ready_for_pickup' || status === 'on_the_way' || status === 'pickup_store')) {
+      const refMs =
+        status === 'on_the_way'
+          ? pickedMs ?? readyMs ?? createdMs
+          : readyMs ?? createdMs;
+      const stageWaitMin = Math.max(0, Math.floor((nowMs - refMs) / 60000));
+      const locMs = parseSqlDateMs(order.captain_location_updated_at);
+      const locStaleMin = locMs ? Math.floor((nowMs - locMs) / 60000) : stageWaitMin;
+      if (stageWaitMin >= settings.captain_stalled_min && locStaleMin >= settings.captain_stalled_min) {
+        const res = createOrUpdateAdminAlert(
+          {
+            alertType: 'captain_stalled',
+            severity: 'important',
+            targetRole: 'operations_manager',
+            entityType: 'orders',
+            entityId: orderId,
+            orderId,
+            titleAr: `توقف أو تعثر الكابتن في الطلب #${orderNum}`,
+            bodyAr: `الكابتن ${String(order.captain_name || '')} لم يتحرك أو يحدث مرحلته في الطلب #${orderNum} منذ ${stageWaitMin} دقيقة.`,
+            dedupeKey: `captain_stalled:${orderId}:${status}`,
+            occurredAt: new Date(refMs).toISOString(),
+            escalationIntervalMin: settings.escalation_interval_min,
+            metadata: { stage_wait_min: stageWaitMin, captain_id: order.captain_id, status },
+            nowMs,
+          },
+          deps
+        );
+        if (res.created) created++;
+        if (res.escalated) escalated++;
+      }
+    }
+
+    // Overall delivery delay
+    if (waitingMin >= settings.delivery_delay_min) {
+      const res = createOrUpdateAdminAlert(
+        {
+          alertType: 'delivery_delayed',
+          severity: 'urgent',
+          targetRole: 'operations_manager',
+          entityType: 'orders',
+          entityId: orderId,
+          orderId,
+          titleAr: `تأخر تسليم الطلب #${orderNum}`,
+          bodyAr: `تجاوز الطلب #${orderNum} مدة التوصيل المحددة (${waitingMin} دقيقة) والحالة الحالية: ${status}.`,
+          dedupeKey: `delivery_delayed:${orderId}`,
+          occurredAt: String(order.created_at || new Date(nowMs).toISOString()),
+          escalationIntervalMin: settings.escalation_interval_min,
+          metadata: { waiting_min: waitingMin, status },
+          nowMs,
+        },
+        deps
+      );
+      if (res.created) created++;
+      if (res.escalated) escalated++;
+    }
+  }
+
+  // 3. New open complaints -> Customer Support
+  const openComplaints = db
+    .prepare("SELECT * FROM complaints WHERE status IN ('open', 'escalated') ORDER BY created_at DESC LIMIT 50")
+    .all() as Array<Record<string, unknown>>;
+  for (const c of openComplaints) {
+    const cid = String(c.id);
+    const res = createOrUpdateAdminAlert(
+      {
+        alertType: 'complaint_new',
+        severity: String(c.status) === 'escalated' ? 'urgent' : 'important',
+        targetRole: 'customer_support',
+        entityType: 'complaints',
+        entityId: cid,
+        titleAr: `شكوى جديدة #${String(c.ticket_number || cid)}`,
+        bodyAr: `شكوى من ${String(c.complainant_name || 'عميل')} (${String(c.category || 'عام')}): ${String(c.description || '').slice(0, 110)}`,
+        dedupeKey: `complaint:${cid}`,
+        occurredAt: String(c.created_at || new Date(nowMs).toISOString()),
+        escalationIntervalMin: settings.escalation_interval_min,
+        metadata: { ticket_number: c.ticket_number, category: c.category },
+        nowMs,
+      },
+      deps
+    );
+    if (res.created) created++;
+    if (res.escalated) escalated++;
+  }
+
+  // 4. Pending settlements or financial anomalies -> Accountant
+  const pendingSettlements = db
+    .prepare("SELECT * FROM settlements WHERE status = 'requested' ORDER BY created_at DESC LIMIT 30")
+    .all() as Array<Record<string, unknown>>;
+  for (const st of pendingSettlements) {
+    const sid = String(st.id);
+    const res = createOrUpdateAdminAlert(
+      {
+        alertType: 'finance_settlement_pending',
+        severity: 'important',
+        targetRole: 'finance_manager',
+        entityType: 'settlements',
+        entityId: sid,
+        titleAr: `طلب تسوية مالية قيد المراجعة`,
+        bodyAr: `طلب صرف بقيمة ${Number(st.net_payout || 0)} ج.م للمستفيد ${String(st.beneficiary_name || '')}.`,
+        dedupeKey: `settlement_req:${sid}`,
+        occurredAt: String(st.created_at || new Date(nowMs).toISOString()),
+        escalationIntervalMin: settings.escalation_interval_min,
+        metadata: { net_payout: st.net_payout, beneficiary_type: st.beneficiary_type },
+        nowMs,
+      },
+      deps
+    );
+    if (res.created) created++;
+    if (res.escalated) escalated++;
+  }
+
+  return { created, escalated, auto_resolved: autoResolved };
+}
+
+export function startAdminAlertMonitor(deps: Pick<AdminOpsDeps, 'broadcastAdminEvent'>): void {
+  if (alertMonitorTimer) return;
+  const runSafe = () => {
+    if (sweepInFlight) return;
+    sweepInFlight = true;
+    try {
+      runAdminOpsAlertSweep(undefined, deps);
+    } catch (err) {
+      console.warn('[AdminAlertMonitor] Sweep warning:', err instanceof Error ? err.message : err);
+    } finally {
+      sweepInFlight = false;
+    }
+  };
+  const warmup = setTimeout(runSafe, 15_000);
+  warmup.unref?.();
+  alertMonitorTimer = setInterval(runSafe, 30_000);
+  alertMonitorTimer.unref?.();
+}
+
+export function stopAdminAlertMonitor(): void {
+  if (alertMonitorTimer) {
+    clearInterval(alertMonitorTimer);
+    alertMonitorTimer = null;
+  }
+}
+
+function buildOrderOperationalMetrics(order: Record<string, unknown>, nowMs = Date.now()) {
+  const createdMs = parseSqlDateMs(order.created_at) ?? nowMs;
+  const readyMs = parseSqlDateMs(order.ready_at);
+  const pickedMs = parseSqlDateMs(order.picked_up_at);
+  const deliveredMs = parseSqlDateMs(order.delivered_at);
+  const endMs = deliveredMs ?? nowMs;
+  const waitingMin = Math.max(0, Math.floor((endMs - createdMs) / 60000));
+  const settings = getAdminAlertSettings();
+  const status = String(order.status || '');
+  const isFinished = ['delivered', 'cancelled', 'refunded'].includes(status);
+
+  let stallReason: string | null = null;
+  let requiredAction: string | null = null;
+  if (!isFinished) {
+    if (!order.captain_id && waitingMin >= settings.unassigned_alert_min) {
+      stallReason = `لم يتم إسناد كابتن منذ ${waitingMin} دقيقة`;
+      requiredAction = 'إسناد طلب لكابتن متاح أو متابعة المحاولات';
+    } else if ((status === 'pending_merchant' || status === 'awaiting_quote') && waitingMin >= settings.merchant_accept_delay_min) {
+      stallReason = `تأخر قبول المتجر منذ ${waitingMin} دقيقة`;
+      requiredAction = 'التواصل مع المتجر لتأكيد الطلب';
+    } else if (status === 'preparing' && waitingMin >= settings.merchant_prep_delay_min) {
+      stallReason = `تأخر التجهيز داخل المتجر منذ ${waitingMin} دقيقة`;
+      requiredAction = 'متابعة التجهيز مع المتجر';
+    } else if (waitingMin >= settings.delivery_delay_min) {
+      stallReason = `تجاوز الطلب مدة التوصيل (${waitingMin} دقيقة)`;
+      requiredAction = 'متابعة الكابتن والعميل فوراً';
+    }
+  }
+
+  return {
+    waiting_minutes: waitingMin,
+    delay_minutes: Math.max(0, waitingMin - settings.unassigned_alert_min),
+    stall_reason: stallReason,
+    required_action: requiredAction,
+    timestamps: {
+      created_at: order.created_at || null,
+      ready_at: readyMs ? new Date(readyMs).toISOString() : null,
+      picked_up_at: pickedMs ? new Date(pickedMs).toISOString() : null,
+      delivered_at: deliveredMs ? new Date(deliveredMs).toISOString() : null,
+    },
+  };
+}
+
+export function registerAdminOpsRoutes(app: Express, deps: AdminOpsDeps): void {
+  initAdminOpsSchema();
+
+  // 1. Canonical 4-role RBAC definition endpoint
+  app.get('/api/admin/rbac/roles', requireAuth, requireRole(...ALL_ADMIN_ROLES), (_req, res) => {
+    const roles = CANONICAL_ADMIN_ROLES.map((code) => ADMIN_RBAC_ROLE_DEFINITIONS[code]);
+    res.json({ ok: true, roles });
+  });
+
+  // 2. Role-scoped Dashboard Overview
+  app.get('/api/admin/dashboard', requireAuth, requireRole(...ALL_ADMIN_ROLES), (req, res) => {
+    const auth = req.auth!;
+    const canOps = hasAuthPermission(auth, 'orders.view', 'captains.monitor', 'merchants.verify');
+    const canSupport = hasAuthPermission(auth, 'complaints.resolve', 'support.manage', 'chat.view');
+    const canFinance = hasAuthPermission(auth, 'ledger.view', 'settlements.approve', 'reports.export');
+    const isSuper = auth.role === 'super_admin' || auth.permissions.includes('*');
+
+    const alertsOpen = (
+      db.prepare("SELECT COUNT(*) as c FROM admin_alerts WHERE status IN ('open','escalated')").get() as { c: number }
+    ).c;
+    const alertsUrgent = (
+      db.prepare("SELECT COUNT(*) as c FROM admin_alerts WHERE status IN ('open','escalated') AND severity = 'urgent'").get() as { c: number }
+    ).c;
+
+    const payload: Record<string, unknown> = {
+      role: auth.role,
+      role_name_ar: auth.roleNameAr || ADMIN_RBAC_ROLE_DEFINITIONS[auth.role as keyof typeof ADMIN_RBAC_ROLE_DEFINITIONS]?.name_ar || auth.role,
+      permissions: auth.permissions,
+      alerts_open: alertsOpen,
+      alerts_urgent: alertsUrgent,
+    };
+
+    if (canOps || isSuper) {
+      const ordersTotal = (db.prepare('SELECT COUNT(*) as c FROM orders').get() as { c: number }).c;
+      const ordersActive = (
+        db.prepare("SELECT COUNT(*) as c FROM orders WHERE status NOT IN ('delivered','cancelled','refunded')").get() as { c: number }
+      ).c;
+      const ordersUnassigned = (
+        db.prepare("SELECT COUNT(*) as c FROM orders WHERE captain_id IS NULL AND status NOT IN ('delivered','cancelled','refunded')").get() as { c: number }
+      ).c;
+      const captainsAvailable = (
+        db.prepare("SELECT COUNT(*) as c FROM captains WHERE verification_status = 'approved' AND availability_status = 'available'").get() as { c: number }
+      ).c;
+      const captainsBusy = (
+        db.prepare("SELECT COUNT(*) as c FROM captains WHERE verification_status = 'approved' AND availability_status = 'busy'").get() as { c: number }
+      ).c;
+      const captainsTotal = (db.prepare('SELECT COUNT(*) as c FROM captains').get() as { c: number }).c;
+      const merchantsOpen = (db.prepare("SELECT COUNT(*) as c FROM merchants WHERE is_open_now = 1 AND verification_status = 'approved'").get() as { c: number }).c;
+      const merchantsTotal = (db.prepare('SELECT COUNT(*) as c FROM merchants').get() as { c: number }).c;
+
+      payload.operations = {
+        orders_total: ordersTotal,
+        orders_active: ordersActive,
+        orders_unassigned: ordersUnassigned,
+        captains_available: captainsAvailable,
+        captains_busy: captainsBusy,
+        captains_total: captainsTotal,
+        merchants_open: merchantsOpen,
+        merchants_total: merchantsTotal,
+      };
+    }
+
+    if (canSupport || isSuper) {
+      const complaintsOpen = (
+        db.prepare("SELECT COUNT(*) as c FROM complaints WHERE status IN ('open','investigating','escalated')").get() as { c: number }
+      ).c;
+      const ticketsOpen = (
+        db.prepare("SELECT COUNT(*) as c FROM support_tickets WHERE status IN ('open','in_progress')").get() as { c: number }
+      ).c;
+      const activeChats = (
+        db.prepare("SELECT COUNT(DISTINCT order_id) as c FROM order_chat_messages WHERE created_at >= datetime('now', '-24 hours')").get() as { c: number }
+      ).c;
+      payload.support = {
+        complaints_open: complaintsOpen,
+        tickets_open: ticketsOpen,
+        active_order_chats_24h: activeChats,
+      };
+    }
+
+    if (canFinance || isSuper) {
+      const gmvRow = db
+        .prepare("SELECT COALESCE(SUM(total_amount), 0) as total FROM orders WHERE status != 'cancelled'")
+        .get() as { total: number };
+      const revRow = db
+        .prepare("SELECT COALESCE(SUM(credit), 0) as total FROM ledger_entries WHERE account_type = 'platform_revenue'")
+        .get() as { total: number };
+      const settlementsPending = (
+        db.prepare("SELECT COALESCE(SUM(net_payout), 0) as total FROM settlements WHERE status IN ('requested','approved')").get() as { total: number }
+      ).total;
+      const refundsRow = db
+        .prepare("SELECT COALESCE(SUM(total_amount), 0) as total FROM orders WHERE status = 'refunded'")
+        .get() as { total: number };
+      payload.finance = {
+        gmv_total: Number(gmvRow.total.toFixed(2)),
+        platform_revenue: Number(revRow.total.toFixed(2)),
+        settlements_pending: Number(settlementsPending.toFixed(2)),
+        refunds_total: Number(refundsRow.total.toFixed(2)),
+      };
+    }
+
+    if (isSuper) {
+      const adminsActive = (db.prepare('SELECT COUNT(*) as c FROM admin_users WHERE is_active = 1').get() as { c: number }).c;
+      const auditCount24h = (
+        db.prepare("SELECT COUNT(*) as c FROM audit_logs WHERE created_at >= datetime('now', '-24 hours')").get() as { c: number }
+      ).c;
+      payload.governance = {
+        active_admins: adminsActive,
+        audit_events_24h: auditCount24h,
+      };
+    }
+
+    res.json({ ok: true, dashboard: payload });
+  });
+
+  // 3. Detailed Order Timeline + Dispatch Attempts + Delay Metrics
+  app.get(
+    '/api/admin/orders/:id/details',
+    requireAuth,
+    requirePermission('orders.view', 'orders.reassign', 'complaints.resolve'),
+    (req, res) => {
+      const { id } = req.params;
+      const order = db
+        .prepare(
+          `SELECT o.*, c.phone as captain_phone, c.lat as captain_lat, c.lng as captain_lng,
+                  c.location_updated_at as captain_location_updated_at, c.availability_status as captain_availability
+           FROM orders o
+           LEFT JOIN captains c ON c.id = o.captain_id
+           WHERE o.id = ?`
+        )
+        .get(id) as Record<string, unknown> | undefined;
+      if (!order) {
+        return res.status(404).json({ error: 'الطلب غير موجود' });
+      }
+      const sections = deps.getOrderStoreSections(id);
+      const attempts = db
+        .prepare('SELECT * FROM order_dispatch_attempts WHERE order_id = ? ORDER BY attempt_number ASC, created_at ASC')
+        .all(id);
+      const auditHistory = db
+        .prepare("SELECT * FROM audit_logs WHERE entity_type = 'orders' AND entity_id = ? ORDER BY created_at DESC LIMIT 40")
+        .all(id);
+      const alerts = db
+        .prepare('SELECT * FROM admin_alerts WHERE order_id = ? ORDER BY created_at DESC LIMIT 20')
+        .all(id);
+      const metrics = buildOrderOperationalMetrics(order);
+
+      res.json({
+        ok: true,
+        order: deps.mapOrderRowWithSections(order, sections, req.auth),
+        operational_metrics: metrics,
+        dispatch_attempts: attempts,
+        audit_history: auditHistory,
+        alerts,
+      });
+    }
+  );
+
+  // 4. Conflict-Safe & Idempotent Order Assignment / Reassignment
+  app.post(
+    '/api/admin/orders/:id/assign',
+    requireAuth,
+    requirePermission('orders.reassign', 'dispatch.manage'),
+    (req, res) => {
+      const auth = req.auth!;
+      if (!canAssignOrReassignOrders(auth)) {
+        return res.status(403).json({ error: 'صلاحيات دورك الوظيفي لا تسمح بإسناد الطلبات' });
+      }
+      const id = String(req.params.id);
+      const scope = `admin_assign_${id}`;
+      if (sendIdemReplay(req, res, scope, auth.id)) return;
+
+      const { captain_id, expected_captain_id, expected_status, reason } = req.body as {
+        captain_id?: string | null;
+        expected_captain_id?: string | null;
+        expected_status?: string | null;
+        reason?: string;
+      };
+
+      const order = db.prepare('SELECT * FROM orders WHERE id = ?').get(id) as Record<string, unknown> | undefined;
+      if (!order) {
+        return res.status(404).json({ error: 'الطلب غير موجود' });
+      }
+      if (['delivered', 'cancelled', 'refunded'].includes(String(order.status))) {
+        return res.status(409).json({ error: 'لا يمكن إسناد طلب منتهي أو ملغي' });
+      }
+      if (expected_status !== undefined && expected_status !== null && String(order.status) !== String(expected_status)) {
+        return res.status(409).json({ error: 'تغيرت حالة الطلب على السيرفر بواسطة عملية أخرى، يرجى التحديث والمحاولة مجدداً' });
+      }
+      if (
+        expected_captain_id !== undefined &&
+        String(order.captain_id || '') !== String(expected_captain_id || '')
+      ) {
+        return res.status(409).json({ error: 'تم إسناد هذا الطلب لكابتن آخر بالفعل قبل قليل' });
+      }
+
+      const targetCapId = captain_id ? String(captain_id).trim() : '';
+      if (!targetCapId) {
+        return res.status(400).json({ error: 'يرجى تحديد الكابتن المطلوب إسناد الطلب إليه' });
+      }
+
+      const cap = db.prepare('SELECT * FROM captains WHERE id = ?').get(targetCapId) as Record<string, unknown> | undefined;
+      if (!cap) {
+        return res.status(404).json({ error: 'الكابتن المختار غير موجود' });
+      }
+      if (String(cap.verification_status) !== 'approved') {
+        return res.status(400).json({ error: 'لا يمكن إسناد الطلب لكابتن غير معتمد' });
+      }
+      const compat = deps.isCaptainCompatibleWithService(cap, 'stores');
+      if (!compat.compatible) {
+        return res.status(400).json({ error: compat.reason || 'مركبة الكابتن غير متوافقة مع هذا الطلب' });
+      }
+      const restriction = deps.getOrderDedicatedCaptainRestriction({ orderId: id });
+      if (restriction.restricted && !restriction.allowedCaptainIds.includes(targetCapId)) {
+        return res.status(403).json({ error: 'هذا المتجر مقيد بطيارين مخصصين فقط' });
+      }
+
+      const capName = String(cap.full_name || 'كابتن اطلبها');
+      const txResult = db.transaction(() => {
+        const whereOld = expected_captain_id !== undefined
+          ? "WHERE id = ? AND COALESCE(captain_id, '') = ?"
+          : 'WHERE id = ?';
+        const args = expected_captain_id !== undefined
+          ? [targetCapId, capName, id, String(expected_captain_id || '')]
+          : [targetCapId, capName, id];
+        const info = db.prepare(`UPDATE orders SET captain_id = ?, captain_name = ? ${whereOld}`).run(...args);
+        if (info.changes === 0) return false;
+
+        recordOrderDispatchAttempt({
+          orderId: id,
+          captainId: targetCapId,
+          captainName: capName,
+          status: 'accepted',
+          reason: reason?.trim() || 'إسناد إداري مباشر من تطبيق الإدارة',
+          triggeredBy: auth.fullName,
+        });
+        return true;
+      })();
+
+      if (!txResult) {
+        return res.status(409).json({ error: 'تعارض في إسناد الطلب — تم تعديله بواسطة مشرف آخر' });
+      }
+
+      deps.ensureOrderChatStarter(id, capName);
+      autoResolveAdminAlerts(
+        {
+          orderId: id,
+          alertTypes: ['order_unassigned_5m', 'order_unassigned_urgent'],
+          actionTaken: `تم إسناد الطلب إلى ${capName} بواسطة ${auth.fullName}`,
+        },
+        deps
+      );
+
+      deps.broadcastOrderChat(id, {
+        type: 'order:status',
+        order_id: id,
+        status: String(order.status),
+        captain_id: targetCapId,
+        captain_name: capName,
+      });
+
+      enqueueSystemPushNotification({
+        targetApp: 'captain',
+        targetZone: String(order.zone_name || 'all'),
+        recipientId: targetCapId,
+        category: 'operational',
+        titleAr: `إسناد طلب إداري #${String(order.order_number)}`,
+        bodyAr: `أسندت الإدارة لك الطلب #${String(order.order_number)} (${String(order.merchant_name || '')}).`,
+        deepLink: 'order',
+        orderId: id,
+        status: String(order.status),
+        channelId: 'otlobha_dispatch_channel',
+        sentBy: auth.fullName,
+      });
+
+      recordAuditLog({
+        actor_name: auth.fullName,
+        actor_role: auth.role,
+        action: 'ADMIN_ORDER_ASSIGNED',
+        entity_type: 'orders',
+        entity_id: id,
+        reason: reason || null,
+        details: `إسناد الطلب #${String(order.order_number)} إلى الكابتن ${capName} (${targetCapId})`,
+      });
+
+      const body = { ok: true, order_id: id, captain_id: targetCapId, captain_name: capName };
+      const idemKey = extractIdempotencyKey(req);
+      if (idemKey) {
+        saveIdempotentResponse({ idempotencyKey: idemKey, scope, actorId: auth.id, statusCode: 200, body });
+      }
+      return res.json(body);
+    }
+  );
+
+  // 5. Alerts Center & Escalation Workflow
+  app.get('/api/admin/alerts', requireAuth, requirePermission('alerts.view', 'orders.view', 'complaints.resolve', 'ledger.view'), (req, res) => {
+    const auth = req.auth!;
+    const statusFilter = String(req.query.status || '').trim();
+    const severityFilter = String(req.query.severity || '').trim();
+    const clauses: string[] = [];
+    const params: unknown[] = [];
+
+    const isSuper = auth.role === 'super_admin' || auth.permissions.includes('*');
+    if (!isSuper) {
+      // Role-filtered visibility unless super_admin
+      if (auth.role === 'customer_support') {
+        clauses.push("target_role = 'customer_support'");
+      } else if (auth.role === 'finance_manager') {
+        clauses.push("target_role = 'finance_manager'");
+      } else if (auth.role === 'operations_manager') {
+        clauses.push("target_role IN ('operations_manager', 'customer_support')");
+      } else {
+        clauses.push('target_role = ?');
+        params.push(auth.role);
+      }
+    }
+
+    if (statusFilter && statusFilter !== 'all') {
+      clauses.push('status = ?');
+      params.push(statusFilter);
+    }
+    if (severityFilter && severityFilter !== 'all') {
+      clauses.push('severity = ?');
+      params.push(severityFilter);
+    }
+
+    const whereSql = clauses.length > 0 ? `WHERE ${clauses.join(' AND ')}` : '';
+    const alerts = db
+      .prepare(`SELECT * FROM admin_alerts ${whereSql} ORDER BY CASE severity WHEN 'urgent' THEN 0 WHEN 'important' THEN 1 ELSE 2 END, created_at DESC LIMIT 150`)
+      .all(...params);
+
+    res.json({ ok: true, alerts });
+  });
+
+  app.post('/api/admin/alerts/sweep', requireAuth, requireRole('super_admin', 'operations_manager'), (_req, res) => {
+    const result = runAdminOpsAlertSweep(undefined, deps);
+    res.json({ ok: true, ...result });
+  });
+
+  app.post('/api/admin/alerts/:id/ack', requireAuth, requirePermission('alerts.ack', 'alerts.view', 'orders.view', 'complaints.resolve', 'ledger.view'), (req, res) => {
+    const auth = req.auth!;
+    const id = String(req.params.id);
+    const { action_taken } = req.body as { action_taken?: string };
+    const existing = db.prepare('SELECT * FROM admin_alerts WHERE id = ?').get(id) as Record<string, unknown> | undefined;
+    if (!existing) return res.status(404).json({ error: 'التنبيه غير موجود' });
+    if (String(existing.status) === 'resolved') {
+      return res.status(409).json({ error: 'تم حل هذا التنبيه بالفعل' });
+    }
+    const nowIso = new Date().toISOString();
+    db.prepare(`
+      UPDATE admin_alerts
+      SET status = CASE WHEN status = 'open' THEN 'acknowledged' ELSE status END,
+          assigned_admin_id = COALESCE(assigned_admin_id, ?),
+          assigned_admin_name = COALESCE(assigned_admin_name, ?),
+          action_taken = COALESCE(?, action_taken),
+          updated_at = ?
+      WHERE id = ?
+    `).run(auth.id, auth.fullName, action_taken?.trim() || 'تم استلام التنبيه وجارٍ المتابعة', nowIso, id);
+
+    const updated = db.prepare('SELECT * FROM admin_alerts WHERE id = ?').get(id) as Record<string, unknown>;
+    deps.broadcastAdminEvent({ type: 'admin:alert_updated', alert: updated });
+    recordAuditLog({
+      actor_name: auth.fullName,
+      actor_role: auth.role,
+      action: 'ADMIN_ALERT_ACKNOWLEDGED',
+      entity_type: 'admin_alerts',
+      entity_id: id,
+      details: `استلام التنبيه "${String(existing.title_ar)}"${action_taken ? `: ${action_taken}` : ''}`,
+    });
+    res.json({ ok: true, alert: updated });
+  });
+
+  app.post('/api/admin/alerts/:id/resolve', requireAuth, requirePermission('alerts.resolve', 'alerts.ack', 'orders.reassign', 'complaints.resolve', 'settlements.approve'), (req, res) => {
+    const auth = req.auth!;
+    const id = String(req.params.id);
+    const { action_taken } = req.body as { action_taken?: string };
+    const existing = db.prepare('SELECT * FROM admin_alerts WHERE id = ?').get(id) as Record<string, unknown> | undefined;
+    if (!existing) return res.status(404).json({ error: 'التنبيه غير موجود' });
+
+    const nowIso = new Date().toISOString();
+    db.prepare(`
+      UPDATE admin_alerts
+      SET status = 'resolved',
+          assigned_admin_id = COALESCE(assigned_admin_id, ?),
+          assigned_admin_name = COALESCE(assigned_admin_name, ?),
+          action_taken = ?,
+          resolved_by_id = ?,
+          resolved_by_name = ?,
+          resolved_at = ?,
+          updated_at = ?
+      WHERE id = ?
+    `).run(
+      auth.id,
+      auth.fullName,
+      action_taken?.trim() || 'تم حل المشكلة وإغلاق التنبيه',
+      auth.id,
+      auth.fullName,
+      nowIso,
+      nowIso,
+      id
+    );
+    const updated = db.prepare('SELECT * FROM admin_alerts WHERE id = ?').get(id) as Record<string, unknown>;
+    deps.broadcastAdminEvent({ type: 'admin:alert_resolved', alert: updated });
+    recordAuditLog({
+      actor_name: auth.fullName,
+      actor_role: auth.role,
+      action: 'ADMIN_ALERT_RESOLVED',
+      entity_type: 'admin_alerts',
+      entity_id: id,
+      details: `إغلاق وحل التنبيه "${String(existing.title_ar)}": ${action_taken?.trim() || 'تم الحل'}`,
+    });
+    res.json({ ok: true, alert: updated });
+  });
+
+  app.post('/api/admin/alerts/:id/escalate', requireAuth, requirePermission('alerts.escalate', 'complaints.resolve', 'orders.view'), (req, res) => {
+    const auth = req.auth!;
+    const id = String(req.params.id);
+    const { target_role, note } = req.body as { target_role?: 'operations_manager' | 'super_admin'; note?: string };
+    const existing = db.prepare('SELECT * FROM admin_alerts WHERE id = ?').get(id) as Record<string, unknown> | undefined;
+    if (!existing) return res.status(404).json({ error: 'التنبيه غير موجود' });
+
+    const nextTarget = target_role === 'operations_manager' ? 'operations_manager' : 'super_admin';
+    const nextEsc = Number(existing.escalation_level || 0) + 1;
+    const nowIso = new Date().toISOString();
+    db.prepare(`
+      UPDATE admin_alerts
+      SET status = 'escalated',
+          severity = 'urgent',
+          target_role = ?,
+          escalation_level = ?,
+          action_taken = ?,
+          last_notified_at = ?,
+          updated_at = ?
+      WHERE id = ?
+    `).run(
+      nextTarget,
+      nextEsc,
+      note?.trim() || `تصعيد يدوي بواسطة ${auth.fullName}`,
+      nowIso,
+      nowIso,
+      id
+    );
+    const updated = db.prepare('SELECT * FROM admin_alerts WHERE id = ?').get(id) as Record<string, unknown>;
+    dispatchAdminAlertPushAndWs(updated, deps);
+    recordAuditLog({
+      actor_name: auth.fullName,
+      actor_role: auth.role,
+      action: 'ADMIN_ALERT_ESCALATED_MANUAL',
+      entity_type: 'admin_alerts',
+      entity_id: id,
+      details: `تصعيد التنبيه "${String(existing.title_ar)}" إلى ${nextTarget}${note ? ` — ${note}` : ''}`,
+    });
+    res.json({ ok: true, alert: updated });
+  });
+
+  // 6. Super Admin Alert Settings
+  app.get('/api/admin/alert-settings', requireAuth, requireRole('super_admin', 'operations_manager'), (_req, res) => {
+    res.json({ ok: true, settings: getAdminAlertSettings() });
+  });
+
+  app.put('/api/admin/alert-settings', requireAuth, requireRole('super_admin'), (req, res) => {
+    const auth = req.auth!;
+    const body = req.body as Partial<AlertSettingsRecord>;
+    const cur = getAdminAlertSettings();
+    const clampInt = (v: unknown, def: number, min: number, max: number) => {
+      const n = Number(v);
+      return Number.isFinite(n) ? Math.max(min, Math.min(max, Math.round(n))) : def;
+    };
+
+    const next = {
+      enabled: body.enabled !== undefined ? Boolean(body.enabled) : cur.enabled,
+      unassigned_alert_min: clampInt(body.unassigned_alert_min, cur.unassigned_alert_min, 1, 120),
+      unassigned_urgent_min: clampInt(body.unassigned_urgent_min, cur.unassigned_urgent_min, 2, 180),
+      max_assign_attempts_urgent: clampInt(body.max_assign_attempts_urgent, cur.max_assign_attempts_urgent, 1, 20),
+      merchant_accept_delay_min: clampInt(body.merchant_accept_delay_min, cur.merchant_accept_delay_min, 1, 120),
+      merchant_prep_delay_min: clampInt(body.merchant_prep_delay_min, cur.merchant_prep_delay_min, 2, 180),
+      captain_stalled_min: clampInt(body.captain_stalled_min, cur.captain_stalled_min, 1, 120),
+      delivery_delay_min: clampInt(body.delivery_delay_min, cur.delivery_delay_min, 5, 360),
+      escalation_interval_min: clampInt(body.escalation_interval_min, cur.escalation_interval_min, 1, 120),
+    };
+
+    db.prepare(`
+      UPDATE admin_alert_settings
+      SET enabled = ?, unassigned_alert_min = ?, unassigned_urgent_min = ?, max_assign_attempts_urgent = ?,
+          merchant_accept_delay_min = ?, merchant_prep_delay_min = ?, captain_stalled_min = ?,
+          delivery_delay_min = ?, escalation_interval_min = ?, updated_by = ?, updated_at = datetime('now')
+      WHERE id = 1
+    `).run(
+      next.enabled ? 1 : 0,
+      next.unassigned_alert_min,
+      next.unassigned_urgent_min,
+      next.max_assign_attempts_urgent,
+      next.merchant_accept_delay_min,
+      next.merchant_prep_delay_min,
+      next.captain_stalled_min,
+      next.delivery_delay_min,
+      next.escalation_interval_min,
+      auth.fullName
+    );
+
+    recordAuditLog({
+      actor_name: auth.fullName,
+      actor_role: auth.role,
+      action: 'ADMIN_ALERT_SETTINGS_UPDATED',
+      entity_type: 'admin_alert_settings',
+      entity_id: '1',
+      details: `تعديل إعدادات التنبيهات الذكية: إسناد ${next.unassigned_alert_min}د / عاجل ${next.unassigned_urgent_min}د (${next.max_assign_attempts_urgent} محاولات)`,
+    });
+
+    res.json({ ok: true, settings: getAdminAlertSettings() });
+  });
+
+  // 7. Operations Fleet & Stores Overviews
+  app.get('/api/admin/captains/overview', requireAuth, requirePermission('captains.monitor', 'captains.review', 'orders.reassign'), (_req, res) => {
+    const rows = db
+      .prepare(
+        `SELECT c.id, c.full_name, c.phone, c.zone_name, c.vehicle_type, c.vehicle_model, c.plate_number,
+                c.verification_status, c.availability_status, c.lat, c.lng, c.location_updated_at,
+                c.cash_on_hand, c.cash_limit, c.rating_avg, c.acceptance_rate, c.completed_count,
+                (SELECT COUNT(*) FROM orders o WHERE o.captain_id = c.id AND o.status NOT IN ('delivered','cancelled','refunded')) as active_orders_count
+         FROM captains c
+         ORDER BY CASE c.availability_status WHEN 'available' THEN 0 WHEN 'busy' THEN 1 ELSE 2 END, c.completed_count DESC`
+      )
+      .all() as Array<Record<string, unknown>>;
+
+    const summary = {
+      total: rows.length,
+      available: rows.filter((r) => r.verification_status === 'approved' && r.availability_status === 'available').length,
+      busy: rows.filter((r) => r.verification_status === 'approved' && r.availability_status === 'busy').length,
+      offline: rows.filter((r) => r.availability_status === 'offline').length,
+      under_review: rows.filter((r) => ['new', 'under_review', 'incomplete_data', 'needs_correction'].includes(String(r.verification_status))).length,
+    };
+    res.json({ ok: true, summary, captains: rows });
+  });
+
+  app.get('/api/admin/merchants/overview', requireAuth, requirePermission('merchants.verify', 'orders.view'), (_req, res) => {
+    const rows = db
+      .prepare(
+        `SELECT m.id, m.business_name_ar, m.business_name_en, m.merchant_type, m.branch_name, m.zone_name,
+                m.phone, m.verification_status, m.is_open_now, m.commission_rate, m.working_hours,
+                (SELECT COUNT(*) FROM orders o WHERE o.merchant_id = m.id AND o.status NOT IN ('delivered','cancelled','refunded')) as active_orders_count,
+                (SELECT COUNT(*) FROM orders o WHERE o.merchant_id = m.id AND o.status IN ('pending_merchant','awaiting_quote','preparing')) as preparing_count
+         FROM merchants m
+         ORDER BY m.is_open_now DESC, active_orders_count DESC`
+      )
+      .all() as Array<Record<string, unknown>>;
+
+    const summary = {
+      total: rows.length,
+      open_now: rows.filter((r) => Number(r.is_open_now) === 1 && r.verification_status === 'approved').length,
+      closed: rows.filter((r) => Number(r.is_open_now) !== 1).length,
+      pending_verification: rows.filter((r) => r.verification_status === 'pending').length,
+    };
+    res.json({ ok: true, summary, merchants: rows.map((r) => ({ ...r, is_open_now: Number(r.is_open_now) === 1 })) });
+  });
+
+  // 8. Support Overview + Sensitive Escalation
+  app.get('/api/admin/support/overview', requireAuth, requirePermission('complaints.resolve', 'support.manage', 'chat.view'), (_req, res) => {
+    const complaints = db.prepare('SELECT * FROM complaints ORDER BY created_at DESC LIMIT 100').all();
+    const tickets = db
+      .prepare(
+        `SELECT t.*,
+                (SELECT COUNT(*) FROM support_messages m WHERE m.ticket_id = t.id) as messages_count,
+                (SELECT m.message_text FROM support_messages m WHERE m.ticket_id = t.id ORDER BY m.created_at DESC, m.rowid DESC LIMIT 1) as last_message_text
+         FROM support_tickets t
+         ORDER BY t.last_message_at DESC, t.created_at DESC LIMIT 100`
+      )
+      .all();
+    const activeOrderChats = db
+      .prepare(
+        `SELECT o.id, o.order_number, o.customer_name, o.merchant_name, o.captain_name, o.status,
+                (SELECT COUNT(*) FROM order_chat_messages m WHERE m.order_id = o.id) as messages_count,
+                (SELECT m.message_text FROM order_chat_messages m WHERE m.order_id = o.id ORDER BY m.created_at DESC, m.rowid DESC LIMIT 1) as last_message_text
+         FROM orders o
+         WHERE EXISTS (SELECT 1 FROM order_chat_messages m WHERE m.order_id = o.id)
+         ORDER BY o.created_at DESC LIMIT 60`
+      )
+      .all();
+    res.json({ ok: true, complaints, tickets, active_order_chats: activeOrderChats });
+  });
+
+  app.post('/api/admin/support/complaints/:id/escalate', requireAuth, requirePermission('complaints.resolve', 'alerts.escalate'), (req, res) => {
+    const auth = req.auth!;
+    const id = String(req.params.id);
+    const { target_role, reason } = req.body as { target_role?: 'operations_manager' | 'super_admin'; reason?: string };
+    const complaint = db.prepare('SELECT * FROM complaints WHERE id = ?').get(id) as Record<string, unknown> | undefined;
+    if (!complaint) return res.status(404).json({ error: 'الشكوى غير موجودة' });
+
+    const nextTarget = target_role === 'operations_manager' ? 'operations_manager' : 'super_admin';
+    const note = reason?.trim() || 'تصعيد من موظف الدعم الفني';
+    db.prepare("UPDATE complaints SET status = 'escalated', resolution_notes = ? WHERE id = ?").run(note, id);
+
+    const { alert } = createOrUpdateAdminAlert(
+      {
+        alertType: 'support_escalated',
+        severity: 'urgent',
+        targetRole: nextTarget,
+        entityType: 'complaints',
+        entityId: id,
+        titleAr: `شكوى مُصعّدة #${String(complaint.ticket_number || id)}`,
+        bodyAr: `صعّد ${auth.fullName} الشكوى إلى ${nextTarget === 'operations_manager' ? 'المدير التشغيلي' : 'السوبر أدمن'}: ${note}`,
+        dedupeKey: `complaint_escalated:${id}:${Date.now()}`,
+        metadata: { complaint_id: id, escalated_by: auth.fullName },
+      },
+      deps
+    );
+
+    recordAuditLog({
+      actor_name: auth.fullName,
+      actor_role: auth.role,
+      action: 'COMPLAINT_ESCALATED',
+      entity_type: 'complaints',
+      entity_id: id,
+      reason: note,
+      details: `تصعيد الشكوى #${String(complaint.ticket_number || id)} إلى ${nextTarget}`,
+    });
+    res.json({ ok: true, alert });
+  });
+
+  // 9. Unified Role-Scoped Search (orders, customers, captains, merchants)
+  app.get('/api/admin/search', requireAuth, requireRole(...ALL_ADMIN_ROLES), (req, res) => {
+    const auth = req.auth!;
+    const q = String(req.query.q || '').trim();
+    if (!q) {
+      return res.json({ ok: true, orders: [], customers: [], captains: [], merchants: [] });
+    }
+    const like = `%${q}%`;
+    const isSuper = auth.role === 'super_admin' || auth.permissions.includes('*');
+
+    const orders =
+      isSuper || hasAuthPermission(auth, 'orders.view', 'orders.reassign', 'ledger.view')
+        ? db
+            .prepare(
+              `SELECT id, order_number, customer_name, customer_phone, merchant_name, captain_name, status, total_amount, created_at
+               FROM orders
+               WHERE order_number LIKE ? OR customer_name LIKE ? OR customer_phone LIKE ? OR merchant_name LIKE ? OR COALESCE(captain_name,'') LIKE ?
+               ORDER BY created_at DESC LIMIT 25`
+            )
+            .all(like, like, like, like, like)
+        : [];
+
+    const customers =
+      isSuper || hasAuthPermission(auth, 'customers.view', 'complaints.resolve', 'orders.view')
+        ? db
+            .prepare(
+              `SELECT id, full_name, phone, email, status
+               FROM customers
+               WHERE full_name LIKE ? OR COALESCE(phone,'') LIKE ? OR COALESCE(email,'') LIKE ?
+               LIMIT 20`
+            )
+            .all(like, like, like)
+        : [];
+
+    const captains =
+      isSuper || hasAuthPermission(auth, 'captains.monitor', 'captains.review', 'orders.view')
+        ? db
+            .prepare(
+              `SELECT id, full_name, phone, zone_name, vehicle_type, availability_status, verification_status
+               FROM captains
+               WHERE full_name LIKE ? OR phone LIKE ? OR zone_name LIKE ?
+               LIMIT 20`
+            )
+            .all(like, like, like)
+        : [];
+
+    const merchants =
+      isSuper || hasAuthPermission(auth, 'merchants.verify', 'orders.view', 'complaints.resolve')
+        ? db
+            .prepare(
+              `SELECT id, business_name_ar, phone, zone_name, merchant_type, verification_status, is_open_now
+               FROM merchants
+               WHERE business_name_ar LIKE ? OR phone LIKE ? OR zone_name LIKE ?
+               LIMIT 20`
+            )
+            .all(like, like, like)
+        : [];
+
+    res.json({ ok: true, orders, customers, captains, merchants });
+  });
+
+  // 10. Operational & Financial Reports + Excel Export (.xlsx)
+  app.get('/api/admin/reports/summary', requireAuth, requirePermission('reports.view', 'ledger.view', 'orders.view'), (req, res) => {
+    const auth = req.auth!;
+    const canOps = hasAuthPermission(auth, 'orders.view', 'captains.monitor', 'merchants.verify');
+    const canFinance = hasAuthPermission(auth, 'ledger.view', 'reports.export', 'settlements.approve');
+    const isSuper = auth.role === 'super_admin' || auth.permissions.includes('*');
+
+    const byStatus = db
+      .prepare('SELECT status, COUNT(*) as count, COALESCE(SUM(total_amount),0) as gmv FROM orders GROUP BY status')
+      .all() as Array<{ status: string; count: number; gmv: number }>;
+
+    const topCaptains = canOps || isSuper
+      ? db
+          .prepare('SELECT id, full_name, completed_count, rating_avg, acceptance_rate FROM captains ORDER BY completed_count DESC LIMIT 10')
+          .all()
+      : [];
+
+    const topMerchants = canOps || isSuper
+      ? db
+          .prepare('SELECT id, business_name_ar, orders_count, commission_rate, is_open_now FROM merchants ORDER BY orders_count DESC LIMIT 10')
+          .all()
+      : [];
+
+    const financeBreakdown = canFinance || isSuper
+      ? db
+          .prepare(
+            `SELECT account_type, COALESCE(SUM(debit),0) as total_debit, COALESCE(SUM(credit),0) as total_credit
+             FROM ledger_entries GROUP BY account_type`
+          )
+          .all()
+      : [];
+
+    res.json({
+      ok: true,
+      orders_by_status: byStatus.map((row) => ({
+        status: row.status,
+        count: row.count,
+        ...(canFinance || isSuper ? { gmv: Number(row.gmv.toFixed(2)) } : {}),
+      })),
+      top_captains: topCaptains,
+      top_merchants: topMerchants,
+      finance_breakdown: financeBreakdown,
+    });
+  });
+
+  app.get('/api/admin/reports/export.xlsx', requireAuth, requirePermission('reports.export', 'ledger.view', 'reports.view'), (req, res) => {
+    const auth = req.auth!;
+    const reportType = String(req.query.type || 'finance').trim();
+    const canFinance = hasAuthPermission(auth, 'ledger.view', 'reports.export', 'settlements.approve');
+    const canOps = hasAuthPermission(auth, 'orders.view', 'reports.view');
+
+    if (reportType === 'finance' && !canFinance) {
+      return res.status(403).json({ error: 'صلاحيات دورك لا تسمح بتصدير التقارير المالية' });
+    }
+    if (reportType === 'operations' && !canOps) {
+      return res.status(403).json({ error: 'صلاحيات دورك لا تسمح بتصدير تقارير التشغيل' });
+    }
+
+    const wb = XLSX.utils.book_new();
+    if (reportType === 'operations') {
+      const orders = db
+        .prepare('SELECT order_number, customer_name, merchant_name, captain_name, zone_name, status, total_amount, created_at FROM orders ORDER BY created_at DESC LIMIT 500')
+        .all();
+      XLSX.utils.book_append_sheet(wb, XLSX.utils.json_to_sheet(orders), 'Orders');
+    } else {
+      const ledger = db
+        .prepare('SELECT id, account_code, account_type, debit, credit, reference_type, reference_id, description_ar, created_at FROM ledger_entries ORDER BY created_at DESC LIMIT 500')
+        .all();
+      const settlements = db
+        .prepare('SELECT id, beneficiary_name, beneficiary_type, gross_earnings, deducted_commissions, net_payout, payout_method, status, created_at FROM settlements ORDER BY created_at DESC LIMIT 300')
+        .all();
+      XLSX.utils.book_append_sheet(wb, XLSX.utils.json_to_sheet(ledger), 'Ledger');
+      XLSX.utils.book_append_sheet(wb, XLSX.utils.json_to_sheet(settlements), 'Settlements');
+    }
+
+    const buffer = XLSX.write(wb, { type: 'buffer', bookType: 'xlsx' }) as Buffer;
+    recordAuditLog({
+      actor_name: auth.fullName,
+      actor_role: auth.role,
+      action: 'ADMIN_REPORT_EXPORTED',
+      entity_type: 'reports',
+      entity_id: reportType,
+      details: `تصدير تقرير Excel (${reportType}) بواسطة ${auth.fullName}`,
+    });
+
+    res.setHeader('Content-Type', 'application/vnd.openxmlformats-officedocument.spreadsheetml.sheet');
+    res.setHeader('Content-Disposition', `attachment; filename="otlobha_${reportType}_report.xlsx"`);
+    res.send(buffer);
+  });
+
+  // 11. Super Admin Activity Logs & System Settings
+  app.get('/api/admin/activity', requireAuth, requireRole('super_admin', 'operations_manager'), (req, res) => {
+    const actor = String(req.query.actor || '').trim();
+    const role = String(req.query.role || '').trim();
+    const clauses: string[] = [];
+    const params: unknown[] = [];
+    if (actor) {
+      clauses.push('actor_name LIKE ?');
+      params.push(`%${actor}%`);
+    }
+    if (role && role !== 'all') {
+      clauses.push('actor_role = ?');
+      params.push(role);
+    }
+    const whereSql = clauses.length > 0 ? `WHERE ${clauses.join(' AND ')}` : '';
+    const logs = db.prepare(`SELECT * FROM audit_logs ${whereSql} ORDER BY created_at DESC LIMIT 150`).all(...params);
+    res.json({ ok: true, logs });
+  });
+
+  app.get('/api/admin/system/settings', requireAuth, requireRole('super_admin'), (_req, res) => {
+    const services = db.prepare('SELECT * FROM service_configs').all();
+    const dispatchConfig = db.prepare("SELECT * FROM dispatch_config WHERE id = 'default'").get();
+    const alertSettings = getAdminAlertSettings();
+    res.json({ ok: true, services, dispatch_config: dispatchConfig, alert_settings: alertSettings });
+  });
+}
+
+function sendIdemReplay(req: Request, res: Response, scope: string, actorId: string): boolean {
+  const key = extractIdempotencyKey(req);
+  if (!key) return false;
+  const replay = readIdempotentReplay(key, scope, actorId);
+  if (!replay) return false;
+  res.setHeader('X-Idempotency-Replayed', 'true');
+  res.status(replay.statusCode).json(replay.body);
+  return true;
+}

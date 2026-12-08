@@ -1,0 +1,361 @@
+import 'package:flutter/material.dart';
+import '../core/admin_api_client.dart';
+import '../widgets/admin_ui.dart';
+import 'order_detail_screen.dart';
+
+class AlertsCenterScreen extends StatefulWidget {
+  final OtlobhaAdminApi api;
+  final AdminSessionUser user;
+
+  const AlertsCenterScreen({super.key, required this.api, required this.user});
+
+  @override
+  State<AlertsCenterScreen> createState() => _AlertsCenterScreenState();
+}
+
+class _AlertsCenterScreenState extends State<AlertsCenterScreen> {
+  String _statusFilter = 'active';
+  String _severityFilter = 'all';
+  bool _loading = true;
+  bool _busy = false;
+  List<Map<String, dynamic>> _alerts = [];
+
+  @override
+  void initState() {
+    super.initState();
+    _load();
+  }
+
+  Future<void> _load() async {
+    setState(() => _loading = true);
+    try {
+      final res = await widget.api.fetchAlerts(status: _statusFilter, severity: _severityFilter);
+      final list = ((res['alerts'] as List?) ?? []).map((e) => Map<String, dynamic>.from(e as Map)).toList();
+      if (!mounted) return;
+      setState(() => _alerts = list);
+    } catch (e) {
+      if (mounted) showAdminSnack(context, e.toString(), isError: true);
+    } finally {
+      if (mounted) setState(() => _loading = false);
+    }
+  }
+
+  Future<void> _runSweepNow() async {
+    setState(() => _busy = true);
+    try {
+      final res = await widget.api.triggerAlertSweep();
+      if (!mounted) return;
+      showAdminSnack(
+        context,
+        'تم الفحص: +${res['created'] ?? 0} جديد • ${res['escalated'] ?? 0} مُصعّد • ${res['auto_resolved'] ?? 0} مُغلق تلقائيًا',
+      );
+      await _load();
+    } catch (e) {
+      if (mounted) showAdminSnack(context, e.toString(), isError: true);
+    } finally {
+      if (mounted) setState(() => _busy = false);
+    }
+  }
+
+  Future<void> _openSettingsSheet() async {
+    Map<String, dynamic> settings;
+    try {
+      settings = await widget.api.fetchAlertSettings();
+    } catch (e) {
+      if (mounted) showAdminSnack(context, e.toString(), isError: true);
+      return;
+    }
+    if (!mounted) return;
+
+    final unassignedCtrl = TextEditingController(text: '${settings['unassigned_alert_min'] ?? 5}');
+    final urgentCtrl = TextEditingController(text: '${settings['unassigned_urgent_min'] ?? 10}');
+    final attemptsCtrl = TextEditingController(text: '${settings['max_assign_attempts_urgent'] ?? 3}');
+    final acceptCtrl = TextEditingController(text: '${settings['merchant_accept_delay_min'] ?? 5}');
+    final prepCtrl = TextEditingController(text: '${settings['merchant_prep_delay_min'] ?? 15}');
+    final stallCtrl = TextEditingController(text: '${settings['captain_stalled_min'] ?? 7}');
+    final delivCtrl = TextEditingController(text: '${settings['delivery_delay_min'] ?? 35}');
+    final escCtrl = TextEditingController(text: '${settings['escalation_interval_min'] ?? 5}');
+    var enabled = settings['enabled'] == true || settings['enabled'] == 1;
+
+    await showModalBottomSheet<void>(
+      context: context,
+      isScrollControlled: true,
+      shape: const RoundedRectangleBorder(borderRadius: BorderRadius.vertical(top: Radius.circular(20))),
+      builder: (ctx) => StatefulBuilder(
+        builder: (ctx, setSheet) => Padding(
+          padding: EdgeInsets.fromLTRB(16, 16, 16, MediaQuery.of(ctx).viewInsets.bottom + 16),
+          child: SingleChildScrollView(
+            child: Column(
+              mainAxisSize: MainAxisSize.min,
+              crossAxisAlignment: CrossAxisAlignment.stretch,
+              children: [
+                const Text('إعدادات التنبيهات الذكية والتصعيد (السوبر أدمن)', style: TextStyle(fontSize: 16, fontWeight: FontWeight.w800)),
+                SwitchListTile(
+                  value: enabled,
+                  title: const Text('تفعيل محرك المراقبة التلقائي'),
+                  onChanged: widget.user.isSuperAdmin ? (v) => setSheet(() => enabled = v) : null,
+                ),
+                Row(
+                  children: [
+                    Expanded(child: _numField(unassignedCtrl, 'تنبيه عدم الإسناد (د)')),
+                    const SizedBox(width: 8),
+                    Expanded(child: _numField(urgentCtrl, 'تنبيه عاجل (د)')),
+                  ],
+                ),
+                const SizedBox(height: 8),
+                Row(
+                  children: [
+                    Expanded(child: _numField(attemptsCtrl, 'محاولات الإسناد للعاجل')),
+                    const SizedBox(width: 8),
+                    Expanded(child: _numField(escCtrl, 'فاصل التصعيد (د)')),
+                  ],
+                ),
+                const SizedBox(height: 8),
+                Row(
+                  children: [
+                    Expanded(child: _numField(acceptCtrl, 'تأخر قبول المتجر (د)')),
+                    const SizedBox(width: 8),
+                    Expanded(child: _numField(prepCtrl, 'تأخر تجهيز المتجر (د)')),
+                  ],
+                ),
+                const SizedBox(height: 8),
+                Row(
+                  children: [
+                    Expanded(child: _numField(stallCtrl, 'توقف الكابتن (د)')),
+                    const SizedBox(width: 8),
+                    Expanded(child: _numField(delivCtrl, 'تأخر التسليم (د)')),
+                  ],
+                ),
+                const SizedBox(height: 14),
+                if (widget.user.isSuperAdmin)
+                  FilledButton(
+                    onPressed: () async {
+                      try {
+                        await widget.api.updateAlertSettings({
+                          'enabled': enabled,
+                          'unassigned_alert_min': int.tryParse(unassignedCtrl.text) ?? 5,
+                          'unassigned_urgent_min': int.tryParse(urgentCtrl.text) ?? 10,
+                          'max_assign_attempts_urgent': int.tryParse(attemptsCtrl.text) ?? 3,
+                          'merchant_accept_delay_min': int.tryParse(acceptCtrl.text) ?? 5,
+                          'merchant_prep_delay_min': int.tryParse(prepCtrl.text) ?? 15,
+                          'captain_stalled_min': int.tryParse(stallCtrl.text) ?? 7,
+                          'delivery_delay_min': int.tryParse(delivCtrl.text) ?? 35,
+                          'escalation_interval_min': int.tryParse(escCtrl.text) ?? 5,
+                        });
+                        if (ctx.mounted) Navigator.pop(ctx);
+                        if (mounted) showAdminSnack(context, 'تم حفظ إعدادات التنبيهات');
+                      } catch (e) {
+                        if (mounted) showAdminSnack(context, e.toString(), isError: true);
+                      }
+                    },
+                    style: FilledButton.styleFrom(backgroundColor: AdminColors.primary),
+                    child: const Text('حفظ الإعدادات'),
+                  ),
+              ],
+            ),
+          ),
+        ),
+      ),
+    );
+    for (final c in [unassignedCtrl, urgentCtrl, attemptsCtrl, acceptCtrl, prepCtrl, stallCtrl, delivCtrl, escCtrl]) {
+      c.dispose();
+    }
+  }
+
+  Widget _numField(TextEditingController c, String label) {
+    return TextField(
+      controller: c,
+      enabled: widget.user.isSuperAdmin,
+      keyboardType: TextInputType.number,
+      decoration: InputDecoration(
+        labelText: label,
+        isDense: true,
+        border: OutlineInputBorder(borderRadius: BorderRadius.circular(10)),
+      ),
+    );
+  }
+
+  @override
+  Widget build(BuildContext context) {
+    return Column(
+      children: [
+        Padding(
+          padding: const EdgeInsets.fromLTRB(16, 12, 16, 4),
+          child: Row(
+            children: [
+              Expanded(
+                child: Wrap(
+                  spacing: 6,
+                  children: [
+                    for (final entry in [('active', 'النشطة'), ('resolved', 'المحلولة'), ('all', 'الكل')])
+                      ChoiceChip(
+                        label: Text(entry.$2),
+                        selected: _statusFilter == entry.$1,
+                        onSelected: (_) {
+                          setState(() => _statusFilter = entry.$1);
+                          _load();
+                        },
+                      ),
+                  ],
+                ),
+              ),
+              if (widget.user.canAssignOrders || widget.user.isSuperAdmin)
+                IconButton(
+                  onPressed: _busy ? null : _runSweepNow,
+                  icon: const Icon(Icons.radar),
+                  tooltip: 'فحص الآن',
+                ),
+              if (widget.user.isSuperAdmin || widget.user.isOperations)
+                IconButton(
+                  onPressed: _openSettingsSheet,
+                  icon: const Icon(Icons.tune),
+                  tooltip: 'إعدادات التنبيهات',
+                ),
+            ],
+          ),
+        ),
+        SizedBox(
+          height: 38,
+          child: ListView(
+            scrollDirection: Axis.horizontal,
+            padding: const EdgeInsets.symmetric(horizontal: 16),
+            children: [
+              for (final sev in [('all', 'كل المستويات'), ('urgent', 'عاجل'), ('important', 'مهم'), ('normal', 'عادي')])
+                Padding(
+                  padding: const EdgeInsets.only(left: 8),
+                  child: FilterChip(
+                    label: Text(sev.$2),
+                    selected: _severityFilter == sev.$1,
+                    onSelected: (_) {
+                      setState(() => _severityFilter = sev.$1);
+                      _load();
+                    },
+                  ),
+                ),
+            ],
+          ),
+        ),
+        const SizedBox(height: 6),
+        Expanded(
+          child: _loading
+              ? const Center(child: CircularProgressIndicator())
+              : _alerts.isEmpty
+                  ? const AdminEmptyState(
+                      icon: Icons.verified_outlined,
+                      title: 'لا توجد تنبيهات في هذا التصنيف',
+                      subtitle: 'نظام المراقبة يتابع الطلبات والشكاوى والتسويات تلقائيًا',
+                    )
+                  : RefreshIndicator(
+                      onRefresh: _load,
+                      child: ListView.separated(
+                        padding: const EdgeInsets.all(16),
+                        itemCount: _alerts.length,
+                        separatorBuilder: (_, __) => const SizedBox(height: 10),
+                        itemBuilder: (_, idx) {
+                          final al = _alerts[idx];
+                          final sev = (al['severity'] ?? 'normal').toString();
+                          final st = (al['status'] ?? 'open').toString();
+                          final esc = int.tryParse('${al['escalation_level'] ?? 0}') ?? 0;
+                          final orderId = (al['order_id'] ?? '').toString();
+
+                          return Container(
+                            padding: const EdgeInsets.all(14),
+                            decoration: BoxDecoration(
+                              color: Colors.white,
+                              borderRadius: BorderRadius.circular(14),
+                              border: Border.all(
+                                color: sev == 'urgent' ? AdminColors.danger.withValues(alpha: 0.45) : AdminColors.border,
+                              ),
+                            ),
+                            child: Column(
+                              crossAxisAlignment: CrossAxisAlignment.start,
+                              children: [
+                                Row(
+                                  children: [
+                                    StatusPill(text: severityLabelAr(sev), color: severityColor(sev)),
+                                    const SizedBox(width: 6),
+                                    StatusPill(text: alertStatusLabelAr(st), color: AdminColors.muted),
+                                    if (esc > 0) ...[
+                                      const SizedBox(width: 6),
+                                      StatusPill(text: 'تصعيد م$esc', color: AdminColors.danger),
+                                    ],
+                                    const Spacer(),
+                                    Text(roleLabelAr((al['target_role'] ?? '').toString()), style: const TextStyle(fontSize: 11.5, fontWeight: FontWeight.w700, color: AdminColors.muted)),
+                                  ],
+                                ),
+                                const SizedBox(height: 8),
+                                Text((al['title_ar'] ?? '').toString(), style: const TextStyle(fontWeight: FontWeight.w800, fontSize: 14.5, color: AdminColors.ink)),
+                                const SizedBox(height: 4),
+                                Text((al['body_ar'] ?? '').toString(), style: const TextStyle(fontSize: 13, color: AdminColors.ink)),
+                                const SizedBox(height: 8),
+                                Text(
+                                  'وقعت: ${formatShortTimestamp(al['occurred_at'])}  •  أول إشعار: ${formatShortTimestamp(al['first_notified_at'])}',
+                                  style: const TextStyle(fontSize: 11, color: AdminColors.muted),
+                                ),
+                                if ((al['assigned_admin_name'] ?? '').toString().isNotEmpty)
+                                  Text(
+                                    'المتابع: ${al['assigned_admin_name']}  •  ${al['action_taken'] ?? ''}',
+                                    style: const TextStyle(fontSize: 11.5, fontWeight: FontWeight.w600, color: AdminColors.info),
+                                  ),
+                                const SizedBox(height: 10),
+                                Wrap(
+                                  spacing: 8,
+                                  runSpacing: 6,
+                                  children: [
+                                    if (orderId.isNotEmpty && widget.user.canViewOrders)
+                                      OutlinedButton.icon(
+                                        onPressed: () async {
+                                          await Navigator.of(context).push(
+                                            MaterialPageRoute(
+                                              builder: (_) => OrderDetailScreen(
+                                                api: widget.api,
+                                                user: widget.user,
+                                                orderId: orderId,
+                                              ),
+                                            ),
+                                          );
+                                          _load();
+                                        },
+                                        icon: const Icon(Icons.open_in_new, size: 16),
+                                        label: const Text('فتح الطلب'),
+                                      ),
+                                    if (st != 'resolved') ...[
+                                      if (st == 'open')
+                                        OutlinedButton(
+                                          onPressed: () async {
+                                            await widget.api.ackAlert(al['id'].toString());
+                                            _load();
+                                          },
+                                          child: const Text('استلام والمتابعة'),
+                                        ),
+                                      FilledButton(
+                                        onPressed: () async {
+                                          await widget.api.resolveAlert(al['id'].toString(), actionTaken: 'تمت المعالجة بواسطة ${widget.user.fullName}');
+                                          _load();
+                                        },
+                                        style: FilledButton.styleFrom(backgroundColor: AdminColors.success),
+                                        child: const Text('إغلاق التنبيه'),
+                                      ),
+                                      if (!widget.user.isSuperAdmin)
+                                        TextButton(
+                                          onPressed: () async {
+                                            await widget.api.escalateAlert(al['id'].toString(), targetRole: 'super_admin');
+                                            if (mounted) showAdminSnack(context, 'تم التصعيد للسوبر أدمن');
+                                            _load();
+                                          },
+                                          child: const Text('تصعيد', style: TextStyle(color: AdminColors.danger)),
+                                        ),
+                                    ],
+                                  ],
+                                ),
+                              ],
+                            ),
+                          );
+                        },
+                      ),
+                    ),
+        ),
+      ],
+    );
+  }
+}

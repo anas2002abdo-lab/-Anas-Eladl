@@ -22,12 +22,109 @@ export const ALL_ADMIN_ROLES = [
   'pharmacy_supervisor',
 ] as const;
 
+export const CANONICAL_ADMIN_ROLES = [
+  'operations_manager',
+  'customer_support',
+  'finance_manager',
+  'super_admin',
+] as const;
+
+export type CanonicalAdminRole = (typeof CANONICAL_ADMIN_ROLES)[number];
+
+export const ADMIN_RBAC_ROLE_DEFINITIONS: Record<
+  CanonicalAdminRole,
+  {
+    code: CanonicalAdminRole;
+    name_ar: string;
+    name_en: string;
+    description_ar: string;
+    permissions: string[];
+  }
+> = {
+  operations_manager: {
+    code: 'operations_manager',
+    name_ar: 'المدير التشغيلي',
+    name_en: 'Operations Manager',
+    description_ar: 'يدمج صلاحيات مدير العمليات ومسؤول الكباتن والأسطول ومسؤول المتاجر',
+    permissions: [
+      'orders.view',
+      'orders.reassign',
+      'dispatch.manage',
+      'zones.manage',
+      'captains.monitor',
+      'captains.review',
+      'captains.suspend',
+      'docs.verify',
+      'merchants.verify',
+      'merchants.commission',
+      'pharmacy.verify_license',
+      'reports.view',
+      'alerts.view',
+      'alerts.ack',
+      'alerts.resolve',
+      'alerts.escalate',
+      'chat.view',
+      'chat.intervene',
+    ],
+  },
+  customer_support: {
+    code: 'customer_support',
+    name_ar: 'موظف الدعم الفني',
+    name_en: 'Support Agent',
+    description_ar: 'إدارة الشكاوى وتذاكر الدعم ومراقبة المحادثات والتصعيد دون صلاحيات مالية أو تشغيلية حساسة',
+    permissions: [
+      'orders.view',
+      'complaints.resolve',
+      'complaints.pharmacy',
+      'support.manage',
+      'chat.view',
+      'chat.intervene',
+      'alerts.view',
+      'alerts.ack',
+      'alerts.escalate',
+      'customers.view',
+      'refunds.request',
+    ],
+  },
+  finance_manager: {
+    code: 'finance_manager',
+    name_ar: 'المحاسب',
+    name_en: 'Accountant',
+    description_ar: 'مراجعة الإيرادات والعمولات والدفتر المالي والتسويات والاستردادات وتصدير التقارير المالية فقط',
+    permissions: [
+      'ledger.view',
+      'settlements.approve',
+      'wallet.adjust_with_reason',
+      'refunds.process',
+      'coupons.manage',
+      'pricing.manage',
+      'reports.view',
+      'reports.export',
+      'alerts.view',
+      'alerts.ack',
+      'alerts.resolve',
+    ],
+  },
+  super_admin: {
+    code: 'super_admin',
+    name_ar: 'السوبر أدمن (مالك المنظومة)',
+    name_en: 'Super Admin (Owner)',
+    description_ar: 'صلاحيات كاملة غير مقيدة لإدارة النظام والموظفين والتنبيهات والأمان',
+    permissions: ['*'],
+  },
+};
+
 export const CUSTOMER_APP_PRODUCT_ADMIN_EMAIL = 'anas2002abdo@gmail.com';
 export const ORDER_DISPATCH_ADMIN_EMAIL = 'anas2002abdo@gmail.com';
 export const DEDICATED_CAPTAINS_MERCHANT_EMAIL = 'anas2002abdo@gmail.com';
+export const PROTECTED_OWNER_EMAIL = 'anas2002abdo@gmail.com';
 
 export function isDedicatedCaptainsMerchantEmail(email?: string | null): boolean {
   return String(email || '').trim().toLowerCase() === DEDICATED_CAPTAINS_MERCHANT_EMAIL;
+}
+
+export function isProtectedOwnerEmail(email?: string | null): boolean {
+  return String(email || '').trim().toLowerCase() === PROTECTED_OWNER_EMAIL;
 }
 
 export function isOrderDispatchAdmin(auth?: AuthContext | null): boolean {
@@ -40,6 +137,17 @@ export function isOrderDispatchAdmin(auth?: AuthContext | null): boolean {
     .prepare('SELECT id FROM admin_users WHERE id = ? AND LOWER(email) = ? AND is_active = 1 LIMIT 1')
     .get(auth.id, ORDER_DISPATCH_ADMIN_EMAIL) as { id?: string } | undefined;
   return Boolean(activeAdmin?.id);
+}
+
+export function canAssignOrReassignOrders(auth?: AuthContext | null): boolean {
+  if (!auth) return false;
+  if (auth.actorType !== 'admin' && !(ALL_ADMIN_ROLES as readonly string[]).includes(auth.role)) {
+    return false;
+  }
+  if (auth.profile?.is_active === false) return false;
+  if (auth.role === 'super_admin') return true;
+  if (isOrderDispatchAdmin(auth)) return true;
+  return hasAuthPermission(auth, 'orders.reassign', 'dispatch.manage');
 }
 
 export function isCustomerAppProductAdmin(auth?: AuthContext | null): boolean {

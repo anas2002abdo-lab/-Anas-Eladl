@@ -13,7 +13,7 @@ import { getMessaging } from 'firebase-admin/messaging';
 import { getStorage } from 'firebase-admin/storage';
 import { db, uid } from './db.ts';
 
-export type PushUserRole = 'customer' | 'captain' | 'merchant';
+export type PushUserRole = 'customer' | 'captain' | 'merchant' | 'admin';
 
 export type PushChannelId =
   | 'otlobha_orders_channel'
@@ -262,6 +262,7 @@ export function getFcmStatus(): {
     customer: number;
     captain: number;
     merchant: number;
+    admin: number;
   };
 } {
   const app = ensureFirebaseAdmin();
@@ -283,13 +284,18 @@ export function getFcmStatus(): {
       .prepare("SELECT COUNT(*) as c FROM push_device_tokens WHERE is_active = 1 AND user_role = 'merchant'")
       .get() as { c: number }
   ).c;
+  const admin = (
+    db
+      .prepare("SELECT COUNT(*) as c FROM push_device_tokens WHERE is_active = 1 AND user_role = 'admin'")
+      .get() as { c: number }
+  ).c;
 
   return {
     configured: Boolean(app || customTransportForTests),
     source: customTransportForTests ? 'test_transport' : initSource,
     project_id: initProjectId,
     last_error: lastFcmError,
-    registered_devices: { total, customer, captain, merchant },
+    registered_devices: { total, customer, captain, merchant, admin },
   };
 }
 
@@ -490,7 +496,9 @@ export function getActiveTokensForAudience(params: {
         ? ['merchant']
         : app === 'customer'
         ? ['customer']
-        : ['customer', 'captain', 'merchant'];
+        : app === 'admin'
+        ? ['admin']
+        : ['customer', 'captain', 'merchant', 'admin'];
     const placeholders = roles.map(() => '?').join(', ');
     const rows = db
       .prepare(
@@ -571,6 +579,18 @@ export function getActiveTokensForAudience(params: {
              WHERE is_active = 1 AND user_role = 'merchant'`
           )
           .all() as Array<{ fcm_token: string }>);
+    for (const r of rows) tokens.add(r.fcm_token);
+  }
+
+  if (app === 'admin') {
+    const rows = db
+      .prepare(
+        `SELECT DISTINCT t.fcm_token
+         FROM push_device_tokens t
+         JOIN admin_users a ON a.id = t.user_id
+         WHERE t.is_active = 1 AND t.user_role = 'admin' AND a.is_active = 1`
+      )
+      .all() as Array<{ fcm_token: string }>;
     for (const r of rows) tokens.add(r.fcm_token);
   }
 
@@ -841,7 +861,7 @@ export function setNotificationCreatedListener(listener: NotificationCreatedList
 }
 
 export async function createAndSendNotification(params: {
-  targetApp: 'customer' | 'captain' | 'merchant' | 'all';
+  targetApp: 'customer' | 'captain' | 'merchant' | 'admin' | 'all';
   targetZone?: string | null;
   recipientId?: string | null;
   category?: 'promo' | 'operational' | 'compliance' | 'alert';

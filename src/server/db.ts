@@ -932,6 +932,88 @@ export function initDatabase(): void {
     seedInitialData();
   }
 
+  // Ensure the 4 canonical Otlobha Admin RBAC roles exist with merged operational/support/finance/owner permissions
+  const canonicalRoles: Array<[string, string, string, string]> = [
+    [
+      'super_admin',
+      'السوبر أدمن (مالك المنظومة)',
+      'Super Admin (Owner)',
+      JSON.stringify(['*']),
+    ],
+    [
+      'operations_manager',
+      'المدير التشغيلي',
+      'Operations Manager',
+      JSON.stringify([
+        'orders.view',
+        'orders.reassign',
+        'dispatch.manage',
+        'zones.manage',
+        'captains.monitor',
+        'captains.review',
+        'captains.suspend',
+        'docs.verify',
+        'merchants.verify',
+        'merchants.commission',
+        'pharmacy.verify_license',
+        'reports.view',
+        'alerts.view',
+        'alerts.ack',
+        'alerts.resolve',
+        'alerts.escalate',
+        'chat.view',
+        'chat.intervene',
+      ]),
+    ],
+    [
+      'customer_support',
+      'موظف الدعم الفني',
+      'Support Agent',
+      JSON.stringify([
+        'orders.view',
+        'complaints.resolve',
+        'complaints.pharmacy',
+        'support.manage',
+        'chat.view',
+        'chat.intervene',
+        'alerts.view',
+        'alerts.ack',
+        'alerts.escalate',
+        'customers.view',
+        'refunds.request',
+      ]),
+    ],
+    [
+      'finance_manager',
+      'المحاسب',
+      'Accountant',
+      JSON.stringify([
+        'ledger.view',
+        'settlements.approve',
+        'wallet.adjust_with_reason',
+        'refunds.process',
+        'coupons.manage',
+        'pricing.manage',
+        'reports.view',
+        'reports.export',
+        'alerts.view',
+        'alerts.ack',
+        'alerts.resolve',
+      ]),
+    ],
+  ];
+  const upsertCanonicalRole = db.prepare(`
+    INSERT INTO roles (code, name_ar, name_en, permissions_json)
+    VALUES (?, ?, ?, ?)
+    ON CONFLICT(code) DO UPDATE SET
+      name_ar = excluded.name_ar,
+      name_en = excluded.name_en,
+      permissions_json = excluded.permissions_json
+  `);
+  for (const r of canonicalRoles) {
+    upsertCanonicalRole.run(...r);
+  }
+
   // Always keep Otlobha Rides ("اطلبها مشوار") open & ready and enforce 10% platform commission
   db.prepare(`
     UPDATE service_configs
@@ -1801,16 +1883,16 @@ function seedInitialData(): void {
       ) VALUES ('default', 0.50, 0.25, 0.15, 0.10, 25, 2.0, 5.0, 12.0, 3, 1000)
     `).run();
 
-    // 5. 9 RBAC Roles (Section 19)
+    // 5. Core 4 Canonical RBAC Roles + Legacy Compatibility Roles
     const roles = [
-      ['super_admin', 'المالك وصاحب الصلاحية العليا', 'Super Admin', JSON.stringify(['*'])],
+      ['super_admin', 'السوبر أدمن (مالك المنظومة)', 'Super Admin (Owner)', JSON.stringify(['*'])],
       ['general_manager', 'المدير العام', 'General Manager', JSON.stringify(['services.manage', 'pricing.manage', 'reports.view', 'captains.review', 'merchants.verify'])],
-      ['operations_manager', 'مدير التشغيل', 'Operations Manager', JSON.stringify(['dispatch.manage', 'orders.reassign', 'zones.manage', 'captains.monitor'])],
-      ['finance_manager', 'المدير المالي', 'Finance Manager', JSON.stringify(['ledger.view', 'settlements.approve', 'wallet.adjust_with_reason', 'refunds.process', 'coupons.manage'])],
+      ['operations_manager', 'المدير التشغيلي', 'Operations Manager', JSON.stringify(['orders.view', 'orders.reassign', 'dispatch.manage', 'zones.manage', 'captains.monitor', 'captains.review', 'captains.suspend', 'docs.verify', 'merchants.verify', 'merchants.commission', 'pharmacy.verify_license', 'reports.view', 'alerts.view', 'alerts.ack', 'alerts.resolve', 'alerts.escalate', 'chat.view', 'chat.intervene'])],
+      ['finance_manager', 'المحاسب', 'Accountant', JSON.stringify(['ledger.view', 'settlements.approve', 'wallet.adjust_with_reason', 'refunds.process', 'coupons.manage', 'pricing.manage', 'reports.view', 'reports.export', 'alerts.view', 'alerts.ack', 'alerts.resolve'])],
       ['captain_manager', 'مسؤول الكباتن', 'Captain Manager', JSON.stringify(['captains.review', 'captains.suspend', 'docs.verify'])],
       ['merchant_manager', 'مسؤول التجار', 'Merchant Manager', JSON.stringify(['merchants.verify', 'merchants.commission', 'orders.view'])],
       ['market_moderator', 'مشرف السوق', 'Market Moderator', JSON.stringify(['market.approve', 'market.delete', 'market.disputes'])],
-      ['customer_support', 'خدمة العملاء', 'Customer Support', JSON.stringify(['complaints.resolve', 'orders.view', 'refunds.request'])],
+      ['customer_support', 'موظف الدعم الفني', 'Support Agent', JSON.stringify(['orders.view', 'complaints.resolve', 'complaints.pharmacy', 'support.manage', 'chat.view', 'chat.intervene', 'alerts.view', 'alerts.ack', 'alerts.escalate', 'customers.view', 'refunds.request'])],
       ['pharmacy_supervisor', 'مشرف الصيدليات', 'Pharmacy Supervisor', JSON.stringify(['pharmacy.verify_license', 'prescriptions.audit', 'complaints.pharmacy'])],
     ];
     const insertRole = db.prepare('INSERT INTO roles (code, name_ar, name_en, permissions_json) VALUES (?, ?, ?, ?)');

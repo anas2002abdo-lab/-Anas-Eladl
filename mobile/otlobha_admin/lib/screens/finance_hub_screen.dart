@@ -1,0 +1,422 @@
+import 'dart:io';
+import 'package:flutter/material.dart';
+import 'package:path_provider/path_provider.dart';
+import '../core/admin_api_client.dart';
+import '../widgets/admin_ui.dart';
+
+class FinanceHubScreen extends StatefulWidget {
+  final OtlobhaAdminApi api;
+  final AdminSessionUser user;
+
+  const FinanceHubScreen({super.key, required this.api, required this.user});
+
+  @override
+  State<FinanceHubScreen> createState() => _FinanceHubScreenState();
+}
+
+class _FinanceHubScreenState extends State<FinanceHubScreen> with SingleTickerProviderStateMixin {
+  late TabController _tabCtrl;
+  bool _loading = true;
+  bool _exporting = false;
+  Map<String, dynamic>? _ledger;
+  List<Map<String, dynamic>> _coupons = [];
+  Map<String, dynamic>? _reports;
+
+  @override
+  void initState() {
+    super.initState();
+    _tabCtrl = TabController(length: 4, vsync: this);
+    _load();
+  }
+
+  @override
+  void dispose() {
+    _tabCtrl.dispose();
+    super.dispose();
+  }
+
+  Future<void> _load() async {
+    setState(() => _loading = true);
+    try {
+      final results = await Future.wait([
+        widget.api.fetchFinanceLedger(),
+        widget.api.fetchCoupons(),
+        widget.api.fetchReportsSummary(),
+      ]);
+      if (!mounted) return;
+      setState(() {
+        _ledger = results[0] as Map<String, dynamic>;
+        _coupons = results[1] as List<Map<String, dynamic>>;
+        _reports = results[2] as Map<String, dynamic>;
+      });
+    } catch (e) {
+      if (mounted) showAdminSnack(context, e.toString(), isError: true);
+    } finally {
+      if (mounted) setState(() => _loading = false);
+    }
+  }
+
+  Future<void> _exportExcel(String reportType) async {
+    setState(() => _exporting = true);
+    try {
+      final bytes = await widget.api.downloadExcelReportBytes(reportType);
+      final dir = await getApplicationDocumentsDirectory();
+      final ts = DateTime.now().millisecondsSinceEpoch;
+      final filePath = '${dir.path}/otlobha_${reportType}_$ts.xlsx';
+      final file = File(filePath);
+      await file.writeAsBytes(bytes, flush: true);
+      if (!mounted) return;
+      showAdminSnack(context, 'تم تصدير وحفظ ملف Excel بنجاح (${bytes.length} بايت): $filePath');
+    } catch (e) {
+      if (mounted) showAdminSnack(context, e.toString(), isError: true);
+    } finally {
+      if (mounted) setState(() => _exporting = false);
+    }
+  }
+
+  Future<void> _openWalletAdjustDialog(Map<String, dynamic> w) async {
+    String direction = 'credit';
+    final amountCtrl = TextEditingController();
+    final reasonCtrl = TextEditingController();
+    final ok = await showDialog<bool>(
+      context: context,
+      builder: (ctx) => StatefulBuilder(
+        builder: (ctx, setDlg) => AlertDialog(
+          title: Text('تسوية محفظة ${w['owner_name'] ?? ''}'),
+          content: Column(
+            mainAxisSize: MainAxisSize.min,
+            children: [
+              DropdownButtonFormField<String>(
+                value: direction,
+                items: const [
+                  DropdownMenuItem(value: 'credit', child: Text('إضافة رصيد (+)')),
+                  DropdownMenuItem(value: 'debit', child: Text('خصم رصيد (-)')),
+                ],
+                onChanged: (v) => setDlg(() => direction = v ?? 'credit'),
+              ),
+              const SizedBox(height: 10),
+              TextField(
+                controller: amountCtrl,
+                keyboardType: const TextInputType.numberWithOptions(decimal: true),
+                decoration: const InputDecoration(labelText: 'المبلغ (ج.م)'),
+              ),
+              const SizedBox(height: 10),
+              TextField(
+                controller: reasonCtrl,
+                decoration: const InputDecoration(labelText: 'السبب الإلزامي للتدقيق (5 أحرف فأكثر)'),
+              ),
+            ],
+          ),
+          actions: [
+            TextButton(onPressed: () => Navigator.pop(ctx, false), child: const Text('إلغاء')),
+            FilledButton(
+              onPressed: () => Navigator.pop(ctx, true),
+              style: FilledButton.styleFrom(backgroundColor: AdminColors.primary),
+              child: const Text('تنفيذ التسوية'),
+            ),
+          ],
+        ),
+      ),
+    );
+    final amount = double.tryParse(amountCtrl.text.trim()) ?? 0;
+    final reason = reasonCtrl.text.trim();
+    amountCtrl.dispose();
+    reasonCtrl.dispose();
+    if (ok != true) return;
+    try {
+      await widget.api.adjustWallet(
+        walletId: w['id'].toString(),
+        direction: direction,
+        amount: amount,
+        reason: reason,
+      );
+      if (mounted) showAdminSnack(context, 'تم قيد التسوية في الدفتر المزدوج بنجاح');
+      await _load();
+    } catch (e) {
+      if (mounted) showAdminSnack(context, e.toString(), isError: true);
+    }
+  }
+
+  @override
+  Widget build(BuildContext context) {
+    final settlements = ((_ledger?['settlements'] as List?) ?? []).map((e) => Map<String, dynamic>.from(e as Map)).toList();
+    final wallets = ((_ledger?['wallets'] as List?) ?? []).map((e) => Map<String, dynamic>.from(e as Map)).toList();
+    final entries = ((_ledger?['entries'] as List?) ?? []).map((e) => Map<String, dynamic>.from(e as Map)).toList();
+    final recon = (_ledger?['reconciliation'] as Map?)?.cast<String, dynamic>();
+
+    return Column(
+      children: [
+        Container(
+          color: Colors.white,
+          child: TabBar(
+            controller: _tabCtrl,
+            isScrollable: true,
+            labelColor: AdminColors.primary,
+            unselectedLabelColor: AdminColors.muted,
+            indicatorColor: AdminColors.primary,
+            tabs: [
+              Tab(text: 'التسويات (${settlements.length})'),
+              Tab(text: 'الدفتر المزدوج (${entries.length})'),
+              Tab(text: 'المحافظ (${wallets.length})'),
+              const Tab(text: 'التقارير وExcel'),
+            ],
+          ),
+        ),
+        Expanded(
+          child: _loading
+              ? const Center(child: CircularProgressIndicator())
+              : TabBarView(
+                  controller: _tabCtrl,
+                  children: [
+                    _buildSettlementsTab(settlements),
+                    _buildLedgerTab(entries, recon),
+                    _buildWalletsTab(wallets),
+                    _buildReportsTab(),
+                  ],
+                ),
+        ),
+      ],
+    );
+  }
+
+  Widget _buildSettlementsTab(List<Map<String, dynamic>> settlements) {
+    if (settlements.isEmpty) {
+      return const AdminEmptyState(icon: Icons.payments_outlined, title: 'لا توجد طلبات تسوية', subtitle: 'ستظهر طلبات صرف المستحقات للكباتن والمتاجر هنا');
+    }
+    return RefreshIndicator(
+      onRefresh: _load,
+      child: ListView.separated(
+        padding: const EdgeInsets.all(16),
+        itemCount: settlements.length,
+        separatorBuilder: (_, __) => const SizedBox(height: 10),
+        itemBuilder: (_, idx) {
+          final s = settlements[idx];
+          final st = (s['status'] ?? 'requested').toString();
+          return Container(
+            padding: const EdgeInsets.all(14),
+            decoration: BoxDecoration(
+              color: Colors.white,
+              borderRadius: BorderRadius.circular(14),
+              border: Border.all(color: AdminColors.border),
+            ),
+            child: Column(
+              crossAxisAlignment: CrossAxisAlignment.start,
+              children: [
+                Row(
+                  children: [
+                    Expanded(child: Text((s['beneficiary_name'] ?? '').toString(), style: const TextStyle(fontWeight: FontWeight.w800))),
+                    StatusPill(
+                      text: st == 'paid' ? 'مصروف' : (st == 'approved' ? 'معتمد' : 'قيد المراجعة'),
+                      color: st == 'paid' ? AdminColors.success : (st == 'approved' ? AdminColors.info : AdminColors.warning),
+                    ),
+                  ],
+                ),
+                const SizedBox(height: 6),
+                Text('الصافي: ${formatMoney(s['net_payout'])}  •  الطريقة: ${s['payout_method'] ?? ''}', style: const TextStyle(fontWeight: FontWeight.w700, color: AdminColors.primary)),
+                if (st != 'paid' && widget.user.canMutateFinance) ...[
+                  const SizedBox(height: 10),
+                  Row(
+                    children: [
+                      if (st == 'requested')
+                        OutlinedButton(
+                          onPressed: () async {
+                            await widget.api.updateSettlement(s['id'].toString(), 'approved');
+                            _load();
+                          },
+                          child: const Text('اعتماد التسوية'),
+                        ),
+                      if (st != 'paid') ...[
+                        const SizedBox(width: 8),
+                        FilledButton(
+                          onPressed: () async {
+                            await widget.api.updateSettlement(s['id'].toString(), 'paid');
+                            _load();
+                          },
+                          style: FilledButton.styleFrom(backgroundColor: AdminColors.success),
+                          child: const Text('تأكيد الصرف والقيد'),
+                        ),
+                      ],
+                    ],
+                  ),
+                ],
+              ],
+            ),
+          );
+        },
+      ),
+    );
+  }
+
+  Widget _buildLedgerTab(List<Map<String, dynamic>> entries, Map<String, dynamic>? recon) {
+    return RefreshIndicator(
+      onRefresh: _load,
+      child: ListView(
+        padding: const EdgeInsets.all(16),
+        children: [
+          if (recon != null)
+            Container(
+              margin: const EdgeInsets.only(bottom: 12),
+              padding: const EdgeInsets.all(14),
+              decoration: BoxDecoration(
+                color: Colors.white,
+                borderRadius: BorderRadius.circular(14),
+                border: Border.all(color: AdminColors.border),
+              ),
+              child: Row(
+                mainAxisAlignment: MainAxisAlignment.spaceBetween,
+                children: [
+                  Text('مدين: ${formatMoney(recon['total_debit'])}', style: const TextStyle(fontWeight: FontWeight.w700)),
+                  Text('دائن: ${formatMoney(recon['total_credit'])}', style: const TextStyle(fontWeight: FontWeight.w700)),
+                  StatusPill(
+                    text: recon['is_balanced'] == true ? 'متوازن' : 'يوجد فرق',
+                    color: recon['is_balanced'] == true ? AdminColors.success : AdminColors.danger,
+                  ),
+                ],
+              ),
+            ),
+          ...entries.map((e) => Card(
+                margin: const EdgeInsets.only(bottom: 8),
+                child: ListTile(
+                  title: Text((e['description_ar'] ?? e['account_code'] ?? '').toString(), style: const TextStyle(fontWeight: FontWeight.w700, fontSize: 13)),
+                  subtitle: Text('${e['account_code']} • ${formatShortTimestamp(e['created_at'])}'),
+                  trailing: Text(
+                    (num.tryParse('${e['debit'] ?? 0}') ?? 0) > 0
+                        ? '+ ${formatMoney(e['debit'])} (مدين)'
+                        : '${formatMoney(e['credit'])} (دائن)',
+                    style: const TextStyle(fontWeight: FontWeight.w700, fontSize: 12.5),
+                  ),
+                ),
+              )),
+        ],
+      ),
+    );
+  }
+
+  Widget _buildWalletsTab(List<Map<String, dynamic>> wallets) {
+    return RefreshIndicator(
+      onRefresh: _load,
+      child: ListView.separated(
+        padding: const EdgeInsets.all(16),
+        itemCount: wallets.length,
+        separatorBuilder: (_, __) => const SizedBox(height: 8),
+        itemBuilder: (_, idx) {
+          final w = wallets[idx];
+          return Container(
+            padding: const EdgeInsets.all(14),
+            decoration: BoxDecoration(
+              color: Colors.white,
+              borderRadius: BorderRadius.circular(14),
+              border: Border.all(color: AdminColors.border),
+            ),
+            child: Row(
+              children: [
+                Expanded(
+                  child: Column(
+                    crossAxisAlignment: CrossAxisAlignment.start,
+                    children: [
+                      Text((w['owner_name'] ?? '').toString(), style: const TextStyle(fontWeight: FontWeight.w800)),
+                      Text('متاح: ${formatMoney(w['available_balance'])}  •  معلق: ${formatMoney(w['pending_balance'])}', style: const TextStyle(fontSize: 12.5, color: AdminColors.muted)),
+                    ],
+                  ),
+                ),
+                if (widget.user.hasPermission('wallet.adjust_with_reason'))
+                  OutlinedButton(
+                    onPressed: () => _openWalletAdjustDialog(w),
+                    child: const Text('تسوية يدوية'),
+                  ),
+              ],
+            ),
+          );
+        },
+      ),
+    );
+  }
+
+  Widget _buildReportsTab() {
+    final byStatus = (_reports?['orders_by_status'] as List?) ?? [];
+    final financeBreakdown = (_reports?['finance_breakdown'] as List?) ?? [];
+    return ListView(
+      padding: const EdgeInsets.all(16),
+      children: [
+        Container(
+          padding: const EdgeInsets.all(16),
+          decoration: BoxDecoration(
+            color: Colors.white,
+            borderRadius: BorderRadius.circular(14),
+            border: Border.all(color: AdminColors.border),
+          ),
+          child: Column(
+            crossAxisAlignment: CrossAxisAlignment.stretch,
+            children: [
+              const Text('تصدير التقارير المعتمدة (Excel .xlsx)', style: TextStyle(fontWeight: FontWeight.w800, fontSize: 15)),
+              const SizedBox(height: 6),
+              const Text('توليد ملف Excel فوري للدفتر المحاسبي والتسويات أو التشغيل وحفظه على الجهاز.', style: TextStyle(fontSize: 12.5, color: AdminColors.muted)),
+              const SizedBox(height: 12),
+              Row(
+                children: [
+                  Expanded(
+                    child: FilledButton.icon(
+                      onPressed: _exporting ? null : () => _exportExcel('finance'),
+                      style: FilledButton.styleFrom(backgroundColor: AdminColors.success),
+                      icon: const Icon(Icons.download),
+                      label: const Text('تصدير التقرير المالي'),
+                    ),
+                  ),
+                  if (widget.user.hasPermission('orders.view') || widget.user.isSuperAdmin) ...[
+                    const SizedBox(width: 10),
+                    Expanded(
+                      child: OutlinedButton.icon(
+                        onPressed: _exporting ? null : () => _exportExcel('operations'),
+                        icon: const Icon(Icons.table_chart_outlined),
+                        label: const Text('تقرير التشغيل'),
+                      ),
+                    ),
+                  ],
+                ],
+              ),
+            ],
+          ),
+        ),
+        const SizedBox(height: 14),
+        const Text('ملخص الطلبات حسب الحالة', style: TextStyle(fontWeight: FontWeight.w800, fontSize: 14)),
+        const SizedBox(height: 8),
+        ...byStatus.map((row) {
+          final m = Map<String, dynamic>.from(row as Map);
+          return ListTile(
+            dense: true,
+            title: Text(orderStatusLabelAr((m['status'] ?? '').toString()), style: const TextStyle(fontWeight: FontWeight.w700)),
+            trailing: Text('${m['count'] ?? 0} طلب${m['gmv'] != null ? ' • ${formatMoney(m['gmv'])}' : ''}'),
+          );
+        }),
+        if (financeBreakdown.isNotEmpty) ...[
+          const SizedBox(height: 12),
+          const Text('ملخص الحسابات المحاسبية', style: TextStyle(fontWeight: FontWeight.w800, fontSize: 14)),
+          const SizedBox(height: 8),
+          ...financeBreakdown.map((row) {
+            final m = Map<String, dynamic>.from(row as Map);
+            return ListTile(
+              dense: true,
+              title: Text((m['account_type'] ?? '').toString(), style: const TextStyle(fontWeight: FontWeight.w700)),
+              trailing: Text('مدين ${formatMoney(m['total_debit'])} | دائن ${formatMoney(m['total_credit'])}'),
+            );
+          }),
+        ],
+        if (_coupons.isNotEmpty) ...[
+          const SizedBox(height: 12),
+          const Text('الكوبونات والخصومات', style: TextStyle(fontWeight: FontWeight.w800, fontSize: 14)),
+          const SizedBox(height: 8),
+          ..._coupons.map((c) => SwitchListTile(
+                title: Text('${c['code']} (${c['discount_value']})'),
+                value: c['is_active'] == true || c['is_active'] == 1,
+                onChanged: widget.user.hasPermission('coupons.manage')
+                    ? (v) async {
+                        await widget.api.toggleCoupon(c['id'].toString(), v);
+                        _load();
+                      }
+                    : null,
+              )),
+        ],
+      ],
+    );
+  }
+}

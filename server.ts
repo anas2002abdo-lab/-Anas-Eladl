@@ -98,6 +98,7 @@ import {
 import {
   ALL_ADMIN_ROLES,
   authenticateWsUpgrade,
+  canAssignOrReassignOrders,
   closeSocketsForSession,
   DEDICATED_CAPTAINS_MERCHANT_EMAIL,
   extractRefreshToken,
@@ -106,6 +107,7 @@ import {
   isCustomerAppProductAdmin,
   isDedicatedCaptainsMerchantEmail,
   isOrderDispatchAdmin,
+  isProtectedOwnerEmail,
   issueSessionForUser,
   optionalAuth,
   registerSessionWebSocket,
@@ -118,6 +120,15 @@ import {
   validateAuthConfiguration,
   type AuthContext,
 } from './src/server/auth.ts';
+import {
+  autoResolveAdminAlerts,
+  initAdminOpsSchema,
+  recordOrderDispatchAttempt,
+  registerAdminOpsRoutes,
+  runAdminOpsAlertSweep,
+  startAdminAlertMonitor,
+  stopAdminAlertMonitor,
+} from './src/server/adminOpsSystem.ts';
 import {
   calculateFinancialModel,
   calculateServicePrice,
@@ -155,6 +166,7 @@ import type { FinancialModelInput } from './src/shared/types.ts';
 
 validateAuthConfiguration();
 initDatabase();
+initAdminOpsSchema();
 ensureBootstrapSuperAdmin();
 if (!isCloudSqlConfigured()) {
   try {
@@ -762,6 +774,15 @@ setNotificationCreatedListener((ev) => {
     } else {
       const merchantRooms = Array.from(chatRooms.keys()).filter((k) => k.startsWith('merchant:'));
       if (merchantRooms.length > 0) broadcastToRooms(merchantRooms, wsPayload);
+    }
+  }
+
+  if (ev.targetApp === 'admin' || ev.targetApp === 'all') {
+    const adminRooms = Array.from(chatRooms.keys()).filter(
+      (k) => k === 'admin:all' || k === 'admins' || k.startsWith('admin:')
+    );
+    if (adminRooms.length > 0) {
+      broadcastToRooms(adminRooms, wsPayload);
     }
   }
 });
@@ -1400,6 +1421,22 @@ function reconcileAndDispatchSingleOrder(orderId: string): {
           });
         }
 
+        recordOrderDispatchAttempt({
+          orderId,
+          captainId: winner.captain_id,
+          captainName: winner.full_name,
+          status: 'accepted',
+          reason: `إسناد تلقائي عبر التوزيع الذكي (${winner.distance_km} كم)`,
+          triggeredBy: 'auto_dispatch',
+        });
+        autoResolveAdminAlerts({
+          orderId,
+          alertTypes: ['order_unassigned_5m', 'order_unassigned_urgent'],
+          resolvedById: 'system',
+          resolvedByName: 'نظام الإسناد الذكي',
+          actionTaken: 'auto_dispatched_to_captain',
+        });
+
         recordAuditLog({
           actor_name: 'نظام الإسناد الذكي',
           actor_role: 'system',
@@ -1417,6 +1454,15 @@ function reconcileAndDispatchSingleOrder(orderId: string): {
           anchor_merchant_name: merchantName,
         };
       }
+    } else if (!dispatch.winner) {
+      recordOrderDispatchAttempt({
+        orderId,
+        captainId: null,
+        captainName: null,
+        status: 'no_captain',
+        reason: 'لم يتم العثور على طيار متاح أثناء محاولة التوزيع الذكي',
+        triggeredBy: 'auto_dispatch',
+      });
     }
   }
 
@@ -1884,12 +1930,12 @@ app.post('/api/auth/logout', (req, res) => {
   if (
     auth &&
     auth.sessionId.startsWith('ses_') &&
-    (auth.role === 'customer' || auth.role === 'captain' || auth.role === 'merchant') &&
+    (auth.role === 'customer' || auth.role === 'captain' || auth.role === 'merchant' || isAdminAuth(auth)) &&
     (fcmToken || deviceId)
   ) {
     unregisterDeviceToken({
       userId: auth.id,
-      userRole: auth.role as PushUserRole,
+      userRole: (isAdminAuth(auth) ? 'admin' : auth.role) as PushUserRole,
       fcmToken: fcmToken || null,
       deviceId: deviceId || null,
     });
@@ -2487,7 +2533,11 @@ function cancelTripTransaction(params: {
 }
 
 // 6. Captains & KYC Documents
-app.get('/api/captains', requireAuth, requireRole(...ALL_ADMIN_ROLES), (_req, res) => {
+app.get(
+  '/api/captains',
+  requireAuth,
+  requirePermission('captains.monitor', 'captains.review', 'orders.view', 'orders.reassign'),
+  (_req, res) => {
   const captains = db
     .prepare(
       `SELECT * FROM captains
@@ -2939,6 +2989,9 @@ app.patch(
       phone,
     } = req.body;
     const isAdminActor = (ALL_ADMIN_ROLES as readonly string[]).includes(req.auth!.role);
+    if (isAdminActor && !hasAuthPermission(req.auth!, 'merchants.verify', 'merchants.commission', 'orders.reassign')) {
+      return res.status(403).json({ error: 'صلاحيات دورك لا تسمح بتعديل بيانات أو حالة المتاجر' });
+    }
     if (!isAdminActor && (verification_status !== undefined || commission_rate !== undefined)) {
       return res.status(403).json({ error: 'غير مصرح للتاجر بتعديل حالة الاعتماد أو نسبة العمولة' });
     }
@@ -3661,6 +3714,19 @@ app.get('/api/orders/:id/chat', allowAnyUserOrGuest, (req, res) => {
       return res.status(403).json({ error: 'غير مصرح لك بعرض محادثة هذا الطلب' });
     }
   }
+  if (req.auth && isAdminAuth(req.auth)) {
+    if (!hasAuthPermission(req.auth, 'chat.view', 'orders.view', 'complaints.resolve')) {
+      return res.status(403).json({ error: 'غير مصرح لدورك الوظيفي بالاطلاع على محادثات الطلبات الحساسة' });
+    }
+    recordAuditLog({
+      actor_name: req.auth.fullName,
+      actor_role: req.auth.role,
+      action: 'ADMIN_SENSITIVE_CHAT_ACCESSED',
+      entity_type: 'orders',
+      entity_id: id,
+      details: `اطلاع إداري على محادثة الطلب #${String(order.order_number || id)} بواسطة ${req.auth.fullName} (${req.auth.role})`,
+    });
+  }
   const sections = getOrderStoreSections(id);
   const messages = db
     .prepare('SELECT * FROM order_chat_messages WHERE order_id = ? ORDER BY created_at ASC, rowid ASC')
@@ -3681,6 +3747,11 @@ app.post('/api/orders/:id/chat', allowAnyUserOrGuest, (req, res) => {
   const { message_text, image_url, is_delivery_proof, sender_role, sender_name } = req.body;
   const order = db.prepare('SELECT * FROM orders WHERE id = ?').get(id) as Record<string, unknown> | undefined;
   if (!order) return res.status(404).json({ error: 'الطلب غير موجود' });
+  if (req.auth && isAdminAuth(req.auth)) {
+    if (!hasAuthPermission(req.auth, 'chat.intervene', 'complaints.resolve', 'orders.reassign')) {
+      return res.status(403).json({ error: 'غير مصرح لدورك الوظيفي بالتدخل في محادثات الطلبات' });
+    }
+  }
   if (req.auth?.role === 'captain') {
     const chatRestriction = getOrderDedicatedCaptainRestriction({ orderId: id });
     if (
@@ -3748,6 +3819,17 @@ app.post('/api/orders/:id/chat', allowAnyUserOrGuest, (req, res) => {
       entity_type: 'orders',
       entity_id: id,
       details: `التقاط وإرسال صورة الأوردر عند منزل العميل للطلب #${String(order.order_number)}`,
+    });
+  }
+
+  if (isAdmin) {
+    recordAuditLog({
+      actor_name: auth.fullName,
+      actor_role: auth.role,
+      action: 'ADMIN_CHAT_INTERVENTION',
+      entity_type: 'orders',
+      entity_id: id,
+      details: `تدخل إداري في محادثة الطلب #${String(order.order_number || id)}: ${cleanText.slice(0, 120)}`,
     });
   }
 
@@ -5454,13 +5536,13 @@ app.patch(
       }
     }
 
-    const canAssignCaptain = isOrderDispatchAdmin(auth);
+    const canAssignCaptain = canAssignOrReassignOrders(auth);
     let captainId = order.captain_id ? String(order.captain_id) : null;
     let captainName = order.captain_name ? String(order.captain_name) : null;
     if (captain_id !== undefined) {
       if (!canAssignCaptain) {
         return res.status(403).json({
-          error: 'التحكم في تعيين أو تغيير طيار التوصيل متاح حصريًا لحساب الإدارة الرئيسي (anas2002abdo@gmail.com)',
+          error: 'التحكم في تعيين أو تغيير طيار التوصيل متاح فقط للمدير التشغيلي أو السوبر أدمن',
         });
       }
       if (captain_id === null || captain_id === '') {
@@ -5691,14 +5773,14 @@ app.patch(
     notifyBody = `أعلن متجر ${String(order.merchant_name)} أن الطلب جاهز الآن للاستلام والتوصيل.`;
   }
 
-  const canAssignCaptain = isOrderDispatchAdmin(auth);
+  const canAssignCaptain = canAssignOrReassignOrders(auth);
   let captainId = order.captain_id as string | null;
   let captainName = order.captain_name as string | null;
 
   if (captain_id !== undefined) {
     if (!canAssignCaptain) {
       return res.status(403).json({
-        error: 'التحكم في تعيين أو تغيير طيار التوصيل متاح حصريًا لحساب الإدارة الرئيسي (anas2002abdo@gmail.com)',
+        error: 'التحكم في تعيين أو تغيير طيار التوصيل متاح فقط للمدير التشغيلي أو السوبر أدمن',
       });
     }
     if (captain_id === null || captain_id === '') {
@@ -5856,7 +5938,11 @@ app.patch(
   res.json({ ok: true, assigned_captain: captainName, order: mapOrderRowWithSections(updatedOrder, [], auth) });
 });
 
-app.patch('/api/admin/orders/:id', requireAuth, requireRole(...ALL_ADMIN_ROLES), (req, res) => {
+app.patch(
+  '/api/admin/orders/:id',
+  requireAuth,
+  requirePermission('orders.reassign', 'orders.cancel', 'dispatch.manage', 'orders.delete'),
+  (req, res) => {
   const { id } = req.params;
   const {
     status,
@@ -5892,9 +5978,9 @@ app.patch('/api/admin/orders/:id', requireAuth, requireRole(...ALL_ADMIN_ROLES),
   const nextAddress = address_landmark !== undefined ? String(address_landmark) : String(order.address_landmark || '');
 
   const requestedCaptainChange = captain_id !== undefined || Boolean(assign_best_captain);
-  if (requestedCaptainChange && !isOrderDispatchAdmin(req.auth)) {
+  if (requestedCaptainChange && !canAssignOrReassignOrders(req.auth)) {
     return res.status(403).json({
-      error: 'التحكم في تعيين أو تغيير طيار التوصيل متاح حصريًا لحساب الإدارة الرئيسي (anas2002abdo@gmail.com)',
+      error: 'التحكم في تعيين أو تغيير طيار التوصيل متاح فقط للمدير التشغيلي أو السوبر أدمن',
     });
   }
 
@@ -5989,6 +6075,31 @@ app.patch('/api/admin/orders/:id', requireAuth, requireRole(...ALL_ADMIN_ROLES),
 
   if (nextCaptainId && nextCaptainName) {
     ensureOrderChatStarter(id, nextCaptainName);
+    if (nextCaptainId !== (order.captain_id || null)) {
+      recordOrderDispatchAttempt({
+        orderId: id,
+        captainId: nextCaptainId,
+        captainName: nextCaptainName,
+        status: 'assigned',
+        reason: reason || 'إسناد إداري للطلب',
+        triggeredBy: req.auth!.fullName,
+      });
+      autoResolveAdminAlerts({
+        orderId: id,
+        alertTypes: ['order_unassigned_5m', 'order_unassigned_urgent'],
+        resolvedById: req.auth!.id,
+        resolvedByName: req.auth!.fullName,
+        actionTaken: 'admin_assigned_captain',
+      });
+    }
+  }
+  if (nextStatus === 'delivered' || nextStatus === 'cancelled') {
+    autoResolveAdminAlerts({
+      orderId: id,
+      resolvedById: req.auth!.id,
+      resolvedByName: req.auth!.fullName,
+      actionTaken: `order_${nextStatus}`,
+    });
   }
 
   if (nextStatus === 'delivered') {
@@ -6137,7 +6248,7 @@ app.patch('/api/admin/orders/:id', requireAuth, requireRole(...ALL_ADMIN_ROLES),
   res.json({ ok: true, order: mapOrderRowWithSections(updated, getOrderStoreSections(id), req.auth) });
 });
 
-app.delete('/api/orders/:id', requireAuth, requireRole(...ALL_ADMIN_ROLES), (req, res) => {
+app.delete('/api/orders/:id', requireAuth, requirePermission('orders.delete'), (req, res) => {
   const { id } = req.params;
   const auth = req.auth!;
 
@@ -8177,9 +8288,14 @@ app.patch('/api/coupons/:id', requireAuth, requirePermission('coupons.manage'), 
   res.json({ ok: true });
 });
 
-app.get('/api/complaints', requireAuth, requireRole(...ALL_ADMIN_ROLES), (_req, res) => {
-  res.json(db.prepare('SELECT * FROM complaints ORDER BY created_at DESC').all());
-});
+app.get(
+  '/api/complaints',
+  requireAuth,
+  requirePermission('complaints.resolve', 'complaints.pharmacy', 'orders.view'),
+  (_req, res) => {
+    res.json(db.prepare('SELECT * FROM complaints ORDER BY created_at DESC').all());
+  }
+);
 
 app.patch('/api/complaints/:id', requireAuth, requirePermission('complaints.resolve', 'complaints.pharmacy'), (req, res) => {
   const { id } = req.params;
@@ -8241,7 +8357,7 @@ app.put('/api/admin/auto-chat-config', requireAuth, requireRole(...ALL_ADMIN_ROL
   res.json({ ok: true });
 });
 
-app.get('/api/admin/users', requireAuth, requireRole(...ALL_ADMIN_ROLES), (_req, res) => {
+app.get('/api/admin/users', requireAuth, requirePermission('staff.manage', 'audit.view'), (_req, res) => {
   const rows = db
     .prepare(
       `SELECT a.id, a.email, a.full_name, a.role_code, a.custom_permissions_json, a.is_active, a.token_version, a.last_login_at, a.created_at,
@@ -8289,7 +8405,7 @@ app.get('/api/admin/users', requireAuth, requireRole(...ALL_ADMIN_ROLES), (_req,
   res.json(result);
 });
 
-app.post('/api/admin/users', requireAuth, requireRole('super_admin', 'general_manager'), (req, res) => {
+app.post('/api/admin/users', requireAuth, requirePermission('staff.manage'), (req, res) => {
   const { email: rawEmail, password: rawPassword, full_name, role_code, permissions } = req.body as {
     email?: string;
     password?: string;
@@ -8313,6 +8429,13 @@ app.post('/api/admin/users', requireAuth, requireRole('super_admin', 'general_ma
 
   if (!name) {
     return res.status(400).json({ error: 'يرجى إدخال الاسم بالكامل للمستخدم الإداري' });
+  }
+
+  const wantsSuperAdmin = role === 'super_admin' || (Array.isArray(permissions) && permissions.includes('*'));
+  if (wantsSuperAdmin && !isProtectedOwnerEmail(req.auth!.email)) {
+    return res.status(403).json({
+      error: 'إنشاء حساب سوبر أدمن أو منح الصلاحية الشاملة (*) يتطلب تفويض مالك المنظومة مباشرة',
+    });
   }
 
   const roleExists = db.prepare('SELECT code, name_ar, name_en, permissions_json FROM roles WHERE code = ?').get(role) as
@@ -8383,7 +8506,7 @@ app.post('/api/admin/users', requireAuth, requireRole('super_admin', 'general_ma
   });
 });
 
-app.patch('/api/admin/users/:id', requireAuth, requireRole('super_admin', 'general_manager'), (req, res) => {
+app.patch('/api/admin/users/:id', requireAuth, requirePermission('staff.manage'), (req, res) => {
   const { id } = req.params;
   const { full_name, email: rawEmail, password, role_code, permissions, is_active } = req.body as {
     full_name?: string;
@@ -8397,6 +8520,25 @@ app.patch('/api/admin/users/:id', requireAuth, requireRole('super_admin', 'gener
   const existing = db.prepare('SELECT * FROM admin_users WHERE id = ?').get(id) as Record<string, unknown> | undefined;
   if (!existing) {
     return res.status(404).json({ error: 'المستخدم الإداري غير موجود' });
+  }
+
+  // Protected Owner Account guard
+  if (isProtectedOwnerEmail(String(existing.email || ''))) {
+    if (!isProtectedOwnerEmail(req.auth!.email)) {
+      return res.status(403).json({ error: 'حساب مالك المنظومة محمي ولا يمكن تعديله بواسطة أي حساب آخر' });
+    }
+    if ((role_code && role_code !== 'super_admin') || is_active === false) {
+      return res.status(403).json({ error: 'لا يمكن تعطيل حساب مالك المنظومة أو تخفيض رتبته' });
+    }
+  }
+
+  const elevatingToSuper =
+    (role_code === 'super_admin' && existing.role_code !== 'super_admin') ||
+    (Array.isArray(permissions) && permissions.includes('*') && existing.role_code !== 'super_admin');
+  if (elevatingToSuper && !isProtectedOwnerEmail(req.auth!.email)) {
+    return res.status(403).json({
+      error: 'ترقية أي موظف إلى سوبر أدمن أو منحه الصلاحية الشاملة (*) يتطلب تفويض مالك المنظومة مباشرة',
+    });
   }
 
   // Safety protection for super_admin
@@ -8529,7 +8671,7 @@ app.patch('/api/admin/users/:id', requireAuth, requireRole('super_admin', 'gener
   });
 });
 
-app.delete('/api/admin/users/:id', requireAuth, requireRole('super_admin', 'general_manager'), (req, res) => {
+app.delete('/api/admin/users/:id', requireAuth, requirePermission('staff.manage'), (req, res) => {
   const { id } = req.params;
 
   if (req.auth!.id === id) {
@@ -8544,7 +8686,14 @@ app.delete('/api/admin/users/:id', requireAuth, requireRole('super_admin', 'gene
     return res.status(404).json({ error: 'المستخدم الإداري غير موجود أو تم حذفه مسبقًا' });
   }
 
+  if (isProtectedOwnerEmail(user.email)) {
+    return res.status(403).json({ error: 'حساب مالك المنظومة محمي ولا يمكن حذفه نهائيًا' });
+  }
+
   if (user.role_code === 'super_admin') {
+    if (!isProtectedOwnerEmail(req.auth!.email)) {
+      return res.status(403).json({ error: 'حذف حساب سوبر أدمن يتطلب تفويض مالك المنظومة' });
+    }
     const activeSuperCount = db.prepare("SELECT COUNT(*) as c FROM admin_users WHERE role_code = 'super_admin' AND is_active = 1").get() as { c: number };
     if (activeSuperCount.c <= 1) {
       return res.status(400).json({ error: 'لا يمكن حذف المالك/المدير الأعلى الوحيد في المنظومة' });
@@ -9998,7 +10147,7 @@ app.get('/api/notifications/fcm-status', requireAuth, requireRole(...ALL_ADMIN_R
   res.json(status);
 });
 
-app.post('/api/mobile/push/register', requireAuth, requireRole('customer', 'captain', 'merchant'), (req, res) => {
+app.post('/api/mobile/push/register', requireAuth, requireRole('customer', 'captain', 'merchant', ...ALL_ADMIN_ROLES), (req, res) => {
   const auth = req.auth!;
   if (!auth.sessionId || !auth.sessionId.startsWith('ses_')) {
     return res.status(401).json({ error: 'يجب تسجيل الدخول بحساب فعلي لتفعيل الإشعارات' });
@@ -10008,9 +10157,10 @@ app.post('/api/mobile/push/register', requireAuth, requireRole('customer', 'capt
   if (!cleanToken || cleanToken.length < 20) {
     return res.status(400).json({ error: 'رمز FCM غير صالح أو ناقص' });
   }
+  const pushRole: PushUserRole = isAdminAuth(auth) ? 'admin' : (auth.role as PushUserRole);
   const result = registerDeviceToken({
     userId: auth.id,
-    userRole: auth.role as PushUserRole,
+    userRole: pushRole,
     fcmToken: cleanToken,
     deviceId: typeof device_id === 'string' ? device_id : null,
     platform: typeof platform === 'string' ? platform : 'android',
@@ -10043,26 +10193,28 @@ app.post('/api/mobile/push/register-guest', (req, res) => {
   res.json({ ok: true, ...result });
 });
 
-app.post('/api/mobile/push/unregister', requireAuth, requireRole('customer', 'captain', 'merchant'), (req, res) => {
+app.post('/api/mobile/push/unregister', requireAuth, requireRole('customer', 'captain', 'merchant', ...ALL_ADMIN_ROLES), (req, res) => {
   const auth = req.auth!;
   if (!auth.sessionId || !auth.sessionId.startsWith('ses_')) {
     return res.status(401).json({ error: 'يجب تسجيل الدخول بحساب فعلي لإلغاء ربط الجهاز' });
   }
   const { fcm_token, device_id } = req.body || {};
+  const pushRole: PushUserRole = isAdminAuth(auth) ? 'admin' : (auth.role as PushUserRole);
   const result = unregisterDeviceToken({
     userId: auth.id,
-    userRole: auth.role as PushUserRole,
+    userRole: pushRole,
     fcmToken: typeof fcm_token === 'string' ? fcm_token : null,
     deviceId: typeof device_id === 'string' ? device_id : null,
   });
   res.json({ ok: true, ...result });
 });
 
-app.get('/api/mobile/push/devices', requireAuth, requireRole('customer', 'captain', 'merchant'), (req, res) => {
+app.get('/api/mobile/push/devices', requireAuth, requireRole('customer', 'captain', 'merchant', ...ALL_ADMIN_ROLES), (req, res) => {
   const auth = req.auth!;
   if (!auth.sessionId || !auth.sessionId.startsWith('ses_')) {
     return res.status(401).json({ error: 'يجب تسجيل الدخول بحساب فعلي لعرض الأجهزة المسجلة' });
   }
+  const pushRole: PushUserRole = isAdminAuth(auth) ? 'admin' : (auth.role as PushUserRole);
   const rows = db
     .prepare(
       `SELECT id, device_id, platform, app_version, device_label, is_active, last_seen_at, created_at
@@ -10070,7 +10222,7 @@ app.get('/api/mobile/push/devices', requireAuth, requireRole('customer', 'captai
        WHERE user_id = ? AND user_role = ? AND is_active = 1
        ORDER BY last_seen_at DESC`
     )
-    .all(auth.id, auth.role);
+    .all(auth.id, pushRole);
   res.json({ ok: true, devices: rows });
 });
 
@@ -14370,9 +14522,9 @@ app.patch(
     if (String(order.captain_id) !== id) {
       return res.status(403).json({ error: 'غير مصرح لك بتعديل طلب مسند لكابتن آخر' });
     }
-  } else if ((!order.captain_id || String(order.captain_id) !== id) && !isOrderDispatchAdmin(auth)) {
+  } else if ((!order.captain_id || String(order.captain_id) !== id) && !canAssignOrReassignOrders(auth)) {
     return res.status(403).json({
-      error: 'التحكم في تعيين أو تغيير طيار التوصيل متاح حصريًا لحساب الإدارة الرئيسي (anas2002abdo@gmail.com)',
+      error: 'التحكم في تعيين أو تغيير طيار التوصيل متاح فقط للمدير التشغيلي أو السوبر أدمن',
     });
   }
   const statusCapRestriction = getOrderDedicatedCaptainRestriction({ orderId: order_id });
@@ -15196,6 +15348,9 @@ app.get('/api/support/tickets', requireAuth, (req, res) => {
   const params: unknown[] = [];
 
   if (isAdmin) {
+    if (!hasAuthPermission(auth, 'complaints.resolve', 'chat.view', 'orders.view')) {
+      return res.status(403).json({ error: 'غير مصرح لدورك الوظيفي بعرض تذاكر الدعم الفني' });
+    }
     if (customerEmail) {
       conditions.push("LOWER(COALESCE(t.customer_email, '')) = ?");
       params.push(customerEmail);
@@ -15235,6 +15390,9 @@ app.get('/api/support/tickets', requireAuth, (req, res) => {
 app.post('/api/support/tickets', requireAuth, requireRole('customer', ...ALL_ADMIN_ROLES), (req, res) => {
   const auth = req.auth!;
   const isAdmin = isAdminAuth(auth);
+  if (isAdmin && !hasAuthPermission(auth, 'complaints.resolve', 'chat.intervene', 'orders.reassign')) {
+    return res.status(403).json({ error: 'غير مصرح لدورك الوظيفي بإنشاء تذاكر الدعم' });
+  }
   const { customer_id, customer_name, customer_phone, customer_email, subject, category, message_text } = req.body as {
     customer_id?: string;
     customer_name?: string;
@@ -15314,9 +15472,21 @@ app.get('/api/support/tickets/:id/messages', requireAuth, (req, res) => {
   if (!ticket) {
     return res.status(404).json({ error: 'تذكرة الدعم غير موجودة' });
   }
-  const canView = isAdminAuth(auth) || (auth.role === 'customer' && Boolean(ticket.customer_id) && String(ticket.customer_id) === auth.id);
+  const canView =
+    (isAdminAuth(auth) && hasAuthPermission(auth, 'complaints.resolve', 'chat.view', 'orders.view')) ||
+    (auth.role === 'customer' && Boolean(ticket.customer_id) && String(ticket.customer_id) === auth.id);
   if (!canView) {
-    return res.status(403).json({ error: 'غير مصرح لك بعرض تذكرة دعم تخص عميلًا آخر' });
+    return res.status(403).json({ error: 'غير مصرح لك بعرض تذكرة دعم لا تخصك' });
+  }
+  if (isAdminAuth(auth)) {
+    recordAuditLog({
+      actor_name: auth.fullName,
+      actor_role: auth.role,
+      action: 'ADMIN_SENSITIVE_TICKET_ACCESSED',
+      entity_type: 'support_tickets',
+      entity_id: id,
+      details: `اطلاع إداري على محادثة تذكرة الدعم ${String(ticket.ticket_number || id)}`,
+    });
   }
   const messages = db
     .prepare('SELECT * FROM support_messages WHERE ticket_id = ? ORDER BY created_at ASC, rowid ASC')
@@ -15336,9 +15506,11 @@ app.post('/api/support/tickets/:id/messages', requireAuth, (req, res) => {
     return res.status(404).json({ error: 'تذكرة الدعم غير موجودة' });
   }
 
-  const canPost = isAdminAuth(auth) || (auth.role === 'customer' && Boolean(ticket.customer_id) && String(ticket.customer_id) === auth.id);
+  const canPost =
+    (isAdminAuth(auth) && hasAuthPermission(auth, 'complaints.resolve', 'chat.intervene', 'orders.reassign')) ||
+    (auth.role === 'customer' && Boolean(ticket.customer_id) && String(ticket.customer_id) === auth.id);
   if (!canPost) {
-    return res.status(403).json({ error: 'غير مصرح لك بالرد على تذكرة دعم لا تخصك' });
+    return res.status(403).json({ error: 'غير مصرح لك بالرد على هذه التذكرة' });
   }
 
   const text = String(message_text || '').trim();
@@ -15362,6 +15534,14 @@ app.post('/api/support/tickets/:id/messages', requireAuth, (req, res) => {
   db.prepare("UPDATE support_tickets SET last_message_at = datetime('now'), status = ? WHERE id = ?").run(nextStatus, id);
 
   if (role === 'admin') {
+    recordAuditLog({
+      actor_name: auth.fullName,
+      actor_role: auth.role,
+      action: 'ADMIN_TICKET_REPLY',
+      entity_type: 'support_tickets',
+      entity_id: id,
+      details: `رد إداري على تذكرة الدعم ${String(ticket.ticket_number || id)}: ${text.slice(0, 120)}`,
+    });
     enqueueSystemPushNotification({
       targetApp: 'customer',
       targetZone: 'all',
@@ -15380,7 +15560,7 @@ app.post('/api/support/tickets/:id/messages', requireAuth, (req, res) => {
   res.status(201).json({ ok: true, message, ticket: updatedTicket });
 });
 
-app.patch('/api/support/tickets/:id', requireAuth, requireRole(...ALL_ADMIN_ROLES), (req, res) => {
+app.patch('/api/support/tickets/:id', requireAuth, requirePermission('complaints.resolve', 'orders.reassign'), (req, res) => {
   const { id } = req.params;
   const { status } = req.body as { status?: string };
   const allowed = ['open', 'in_progress', 'resolved', 'closed'];
@@ -15953,6 +16133,30 @@ registerHomeServicesRoutes(app, {
 // Register Otlobha Intercity Travel Bookings System («حجز للسفر» - Private & Public)
 registerTravelRoutes(app);
 
+// Register Otlobha Admin Central Operations, Smart Alerts & Escalation, Excel Export & RBAC APIs
+registerAdminOpsRoutes(app, {
+  broadcastAdminEvent: (payload) => {
+    const adminRooms = new Set<string>(['admin:all', 'admins']);
+    const targetRole = typeof payload.target_role === 'string' ? payload.target_role : '';
+    if (targetRole) {
+      adminRooms.add(`admin:role:${targetRole}`);
+      adminRooms.add('admin:role:super_admin');
+    } else {
+      adminRooms.add('admin:role:super_admin');
+      adminRooms.add('admin:role:operations_manager');
+      adminRooms.add('admin:role:customer_support');
+      adminRooms.add('admin:role:finance_manager');
+    }
+    broadcastToRooms(Array.from(adminRooms), payload);
+  },
+  broadcastOrderChat,
+  ensureOrderChatStarter,
+  getOrderStoreSections,
+  getOrderDedicatedCaptainRestriction,
+  isCaptainCompatibleWithService,
+  mapOrderRowWithSections,
+});
+
 async function startServer() {
   const PORT = Number(process.env.PORT || 3000);
   const httpServer = http.createServer(app);
@@ -16041,17 +16245,17 @@ async function startServer() {
     const orderId = urlObj.searchParams.get('orderId');
     const channel = urlObj.searchParams.get('channel');
 
-    let roomKey = '';
+    let roomKeys: string[] = [];
     if (tripId) {
       const trip = db.prepare('SELECT * FROM trips WHERE id = ?').get(tripId) as Record<string, unknown> | undefined;
       if (!trip) return rejectWsUpgrade(socket, 404, 'المشوار غير موجود');
       if (!canAccessTrip(auth, trip)) return rejectWsUpgrade(socket, 403, 'غير مصرح لك بالاشتراك في غرفة هذا المشوار');
-      roomKey = `trip:${tripId}`;
+      roomKeys = [`trip:${tripId}`];
     } else if (orderId) {
       const order = db.prepare('SELECT * FROM orders WHERE id = ?').get(orderId) as Record<string, unknown> | undefined;
       if (!order) return rejectWsUpgrade(socket, 404, 'الطلب غير موجود');
       if (!canAccessOrder(auth, order)) return rejectWsUpgrade(socket, 403, 'غير مصرح لك بالاشتراك في غرفة هذا الطلب');
-      roomKey = orderId;
+      roomKeys = [orderId];
     } else if (channel === 'rides') {
       if (!isAdmin) {
         if (auth.role !== 'captain') {
@@ -16064,30 +16268,38 @@ async function startServer() {
           return rejectWsUpgrade(socket, 403, 'يجب اعتماد حساب الكابتن قبل الاشتراك في قناة طلبات المشاوير');
         }
       }
-      roomKey = 'rides:all';
+      roomKeys = ['rides:all'];
     } else if (channel === 'captain') {
       const targetCapId = urlObj.searchParams.get('captainId') || auth.id;
       if (!isAdmin && (auth.role !== 'captain' || targetCapId !== auth.id)) {
         return rejectWsUpgrade(socket, 403, 'غير مصرح لك بالاشتراك في قناة كابتن آخر');
       }
-      roomKey = `captain:${targetCapId}`;
+      roomKeys = [`captain:${targetCapId}`];
     } else if (channel === 'merchant') {
       const targetMerId = urlObj.searchParams.get('merchantId') || auth.id;
       if (!isAdmin && (auth.role !== 'merchant' || targetMerId !== auth.id)) {
         return rejectWsUpgrade(socket, 403, 'غير مصرح لك بالاشتراك في قناة متجر آخر');
       }
-      roomKey = `merchant:${targetMerId}`;
+      roomKeys = [`merchant:${targetMerId}`];
     } else if (channel === 'customer') {
       const targetCustId = urlObj.searchParams.get('customerId') || auth.id;
       if (!isAdmin && (auth.role !== 'customer' || targetCustId !== auth.id)) {
         return rejectWsUpgrade(socket, 403, 'غير مصرح لك بالاشتراك في قناة عميل آخر');
       }
-      roomKey = `customer:${targetCustId}`;
+      roomKeys = [`customer:${targetCustId}`];
+    } else if (channel === 'admin') {
+      if (!isAdmin) {
+        return rejectWsUpgrade(socket, 403, 'قناة الإدارة المباشرة مخصصة لموظفي الإدارة فقط');
+      }
+      roomKeys = [`admin:role:${auth.role}`, `admin:user:${auth.id}`];
+      if (hasAuthPermission(auth, 'orders.view', 'dispatch.manage', 'captains.monitor', 'complaints.resolve')) {
+        roomKeys.push('admin:all', 'admins');
+      }
     } else {
       if (!isAdmin || !hasAuthPermission(auth, 'orders.view', 'dispatch.manage', 'captains.monitor')) {
         return rejectWsUpgrade(socket, 403, 'قناة المراقبة المركزية admin:all مخصصة لمشرفي التشغيل والطلبات فقط');
       }
-      roomKey = 'admin:all';
+      roomKeys = ['admin:all', `admin:role:${auth.role}`, `admin:user:${auth.id}`];
     }
 
     wss.handleUpgrade(req, socket, head, (ws) => {
@@ -16096,12 +16308,14 @@ async function startServer() {
         wsAliveMap.set(ws, true);
       });
 
-      let room = chatRooms.get(roomKey);
-      if (!room) {
-        room = new Set();
-        chatRooms.set(roomKey, room);
+      for (const key of roomKeys) {
+        let room = chatRooms.get(key);
+        if (!room) {
+          room = new Set();
+          chatRooms.set(key, room);
+        }
+        room.add(ws);
       }
-      room.add(ws);
       registerSessionWebSocket(auth.sessionId, authRes.exp, ws);
 
       ws.on('message', () => {
@@ -16109,11 +16323,13 @@ async function startServer() {
       });
 
       ws.on('close', () => {
-        const set = chatRooms.get(roomKey);
-        if (set) {
-          set.delete(ws);
-          if (set.size === 0) {
-            chatRooms.delete(roomKey);
+        for (const key of roomKeys) {
+          const set = chatRooms.get(key);
+          if (set) {
+            set.delete(ws);
+            if (set.size === 0) {
+              chatRooms.delete(key);
+            }
           }
         }
       });
@@ -16365,6 +16581,14 @@ export class ErrorOverlay extends HTMLElement {}
             }
           }
           startAccountDeletionMaintenance(accountDeletionMaintenanceDeps);
+          startAdminAlertMonitor({
+            broadcastAdminEvent: (payload) => {
+              broadcastToRooms(
+                ['admin:all', 'admins', 'admin:role:super_admin', 'admin:role:operations_manager', 'admin:role:customer_support', 'admin:role:finance_manager'],
+                payload
+              );
+            },
+          });
           await purgeExpiredAccountDeletionRecords(accountDeletionMaintenanceDeps).catch(() => undefined);
           await processPendingExternalCleanups(accountDeletionMaintenanceDeps).catch(() => undefined);
         })
@@ -16374,9 +16598,25 @@ export class ErrorOverlay extends HTMLElement {}
             err instanceof Error ? err.message : err
           );
           startAccountDeletionMaintenance(accountDeletionMaintenanceDeps);
+          startAdminAlertMonitor({
+            broadcastAdminEvent: (payload) => {
+              broadcastToRooms(
+                ['admin:all', 'admins', 'admin:role:super_admin', 'admin:role:operations_manager', 'admin:role:customer_support', 'admin:role:finance_manager'],
+                payload
+              );
+            },
+          });
         });
     } else {
       startAccountDeletionMaintenance(accountDeletionMaintenanceDeps);
+      startAdminAlertMonitor({
+        broadcastAdminEvent: (payload) => {
+          broadcastToRooms(
+            ['admin:all', 'admins', 'admin:role:super_admin', 'admin:role:operations_manager', 'admin:role:customer_support', 'admin:role:finance_manager'],
+            payload
+          );
+        },
+      });
       purgeExpiredAccountDeletionRecords(accountDeletionMaintenanceDeps).catch(() => undefined);
     }
   });
@@ -16402,6 +16642,7 @@ export class ErrorOverlay extends HTMLElement {}
     if (shuttingDown) return;
     shuttingDown = true;
     console.log(`[Shutdown] Received ${signal}; draining HTTP server and flushing persistent state...`);
+    stopAdminAlertMonitor();
     clearInterval(wsHeartbeatTimer);
     clearTimeout(retentionWarmupTimer);
     clearInterval(retentionIntervalTimer);
