@@ -40,7 +40,7 @@ class _AlertsCenterScreenState extends State<AlertsCenterScreen>
   Future<void> _load() async {
     setState(() => _loading = true);
     try {
-      final results = await Future.wait([
+      final results = await Future.wait<Object>([
         widget.api.fetchAlerts(status: _statusFilter, severity: _severityFilter),
         widget.api.fetchAdminNotifications().catchError((_) => <Map<String, dynamic>>[]),
       ]);

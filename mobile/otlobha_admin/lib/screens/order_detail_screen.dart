@@ -732,7 +732,7 @@ class _OrderDetailScreenState extends State<OrderDetailScreen> {
                                     const SizedBox(height: 10),
                                     Row(
                                       children: [
-                                        const Icon(Icons.home_pin_rounded, color: AdminPalette.purpleGlow, size: 18),
+                                        const Icon(Icons.location_on_rounded, color: AdminPalette.purpleGlow, size: 18),
                                         const SizedBox(width: 8),
                                         Expanded(
                                           child: Column(

@@ -77,7 +77,7 @@ class _NotificationsCampaignsScreenState extends State<NotificationsCampaignsScr
   Future<void> _loadBroadcasterData() async {
     setState(() => _loading = true);
     try {
-      final results = await Future.wait([
+      final results = await Future.wait<Object>([
         widget.api.fetchNotificationsHistory().catchError((_) => <Map<String, dynamic>>[]),
         widget.api.fetchZones().catchError((_) => <Map<String, dynamic>>[]),
         widget.api.fetchFcmStatus().catchError((_) => <String, dynamic>{}),

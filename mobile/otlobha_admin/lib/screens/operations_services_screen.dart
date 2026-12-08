@@ -113,7 +113,7 @@ class _OperationsServicesScreenState extends State<OperationsServicesScreen> {
           });
           break;
         case 'store_reviews':
-          final res = await Future.wait([
+          final res = await Future.wait<Object>([
             widget.api.fetchStoreReviewsOverview(),
             widget.api.fetchStoreReviews(q: _searchCtrl.text.trim()),
             widget.api.fetchReviewReports(status: 'open'),
@@ -127,7 +127,7 @@ class _OperationsServicesScreenState extends State<OperationsServicesScreen> {
           });
           break;
         case 'rides':
-          final res = await Future.wait([
+          final res = await Future.wait<Object>([
             widget.api.fetchRidesDashboard().catchError((_) => <String, dynamic>{}),
             widget.api.fetchRidesTrips(),
             widget.api.fetchRidesDisputes().catchError((_) => <Map<String, dynamic>>[]),

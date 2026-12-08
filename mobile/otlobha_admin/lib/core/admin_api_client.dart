@@ -98,6 +98,12 @@ class AdminSessionUser {
     return false;
   }
 
+  bool get _hasOrdersPerm => hasAnyPermission(['orders.view', 'orders.reassign', 'dispatch.manage']);
+  bool get _hasFleetPerm => hasAnyPermission(['captains.monitor', 'captains.review', 'orders.reassign']);
+  bool get _hasMerchantsPerm => hasAnyPermission(['merchants.verify', 'orders.reassign', 'orders.view']);
+  bool get _hasSupportPerm => hasAnyPermission(['complaints.resolve', 'support.manage', 'chat.view']);
+  bool get _hasFinancePerm => hasAnyPermission(['ledger.view', 'settlements.approve', 'reports.export']);
+
   bool canAccessService(String serviceKey) {
     if (isSuperAdmin) return true;
     if (delegatedServices.isNotEmpty) {
@@ -105,17 +111,17 @@ class AdminSessionUser {
     }
     switch (serviceKey) {
       case 'merchants_orders':
-        return canViewOrders || canViewMerchants;
+        return _hasOrdersPerm || _hasMerchantsPerm;
       case 'captains':
-        return canViewFleet;
+        return _hasFleetPerm;
       case 'support_center':
-        return canViewSupport;
+        return _hasSupportPerm;
       case 'finance_ledger':
-        return canViewFinance;
+        return _hasFinancePerm;
       case 'notifications_campaigns':
         return isOperations || isSupport || hasPermission('notifications.send');
       case 'roles_complaints':
-        return canManageStaff || canViewSupport;
+        return canManageStaff || _hasSupportPerm;
       case 'merchant_requests':
       case 'rides':
       case 'parcels':
@@ -140,13 +146,13 @@ class AdminSessionUser {
     }
   }
 
-  bool get canViewOrders => hasAnyPermission(['orders.view', 'orders.reassign', 'dispatch.manage']) || canAccessService('merchants_orders');
+  bool get canViewOrders => _hasOrdersPerm || canAccessService('merchants_orders');
   bool get canAssignOrders => hasAnyPermission(['orders.reassign', 'dispatch.manage']);
-  bool get canViewFleet => hasAnyPermission(['captains.monitor', 'captains.review', 'orders.reassign']) || canAccessService('captains');
-  bool get canViewMerchants => hasAnyPermission(['merchants.verify', 'orders.reassign', 'orders.view']) || canAccessService('merchants_orders');
-  bool get canViewSupport => hasAnyPermission(['complaints.resolve', 'support.manage', 'chat.view']) || canAccessService('support_center');
+  bool get canViewFleet => _hasFleetPerm || canAccessService('captains');
+  bool get canViewMerchants => _hasMerchantsPerm || canAccessService('merchants_orders');
+  bool get canViewSupport => _hasSupportPerm || canAccessService('support_center');
   bool get canInterveneSupport => hasAnyPermission(['complaints.resolve', 'chat.intervene']);
-  bool get canViewFinance => hasAnyPermission(['ledger.view', 'settlements.approve', 'reports.export']) || canAccessService('finance_ledger');
+  bool get canViewFinance => _hasFinancePerm || canAccessService('finance_ledger');
   bool get canMutateFinance => hasAnyPermission(['settlements.approve', 'wallet.adjust_with_reason', 'refunds.process', 'coupons.manage']);
   bool get canManageStaff => hasPermission('staff.manage');
   bool get canViewActivity => isSuperAdmin || isOperations || hasPermission('audit.view');

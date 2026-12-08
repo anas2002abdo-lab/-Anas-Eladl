@@ -62,7 +62,7 @@ class _SystemAndPricingServicesScreenState extends State<SystemAndPricingService
     try {
       switch (widget.serviceKey) {
         case 'pricing_finance':
-          final res = await Future.wait([
+          final res = await Future.wait<Object>([
             widget.api.fetchPricingRules().catchError((_) => <Map<String, dynamic>>[]),
             widget.api.fetchDispatchConfig().catchError((_) => <String, dynamic>{}),
             widget.api.fetchFinancialModel().catchError((_) => <String, dynamic>{}),

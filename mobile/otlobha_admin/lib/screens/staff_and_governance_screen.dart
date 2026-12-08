@@ -60,7 +60,7 @@ class _StaffAndGovernanceScreenState extends State<StaffAndGovernanceScreen>
           ? widget.api.fetchDelegatableServices().catchError((_) => <String, dynamic>{})
           : Future.value(<String, dynamic>{});
 
-      final res = await Future.wait([staffFuture, logsFuture, servicesFuture]);
+      final res = await Future.wait<Object>([staffFuture, logsFuture, servicesFuture]);
       if (!mounted) return;
 
       final svcRes = res[2] as Map<String, dynamic>;
