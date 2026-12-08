@@ -378,7 +378,11 @@ class OtlobhaAdminApi {
 
   // ---- Dashboard & Search ----
   Future<Map<String, dynamic>> fetchDashboard() async {
-    return Map<String, dynamic>.from(await _request('GET', '/api/admin/dashboard') as Map);
+    final res = Map<String, dynamic>.from(await _request('GET', '/api/admin/dashboard') as Map);
+    if (res['dashboard'] is Map) {
+      return Map<String, dynamic>.from(res['dashboard'] as Map);
+    }
+    return res;
   }
 
   Future<Map<String, dynamic>> unifiedSearch(String query) async {

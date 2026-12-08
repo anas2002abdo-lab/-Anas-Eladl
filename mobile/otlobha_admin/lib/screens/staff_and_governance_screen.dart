@@ -65,7 +65,13 @@ class _StaffAndGovernanceScreenState extends State<StaffAndGovernanceScreen> wit
     final emailCtrl = TextEditingController(text: (existing?['email'] ?? '').toString());
     final passCtrl = TextEditingController();
     var roleCode = (existing?['role_code'] ?? 'operations_manager').toString();
-    if (!['operations_manager', 'customer_support', 'finance_manager', 'super_admin'].contains(roleCode)) {
+    final allowedRoles = [
+      'operations_manager',
+      'customer_support',
+      'finance_manager',
+      if (widget.user.isProtectedOwner) 'super_admin',
+    ];
+    if (!allowedRoles.contains(roleCode)) {
       roleCode = 'operations_manager';
     }
     var isActive = existing == null ? true : (existing['is_active'] == true || existing['is_active'] == 1);

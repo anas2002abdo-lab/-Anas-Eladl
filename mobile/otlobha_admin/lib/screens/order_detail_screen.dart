@@ -234,7 +234,8 @@ class _OrderDetailScreenState extends State<OrderDetailScreen> with SingleTicker
   @override
   Widget build(BuildContext context) {
     final order = (_details?['order'] as Map?)?.cast<String, dynamic>();
-    final timeline = (_details?['timeline'] as Map?)?.cast<String, dynamic>();
+    final metrics = (_details?['operational_metrics'] as Map?)?.cast<String, dynamic>();
+    final timestamps = (metrics?['timestamps'] as Map?)?.cast<String, dynamic>();
     final attempts = (_details?['dispatch_attempts'] as List?) ?? [];
     final alerts = (_details?['alerts'] as List?) ?? [];
     final hasChat = _tabCtrl.length == 2;
@@ -248,9 +249,9 @@ class _OrderDetailScreenState extends State<OrderDetailScreen> with SingleTicker
         bottom: hasChat
             ? TabBar(
                 controller: _tabCtrl,
-                indicatorColor: Colors.white,
-                labelColor: Colors.white,
-                unselectedLabelColor: Colors.white70,
+                indicatorColor: AdminColors.primary,
+                labelColor: AdminColors.primary,
+                unselectedLabelColor: AdminColors.muted,
                 tabs: const [
                   Tab(text: 'البيانات والمراحل'),
                   Tab(text: 'محادثة الطلب'),
@@ -299,13 +300,13 @@ class _OrderDetailScreenState extends State<OrderDetailScreen> with SingleTicker
                                 'الكابتن المعيّن',
                                 (order['captain_name'] ?? '').toString().isEmpty ? 'غير مسند بعد' : order['captain_name'].toString(),
                               ),
-                              if (timeline != null) ...[
+                              if (metrics != null) ...[
                                 const Divider(height: 20),
-                                _InfoLine('توقيت الإنشاء', formatShortTimestamp(timeline['created_at'])),
-                                _InfoLine('جاهز للاستلام', formatShortTimestamp(timeline['ready_at'])),
-                                _InfoLine('الاستلام من المتجر', formatShortTimestamp(timeline['picked_up_at'])),
-                                _InfoLine('الانتظار / الانقضاء', '${timeline['elapsed_minutes'] ?? 0} دقيقة'),
-                                if ((timeline['stall_reason'] ?? '').toString().isNotEmpty)
+                                _InfoLine('توقيت الإنشاء', formatShortTimestamp(timestamps?['created_at'] ?? order['created_at'])),
+                                _InfoLine('جاهز للاستلام', formatShortTimestamp(timestamps?['ready_at'] ?? order['ready_at'])),
+                                _InfoLine('الاستلام من المتجر', formatShortTimestamp(timestamps?['picked_up_at'] ?? order['picked_up_at'])),
+                                _InfoLine('مدة الانتظار / الانقضاء', '${metrics['waiting_minutes'] ?? 0} دقيقة'),
+                                if ((metrics['stall_reason'] ?? '').toString().isNotEmpty)
                                   Container(
                                     margin: const EdgeInsets.only(top: 8),
                                     padding: const EdgeInsets.all(10),
@@ -319,7 +320,7 @@ class _OrderDetailScreenState extends State<OrderDetailScreen> with SingleTicker
                                         const SizedBox(width: 8),
                                         Expanded(
                                           child: Text(
-                                            'سبب التعثر: ${timeline['stall_reason']}',
+                                            'سبب التعثر: ${metrics['stall_reason']}',
                                             style: const TextStyle(color: AdminColors.danger, fontWeight: FontWeight.w700, fontSize: 12.5),
                                           ),
                                         ),

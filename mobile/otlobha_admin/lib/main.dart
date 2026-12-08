@@ -61,14 +61,6 @@ class OtlobhaAdminApp extends StatelessWidget {
           elevation: 0.5,
           centerTitle: false,
         ),
-        cardTheme: CardThemeData(
-          color: Colors.white,
-          elevation: 0,
-          shape: RoundedRectangleBorder(
-            borderRadius: BorderRadius.circular(14),
-            side: const BorderSide(color: AdminColors.border),
-          ),
-        ),
       ),
       home: const AdminRootGate(),
     );
@@ -189,7 +181,7 @@ class _AdminShellState extends State<AdminShell> {
   @override
   void dispose() {
     _disposed = true;
-    _wsBackoff.cancel();
+    _wsBackoff.dispose();
     _wsSub?.cancel();
     _wsChannel?.sink.close();
     super.dispose();
@@ -255,7 +247,7 @@ class _AdminShellState extends State<AdminShell> {
     try {
       final wsUri = Uri.parse(widget.api.adminWebSocketUrl);
       _wsChannel = IOWebSocketChannel.connect(wsUri, headers: widget.api.wsHeaders);
-      _wsBackoff.markConnected();
+      _wsBackoff.onConnected();
       _wsSub = _wsChannel!.stream.listen(
         (raw) {
           if (_disposed || !mounted) return;
@@ -432,6 +424,11 @@ class _AdminShellState extends State<AdminShell> {
         case 'alerts':
           _activeKey = 'alerts';
           break;
+        case 'staff':
+        case 'activity':
+        case 'governance':
+          _activeKey = 'governance';
+          break;
         default:
           _activeKey = 'dashboard';
       }
@@ -516,7 +513,7 @@ class _AdminShellState extends State<AdminShell> {
             : null,
         body: activeItem.builder(context),
         bottomNavigationBar: NavigationBar(
-          selectedIndex: bottomItems.indexWhere((b) => b.keyId == activeItem.keyId).clamp(0, bottomItems.length - 1),
+          selectedIndex: bottomItems.indexWhere((b) => b.keyId == activeItem.keyId).clamp(0, bottomItems.length - 1).toInt(),
           onDestinationSelected: (idx) {
             setState(() => _activeKey = bottomItems[idx].keyId);
           },
