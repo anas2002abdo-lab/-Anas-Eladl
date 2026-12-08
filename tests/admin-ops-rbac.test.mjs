@@ -834,8 +834,89 @@ async function run() {
     assert.equal(reassignRes.status, 200, JSON.stringify(reassignRes.body));
     assert.equal(reassignRes.body.task.assigned_to_id, deputySuper.user.id);
 
+    console.log('\n=== [6] Granular 21-Service Delegation RBAC ===');
+    const svcCatalogRes = await jsonFetch('/api/admin/rbac/services', {
+      headers: { Authorization: `Bearer ${owner.token}` },
+    });
+    assert.equal(svcCatalogRes.status, 200, JSON.stringify(svcCatalogRes.body));
+    assert.equal(svcCatalogRes.body.groups.length, 3, 'Must expose exact 3 service groups');
+    assert.equal(svcCatalogRes.body.services.length, 21, 'Must expose all 21 delegatable services');
+
+    // Create a customer_support employee delegated finance_ledger + notifications_campaigns + store_reviews
+    // Also attempt injecting invalid service key and '*' to prove server allowlist blocks escalation
+    const delegatedCreate = await jsonFetch('/api/admin/users', {
+      method: 'POST',
+      headers: { Authorization: `Bearer ${owner.token}` },
+      body: JSON.stringify({
+        full_name: 'موظف مفوّض اختباري',
+        email: 'delegated.test@otlobha.eg',
+        password: 'Delegated#Password123',
+        role_code: 'customer_support',
+        delegated_services: ['notifications_campaigns', 'store_reviews', 'finance_ledger', '*', 'unknown_svc'],
+      }),
+    });
+    assert.equal(delegatedCreate.status, 201, JSON.stringify(delegatedCreate.body));
+    const delegatedUserId = delegatedCreate.body.user.id;
+    assert.deepEqual(
+      [...(delegatedCreate.body.user.delegated_services || [])].sort(),
+      ['finance_ledger', 'notifications_campaigns', 'store_reviews'].sort(),
+      'Must strip invalid/wildcard service keys via server allowlist'
+    );
+
+    const delegatedLogin = await jsonFetch('/api/auth/admin/login', {
+      method: 'POST',
+      body: JSON.stringify({ email: 'delegated.test@otlobha.eg', password: 'Delegated#Password123' }),
+    });
+    assert.equal(delegatedLogin.status, 200, JSON.stringify(delegatedLogin.body));
+    const delegatedToken = delegatedLogin.body.tokens.access_token;
+    assert.ok(
+      Array.isArray(delegatedLogin.body.user.delegated_services) &&
+        delegatedLogin.body.user.delegated_services.includes('finance_ledger'),
+      'Login payload must include delegated_services'
+    );
+    assert.ok(
+      !delegatedLogin.body.user.permissions.includes('*') &&
+        !delegatedLogin.body.user.permissions.includes('staff.manage'),
+      'Delegated services must NEVER grant wildcard or staff.manage'
+    );
+
+    // Delegated employee CAN access finance_ledger & send notifications
+    assert.equal(
+      (await jsonFetch('/api/finance/ledger', { headers: { Authorization: `Bearer ${delegatedToken}` } })).status,
+      200,
+      'Delegated finance_ledger must allow reading ledger'
+    );
+    // Delegated employee CANNOT manage staff users
+    assert.equal(
+      (await jsonFetch('/api/admin/users', { headers: { Authorization: `Bearer ${delegatedToken}` } })).status,
+      403,
+      'Delegated non-super-admin must still be blocked from /api/admin/users'
+    );
+
+    // Update delegated_services via PATCH to remove finance_ledger -> ledger must return 403 immediately
+    const revokeFinanceRes = await jsonFetch(`/api/admin/users/${delegatedUserId}`, {
+      method: 'PATCH',
+      headers: { Authorization: `Bearer ${owner.token}` },
+      body: JSON.stringify({
+        delegated_services: ['notifications_campaigns', 'store_reviews'],
+      }),
+    });
+    assert.equal(revokeFinanceRes.status, 200, JSON.stringify(revokeFinanceRes.body));
+    assert.equal(
+      (await jsonFetch('/api/finance/ledger', { headers: { Authorization: `Bearer ${delegatedToken}` } })).status,
+      403,
+      'Revoking finance_ledger must block ledger access immediately'
+    );
+
+    // Verify enriched /api/admin/merchants/overview returns delay & rating metadata for Mockup 3
+    const merchantsOvRes = await jsonFetch('/api/admin/merchants/overview', {
+      headers: { Authorization: `Bearer ${owner.token}` },
+    });
+    assert.equal(merchantsOvRes.status, 200);
+    assert.ok(merchantsOvRes.body.summary && 'delayed' in merchantsOvRes.body.summary, 'Summary must include delayed count');
+
     db.close();
-    console.log('PASS: Enriched dashboard, admin notifications, RBAC task assignment, duplicate guard, lifecycle, and overdue sweep verified.');
+    console.log('PASS: Enriched dashboard, admin notifications, RBAC task assignment, duplicate guard, lifecycle, overdue sweep, and 21-service delegation verified.');
     console.log('\nALL OTLOBHA ADMIN RBAC & SMART OPS TESTS PASSED!');
   } catch (err) {
     console.error('\nADMIN OPS TEST FAILURE:', err);

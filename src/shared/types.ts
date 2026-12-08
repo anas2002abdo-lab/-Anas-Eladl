@@ -680,9 +680,25 @@ export interface AdminUserDetail {
   role_name_en: string;
   is_active: boolean;
   permissions: string[];
+  delegated_services?: string[];
   custom_permissions?: string[] | null;
   last_login_at: string | null;
   created_at: string;
+}
+
+export interface AdminDelegatableService {
+  key: string;
+  group: 'core_stores' | 'ops_customers' | 'finance_system';
+  label_ar: string;
+  label_en: string;
+  desc_ar: string;
+  permissions: string[];
+}
+
+export interface AdminServiceGroup {
+  id: 'core_stores' | 'ops_customers' | 'finance_system';
+  label_ar: string;
+  label_en: string;
 }
 
 export interface FinancialModelInput {

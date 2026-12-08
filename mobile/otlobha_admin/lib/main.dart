@@ -13,14 +13,18 @@ import 'core/admin_push_service.dart';
 import 'core/admin_theme.dart';
 import 'core/ws_backoff.dart';
 import 'screens/admin_login_screen.dart';
-import 'screens/alerts_center_screen.dart';
+import 'screens/captains_fleet_screen.dart';
+import 'screens/catalog_and_stores_services_screen.dart';
 import 'screens/finance_hub_screen.dart';
-import 'screens/fleet_and_merchants_screen.dart';
+import 'screens/merchants_prep_screen.dart';
+import 'screens/notifications_campaigns_screen.dart';
+import 'screens/operations_services_screen.dart';
 import 'screens/order_detail_screen.dart';
 import 'screens/orders_monitor_screen.dart';
 import 'screens/role_dashboard_screen.dart';
 import 'screens/staff_and_governance_screen.dart';
 import 'screens/support_center_screen.dart';
+import 'screens/system_and_pricing_services_screen.dart';
 import 'screens/tasks_screen.dart';
 import 'screens/unified_search_screen.dart';
 import 'widgets/admin_ui.dart';
@@ -134,6 +138,7 @@ class _AdminRootGateState extends State<AdminRootGate> {
 
 class _NavItem {
   final String keyId;
+  final String groupId; // top | core_stores | ops_customers | finance_system
   final String label;
   final IconData icon;
   final WidgetBuilder builder;
@@ -141,6 +146,7 @@ class _NavItem {
 
   const _NavItem({
     required this.keyId,
+    required this.groupId,
     required this.label,
     required this.icon,
     required this.builder,
@@ -169,9 +175,10 @@ class _AdminShellState extends State<AdminShell> with WidgetsBindingObserver {
 
   String _activeKey = 'dashboard';
   final List<String> _navHistory = <String>[];
+  final Set<String> _visitedKeys = <String>{'dashboard'};
   String _ordersInitialFilter = 'all';
-  int _fleetInitialTab = 0;
   String? _focusedTaskId;
+  int _notificationsInitialTab = 0;
   bool _loadingDashboard = true;
   bool _wsConnected = false;
   Map<String, dynamic>? _dashboardData;
@@ -228,11 +235,12 @@ class _AdminShellState extends State<AdminShell> with WidgetsBindingObserver {
       if (recordHistory) {
         _navHistory.remove(targetKey);
         _navHistory.add(_activeKey);
-        if (_navHistory.length > 15) {
+        if (_navHistory.length > 20) {
           _navHistory.removeAt(0);
         }
       }
       _activeKey = targetKey;
+      _visitedKeys.add(targetKey);
     });
   }
 
@@ -268,6 +276,7 @@ class _AdminShellState extends State<AdminShell> with WidgetsBindingObserver {
       }
     }
     if (alertId.isNotEmpty || deepLink == 'alerts' || deepLink == 'notifications') {
+      _notificationsInitialTab = 1;
       _navigateToKey('alerts');
       return;
     }
@@ -280,9 +289,11 @@ class _AdminShellState extends State<AdminShell> with WidgetsBindingObserver {
     } else if (deepLink == 'finance' && widget.user.canViewFinance) {
       _navigateToKey('finance');
     } else if (deepLink == 'fleet' && widget.user.canViewFleet) {
-      _fleetInitialTab = 0;
-      _navigateToKey('fleet_merchants');
+      _navigateToKey('captains');
+    } else if (deepLink == 'merchants' && widget.user.canViewMerchants) {
+      _navigateToKey('merchants');
     } else {
+      _notificationsInitialTab = 1;
       _navigateToKey('alerts');
     }
   }
@@ -404,10 +415,7 @@ class _AdminShellState extends State<AdminShell> with WidgetsBindingObserver {
           title: const Text('تسجيل الخروج', style: TextStyle(fontWeight: FontWeight.w800)),
           content: const Text('هل تريد تسجيل الخروج من حساب الإدارة على هذا الجهاز؟'),
           actions: [
-            TextButton(
-              onPressed: () => Navigator.pop(ctx, false),
-              child: const Text('إلغاء'),
-            ),
+            TextButton(onPressed: () => Navigator.pop(ctx, false), child: const Text('إلغاء')),
             FilledButton(
               style: FilledButton.styleFrom(backgroundColor: AdminPalette.danger),
               onPressed: () => Navigator.pop(ctx, true),
@@ -427,26 +435,19 @@ class _AdminShellState extends State<AdminShell> with WidgetsBindingObserver {
   }
 
   Future<void> _handleHardwareBack() async {
-    // 1. Close open Drawer first
     if (_scaffoldKey.currentState?.isDrawerOpen == true) {
       Navigator.of(context).pop();
       return;
     }
-
-    // 2. Pop back through real tab navigation history
     if (_navHistory.isNotEmpty) {
       final prev = _navHistory.removeLast();
       setState(() => _activeKey = prev);
       return;
     }
-
-    // 3. If not on Dashboard, return to Dashboard before considering exit
     if (_activeKey != 'dashboard') {
       setState(() => _activeKey = 'dashboard');
       return;
     }
-
-    // 4. On Dashboard: confirm before exiting app to prevent accidental exit
     final shouldExit = await showDialog<bool>(
       context: context,
       builder: (ctx) => Directionality(
@@ -455,10 +456,7 @@ class _AdminShellState extends State<AdminShell> with WidgetsBindingObserver {
           title: const Text('تأكيد الخروج', style: TextStyle(fontWeight: FontWeight.w800)),
           content: const Text('هل تريد إغلاق تطبيق اطلبها الإدارة؟'),
           actions: [
-            TextButton(
-              onPressed: () => Navigator.pop(ctx, false),
-              child: const Text('البقاء في التطبيق'),
-            ),
+            TextButton(onPressed: () => Navigator.pop(ctx, false), child: const Text('البقاء في التطبيق')),
             FilledButton(
               style: FilledButton.styleFrom(backgroundColor: AdminPalette.orange),
               onPressed: () => Navigator.pop(ctx, true),
@@ -468,7 +466,6 @@ class _AdminShellState extends State<AdminShell> with WidgetsBindingObserver {
         ),
       ),
     );
-
     if (shouldExit == true) {
       await SystemNavigator.pop();
     }
@@ -482,14 +479,17 @@ class _AdminShellState extends State<AdminShell> with WidgetsBindingObserver {
           '${widget.user.isSuperAdmin ? (tasksMap?['total_open'] ?? 0) : (tasksMap?['my_open_count'] ?? 0)}',
         ) ??
         0;
+    final u = widget.user;
 
     final items = <_NavItem>[
+      // Top Core
       _NavItem(
         keyId: 'dashboard',
+        groupId: 'top',
         label: 'الرئيسية',
         icon: Icons.home_rounded,
         builder: (_) => RoleDashboardScreen(
-          user: widget.user,
+          user: u,
           dashboardData: _dashboardData,
           loading: _loadingDashboard,
           onRefresh: _loadDashboard,
@@ -497,97 +497,279 @@ class _AdminShellState extends State<AdminShell> with WidgetsBindingObserver {
           onOpenOrder: _openOrderDetail,
         ),
       ),
-    ];
-
-    if (widget.user.canViewOrders) {
-      items.add(
-        _NavItem(
-          keyId: 'orders',
-          label: 'الطلبات',
-          icon: Icons.shopping_cart_rounded,
-          builder: (_) => OrdersMonitorScreen(
-            api: widget.api,
-            user: widget.user,
-            initialFilter: _ordersInitialFilter,
-          ),
-        ),
-      );
-    }
-
-    items.add(
       _NavItem(
         keyId: 'tasks',
+        groupId: 'top',
         label: 'المهام والتكليفات',
         icon: Icons.assignment_turned_in_rounded,
         badgeCount: openTasks,
         builder: (_) => TasksScreen(
           api: widget.api,
-          user: widget.user,
+          user: u,
           initialTaskId: _focusedTaskId,
           onTasksChanged: _loadDashboard,
         ),
       ),
-    );
 
-    if (widget.user.canViewFleet || widget.user.canViewMerchants) {
-      items.add(
+      // ============================================================
+      // Group 1: رئيسية وربط المتاجر
+      // ============================================================
+      if (u.canAccessService('central_catalog'))
         _NavItem(
-          keyId: 'fleet_merchants',
-          label: 'الكباتن والمتاجر',
-          icon: Icons.delivery_dining_rounded,
-          builder: (_) => FleetAndMerchantsScreen(
+          keyId: 'central_catalog',
+          groupId: 'core_stores',
+          label: 'الكتالوج المركزي والمقارنة',
+          icon: Icons.compare_arrows_rounded,
+          builder: (_) => CatalogAndStoresServicesScreen(
             api: widget.api,
-            user: widget.user,
-            initialTab: _fleetInitialTab,
+            user: u,
+            serviceKey: 'central_catalog',
           ),
         ),
-      );
-    }
-
-    if (widget.user.canViewFinance) {
-      items.add(
+      if (u.canAccessService('merchant_products'))
         _NavItem(
-          keyId: 'finance',
-          label: 'التقارير والمالية',
-          icon: Icons.bar_chart_rounded,
-          builder: (_) => FinanceHubScreen(api: widget.api, user: widget.user),
+          keyId: 'merchant_products',
+          groupId: 'core_stores',
+          label: 'منتجات المتاجر والأقسام',
+          icon: Icons.inventory_rounded,
+          builder: (_) => CatalogAndStoresServicesScreen(
+            api: widget.api,
+            user: u,
+            serviceKey: 'merchant_products',
+          ),
         ),
-      );
-    }
+      if (u.canAccessService('smart_recipes'))
+        _NavItem(
+          keyId: 'smart_recipes',
+          groupId: 'core_stores',
+          label: 'الوصفات الذكية',
+          icon: Icons.auto_awesome_rounded,
+          builder: (_) => CatalogAndStoresServicesScreen(
+            api: widget.api,
+            user: u,
+            serviceKey: 'smart_recipes',
+          ),
+        ),
+      if (u.canAccessService('invoice_design'))
+        _NavItem(
+          keyId: 'invoice_design',
+          groupId: 'core_stores',
+          label: 'تصميم فاتورة العميل',
+          icon: Icons.receipt_long_rounded,
+          builder: (_) => CatalogAndStoresServicesScreen(
+            api: widget.api,
+            user: u,
+            serviceKey: 'invoice_design',
+          ),
+        ),
 
-    items.add(
-      _NavItem(
-        keyId: 'alerts',
-        label: 'الإشعارات',
-        icon: Icons.notifications_rounded,
-        badgeCount: openAlerts,
-        builder: (_) => AlertsCenterScreen(api: widget.api, user: widget.user),
-      ),
-    );
-
-    if (widget.user.canViewSupport) {
-      items.add(
+      // ============================================================
+      // Group 2: التشغيل والعملاء
+      // ============================================================
+      if (u.canAccessService('merchant_requests'))
+        _NavItem(
+          keyId: 'merchant_requests',
+          groupId: 'ops_customers',
+          label: 'طلبات انضمام التجار',
+          icon: Icons.how_to_reg_rounded,
+          builder: (_) => OperationsServicesScreen(
+            api: widget.api,
+            user: u,
+            serviceKey: 'merchant_requests',
+          ),
+        ),
+      if (u.canViewOrders)
+        _NavItem(
+          keyId: 'orders',
+          groupId: 'ops_customers',
+          label: 'إدارة الطلبات',
+          icon: Icons.receipt_rounded,
+          builder: (_) => OrdersMonitorScreen(
+            api: widget.api,
+            user: u,
+            initialFilter: _ordersInitialFilter,
+          ),
+        ),
+      if (u.canViewMerchants)
+        _NavItem(
+          keyId: 'merchants',
+          groupId: 'ops_customers',
+          label: 'التجار والصيدليات والتجهيز',
+          icon: Icons.storefront_rounded,
+          builder: (_) => MerchantsPrepScreen(api: widget.api, user: u),
+        ),
+      if (u.canAccessService('store_reviews'))
+        _NavItem(
+          keyId: 'store_reviews',
+          groupId: 'ops_customers',
+          label: 'تقييمات المتاجر والرقابة',
+          icon: Icons.star_rate_rounded,
+          builder: (_) => OperationsServicesScreen(
+            api: widget.api,
+            user: u,
+            serviceKey: 'store_reviews',
+          ),
+        ),
+      if (u.canAccessService('rides'))
+        _NavItem(
+          keyId: 'rides',
+          groupId: 'ops_customers',
+          label: 'إدارة المشاوير',
+          icon: Icons.local_taxi_rounded,
+          builder: (_) => OperationsServicesScreen(
+            api: widget.api,
+            user: u,
+            serviceKey: 'rides',
+          ),
+        ),
+      if (u.canAccessService('parcels'))
+        _NavItem(
+          keyId: 'parcels',
+          groupId: 'ops_customers',
+          label: 'اطلبها طرود وانقل أشيائك',
+          icon: Icons.local_shipping_rounded,
+          builder: (_) => OperationsServicesScreen(
+            api: widget.api,
+            user: u,
+            serviceKey: 'parcels',
+          ),
+        ),
+      if (u.canAccessService('services_craftsmen'))
+        _NavItem(
+          keyId: 'services_craftsmen',
+          groupId: 'ops_customers',
+          label: 'اطلبها خدمات والصنايعية',
+          icon: Icons.handyman_rounded,
+          builder: (_) => OperationsServicesScreen(
+            api: widget.api,
+            user: u,
+            serviceKey: 'services_craftsmen',
+          ),
+        ),
+      if (u.canAccessService('customers'))
+        _NavItem(
+          keyId: 'customers',
+          groupId: 'ops_customers',
+          label: 'العملاء والمستخدمون',
+          icon: Icons.people_alt_rounded,
+          builder: (_) => OperationsServicesScreen(
+            api: widget.api,
+            user: u,
+            serviceKey: 'customers',
+          ),
+        ),
+      if (u.canViewFleet)
+        _NavItem(
+          keyId: 'captains',
+          groupId: 'ops_customers',
+          label: 'الكباتن وتوثيق المركبات',
+          icon: Icons.two_wheeler_rounded,
+          builder: (_) => CaptainsFleetScreen(api: widget.api, user: u),
+        ),
+      if (u.canAccessService('market_management'))
+        _NavItem(
+          keyId: 'market_management',
+          groupId: 'ops_customers',
+          label: 'إدارة السوق',
+          icon: Icons.local_mall_rounded,
+          builder: (_) => OperationsServicesScreen(
+            api: widget.api,
+            user: u,
+            serviceKey: 'market_management',
+          ),
+        ),
+      if (u.canViewSupport)
         _NavItem(
           keyId: 'support',
-          label: 'المساعدة والدعم',
+          groupId: 'ops_customers',
+          label: 'التواصل مع العملاء والدعم',
           icon: Icons.headset_mic_rounded,
-          builder: (_) => SupportCenterScreen(api: widget.api, user: widget.user),
+          builder: (_) => SupportCenterScreen(api: widget.api, user: u),
         ),
-      );
-    }
+      if (u.canAccessService('auto_chat_messages'))
+        _NavItem(
+          keyId: 'auto_chat_messages',
+          groupId: 'ops_customers',
+          label: 'رسائل الشات التلقائية',
+          icon: Icons.smart_toy_rounded,
+          builder: (_) => OperationsServicesScreen(
+            api: widget.api,
+            user: u,
+            serviceKey: 'auto_chat_messages',
+          ),
+        ),
+      _NavItem(
+        keyId: 'alerts',
+        groupId: 'ops_customers',
+        label: 'الإشعارات والحملات',
+        icon: Icons.campaign_rounded,
+        badgeCount: openAlerts,
+        builder: (_) => NotificationsCampaignsScreen(
+          api: widget.api,
+          user: u,
+          initialTab: _notificationsInitialTab,
+        ),
+      ),
 
-    items.add(
+      // ============================================================
+      // Group 3: المالية والنظام
+      // ============================================================
+      if (u.canAccessService('pricing_finance'))
+        _NavItem(
+          keyId: 'pricing_finance',
+          groupId: 'finance_system',
+          label: 'التسعير والتوزيع والمالية',
+          icon: Icons.price_change_rounded,
+          builder: (_) => SystemAndPricingServicesScreen(
+            api: widget.api,
+            user: u,
+            serviceKey: 'pricing_finance',
+          ),
+        ),
+      if (u.canAccessService('services_zones'))
+        _NavItem(
+          keyId: 'services_zones',
+          groupId: 'finance_system',
+          label: 'الخدمات ومناطق المنزلة',
+          icon: Icons.map_rounded,
+          builder: (_) => SystemAndPricingServicesScreen(
+            api: widget.api,
+            user: u,
+            serviceKey: 'services_zones',
+          ),
+        ),
+      if (u.canViewFinance)
+        _NavItem(
+          keyId: 'finance',
+          groupId: 'finance_system',
+          label: 'الدفتر المالي والمحافظ',
+          icon: Icons.account_balance_wallet_rounded,
+          builder: (_) => FinanceHubScreen(api: widget.api, user: u),
+        ),
+      if (u.canAccessService('cloud_database'))
+        _NavItem(
+          keyId: 'cloud_database',
+          groupId: 'finance_system',
+          label: 'قاعدة البيانات السحابية',
+          icon: Icons.cloud_sync_rounded,
+          builder: (_) => SystemAndPricingServicesScreen(
+            api: widget.api,
+            user: u,
+            serviceKey: 'cloud_database',
+          ),
+        ),
       _NavItem(
         keyId: 'governance',
-        label: widget.user.canManageStaff ? 'الإعدادات والحوكمة' : 'الإعدادات',
-        icon: Icons.settings_rounded,
+        groupId: 'finance_system',
+        label: u.canManageStaff ? 'الصلاحيات والشكاوى' : 'الإعدادات والحساب',
+        icon: Icons.admin_panel_settings_rounded,
         builder: (_) => StaffAndGovernanceScreen(
           api: widget.api,
-          user: widget.user,
+          user: u,
           onLoggedOut: widget.onLoggedOut,
         ),
       ),
-    );
+    ];
 
     return items;
   }
@@ -606,12 +788,11 @@ class _AdminShellState extends State<AdminShell> with WidgetsBindingObserver {
         _navigateToKey('tasks');
         break;
       case 'fleet':
-        _fleetInitialTab = 0;
-        _navigateToKey('fleet_merchants');
+      case 'captains':
+        _navigateToKey('captains');
         break;
       case 'merchants':
-        _fleetInitialTab = 1;
-        _navigateToKey('fleet_merchants');
+        _navigateToKey('merchants');
         break;
       case 'support':
         _navigateToKey('support');
@@ -621,6 +802,8 @@ class _AdminShellState extends State<AdminShell> with WidgetsBindingObserver {
         _navigateToKey('finance');
         break;
       case 'alerts':
+      case 'notifications':
+        _notificationsInitialTab = 0;
         _navigateToKey('alerts');
         break;
       case 'staff':
@@ -634,32 +817,58 @@ class _AdminShellState extends State<AdminShell> with WidgetsBindingObserver {
   }
 
   List<_NavItem> _selectBottomItems(List<_NavItem> all) {
-    // Keep bottom bar crisp (4 items matching mockup: الرئيسية، المهام/التقارير، الإشعارات، الطلبات/المساعدة)
     final preferredOrder = <String>[
       'dashboard',
       if (widget.user.canViewOrders) 'orders',
-      'tasks',
+      if (widget.user.canViewFleet) 'captains',
+      if (widget.user.canViewMerchants) 'merchants',
       'alerts',
       if (widget.user.canViewFinance) 'finance',
       if (widget.user.canViewSupport) 'support',
+      'tasks',
     ];
     final result = <_NavItem>[];
     for (final k in preferredOrder) {
       final idx = all.indexWhere((n) => n.keyId == k);
-      if (idx >= 0 && result.length < 4) {
+      if (idx >= 0 && result.length < 5) {
         result.add(all[idx]);
       }
     }
     return result;
   }
 
+  String _shortBottomLabel(String keyId, String fallback) {
+    switch (keyId) {
+      case 'dashboard':
+        return 'الرئيسية';
+      case 'orders':
+        return 'الطلبات';
+      case 'captains':
+        return 'الكباتن';
+      case 'merchants':
+        return 'المتاجر';
+      case 'alerts':
+        return 'الإشعارات';
+      case 'finance':
+        return 'المالية';
+      case 'support':
+        return 'الدعم';
+      case 'tasks':
+        return 'المهام';
+      default:
+        return fallback;
+    }
+  }
+
   @override
   Widget build(BuildContext context) {
     final p = AdminPalette.of(context);
+    final isDark = AdminThemeController.instance.isDark;
     final navItems = _buildNavItems();
     var currentIndex = navItems.indexWhere((n) => n.keyId == _activeKey);
     if (currentIndex < 0) currentIndex = 0;
     final activeItem = navItems[currentIndex];
+    _visitedKeys.add(activeItem.keyId);
     final bottomItems = _selectBottomItems(navItems);
     final alertsMap = (_dashboardData?['alerts'] as Map?)?.cast<String, dynamic>();
     final openAlerts = int.tryParse('${alertsMap?['open'] ?? 0}') ?? 0;
@@ -699,7 +908,8 @@ class _AdminShellState extends State<AdminShell> with WidgetsBindingObserver {
                   ),
                 ),
                 const SizedBox(width: 8),
-                // Center: Brand Logo & Active screen title
+
+                // Center: Brand Logo or Active Screen Title
                 Expanded(
                   child: Center(
                     child: activeItem.keyId == 'dashboard'
@@ -709,49 +919,53 @@ class _AdminShellState extends State<AdminShell> with WidgetsBindingObserver {
                             children: [
                               Text(
                                 activeItem.label,
+                                maxLines: 1,
+                                overflow: TextOverflow.ellipsis,
                                 style: TextStyle(
                                   color: p.ink,
-                                  fontSize: 15.5,
-                                  fontWeight: FontWeight.w800,
+                                  fontSize: 15,
+                                  fontWeight: FontWeight.w900,
                                 ),
                               ),
-                              Text(
-                                widget.user.roleNameAr,
-                                style: TextStyle(color: p.muted, fontSize: 11),
+                              Row(
+                                mainAxisSize: MainAxisSize.min,
+                                children: [
+                                  Container(
+                                    width: 6,
+                                    height: 6,
+                                    decoration: BoxDecoration(
+                                      color: _wsConnected ? AdminPalette.emerald : AdminPalette.warning,
+                                      shape: BoxShape.circle,
+                                    ),
+                                  ),
+                                  const SizedBox(width: 4),
+                                  Text(
+                                    widget.user.roleNameAr,
+                                    style: TextStyle(color: p.muted, fontSize: 10.5, fontWeight: FontWeight.w700),
+                                  ),
+                                ],
                               ),
                             ],
                           ),
                   ),
                 ),
-                // Left side (RTL end): Live chip + Search + Bell with badge
-                Container(
-                  padding: const EdgeInsets.symmetric(horizontal: 8, vertical: 4),
-                  decoration: BoxDecoration(
-                    color: p.surface,
-                    borderRadius: BorderRadius.circular(18),
-                    border: Border.all(color: p.border),
-                  ),
-                  child: Row(
-                    mainAxisSize: MainAxisSize.min,
-                    children: [
-                      Container(
-                        width: 7,
-                        height: 7,
-                        decoration: BoxDecoration(
-                          color: _wsConnected ? AdminPalette.emerald : AdminPalette.warning,
-                          shape: BoxShape.circle,
-                        ),
-                      ),
-                      const SizedBox(width: 5),
-                      Text(
-                        _wsConnected ? 'متصل الآن' : 'تحديث...',
-                        style: TextStyle(
-                          color: p.ink,
-                          fontSize: 10.5,
-                          fontWeight: FontWeight.w700,
-                        ),
-                      ),
-                    ],
+
+                // Left side (RTL end): Moon/Sun Quick Switch (Mockups 2, 3, 4) + Search + Bell
+                InkWell(
+                  onTap: () => AdminThemeController.instance.toggle(),
+                  borderRadius: BorderRadius.circular(20),
+                  child: Container(
+                    padding: const EdgeInsets.symmetric(horizontal: 8, vertical: 6),
+                    decoration: BoxDecoration(
+                      color: p.surfaceAlt,
+                      borderRadius: BorderRadius.circular(20),
+                      border: Border.all(color: p.border),
+                    ),
+                    child: Icon(
+                      isDark ? Icons.nightlight_round : Icons.wb_sunny_rounded,
+                      size: 17,
+                      color: isDark ? AdminPalette.purpleGlow : AdminPalette.orange,
+                    ),
                   ),
                 ),
                 const SizedBox(width: 4),
@@ -768,7 +982,10 @@ class _AdminShellState extends State<AdminShell> with WidgetsBindingObserver {
                   },
                 ),
                 InkWell(
-                  onTap: () => _navigateToKey('alerts'),
+                  onTap: () {
+                    _notificationsInitialTab = 1;
+                    _navigateToKey('alerts');
+                  },
                   borderRadius: BorderRadius.circular(20),
                   child: Padding(
                     padding: const EdgeInsets.all(4),
@@ -784,7 +1001,6 @@ class _AdminShellState extends State<AdminShell> with WidgetsBindingObserver {
                               padding: const EdgeInsets.symmetric(horizontal: 5, vertical: 1),
                               decoration: const BoxDecoration(
                                 color: AdminPalette.danger,
-                                shape: BoxShape.rectangle,
                                 borderRadius: BorderRadius.all(Radius.circular(10)),
                               ),
                               child: Text(
@@ -805,10 +1021,15 @@ class _AdminShellState extends State<AdminShell> with WidgetsBindingObserver {
             ),
           ),
           drawer: _buildSideDrawer(p, navItems, activeItem.keyId),
-          // IndexedStack preserves scroll position and state of visited screens when switching back
+          // Lazily build only visited screens while preserving state when navigating back!
           body: IndexedStack(
             index: currentIndex,
-            children: navItems.map((item) => item.builder(context)).toList(),
+            children: navItems.map((item) {
+              if (_visitedKeys.contains(item.keyId)) {
+                return item.builder(context);
+              }
+              return const SizedBox.shrink();
+            }).toList(),
           ),
           bottomNavigationBar: _buildBottomBar(p, bottomItems, activeItem.keyId),
         ),
@@ -818,8 +1039,15 @@ class _AdminShellState extends State<AdminShell> with WidgetsBindingObserver {
 
   Widget _buildSideDrawer(AdminPalette p, List<_NavItem> navItems, String activeKey) {
     final isDark = AdminThemeController.instance.isDark;
+    final topItems = navItems.where((n) => n.groupId == 'top').toList();
+    final groupDefs = const [
+      ('core_stores', 'رئيسية وربط المتاجر', Icons.store_mall_directory_rounded, AdminPalette.purpleGlow),
+      ('ops_customers', 'التشغيل والعملاء', Icons.rocket_launch_rounded, AdminPalette.orange),
+      ('finance_system', 'المالية والنظام', Icons.account_balance_rounded, AdminPalette.emerald),
+    ];
+
     return Drawer(
-      width: 295,
+      width: 305,
       backgroundColor: p.navBg,
       shape: const RoundedRectangleBorder(
         borderRadius: BorderRadius.horizontal(left: Radius.circular(24)),
@@ -827,13 +1055,13 @@ class _AdminShellState extends State<AdminShell> with WidgetsBindingObserver {
       child: SafeArea(
         child: Column(
           children: [
-            // Brand Header matching reference mockup
+            // Brand Header
             Padding(
-              padding: const EdgeInsets.fromLTRB(18, 18, 18, 14),
+              padding: const EdgeInsets.fromLTRB(16, 16, 16, 10),
               child: Column(
                 children: [
-                  const OtlobhaBrandMark(size: 42, subtitle: 'إدارة أسهل .. لعمل أكبر'),
-                  const SizedBox(height: 12),
+                  const OtlobhaBrandMark(size: 40, subtitle: 'إدارة أسهل .. لعمل أكبر'),
+                  const SizedBox(height: 10),
                   Container(
                     padding: const EdgeInsets.symmetric(horizontal: 12, vertical: 8),
                     decoration: BoxDecoration(
@@ -857,11 +1085,7 @@ class _AdminShellState extends State<AdminShell> with WidgetsBindingObserver {
                                 widget.user.fullName,
                                 maxLines: 1,
                                 overflow: TextOverflow.ellipsis,
-                                style: TextStyle(
-                                  color: p.ink,
-                                  fontSize: 13,
-                                  fontWeight: FontWeight.w800,
-                                ),
+                                style: TextStyle(color: p.ink, fontSize: 13, fontWeight: FontWeight.w800),
                               ),
                               Text(
                                 widget.user.roleNameAr,
@@ -883,85 +1107,48 @@ class _AdminShellState extends State<AdminShell> with WidgetsBindingObserver {
               ),
             ),
 
-            // Role-scoped Navigation Items with glowing purple active pill & orange side accent
+            // Categorized 3-Group Super Admin / Delegated Services Drawer
             Expanded(
               child: ListView(
                 padding: const EdgeInsets.symmetric(horizontal: 12, vertical: 4),
-                children: navItems.map((item) {
-                  final selected = item.keyId == activeKey;
-                  return Padding(
-                    padding: const EdgeInsets.only(bottom: 6),
-                    child: InkWell(
-                      onTap: () {
-                        Navigator.of(context).pop();
-                        _navigateToKey(item.keyId);
-                      },
-                      borderRadius: BorderRadius.circular(14),
-                      child: Container(
-                        padding: const EdgeInsets.symmetric(horizontal: 14, vertical: 11),
-                        decoration: BoxDecoration(
-                          gradient: selected
-                              ? const LinearGradient(
-                                  colors: [Color(0xFF9333EA), Color(0xFF5B21B6)],
-                                  begin: Alignment.centerRight,
-                                  end: Alignment.centerLeft,
-                                )
-                              : null,
-                          borderRadius: BorderRadius.circular(14),
-                          border: selected
-                              ? const Border(
-                                  right: BorderSide(color: AdminPalette.orange, width: 4),
-                                )
-                              : null,
-                        ),
-                        child: Row(
-                          children: [
-                            Icon(
-                              item.icon,
-                              size: 21,
-                              color: selected ? Colors.white : p.muted,
-                            ),
-                            const SizedBox(width: 12),
-                            Expanded(
-                              child: Text(
-                                item.label,
+                children: [
+                  ...topItems.map((item) => _buildDrawerTile(p, item, item.keyId == activeKey)),
+                  for (final g in groupDefs)
+                    ...() {
+                      final groupItems = navItems.where((n) => n.groupId == g.$1).toList();
+                      if (groupItems.isEmpty) return <Widget>[];
+                      return <Widget>[
+                        Padding(
+                          padding: const EdgeInsets.fromLTRB(8, 12, 8, 6),
+                          child: Row(
+                            children: [
+                              Icon(g.$3, size: 14, color: g.$4),
+                              const SizedBox(width: 6),
+                              Text(
+                                g.$2,
                                 style: TextStyle(
-                                  color: selected ? Colors.white : p.ink,
-                                  fontSize: 13.5,
-                                  fontWeight: selected ? FontWeight.w800 : FontWeight.w700,
+                                  color: g.$4,
+                                  fontSize: 11.5,
+                                  fontWeight: FontWeight.w900,
                                 ),
                               ),
-                            ),
-                            if (item.badgeCount > 0)
-                              Container(
-                                padding: const EdgeInsets.symmetric(horizontal: 7, vertical: 2),
-                                decoration: BoxDecoration(
-                                  color: AdminPalette.danger,
-                                  borderRadius: BorderRadius.circular(12),
-                                ),
-                                child: Text(
-                                  '${item.badgeCount}',
-                                  style: const TextStyle(
-                                    color: Colors.white,
-                                    fontSize: 11,
-                                    fontWeight: FontWeight.w800,
-                                  ),
-                                ),
-                              ),
-                          ],
+                              const SizedBox(width: 8),
+                              Expanded(child: Divider(color: p.border, height: 1)),
+                            ],
+                          ),
                         ),
-                      ),
-                    ),
-                  );
-                }).toList(),
+                        ...groupItems.map((item) => _buildDrawerTile(p, item, item.keyId == activeKey)),
+                      ];
+                    }(),
+                ],
               ),
             ),
 
-            // Dark/Light Mode Switch matching reference mockup
+            // Dark/Light Mode Switch
             Padding(
               padding: const EdgeInsets.fromLTRB(14, 6, 14, 8),
               child: Container(
-                padding: const EdgeInsets.symmetric(horizontal: 14, vertical: 4),
+                padding: const EdgeInsets.symmetric(horizontal: 14, vertical: 2),
                 decoration: BoxDecoration(
                   color: p.surfaceAlt,
                   borderRadius: BorderRadius.circular(14),
@@ -972,13 +1159,13 @@ class _AdminShellState extends State<AdminShell> with WidgetsBindingObserver {
                     Icon(
                       isDark ? Icons.dark_mode_rounded : Icons.light_mode_rounded,
                       color: isDark ? AdminPalette.purpleGlow : AdminPalette.orange,
-                      size: 20,
+                      size: 19,
                     ),
                     const SizedBox(width: 10),
                     Expanded(
                       child: Text(
                         isDark ? 'الوضع الليلي' : 'الوضع النهاري',
-                        style: TextStyle(color: p.ink, fontSize: 13, fontWeight: FontWeight.w700),
+                        style: TextStyle(color: p.ink, fontSize: 12.5, fontWeight: FontWeight.w700),
                       ),
                     ),
                     Switch(
@@ -992,78 +1179,86 @@ class _AdminShellState extends State<AdminShell> with WidgetsBindingObserver {
               ),
             ),
 
-            // Promo Banner Card matching reference mockup
+            // Logout Button
             Padding(
-              padding: const EdgeInsets.fromLTRB(14, 0, 14, 10),
-              child: Container(
-                padding: const EdgeInsets.all(12),
-                decoration: BoxDecoration(
-                  gradient: const LinearGradient(
-                    colors: [Color(0xFF4C1D95), Color(0xFF1E1B4B)],
-                    begin: Alignment.topRight,
-                    end: Alignment.bottomLeft,
-                  ),
-                  borderRadius: BorderRadius.circular(16),
-                  border: Border.all(color: AdminPalette.purpleGlow.withValues(alpha: 0.4)),
-                ),
-                child: const Row(
-                  children: [
-                    Expanded(
-                      child: Column(
-                        crossAxisAlignment: CrossAxisAlignment.start,
-                        children: [
-                          Text(
-                            'اطلبها ..',
-                            style: TextStyle(
-                              color: Colors.white,
-                              fontSize: 13.5,
-                              fontWeight: FontWeight.w900,
-                            ),
-                          ),
-                          SizedBox(height: 2),
-                          Text(
-                            'منصة إدارة شاملة لخدمات التوصيل',
-                            style: TextStyle(
-                              color: Color(0xFFCBD5E1),
-                              fontSize: 11,
-                              fontWeight: FontWeight.w600,
-                            ),
-                          ),
-                        ],
-                      ),
-                    ),
-                    SizedBox(width: 8),
-                    Icon(Icons.rocket_launch_rounded, color: AdminPalette.orange, size: 28),
-                  ],
-                ),
-              ),
-            ),
-
-            // Red-outlined Logout Button matching reference mockup
-            Padding(
-              padding: const EdgeInsets.fromLTRB(14, 0, 14, 14),
+              padding: const EdgeInsets.fromLTRB(14, 0, 14, 12),
               child: SizedBox(
                 width: double.infinity,
                 child: OutlinedButton.icon(
                   style: OutlinedButton.styleFrom(
                     foregroundColor: AdminPalette.danger,
                     side: const BorderSide(color: AdminPalette.danger, width: 1.4),
-                    padding: const EdgeInsets.symmetric(vertical: 12),
+                    padding: const EdgeInsets.symmetric(vertical: 11),
                     shape: RoundedRectangleBorder(borderRadius: BorderRadius.circular(14)),
                   ),
                   onPressed: () {
                     Navigator.of(context).pop();
                     _confirmAndLogout();
                   },
-                  icon: const Icon(Icons.logout_rounded, size: 19),
-                  label: const Text(
-                    'تسجيل الخروج',
-                    style: TextStyle(fontWeight: FontWeight.w800, fontSize: 13.5),
-                  ),
+                  icon: const Icon(Icons.logout_rounded, size: 18),
+                  label: const Text('تسجيل الخروج', style: TextStyle(fontWeight: FontWeight.w800, fontSize: 13)),
                 ),
               ),
             ),
           ],
+        ),
+      ),
+    );
+  }
+
+  Widget _buildDrawerTile(AdminPalette p, _NavItem item, bool selected) {
+    return Padding(
+      padding: const EdgeInsets.only(bottom: 4),
+      child: InkWell(
+        onTap: () {
+          Navigator.of(context).pop();
+          if (item.keyId == 'alerts') _notificationsInitialTab = 0;
+          _navigateToKey(item.keyId);
+        },
+        borderRadius: BorderRadius.circular(13),
+        child: Container(
+          padding: const EdgeInsets.symmetric(horizontal: 12, vertical: 9),
+          decoration: BoxDecoration(
+            gradient: selected
+                ? const LinearGradient(
+                    colors: [Color(0xFF9333EA), Color(0xFF5B21B6)],
+                    begin: Alignment.centerRight,
+                    end: Alignment.centerLeft,
+                  )
+                : null,
+            borderRadius: BorderRadius.circular(13),
+            border: selected ? const Border(right: BorderSide(color: AdminPalette.orange, width: 4)) : null,
+          ),
+          child: Row(
+            children: [
+              Icon(item.icon, size: 19, color: selected ? Colors.white : p.muted),
+              const SizedBox(width: 10),
+              Expanded(
+                child: Text(
+                  item.label,
+                  maxLines: 1,
+                  overflow: TextOverflow.ellipsis,
+                  style: TextStyle(
+                    color: selected ? Colors.white : p.ink,
+                    fontSize: 12.5,
+                    fontWeight: selected ? FontWeight.w800 : FontWeight.w700,
+                  ),
+                ),
+              ),
+              if (item.badgeCount > 0)
+                Container(
+                  padding: const EdgeInsets.symmetric(horizontal: 6, vertical: 2),
+                  decoration: BoxDecoration(
+                    color: AdminPalette.danger,
+                    borderRadius: BorderRadius.circular(12),
+                  ),
+                  child: Text(
+                    '${item.badgeCount}',
+                    style: const TextStyle(color: Colors.white, fontSize: 10.5, fontWeight: FontWeight.w800),
+                  ),
+                ),
+            ],
+          ),
         ),
       ),
     );
@@ -1092,7 +1287,10 @@ class _AdminShellState extends State<AdminShell> with WidgetsBindingObserver {
               final selected = item.keyId == activeKey;
               return Expanded(
                 child: InkWell(
-                  onTap: () => _navigateToKey(item.keyId),
+                  onTap: () {
+                    if (item.keyId == 'alerts') _notificationsInitialTab = 0;
+                    _navigateToKey(item.keyId);
+                  },
                   child: Column(
                     mainAxisAlignment: MainAxisAlignment.center,
                     children: [
@@ -1101,8 +1299,8 @@ class _AdminShellState extends State<AdminShell> with WidgetsBindingObserver {
                         children: [
                           Icon(
                             item.icon,
-                            size: 24,
-                            color: selected ? AdminPalette.orange : p.muted,
+                            size: 22,
+                            color: selected ? AdminPalette.purpleGlow : p.muted,
                           ),
                           if (item.badgeCount > 0)
                             Positioned(
@@ -1128,22 +1326,22 @@ class _AdminShellState extends State<AdminShell> with WidgetsBindingObserver {
                       ),
                       const SizedBox(height: 3),
                       Text(
-                        item.label,
+                        _shortBottomLabel(item.keyId, item.label),
                         maxLines: 1,
                         overflow: TextOverflow.ellipsis,
                         style: TextStyle(
-                          color: selected ? AdminPalette.orange : p.muted,
-                          fontSize: 11,
-                          fontWeight: selected ? FontWeight.w800 : FontWeight.w600,
+                          color: selected ? AdminPalette.purpleGlow : p.muted,
+                          fontSize: 10.5,
+                          fontWeight: selected ? FontWeight.w900 : FontWeight.w700,
                         ),
                       ),
                       const SizedBox(height: 3),
                       AnimatedContainer(
                         duration: const Duration(milliseconds: 200),
-                        width: selected ? 34 : 0,
+                        width: selected ? 30 : 0,
                         height: 3,
                         decoration: BoxDecoration(
-                          color: AdminPalette.orange,
+                          gradient: const LinearGradient(colors: [AdminPalette.purpleBright, AdminPalette.orange]),
                           borderRadius: BorderRadius.circular(3),
                         ),
                       ),

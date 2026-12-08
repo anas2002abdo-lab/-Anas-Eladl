@@ -908,3 +908,1069 @@ class AdminEmptyState extends StatelessWidget {
     );
   }
 }
+
+// =============================================================================
+// High-Fidelity Mockup UI Components (Matching Reference Screens 1..4)
+// =============================================================================
+
+/// Glowing gradient KPI tile with optional top corner count badge and subtle bar silhouette.
+class MockupKpiTile extends StatelessWidget {
+  final String title;
+  final String value;
+  final IconData icon;
+  final List<Color> gradient;
+  final String? trendText;
+  final bool trendPositive;
+  final int? cornerBadge;
+  final VoidCallback? onTap;
+
+  const MockupKpiTile({
+    super.key,
+    required this.title,
+    required this.value,
+    required this.icon,
+    required this.gradient,
+    this.trendText,
+    this.trendPositive = true,
+    this.cornerBadge,
+    this.onTap,
+  });
+
+  @override
+  Widget build(BuildContext context) {
+    return Stack(
+      clipBehavior: Clip.none,
+      children: [
+        Material(
+          color: Colors.transparent,
+          child: InkWell(
+            onTap: onTap,
+            borderRadius: BorderRadius.circular(18),
+            child: Container(
+              decoration: BoxDecoration(
+                gradient: LinearGradient(
+                  colors: gradient,
+                  begin: Alignment.topRight,
+                  end: Alignment.bottomLeft,
+                ),
+                borderRadius: BorderRadius.circular(18),
+                border: Border.all(color: Colors.white.withValues(alpha: 0.22), width: 1),
+                boxShadow: [
+                  BoxShadow(
+                    color: gradient.first.withValues(alpha: 0.34),
+                    blurRadius: 12,
+                    offset: const Offset(0, 5),
+                  ),
+                ],
+              ),
+              child: ClipRRect(
+                borderRadius: BorderRadius.circular(18),
+                child: Stack(
+                  children: [
+                    Positioned(
+                      left: 6,
+                      bottom: 4,
+                      child: Row(
+                        crossAxisAlignment: CrossAxisAlignment.end,
+                        children: [
+                          _miniBar(10),
+                          const SizedBox(width: 3),
+                          _miniBar(16),
+                          const SizedBox(width: 3),
+                          _miniBar(22),
+                          const SizedBox(width: 3),
+                          _miniBar(28),
+                        ],
+                      ),
+                    ),
+                    Padding(
+                      padding: const EdgeInsets.symmetric(horizontal: 10, vertical: 10),
+                      child: Row(
+                        children: [
+                          Expanded(
+                            child: Column(
+                              crossAxisAlignment: CrossAxisAlignment.start,
+                              mainAxisAlignment: MainAxisAlignment.center,
+                              children: [
+                                Text(
+                                  title,
+                                  maxLines: 1,
+                                  overflow: TextOverflow.ellipsis,
+                                  style: TextStyle(
+                                    color: Colors.white.withValues(alpha: 0.92),
+                                    fontSize: 11,
+                                    fontWeight: FontWeight.w700,
+                                  ),
+                                ),
+                                const SizedBox(height: 2),
+                                FittedBox(
+                                  fit: BoxFit.scaleDown,
+                                  alignment: Alignment.centerRight,
+                                  child: Text(
+                                    value,
+                                    style: const TextStyle(
+                                      color: Colors.white,
+                                      fontSize: 22,
+                                      fontWeight: FontWeight.w900,
+                                      height: 1.05,
+                                    ),
+                                  ),
+                                ),
+                                if (trendText != null && trendText!.isNotEmpty) ...[
+                                  const SizedBox(height: 3),
+                                  Row(
+                                    mainAxisSize: MainAxisSize.min,
+                                    children: [
+                                      Icon(
+                                        trendPositive
+                                            ? Icons.arrow_upward_rounded
+                                            : Icons.arrow_downward_rounded,
+                                        size: 11,
+                                        color: trendPositive
+                                            ? const Color(0xFF86EFAC)
+                                            : const Color(0xFFFCA5A5),
+                                      ),
+                                      const SizedBox(width: 2),
+                                      Text(
+                                        trendText!,
+                                        style: TextStyle(
+                                          color: trendPositive
+                                              ? const Color(0xFF86EFAC)
+                                              : const Color(0xFFFCA5A5),
+                                          fontSize: 10.5,
+                                          fontWeight: FontWeight.w800,
+                                        ),
+                                      ),
+                                    ],
+                                  ),
+                                ],
+                              ],
+                            ),
+                          ),
+                          const SizedBox(width: 6),
+                          Container(
+                            width: 36,
+                            height: 36,
+                            decoration: BoxDecoration(
+                              color: Colors.white.withValues(alpha: 0.18),
+                              borderRadius: BorderRadius.circular(12),
+                            ),
+                            child: Icon(icon, color: Colors.white, size: 20),
+                          ),
+                        ],
+                      ),
+                    ),
+                  ],
+                ),
+              ),
+            ),
+          ),
+        ),
+        if (cornerBadge != null && cornerBadge! > 0)
+          Positioned(
+            top: -5,
+            right: -4,
+            child: Container(
+              padding: const EdgeInsets.symmetric(horizontal: 6, vertical: 2),
+              decoration: BoxDecoration(
+                color: AdminPalette.danger,
+                borderRadius: BorderRadius.circular(99),
+                border: Border.all(color: Colors.white, width: 1.2),
+              ),
+              child: Text(
+                cornerBadge! > 99 ? '99+' : '$cornerBadge',
+                style: const TextStyle(
+                  color: Colors.white,
+                  fontSize: 10,
+                  fontWeight: FontWeight.w900,
+                ),
+              ),
+            ),
+          ),
+      ],
+    );
+  }
+
+  Widget _miniBar(double h) => Container(
+        width: 4.5,
+        height: h,
+        decoration: BoxDecoration(
+          color: Colors.white.withValues(alpha: 0.14),
+          borderRadius: BorderRadius.circular(3),
+        ),
+      );
+}
+
+/// Sleek dark-navy / light card with a glowing colored vertical status strip on the RTL start edge.
+class StatusAccentCard extends StatelessWidget {
+  final Widget child;
+  final Color accentColor;
+  final EdgeInsetsGeometry padding;
+  final VoidCallback? onTap;
+
+  const StatusAccentCard({
+    super.key,
+    required this.child,
+    required this.accentColor,
+    this.padding = const EdgeInsets.all(12),
+    this.onTap,
+  });
+
+  @override
+  Widget build(BuildContext context) {
+    final p = AdminPalette.of(context);
+    final card = Container(
+      decoration: BoxDecoration(
+        color: p.surface,
+        borderRadius: BorderRadius.circular(16),
+        border: Border.all(color: accentColor.withValues(alpha: p.isDark ? 0.42 : 0.28), width: 1),
+        boxShadow: [
+          BoxShadow(
+            color: (p.isDark ? Colors.black : const Color(0xFF1E293B)).withValues(alpha: p.isDark ? 0.28 : 0.06),
+            blurRadius: 12,
+            offset: const Offset(0, 4),
+          ),
+        ],
+      ),
+      child: ClipRRect(
+        borderRadius: BorderRadius.circular(15),
+        child: IntrinsicHeight(
+          child: Row(
+            crossAxisAlignment: CrossAxisAlignment.stretch,
+            children: [
+              Container(
+                width: 4.5,
+                decoration: BoxDecoration(
+                  gradient: LinearGradient(
+                    colors: [accentColor, accentColor.withValues(alpha: 0.55)],
+                    begin: Alignment.topCenter,
+                    end: Alignment.bottomCenter,
+                  ),
+                ),
+              ),
+              Expanded(
+                child: Padding(
+                  padding: padding,
+                  child: child,
+                ),
+              ),
+            ],
+          ),
+        ),
+      ),
+    );
+    if (onTap == null) return card;
+    return Material(
+      color: Colors.transparent,
+      child: InkWell(
+        onTap: onTap,
+        borderRadius: BorderRadius.circular(16),
+        child: card,
+      ),
+    );
+  }
+}
+
+/// Dusk skyline section header banner matching Mockups 2 & 3.
+class SkylineSectionBanner extends StatelessWidget {
+  final String title;
+  final String subtitle;
+  final IconData icon;
+  final Color iconColor;
+  final Widget? trailing;
+
+  const SkylineSectionBanner({
+    super.key,
+    required this.title,
+    required this.subtitle,
+    required this.icon,
+    this.iconColor = AdminPalette.orange,
+    this.trailing,
+  });
+
+  @override
+  Widget build(BuildContext context) {
+    return Container(
+      height: 76,
+      decoration: BoxDecoration(
+        borderRadius: BorderRadius.circular(18),
+        gradient: const LinearGradient(
+          colors: [Color(0xFF1A1446), Color(0xFF3B1D6A), Color(0xFF1E2B6B)],
+          begin: Alignment.topRight,
+          end: Alignment.bottomLeft,
+        ),
+        border: Border.all(color: AdminPalette.purpleGlow.withValues(alpha: 0.35)),
+      ),
+      child: ClipRRect(
+        borderRadius: BorderRadius.circular(17),
+        child: Stack(
+          children: [
+            Positioned.fill(
+              child: CustomPaint(painter: _SkylineSilhouettePainter()),
+            ),
+            Padding(
+              padding: const EdgeInsets.symmetric(horizontal: 14, vertical: 10),
+              child: Row(
+                children: [
+                  Container(
+                    width: 42,
+                    height: 42,
+                    decoration: BoxDecoration(
+                      gradient: LinearGradient(
+                        colors: [iconColor, Color.lerp(iconColor, AdminPalette.purple, 0.45)!],
+                      ),
+                      borderRadius: BorderRadius.circular(13),
+                      boxShadow: [
+                        BoxShadow(
+                          color: iconColor.withValues(alpha: 0.4),
+                          blurRadius: 10,
+                          offset: const Offset(0, 3),
+                        ),
+                      ],
+                    ),
+                    child: Icon(icon, color: Colors.white, size: 22),
+                  ),
+                  const SizedBox(width: 12),
+                  Expanded(
+                    child: Column(
+                      mainAxisAlignment: MainAxisAlignment.center,
+                      crossAxisAlignment: CrossAxisAlignment.start,
+                      children: [
+                        Text(
+                          title,
+                          maxLines: 1,
+                          overflow: TextOverflow.ellipsis,
+                          style: const TextStyle(
+                            color: Colors.white,
+                            fontSize: 16,
+                            fontWeight: FontWeight.w900,
+                          ),
+                        ),
+                        const SizedBox(height: 2),
+                        Text(
+                          subtitle,
+                          maxLines: 1,
+                          overflow: TextOverflow.ellipsis,
+                          style: TextStyle(
+                            color: Colors.white.withValues(alpha: 0.8),
+                            fontSize: 11.5,
+                            fontWeight: FontWeight.w600,
+                          ),
+                        ),
+                      ],
+                    ),
+                  ),
+                  if (trailing != null) trailing!,
+                ],
+              ),
+            ),
+          ],
+        ),
+      ),
+    );
+  }
+}
+
+class _SkylineSilhouettePainter extends CustomPainter {
+  @override
+  void paint(Canvas canvas, Size size) {
+    final p = Paint()..color = const Color(0xFF0A0E24).withValues(alpha: 0.55);
+    final bars = [
+      [0.02, 0.42, 0.045],
+      [0.08, 0.28, 0.04],
+      [0.14, 0.52, 0.05],
+      [0.21, 0.34, 0.04],
+      [0.28, 0.62, 0.045],
+      [0.72, 0.55, 0.045],
+      [0.78, 0.36, 0.04],
+      [0.84, 0.68, 0.05],
+      [0.91, 0.45, 0.05],
+    ];
+    for (final b in bars) {
+      final x = size.width * b[0];
+      final h = size.height * b[1];
+      final w = size.width * b[2];
+      canvas.drawRRect(
+        RRect.fromRectAndCorners(
+          Rect.fromLTWH(x, size.height - h, w, h),
+          topLeft: const Radius.circular(3),
+          topRight: const Radius.circular(3),
+        ),
+        p,
+      );
+    }
+    final glow = Paint()
+      ..shader = RadialGradient(
+        colors: [AdminPalette.orange.withValues(alpha: 0.28), Colors.transparent],
+      ).createShader(Rect.fromCircle(center: Offset(size.width * 0.16, size.height), radius: size.height * 1.1));
+    canvas.drawCircle(Offset(size.width * 0.16, size.height), size.height * 1.1, glow);
+  }
+
+  @override
+  bool shouldRepaint(covariant CustomPainter oldDelegate) => false;
+}
+
+class DonutSegmentData {
+  final String label;
+  final int count;
+  final Color color;
+
+  const DonutSegmentData({
+    required this.label,
+    required this.count,
+    required this.color,
+  });
+}
+
+/// Multi-segment glowing Donut Chart card matching Mockups 2 & 3.
+class DonutStatusChart extends StatelessWidget {
+  final String title;
+  final String centerNumber;
+  final String centerLabel;
+  final List<DonutSegmentData> segments;
+
+  const DonutStatusChart({
+    super.key,
+    required this.title,
+    required this.centerNumber,
+    required this.centerLabel,
+    required this.segments,
+  });
+
+  @override
+  Widget build(BuildContext context) {
+    final p = AdminPalette.of(context);
+    return AdminSurfaceCard(
+      padding: const EdgeInsets.all(14),
+      child: Column(
+        crossAxisAlignment: CrossAxisAlignment.stretch,
+        children: [
+          Row(
+            children: [
+              const Icon(Icons.donut_large_rounded, color: AdminPalette.purpleGlow, size: 18),
+              const SizedBox(width: 6),
+              Expanded(
+                child: Text(
+                  title,
+                  style: TextStyle(color: p.ink, fontSize: 14, fontWeight: FontWeight.w800),
+                ),
+              ),
+            ],
+          ),
+          const SizedBox(height: 12),
+          Row(
+            children: [
+              Expanded(
+                child: Column(
+                  crossAxisAlignment: CrossAxisAlignment.start,
+                  children: segments.map((s) {
+                    return Padding(
+                      padding: const EdgeInsets.symmetric(vertical: 4),
+                      child: Row(
+                        children: [
+                          Container(
+                            width: 9,
+                            height: 9,
+                            decoration: BoxDecoration(color: s.color, shape: BoxShape.circle),
+                          ),
+                          const SizedBox(width: 8),
+                          Expanded(
+                            child: Text(
+                              s.label,
+                              maxLines: 1,
+                              overflow: TextOverflow.ellipsis,
+                              style: TextStyle(color: p.muted, fontSize: 12, fontWeight: FontWeight.w700),
+                            ),
+                          ),
+                          Text(
+                            '${s.count}',
+                            style: TextStyle(color: p.ink, fontSize: 13, fontWeight: FontWeight.w900),
+                          ),
+                        ],
+                      ),
+                    );
+                  }).toList(),
+                ),
+              ),
+              const SizedBox(width: 14),
+              SizedBox(
+                width: 92,
+                height: 92,
+                child: Stack(
+                  alignment: Alignment.center,
+                  children: [
+                    CustomPaint(
+                      size: const Size(92, 92),
+                      painter: _DonutRingPainter(
+                        segments: segments,
+                        trackColor: p.border.withValues(alpha: 0.45),
+                      ),
+                    ),
+                    Column(
+                      mainAxisSize: MainAxisSize.min,
+                      children: [
+                        Text(
+                          centerNumber,
+                          style: TextStyle(
+                            color: p.ink,
+                            fontSize: 18,
+                            fontWeight: FontWeight.w900,
+                            height: 1.0,
+                          ),
+                        ),
+                        const SizedBox(height: 2),
+                        Text(
+                          centerLabel,
+                          style: TextStyle(
+                            color: p.muted,
+                            fontSize: 10,
+                            fontWeight: FontWeight.w700,
+                          ),
+                        ),
+                      ],
+                    ),
+                  ],
+                ),
+              ),
+            ],
+          ),
+        ],
+      ),
+    );
+  }
+}
+
+class _DonutRingPainter extends CustomPainter {
+  final List<DonutSegmentData> segments;
+  final Color trackColor;
+
+  const _DonutRingPainter({required this.segments, required this.trackColor});
+
+  @override
+  void paint(Canvas canvas, Size size) {
+    final center = Offset(size.width / 2, size.height / 2);
+    final radius = (math.min(size.width, size.height) / 2) - 8;
+    const stroke = 11.0;
+
+    final trackPaint = Paint()
+      ..color = trackColor
+      ..style = PaintingStyle.stroke
+      ..strokeWidth = stroke;
+    canvas.drawCircle(center, radius, trackPaint);
+
+    final total = segments.fold<int>(0, (sum, s) => sum + math.max(0, s.count));
+    if (total <= 0) return;
+
+    var startAngle = -math.pi / 2;
+    const gap = 0.05;
+    for (final seg in segments) {
+      if (seg.count <= 0) continue;
+      final sweep = (seg.count / total) * (2 * math.pi);
+      final drawSweep = math.max(0.05, sweep - gap);
+      final paint = Paint()
+        ..color = seg.color
+        ..style = PaintingStyle.stroke
+        ..strokeWidth = stroke
+        ..strokeCap = StrokeCap.round;
+      canvas.drawArc(
+        Rect.fromCircle(center: center, radius: radius),
+        startAngle,
+        drawSweep,
+        false,
+        paint,
+      );
+      startAngle += sweep;
+    }
+  }
+
+  @override
+  bool shouldRepaint(covariant _DonutRingPainter oldDelegate) =>
+      oldDelegate.segments != segments || oldDelegate.trackColor != trackColor;
+}
+
+class GeoMapPinData {
+  final String label;
+  final String subtitle;
+  final Color color;
+  final double? lat;
+  final double? lng;
+  final IconData icon;
+
+  const GeoMapPinData({
+    required this.label,
+    required this.subtitle,
+    required this.color,
+    this.lat,
+    this.lng,
+    this.icon = Icons.location_on_rounded,
+  });
+}
+
+/// Interactive stylized geo-map preview card with live pins, route line, callout, and action CTA (Mockups 1, 2, 3).
+class LiveGeoMapPreviewCard extends StatelessWidget {
+  final List<GeoMapPinData> pins;
+  final String? badgeText;
+  final String? calloutTitle;
+  final String? calloutSubtitle;
+  final Color calloutColor;
+  final bool showRouteLine;
+  final String buttonLabel;
+  final VoidCallback? onOpenMap;
+  final double height;
+
+  const LiveGeoMapPreviewCard({
+    super.key,
+    required this.pins,
+    this.badgeText,
+    this.calloutTitle,
+    this.calloutSubtitle,
+    this.calloutColor = AdminPalette.emerald,
+    this.showRouteLine = false,
+    this.buttonLabel = 'عرض الخريطة',
+    this.onOpenMap,
+    this.height = 148,
+  });
+
+  @override
+  Widget build(BuildContext context) {
+    final p = AdminPalette.of(context);
+    return Container(
+      height: height,
+      decoration: BoxDecoration(
+        color: p.isDark ? const Color(0xFF141E3E) : const Color(0xFFE6ECF9),
+        borderRadius: BorderRadius.circular(18),
+        border: Border.all(color: p.border),
+      ),
+      child: ClipRRect(
+        borderRadius: BorderRadius.circular(17),
+        child: Stack(
+          children: [
+            Positioned.fill(
+              child: CustomPaint(
+                painter: _StylizedMapGridPainter(
+                  isDark: p.isDark,
+                  showRoute: showRouteLine,
+                ),
+              ),
+            ),
+            // Positioned pins distributed cleanly using real lat/lng or safe layout
+            ..._buildPinWidgets(),
+            if (badgeText != null && badgeText!.isNotEmpty)
+              Positioned(
+                top: 10,
+                left: 10,
+                child: Container(
+                  padding: const EdgeInsets.symmetric(horizontal: 10, vertical: 5),
+                  decoration: BoxDecoration(
+                    color: const Color(0xFF0E1430).withValues(alpha: 0.88),
+                    borderRadius: BorderRadius.circular(20),
+                    border: Border.all(color: AdminPalette.purpleGlow.withValues(alpha: 0.55)),
+                  ),
+                  child: Row(
+                    mainAxisSize: MainAxisSize.min,
+                    children: [
+                      const Icon(Icons.route_rounded, color: AdminPalette.purpleGlow, size: 13),
+                      const SizedBox(width: 5),
+                      Text(
+                        badgeText!,
+                        style: const TextStyle(
+                          color: Colors.white,
+                          fontSize: 11,
+                          fontWeight: FontWeight.w800,
+                        ),
+                      ),
+                    ],
+                  ),
+                ),
+              ),
+            if (calloutTitle != null && calloutTitle!.isNotEmpty)
+              Positioned(
+                top: 10,
+                right: 10,
+                child: Container(
+                  constraints: const BoxConstraints(maxWidth: 185),
+                  padding: const EdgeInsets.symmetric(horizontal: 10, vertical: 7),
+                  decoration: BoxDecoration(
+                    color: const Color(0xFF0E1430).withValues(alpha: 0.90),
+                    borderRadius: BorderRadius.circular(12),
+                    border: Border.all(color: calloutColor.withValues(alpha: 0.5)),
+                  ),
+                  child: Column(
+                    crossAxisAlignment: CrossAxisAlignment.start,
+                    mainAxisSize: MainAxisSize.min,
+                    children: [
+                      Text(
+                        calloutTitle!,
+                        maxLines: 1,
+                        overflow: TextOverflow.ellipsis,
+                        style: const TextStyle(
+                          color: Colors.white,
+                          fontSize: 11.5,
+                          fontWeight: FontWeight.w800,
+                        ),
+                      ),
+                      if (calloutSubtitle != null && calloutSubtitle!.isNotEmpty) ...[
+                        const SizedBox(height: 2),
+                        Row(
+                          mainAxisSize: MainAxisSize.min,
+                          children: [
+                            Container(
+                              width: 6,
+                              height: 6,
+                              decoration: BoxDecoration(color: calloutColor, shape: BoxShape.circle),
+                            ),
+                            const SizedBox(width: 5),
+                            Flexible(
+                              child: Text(
+                                calloutSubtitle!,
+                                maxLines: 1,
+                                overflow: TextOverflow.ellipsis,
+                                style: TextStyle(
+                                  color: calloutColor,
+                                  fontSize: 10.5,
+                                  fontWeight: FontWeight.w700,
+                                ),
+                              ),
+                            ),
+                          ],
+                        ),
+                      ],
+                    ],
+                  ),
+                ),
+              ),
+            if (onOpenMap != null)
+              Positioned(
+                bottom: 10,
+                left: 10,
+                child: Material(
+                  color: Colors.transparent,
+                  child: InkWell(
+                    onTap: onOpenMap,
+                    borderRadius: BorderRadius.circular(20),
+                    child: Container(
+                      padding: const EdgeInsets.symmetric(horizontal: 12, vertical: 6),
+                      decoration: BoxDecoration(
+                        gradient: const LinearGradient(
+                          colors: [AdminPalette.purple, AdminPalette.purpleBright],
+                        ),
+                        borderRadius: BorderRadius.circular(20),
+                        boxShadow: [
+                          BoxShadow(
+                            color: AdminPalette.purple.withValues(alpha: 0.45),
+                            blurRadius: 8,
+                          ),
+                        ],
+                      ),
+                      child: Row(
+                        mainAxisSize: MainAxisSize.min,
+                        children: [
+                          const Icon(Icons.map_rounded, color: Colors.white, size: 14),
+                          const SizedBox(width: 5),
+                          Text(
+                            buttonLabel,
+                            style: const TextStyle(
+                              color: Colors.white,
+                              fontSize: 11.5,
+                              fontWeight: FontWeight.w800,
+                            ),
+                          ),
+                        ],
+                      ),
+                    ),
+                  ),
+                ),
+              ),
+          ],
+        ),
+      ),
+    );
+  }
+
+  List<Widget> _buildPinWidgets() {
+    final visible = pins.take(5).toList();
+    final anchors = <Offset>[
+      const Offset(0.20, 0.48),
+      const Offset(0.76, 0.46),
+      const Offset(0.48, 0.66),
+      const Offset(0.36, 0.30),
+      const Offset(0.64, 0.72),
+    ];
+    return List.generate(visible.length, (idx) {
+      final pin = visible[idx];
+      final anchor = anchors[idx % anchors.length];
+      return Align(
+        alignment: Alignment(anchor.dx * 2 - 1, anchor.dy * 2 - 1),
+        child: Container(
+          padding: const EdgeInsets.all(6),
+          decoration: BoxDecoration(
+            color: pin.color,
+            shape: BoxShape.circle,
+            border: Border.all(color: Colors.white, width: 2),
+            boxShadow: [
+              BoxShadow(
+                color: pin.color.withValues(alpha: 0.6),
+                blurRadius: 10,
+                spreadRadius: 1,
+              ),
+            ],
+          ),
+          child: Icon(pin.icon, color: Colors.white, size: 14),
+        ),
+      );
+    });
+  }
+}
+
+class _StylizedMapGridPainter extends CustomPainter {
+  final bool isDark;
+  final bool showRoute;
+
+  const _StylizedMapGridPainter({required this.isDark, required this.showRoute});
+
+  @override
+  void paint(Canvas canvas, Size size) {
+    final roadMinor = Paint()
+      ..color = (isDark ? const Color(0xFF283563) : const Color(0xFFCBD5E1)).withValues(alpha: 0.55)
+      ..strokeWidth = 1.1;
+    final roadMajor = Paint()
+      ..color = (isDark ? const Color(0xFF3E4B80) : const Color(0xFF94A3B8)).withValues(alpha: 0.65)
+      ..strokeWidth = 2.6;
+    final highway = Paint()
+      ..color = AdminPalette.orange.withValues(alpha: isDark ? 0.42 : 0.32)
+      ..strokeWidth = 3.0;
+
+    for (var i = 1; i <= 5; i++) {
+      final x = size.width * (i / 6);
+      canvas.drawLine(Offset(x, 0), Offset(x + 18, size.height), roadMinor);
+    }
+    for (var j = 1; j <= 4; j++) {
+      final y = size.height * (j / 5);
+      canvas.drawLine(Offset(0, y), Offset(size.width, y - 10), roadMinor);
+    }
+
+    canvas.drawLine(Offset(0, size.height * 0.32), Offset(size.width, size.height * 0.68), highway);
+    canvas.drawLine(Offset(size.width * 0.28, 0), Offset(size.width * 0.62, size.height), roadMajor);
+
+    if (showRoute) {
+      final routePath = Path()
+        ..moveTo(size.width * 0.20, size.height * 0.48)
+        ..lineTo(size.width * 0.34, size.height * 0.36)
+        ..lineTo(size.width * 0.46, size.height * 0.64)
+        ..lineTo(size.width * 0.62, size.height * 0.52)
+        ..lineTo(size.width * 0.76, size.height * 0.46);
+      final glowPaint = Paint()
+        ..color = AdminPalette.purpleGlow.withValues(alpha: 0.45)
+        ..style = PaintingStyle.stroke
+        ..strokeWidth = 8
+        ..strokeCap = StrokeCap.round
+        ..strokeJoin = StrokeJoin.round;
+      final linePaint = Paint()
+        ..color = AdminPalette.purpleBright
+        ..style = PaintingStyle.stroke
+        ..strokeWidth = 3.2
+        ..strokeCap = StrokeCap.round
+        ..strokeJoin = StrokeJoin.round;
+      canvas.drawPath(routePath, glowPaint);
+      canvas.drawPath(routePath, linePaint);
+    }
+  }
+
+  @override
+  bool shouldRepaint(covariant _StylizedMapGridPainter oldDelegate) =>
+      oldDelegate.isDark != isDark || oldDelegate.showRoute != showRoute;
+}
+
+/// Glowing 4-step horizontal order stepper matching Mockup 1.
+class HorizontalOrderStepper extends StatelessWidget {
+  final int activeIndex; // 0: جديد, 1: التجهيز, 2: مع الكابتن, 3: مكتمل
+  final bool isCancelled;
+
+  const HorizontalOrderStepper({
+    super.key,
+    required this.activeIndex,
+    this.isCancelled = false,
+  });
+
+  @override
+  Widget build(BuildContext context) {
+    final p = AdminPalette.of(context);
+    final steps = const [
+      (Icons.shopping_cart_rounded, 'جديد'),
+      (Icons.storefront_rounded, 'التجهيز'),
+      (Icons.two_wheeler_rounded, 'مع الكابتن'),
+      (Icons.check_rounded, 'مكتمل'),
+    ];
+
+    return Row(
+      children: List.generate(steps.length * 2 - 1, (idx) {
+        if (idx.isOdd) {
+          final stepLeft = idx ~/ 2;
+          final passed = !isCancelled && activeIndex > stepLeft;
+          return Expanded(
+            child: Container(
+              height: 3,
+              margin: const EdgeInsets.only(bottom: 18),
+              decoration: BoxDecoration(
+                gradient: passed
+                    ? const LinearGradient(colors: [AdminPalette.purpleGlow, AdminPalette.orange])
+                    : null,
+                color: passed ? null : p.border,
+                borderRadius: BorderRadius.circular(4),
+              ),
+            ),
+          );
+        }
+        final stepIdx = idx ~/ 2;
+        final item = steps[stepIdx];
+        final isCurrent = !isCancelled && activeIndex == stepIdx;
+        final isDone = !isCancelled && activeIndex > stepIdx;
+        final circleColor = isCancelled
+            ? AdminPalette.danger.withValues(alpha: 0.25)
+            : isCurrent
+                ? AdminPalette.purpleBright
+                : isDone
+                    ? AdminPalette.emerald
+                    : p.surfaceAlt;
+        return Column(
+          mainAxisSize: MainAxisSize.min,
+          children: [
+            Container(
+              width: 34,
+              height: 34,
+              decoration: BoxDecoration(
+                color: circleColor,
+                shape: BoxShape.circle,
+                border: Border.all(
+                  color: isCurrent
+                      ? AdminPalette.purpleGlow
+                      : isDone
+                          ? AdminPalette.emerald
+                          : p.border,
+                  width: isCurrent ? 2 : 1,
+                ),
+                boxShadow: isCurrent
+                    ? [
+                        BoxShadow(
+                          color: AdminPalette.purpleBright.withValues(alpha: 0.55),
+                          blurRadius: 10,
+                        ),
+                      ]
+                    : null,
+              ),
+              child: Icon(
+                item.$1,
+                size: 16,
+                color: (isCurrent || isDone) ? Colors.white : p.muted,
+              ),
+            ),
+            const SizedBox(height: 5),
+            Text(
+              item.$2,
+              style: TextStyle(
+                fontSize: 10,
+                fontWeight: isCurrent ? FontWeight.w900 : FontWeight.w700,
+                color: isCurrent ? p.ink : p.muted,
+              ),
+            ),
+          ],
+        );
+      }),
+    );
+  }
+}
+
+/// Compact glowing gradient action button matching Mockup 1 bottom buttons & Mockup 2/3/4 row CTAs.
+class GlowingActionPillButton extends StatelessWidget {
+  final String label;
+  final String? subtitle;
+  final IconData icon;
+  final List<Color> gradient;
+  final VoidCallback? onTap;
+  final bool compact;
+
+  const GlowingActionPillButton({
+    super.key,
+    required this.label,
+    this.subtitle,
+    required this.icon,
+    required this.gradient,
+    this.onTap,
+    this.compact = false,
+  });
+
+  @override
+  Widget build(BuildContext context) {
+    final disabled = onTap == null;
+    return Opacity(
+      opacity: disabled ? 0.5 : 1,
+      child: Material(
+        color: Colors.transparent,
+        child: InkWell(
+          onTap: onTap,
+          borderRadius: BorderRadius.circular(compact ? 12 : 14),
+          child: Container(
+            padding: EdgeInsets.symmetric(
+              horizontal: compact ? 10 : 12,
+              vertical: compact ? 7 : 10,
+            ),
+            decoration: BoxDecoration(
+              gradient: LinearGradient(
+                colors: gradient,
+                begin: Alignment.topRight,
+                end: Alignment.bottomLeft,
+              ),
+              borderRadius: BorderRadius.circular(compact ? 12 : 14),
+              border: Border.all(color: Colors.white.withValues(alpha: 0.22)),
+              boxShadow: [
+                BoxShadow(
+                  color: gradient.first.withValues(alpha: 0.32),
+                  blurRadius: 8,
+                  offset: const Offset(0, 3),
+                ),
+              ],
+            ),
+            child: Row(
+              mainAxisAlignment: MainAxisAlignment.center,
+              mainAxisSize: compact ? MainAxisSize.min : MainAxisSize.max,
+              children: [
+                Icon(icon, color: Colors.white, size: compact ? 15 : 18),
+                const SizedBox(width: 6),
+                Flexible(
+                  child: Column(
+                    mainAxisSize: MainAxisSize.min,
+                    crossAxisAlignment: CrossAxisAlignment.start,
+                    children: [
+                      Text(
+                        label,
+                        maxLines: 1,
+                        overflow: TextOverflow.ellipsis,
+                        style: TextStyle(
+                          color: Colors.white,
+                          fontSize: compact ? 11.5 : 12.5,
+                          fontWeight: FontWeight.w800,
+                        ),
+                      ),
+                      if (subtitle != null && subtitle!.isNotEmpty)
+                        Text(
+                          subtitle!,
+                          maxLines: 1,
+                          overflow: TextOverflow.ellipsis,
+                          style: TextStyle(
+                            color: Colors.white.withValues(alpha: 0.85),
+                            fontSize: 9.5,
+                            fontWeight: FontWeight.w600,
+                          ),
+                        ),
+                    ],
+                  ),
+                ),
+              ],
+            ),
+          ),
+        ),
+      ),
+    );
+  }
+}
+

@@ -356,6 +356,13 @@ export const api = {
   updateComplaint: (id: string, body: Record<string, unknown>) =>
     request('/api/complaints/' + id, { method: 'PATCH', body: JSON.stringify(body) }),
   getRoles: () => request<any[]>('/api/roles'),
+  getAdminDelegatableServices: () =>
+    request<{
+      ok: boolean;
+      groups: import('../shared/types.ts').AdminServiceGroup[];
+      services: import('../shared/types.ts').AdminDelegatableService[];
+      defaults_by_role: Record<string, string[]>;
+    }>('/api/admin/rbac/services'),
   getAdminUsers: () => request<import('../shared/types.ts').AdminUserDetail[]>('/api/admin/users'),
   createAdminUser: (body: {
     email: string;
@@ -363,6 +370,7 @@ export const api = {
     full_name: string;
     role_code: string;
     permissions?: string[] | null;
+    delegated_services?: string[] | null;
   }) =>
     request<{ ok: boolean; user: import('../shared/types.ts').AdminUserDetail }>('/api/admin/users', {
       method: 'POST',
@@ -376,6 +384,7 @@ export const api = {
       password?: string;
       role_code?: string;
       permissions?: string[] | null;
+      delegated_services?: string[] | null;
       is_active?: boolean;
     }
   ) =>

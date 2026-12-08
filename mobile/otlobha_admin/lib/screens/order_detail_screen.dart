@@ -1,4 +1,5 @@
 import 'package:flutter/material.dart';
+import 'package:flutter/services.dart';
 import '../core/admin_api_client.dart';
 import '../core/admin_theme.dart';
 import '../widgets/admin_ui.dart';
@@ -7,41 +8,33 @@ class OrderDetailScreen extends StatefulWidget {
   final OtlobhaAdminApi api;
   final AdminSessionUser user;
   final String orderId;
+  final bool openChatOnStart;
 
   const OrderDetailScreen({
     super.key,
     required this.api,
     required this.user,
     required this.orderId,
+    this.openChatOnStart = false,
   });
 
   @override
   State<OrderDetailScreen> createState() => _OrderDetailScreenState();
 }
 
-class _OrderDetailScreenState extends State<OrderDetailScreen>
-    with SingleTickerProviderStateMixin {
-  late TabController _tabCtrl;
+class _OrderDetailScreenState extends State<OrderDetailScreen> {
   bool _loading = true;
   bool _submitting = false;
   String? _error;
   Map<String, dynamic>? _details;
   List<Map<String, dynamic>> _chatMessages = [];
-  final _chatCtrl = TextEditingController();
+  String _dispatchMode = 'auto'; // auto | manual
+  bool _openedChatOnce = false;
 
   @override
   void initState() {
     super.initState();
-    final hasChat = widget.user.hasAnyPermission(['chat.view', 'orders.view', 'complaints.resolve']);
-    _tabCtrl = TabController(length: hasChat ? 2 : 1, vsync: this);
     _loadAll();
-  }
-
-  @override
-  void dispose() {
-    _tabCtrl.dispose();
-    _chatCtrl.dispose();
-    super.dispose();
   }
 
   Future<void> _loadAll() async {
@@ -64,6 +57,12 @@ class _OrderDetailScreenState extends State<OrderDetailScreen>
         _details = d;
         _chatMessages = msgs;
       });
+      if (widget.openChatOnStart && !_openedChatOnce && mounted) {
+        _openedChatOnce = true;
+        WidgetsBinding.instance.addPostFrameCallback((_) {
+          if (mounted) _openOrderChatSheet();
+        });
+      }
     } catch (e) {
       if (!mounted) return;
       setState(() => _error = e.toString());
@@ -72,12 +71,61 @@ class _OrderDetailScreenState extends State<OrderDetailScreen>
     }
   }
 
-  Future<void> _openAssignCaptainSheet() async {
-    final order = Map<String, dynamic>.from(_details?['order'] as Map);
+  int _stepIndexForStatus(String st) {
+    switch (st) {
+      case 'pending_merchant':
+      case 'awaiting_quote':
+        return 0;
+      case 'preparing':
+      case 'ready_for_pickup':
+        return 1;
+      case 'pickup_store':
+      case 'on_the_way':
+        return 2;
+      case 'delivered':
+        return 3;
+      default:
+        return 0;
+    }
+  }
+
+  Future<void> _performAssign({
+    String? captainId,
+    bool assignBest = false,
+    String? reason,
+  }) async {
+    final order = (_details?['order'] as Map?)?.cast<String, dynamic>();
+    if (order == null) return;
     final currentCapId = (order['captain_id'] ?? '').toString();
     final currentStatus = (order['status'] ?? '').toString();
-    List<Map<String, dynamic>> captains = [];
+    setState(() => _submitting = true);
+    try {
+      if (assignBest) {
+        await widget.api.updateAdminOrder(widget.orderId, {
+          'assign_best_captain': true,
+          if (reason != null && reason.isNotEmpty) 'reason': reason,
+        });
+      } else {
+        await widget.api.assignCaptainToOrder(
+          widget.orderId,
+          captainId: captainId,
+          expectedCaptainId: currentCapId,
+          expectedStatus: currentStatus,
+          reason: reason,
+        );
+      }
+      if (!mounted) return;
+      showAdminSnack(context, 'تم إسناد الكابتن وتحديث حالة الطلب بنجاح');
+      await _loadAll();
+    } catch (e) {
+      if (mounted) showAdminSnack(context, e.toString(), isError: true);
+    } finally {
+      if (mounted) setState(() => _submitting = false);
+    }
+  }
 
+  Future<void> _openManualCaptainSheet() async {
+    List<Map<String, dynamic>> captains = [];
     try {
       final capRes = await widget.api.fetchCaptainsOverview();
       captains = ((capRes['captains'] as List?) ?? [])
@@ -88,7 +136,6 @@ class _OrderDetailScreenState extends State<OrderDetailScreen>
       if (mounted) showAdminSnack(context, e.toString(), isError: true);
       return;
     }
-
     if (!mounted) return;
     final reasonCtrl = TextEditingController();
     await showModalBottomSheet<void>(
@@ -106,35 +153,17 @@ class _OrderDetailScreenState extends State<OrderDetailScreen>
                 crossAxisAlignment: CrossAxisAlignment.stretch,
                 children: [
                   Text(
-                    currentCapId.isEmpty ? 'إسناد الطلب لكابتن' : 'إعادة إسناد الطلب لكابتن آخر',
-                    style: TextStyle(fontSize: 16.5, fontWeight: FontWeight.w800, color: p.ink),
+                    'إسناد كابتن يدوي — اختر من المتاحين',
+                    style: TextStyle(fontSize: 16, fontWeight: FontWeight.w900, color: p.ink),
                   ),
                   const SizedBox(height: 10),
                   TextField(
                     controller: reasonCtrl,
                     decoration: const InputDecoration(
-                      labelText: 'سبب الإسناد / إعادة الإسناد (اختياري)',
+                      labelText: 'سبب الإسناد أو الملاحظة (اختياري)',
                     ),
                   ),
                   const SizedBox(height: 10),
-                  FilledButton.icon(
-                    onPressed: () async {
-                      Navigator.pop(ctx);
-                      await _performAssign(
-                        assignBest: true,
-                        expectedCapId: currentCapId,
-                        expectedStatus: currentStatus,
-                        reason: reasonCtrl.text.trim(),
-                      );
-                    },
-                    style: FilledButton.styleFrom(backgroundColor: AdminPalette.purple),
-                    icon: const Icon(Icons.auto_awesome),
-                    label: const Text('إسناد ذكي تلقائي لأقرب كابتن متاح'),
-                  ),
-                  const SizedBox(height: 10),
-                  const Divider(),
-                  Text('أو اختر كابتن محدد:', style: TextStyle(fontWeight: FontWeight.w700, fontSize: 13, color: p.ink)),
-                  const SizedBox(height: 6),
                   Expanded(
                     child: captains.isEmpty
                         ? Center(child: Text('لا يوجد كباتن معتمدون حالياً', style: TextStyle(color: p.muted)))
@@ -144,34 +173,32 @@ class _OrderDetailScreenState extends State<OrderDetailScreen>
                             itemBuilder: (_, idx) {
                               final cap = captains[idx];
                               final avail = (cap['availability_status'] ?? '').toString();
+                              final isAvail = avail == 'available';
                               return ListTile(
                                 leading: CircleAvatar(
-                                  backgroundColor: avail == 'available'
-                                      ? AdminPalette.emerald.withValues(alpha: 0.18)
-                                      : AdminPalette.orange.withValues(alpha: 0.18),
+                                  backgroundColor: (isAvail ? AdminPalette.emerald : AdminPalette.orange)
+                                      .withValues(alpha: 0.18),
                                   child: Icon(
-                                    Icons.delivery_dining_rounded,
-                                    color: avail == 'available' ? AdminPalette.emerald : AdminPalette.orange,
+                                    Icons.two_wheeler_rounded,
+                                    color: isAvail ? AdminPalette.emerald : AdminPalette.orange,
                                   ),
                                 ),
                                 title: Text(
                                   (cap['full_name'] ?? '').toString(),
-                                  style: TextStyle(fontWeight: FontWeight.w700, color: p.ink),
+                                  style: TextStyle(fontWeight: FontWeight.w800, color: p.ink),
                                 ),
                                 subtitle: Text(
-                                  '${cap['zone_name'] ?? '—'} • ${cap['vehicle_type'] ?? ''} • طلبات نشطة: ${cap['active_orders_count'] ?? 0}',
-                                  style: TextStyle(color: p.muted),
+                                  '${cap['zone_name'] ?? 'المنزلة'} • ${cap['vehicle_type'] ?? 'دراجة'} • نشط: ${cap['active_orders_count'] ?? 0}',
+                                  style: TextStyle(color: p.muted, fontSize: 12),
                                 ),
                                 trailing: StatusPill(
-                                  text: avail == 'available' ? 'متاح' : (avail == 'busy' ? 'مشغول' : 'أوفلاين'),
-                                  color: avail == 'available' ? AdminPalette.emerald : AdminColors.muted,
+                                  text: isAvail ? 'متاح الآن' : (avail == 'busy' ? 'في الطريق' : 'غير متاح'),
+                                  color: isAvail ? AdminPalette.emerald : AdminPalette.orange,
                                 ),
                                 onTap: () async {
                                   Navigator.pop(ctx);
                                   await _performAssign(
                                     captainId: cap['id'].toString(),
-                                    expectedCapId: currentCapId,
-                                    expectedStatus: currentStatus,
                                     reason: reasonCtrl.text.trim(),
                                   );
                                 },
@@ -189,53 +216,257 @@ class _OrderDetailScreenState extends State<OrderDetailScreen>
     reasonCtrl.dispose();
   }
 
-  Future<void> _performAssign({
-    String? captainId,
-    bool assignBest = false,
-    required String expectedCapId,
-    required String expectedStatus,
-    String? reason,
-  }) async {
-    setState(() => _submitting = true);
-    try {
-      if (assignBest) {
+  Future<void> _openCancelOrderDialog() async {
+    final reasonCtrl = TextEditingController();
+    final confirmed = await showDialog<bool>(
+      context: context,
+      builder: (ctx) => Directionality(
+        textDirection: TextDirection.rtl,
+        child: AlertDialog(
+          title: const Text('إلغاء الطلب مع إبداء السبب', style: TextStyle(fontWeight: FontWeight.w900)),
+          content: Column(
+            mainAxisSize: MainAxisSize.min,
+            children: [
+              const Text('سيتم إلغاء الطلب وإخطار العميل والمتجر والكابتن وتوثيق السبب في سجل الرقابة.'),
+              const SizedBox(height: 12),
+              TextField(
+                controller: reasonCtrl,
+                maxLines: 2,
+                decoration: const InputDecoration(
+                  labelText: 'سبب الإلغاء (مطلوب)',
+                  hintText: 'مثال: العميل طلب الإلغاء أو الصنف غير متوفر',
+                ),
+              ),
+            ],
+          ),
+          actions: [
+            TextButton(onPressed: () => Navigator.pop(ctx, false), child: const Text('تراجع')),
+            FilledButton(
+              style: FilledButton.styleFrom(backgroundColor: AdminPalette.danger),
+              onPressed: () {
+                if (reasonCtrl.text.trim().isEmpty) {
+                  showAdminSnack(ctx, 'يرجى كتابة سبب الإلغاء أولاً', isError: true);
+                  return;
+                }
+                Navigator.pop(ctx, true);
+              },
+              child: const Text('تأكيد الإلغاء'),
+            ),
+          ],
+        ),
+      ),
+    );
+    if (confirmed == true) {
+      setState(() => _submitting = true);
+      try {
         await widget.api.updateAdminOrder(widget.orderId, {
-          'assign_best_captain': true,
-          if (reason != null && reason.isNotEmpty) 'reason': reason,
+          'status': 'cancelled',
+          'reason': reasonCtrl.text.trim(),
         });
-      } else {
-        await widget.api.assignCaptainToOrder(
-          widget.orderId,
-          captainId: captainId,
-          expectedCaptainId: expectedCapId,
-          expectedStatus: expectedStatus,
-          reason: reason,
-        );
+        if (!mounted) return;
+        showAdminSnack(context, 'تم إلغاء الطلب وتوثيق السبب بنجاح');
+        await _loadAll();
+      } catch (e) {
+        if (mounted) showAdminSnack(context, e.toString(), isError: true);
+      } finally {
+        if (mounted) setState(() => _submitting = false);
       }
-      if (!mounted) return;
-      showAdminSnack(context, 'تم إسناد الطلب بنجاح وتحديث التنبيهات');
-      await _loadAll();
-    } catch (e) {
-      if (mounted) showAdminSnack(context, e.toString(), isError: true);
-    } finally {
-      if (mounted) setState(() => _submitting = false);
     }
+    reasonCtrl.dispose();
   }
 
-  Future<void> _sendChatMessage() async {
-    final text = _chatCtrl.text.trim();
-    if (text.isEmpty) return;
-    setState(() => _submitting = true);
-    try {
-      await widget.api.postOrderChat(widget.orderId, text);
-      _chatCtrl.clear();
-      await _loadAll();
-      if (mounted) showAdminSnack(context, 'تم إرسال الرسالة وتسجيلها في سجل المراجعة');
-    } catch (e) {
-      if (mounted) showAdminSnack(context, e.toString(), isError: true);
-    } finally {
-      if (mounted) setState(() => _submitting = false);
-    }
+  Future<void> _openOrderChatSheet() async {
+    final chatCtrl = TextEditingController();
+    await showModalBottomSheet<void>(
+      context: context,
+      isScrollControlled: true,
+      builder: (ctx) {
+        return StatefulBuilder(
+          builder: (ctx, setSheetState) {
+            final p = AdminPalette.of(ctx);
+            return Directionality(
+              textDirection: TextDirection.rtl,
+              child: Padding(
+                padding: EdgeInsets.fromLTRB(16, 14, 16, MediaQuery.of(ctx).viewInsets.bottom + 14),
+                child: SizedBox(
+                  height: MediaQuery.of(ctx).size.height * 0.72,
+                  child: Column(
+                    crossAxisAlignment: CrossAxisAlignment.stretch,
+                    children: [
+                      Row(
+                        children: [
+                          const Icon(Icons.chat_rounded, color: AdminPalette.blueSky),
+                          const SizedBox(width: 8),
+                          Expanded(
+                            child: Text(
+                              'التواصل ومحادثة الطلب',
+                              style: TextStyle(color: p.ink, fontSize: 16, fontWeight: FontWeight.w900),
+                            ),
+                          ),
+                          IconButton(
+                            icon: const Icon(Icons.close_rounded),
+                            onPressed: () => Navigator.pop(ctx),
+                          ),
+                        ],
+                      ),
+                      Container(
+                        padding: const EdgeInsets.symmetric(horizontal: 10, vertical: 6),
+                        decoration: BoxDecoration(
+                          color: AdminPalette.orange.withValues(alpha: 0.14),
+                          borderRadius: BorderRadius.circular(10),
+                        ),
+                        child: const Text(
+                          'يتم تسجيل رسائل التدخل الإداري ضمن سجل الرقابة تلقائياً.',
+                          style: TextStyle(color: AdminPalette.orange, fontSize: 11, fontWeight: FontWeight.w700),
+                        ),
+                      ),
+                      const SizedBox(height: 10),
+                      Expanded(
+                        child: _chatMessages.isEmpty
+                            ? const AdminEmptyState(
+                                icon: Icons.forum_outlined,
+                                title: 'لا توجد رسائل بعد',
+                                subtitle: 'ابدأ رسالة للعميل أو الكابتن أو المتجر من الأسفل',
+                              )
+                            : ListView.separated(
+                                itemCount: _chatMessages.length,
+                                separatorBuilder: (_, __) => const SizedBox(height: 8),
+                                itemBuilder: (_, idx) {
+                                  final m = _chatMessages[idx];
+                                  final role = (m['sender_role'] ?? '').toString();
+                                  final isAdmin = role == 'admin' || role == 'system';
+                                  return AdminSurfaceCard(
+                                    padding: const EdgeInsets.all(11),
+                                    borderColor: isAdmin ? AdminPalette.purpleGlow : null,
+                                    child: Column(
+                                      crossAxisAlignment: CrossAxisAlignment.start,
+                                      children: [
+                                        Row(
+                                          children: [
+                                            Text(
+                                              '${m['sender_name'] ?? role}',
+                                              style: TextStyle(
+                                                color: isAdmin ? AdminPalette.orange : p.ink,
+                                                fontWeight: FontWeight.w800,
+                                                fontSize: 12,
+                                              ),
+                                            ),
+                                            const Spacer(),
+                                            Text(
+                                              formatShortTimestamp(m['created_at']),
+                                              style: TextStyle(color: p.muted, fontSize: 10.5),
+                                            ),
+                                          ],
+                                        ),
+                                        const SizedBox(height: 4),
+                                        Text(
+                                          (m['message_text'] ?? '').toString(),
+                                          style: TextStyle(color: p.ink, fontSize: 13),
+                                        ),
+                                      ],
+                                    ),
+                                  );
+                                },
+                              ),
+                      ),
+                      if (widget.user.canInterveneSupport || widget.user.canAssignOrders) ...[
+                        const SizedBox(height: 8),
+                        Row(
+                          children: [
+                            Expanded(
+                              child: TextField(
+                                controller: chatCtrl,
+                                style: TextStyle(color: p.ink),
+                                decoration: const InputDecoration(
+                                  hintText: 'اكتب رسالة للعميل أو الكابتن...',
+                                  contentPadding: EdgeInsets.symmetric(horizontal: 12, vertical: 10),
+                                ),
+                              ),
+                            ),
+                            const SizedBox(width: 8),
+                            IconButton.filled(
+                              style: IconButton.styleFrom(backgroundColor: AdminPalette.purple),
+                              icon: const Icon(Icons.send_rounded, color: Colors.white),
+                              onPressed: () async {
+                                final text = chatCtrl.text.trim();
+                                if (text.isEmpty) return;
+                                try {
+                                  await widget.api.postOrderChat(widget.orderId, text);
+                                  chatCtrl.clear();
+                                  final chatRes = await widget.api.fetchOrderChat(widget.orderId);
+                                  final list = chatRes['messages'] as List? ?? [];
+                                  setState(() {
+                                    _chatMessages = list.map((e) => Map<String, dynamic>.from(e as Map)).toList();
+                                  });
+                                  setSheetState(() {});
+                                } catch (e) {
+                                  if (mounted) showAdminSnack(context, e.toString(), isError: true);
+                                }
+                              },
+                            ),
+                          ],
+                        ),
+                      ],
+                    ],
+                  ),
+                ),
+              ),
+            );
+          },
+        );
+      },
+    );
+    chatCtrl.dispose();
+  }
+
+  void _showLocationInfoSheet(Map<String, dynamic> order) {
+    showModalBottomSheet<void>(
+      context: context,
+      builder: (ctx) {
+        final p = AdminPalette.of(ctx);
+        return Directionality(
+          textDirection: TextDirection.rtl,
+          child: Padding(
+            padding: const EdgeInsets.all(18),
+            child: Column(
+              mainAxisSize: MainAxisSize.min,
+              crossAxisAlignment: CrossAxisAlignment.stretch,
+              children: [
+                Row(
+                  children: [
+                    const Icon(Icons.map_rounded, color: AdminPalette.purpleGlow),
+                    const SizedBox(width: 8),
+                    Text('بيانات المسار والموقع المباشر',
+                        style: TextStyle(color: p.ink, fontSize: 15.5, fontWeight: FontWeight.w900)),
+                  ],
+                ),
+                const SizedBox(height: 12),
+                _DetailRow(label: 'نقطة الاستلام (المتجر)', value: '${order['merchant_name'] ?? '—'}'),
+                _DetailRow(label: 'منطقة التوصيل', value: '${order['zone_name'] ?? 'المنزلة'}'),
+                _DetailRow(label: 'عنوان العميل', value: '${order['address_landmark'] ?? '—'}'),
+                _DetailRow(
+                  label: 'الكابتن المعيّن',
+                  value: (order['captain_name'] ?? '').toString().isEmpty
+                      ? 'لم يتم الإسناد بعد'
+                      : '${order['captain_name']}',
+                ),
+                const SizedBox(height: 12),
+                FilledButton.icon(
+                  onPressed: () {
+                    final addr = '${order['address_landmark'] ?? order['zone_name'] ?? ''}';
+                    Clipboard.setData(ClipboardData(text: addr));
+                    Navigator.pop(ctx);
+                    showAdminSnack(context, 'تم نسخ عنوان التوصيل');
+                  },
+                  icon: const Icon(Icons.copy_rounded),
+                  label: const Text('نسخ العنوان'),
+                ),
+              ],
+            ),
+          ),
+        );
+      },
+    );
   }
 
   @override
@@ -246,334 +477,601 @@ class _OrderDetailScreenState extends State<OrderDetailScreen>
     final timestamps = (metrics?['timestamps'] as Map?)?.cast<String, dynamic>();
     final attempts = (_details?['dispatch_attempts'] as List?) ?? [];
     final alerts = (_details?['alerts'] as List?) ?? [];
-    final hasChat = _tabCtrl.length == 2;
+
+    final status = (order?['status'] ?? '').toString();
+    final isTerminal = ['delivered', 'cancelled', 'refunded'].contains(status);
+    final orderNum = (order?['order_number'] ?? widget.orderId).toString();
+    final customerPhone = (order?['customer_phone'] ?? '').toString();
+    final captainName = (order?['captain_name'] ?? '').toString();
+    final waitMin = int.tryParse('${metrics?['waiting_minutes'] ?? 0}') ?? 0;
 
     return Directionality(
       textDirection: TextDirection.rtl,
       child: Scaffold(
         backgroundColor: p.bg,
         appBar: AppBar(
-          title: Text(order != null ? 'طلب #${order['order_number'] ?? widget.orderId}' : 'تفاصيل الطلب'),
+          leading: IconButton(
+            icon: const Icon(Icons.chevron_right_rounded, size: 28),
+            onPressed: () => Navigator.of(context).pop(),
+          ),
+          title: Column(
+            children: [
+              const Text('تفاصيل الطلب', style: TextStyle(fontSize: 16, fontWeight: FontWeight.w900)),
+              Text(
+                '#$orderNum',
+                style: const TextStyle(
+                  fontSize: 13,
+                  fontWeight: FontWeight.w900,
+                  color: AdminPalette.purpleGlow,
+                ),
+              ),
+            ],
+          ),
           actions: [
+            TextButton.icon(
+              onPressed: () => Navigator.of(context).pop(),
+              icon: const Icon(Icons.list_alt_rounded, size: 16),
+              label: const Text('القائمة', style: TextStyle(fontSize: 12, fontWeight: FontWeight.w800)),
+            ),
             IconButton(onPressed: _loadAll, icon: const Icon(Icons.refresh_rounded)),
           ],
-          bottom: hasChat
-              ? TabBar(
-                  controller: _tabCtrl,
-                  indicatorColor: AdminPalette.orange,
-                  labelColor: p.ink,
-                  unselectedLabelColor: p.muted,
-                  tabs: const [
-                    Tab(text: 'البيانات والمراحل'),
-                    Tab(text: 'محادثة الطلب'),
-                  ],
-                )
-              : null,
         ),
         body: _loading
             ? const Center(child: CircularProgressIndicator())
             : _error != null || order == null
-                ? Center(child: Text(_error ?? 'تعذر تحميل الطلب', style: const TextStyle(color: AdminPalette.danger)))
-                : TabBarView(
-                    controller: _tabCtrl,
+                ? Center(
+                    child: Text(
+                      _error ?? 'تعذر تحميل تفاصيل الطلب',
+                      style: const TextStyle(color: AdminPalette.danger),
+                    ),
+                  )
+                : Column(
                     children: [
-                      ListView(
-                        padding: const EdgeInsets.all(14),
-                        children: [
-                          AdminSurfaceCard(
-                            padding: const EdgeInsets.all(16),
-                            child: Column(
-                              crossAxisAlignment: CrossAxisAlignment.start,
-                              children: [
-                                Row(
+                      Expanded(
+                        child: RefreshIndicator(
+                          onRefresh: _loadAll,
+                          child: ListView(
+                            padding: const EdgeInsets.fromLTRB(14, 10, 14, 18),
+                            children: [
+                              // 1. Horizontal 4-Step Glowing Status Bar + Current Status Badge (Mockup 1)
+                              AdminSurfaceCard(
+                                padding: const EdgeInsets.all(14),
+                                child: Column(
                                   children: [
-                                    StatusPill(
-                                      text: orderStatusLabelAr((order['status'] ?? '').toString()),
-                                      color: orderStatusColor((order['status'] ?? '').toString()),
-                                      solid: true,
+                                    Row(
+                                      children: [
+                                        Container(
+                                          padding: const EdgeInsets.symmetric(horizontal: 12, vertical: 7),
+                                          decoration: BoxDecoration(
+                                            gradient: LinearGradient(
+                                              colors: status == 'cancelled'
+                                                  ? [AdminPalette.danger, const Color(0xFFB91C1C)]
+                                                  : [const Color(0xFF16A34A), const Color(0xFF047857)],
+                                            ),
+                                            borderRadius: BorderRadius.circular(14),
+                                            boxShadow: [
+                                              BoxShadow(
+                                                color: orderStatusColor(status).withValues(alpha: 0.35),
+                                                blurRadius: 10,
+                                              ),
+                                            ],
+                                          ),
+                                          child: Row(
+                                            mainAxisSize: MainAxisSize.min,
+                                            children: [
+                                              const Icon(Icons.check_circle_rounded, color: Colors.white, size: 17),
+                                              const SizedBox(width: 6),
+                                              Column(
+                                                crossAxisAlignment: CrossAxisAlignment.start,
+                                                children: [
+                                                  Text(
+                                                    orderStatusLabelAr(status),
+                                                    style: const TextStyle(
+                                                      color: Colors.white,
+                                                      fontSize: 13,
+                                                      fontWeight: FontWeight.w900,
+                                                    ),
+                                                  ),
+                                                  Text(
+                                                    waitMin > 0 ? 'منذ $waitMin دقيقة' : 'تحديث مباشر',
+                                                    style: TextStyle(
+                                                      color: Colors.white.withValues(alpha: 0.85),
+                                                      fontSize: 10,
+                                                      fontWeight: FontWeight.w600,
+                                                    ),
+                                                  ),
+                                                ],
+                                              ),
+                                            ],
+                                          ),
+                                        ),
+                                        const Spacer(),
+                                        if (['pending_merchant', 'awaiting_quote', 'preparing'].contains(status) &&
+                                            widget.user.canAssignOrders)
+                                          OutlinedButton.icon(
+                                            onPressed: _submitting
+                                                ? null
+                                                : () async {
+                                                    setState(() => _submitting = true);
+                                                    try {
+                                                      await widget.api.updateAdminOrder(
+                                                          widget.orderId, {'mark_all_ready': true});
+                                                      await _loadAll();
+                                                    } catch (e) {
+                                                      if (mounted) showAdminSnack(context, e.toString(), isError: true);
+                                                    } finally {
+                                                      if (mounted) setState(() => _submitting = false);
+                                                    }
+                                                  },
+                                            icon: const Icon(Icons.check_rounded, size: 16),
+                                            label: const Text('تأكيد الجاهزية', style: TextStyle(fontSize: 11.5)),
+                                          ),
+                                      ],
                                     ),
-                                    const Spacer(),
-                                    Text(
-                                      formatMoney(order['total_amount']),
-                                      style: const TextStyle(
-                                        fontSize: 17,
-                                        fontWeight: FontWeight.w900,
-                                        color: AdminPalette.orange,
-                                      ),
+                                    const SizedBox(height: 14),
+                                    HorizontalOrderStepper(
+                                      activeIndex: _stepIndexForStatus(status),
+                                      isCancelled: status == 'cancelled' || status == 'refunded',
                                     ),
                                   ],
                                 ),
-                                const SizedBox(height: 12),
-                                _InfoLine('العميل', '${order['customer_name'] ?? '—'} (${order['customer_phone'] ?? '—'})'),
-                                _InfoLine('المتجر', '${order['merchant_name'] ?? '—'}'),
-                                _InfoLine('العنوان', '${order['address_landmark'] ?? order['zone_name'] ?? '—'}'),
-                                _InfoLine(
-                                  'الكابتن المعيّن',
-                                  (order['captain_name'] ?? '').toString().isEmpty ? 'غير مسند بعد' : order['captain_name'].toString(),
-                                ),
-                                if (metrics != null) ...[
-                                  const Divider(height: 20),
-                                  _InfoLine('توقيت الإنشاء', formatShortTimestamp(timestamps?['created_at'] ?? order['created_at'])),
-                                  _InfoLine('جاهز للاستلام', formatShortTimestamp(timestamps?['ready_at'] ?? order['ready_at'])),
-                                  _InfoLine('الاستلام من المتجر', formatShortTimestamp(timestamps?['picked_up_at'] ?? order['picked_up_at'])),
-                                  _InfoLine('مدة الانتظار', '${metrics['waiting_minutes'] ?? 0} دقيقة'),
-                                  if ((metrics['stall_reason'] ?? '').toString().isNotEmpty)
+                              ),
+                              const SizedBox(height: 10),
+
+                              // 2. Three Compact Info Cards: Customer, Merchant, Total Amount (Mockup 1)
+                              Row(
+                                children: [
+                                  Expanded(
+                                    child: _CompactOrderInfoCard(
+                                      icon: Icons.person_rounded,
+                                      iconColor: AdminPalette.purpleGlow,
+                                      label: 'العميل',
+                                      title: (order['customer_name'] ?? '—').toString(),
+                                      pillText: customerPhone.isEmpty ? 'بدون رقم' : customerPhone,
+                                      pillIcon: Icons.phone_rounded,
+                                      onTap: customerPhone.isEmpty
+                                          ? null
+                                          : () {
+                                              Clipboard.setData(ClipboardData(text: customerPhone));
+                                              showAdminSnack(context, 'تم نسخ رقم العميل: $customerPhone');
+                                            },
+                                    ),
+                                  ),
+                                  const SizedBox(width: 8),
+                                  Expanded(
+                                    child: _CompactOrderInfoCard(
+                                      icon: Icons.storefront_rounded,
+                                      iconColor: AdminPalette.blueSky,
+                                      label: 'المتجر',
+                                      title: (order['merchant_name'] ?? '—').toString(),
+                                      pillText: (order['zone_name'] ?? 'المنزلة').toString(),
+                                      pillIcon: Icons.location_on_rounded,
+                                    ),
+                                  ),
+                                ],
+                              ),
+                              const SizedBox(height: 8),
+                              AdminSurfaceCard(
+                                padding: const EdgeInsets.symmetric(horizontal: 14, vertical: 12),
+                                child: Row(
+                                  children: [
                                     Container(
-                                      margin: const EdgeInsets.only(top: 8),
-                                      padding: const EdgeInsets.all(10),
+                                      padding: const EdgeInsets.all(9),
                                       decoration: BoxDecoration(
-                                        color: AdminPalette.danger.withValues(alpha: 0.14),
-                                        borderRadius: BorderRadius.circular(10),
+                                        color: AdminPalette.purple.withValues(alpha: 0.2),
+                                        borderRadius: BorderRadius.circular(12),
                                       ),
-                                      child: Row(
+                                      child: const Icon(Icons.account_balance_wallet_rounded,
+                                          color: AdminPalette.purpleGlow, size: 20),
+                                    ),
+                                    const SizedBox(width: 10),
+                                    Expanded(
+                                      child: Column(
+                                        crossAxisAlignment: CrossAxisAlignment.start,
                                         children: [
-                                          const Icon(Icons.warning_amber_rounded, color: AdminPalette.danger, size: 18),
-                                          const SizedBox(width: 8),
-                                          Expanded(
-                                            child: Text(
-                                              'سبب التعثر: ${metrics['stall_reason']}',
-                                              style: const TextStyle(
-                                                color: AdminPalette.danger,
-                                                fontWeight: FontWeight.w700,
-                                                fontSize: 12.5,
-                                              ),
-                                            ),
+                                          Text('المبلغ الإجمالي',
+                                              style: TextStyle(color: p.muted, fontSize: 11.5, fontWeight: FontWeight.w700)),
+                                          Text(
+                                            '${order['total_amount'] ?? 0} EGP',
+                                            style: TextStyle(color: p.ink, fontSize: 18, fontWeight: FontWeight.w900),
                                           ),
                                         ],
                                       ),
                                     ),
-                                ],
-                              ],
-                            ),
-                          ),
-                          if (widget.user.canAssignOrders &&
-                              !['delivered', 'cancelled', 'refunded'].contains((order['status'] ?? '').toString())) ...[
-                            const SizedBox(height: 12),
-                            Row(
-                              children: [
-                                Expanded(
-                                  child: FilledButton.icon(
-                                    onPressed: _submitting ? null : _openAssignCaptainSheet,
-                                    style: FilledButton.styleFrom(
-                                      backgroundColor: AdminPalette.purple,
-                                      padding: const EdgeInsets.symmetric(vertical: 12),
+                                    Container(
+                                      padding: const EdgeInsets.symmetric(horizontal: 10, vertical: 5),
+                                      decoration: BoxDecoration(
+                                        color: AdminPalette.purple.withValues(alpha: 0.22),
+                                        borderRadius: BorderRadius.circular(20),
+                                        border: Border.all(color: AdminPalette.purpleGlow.withValues(alpha: 0.5)),
+                                      ),
+                                      child: Text(
+                                        'شامل التوصيل (${order['delivery_fee'] ?? 0} ج.م)',
+                                        style: const TextStyle(
+                                          color: AdminPalette.purpleGlow,
+                                          fontSize: 11,
+                                          fontWeight: FontWeight.w800,
+                                        ),
+                                      ),
                                     ),
-                                    icon: const Icon(Icons.delivery_dining_rounded),
-                                    label: Text((order['captain_id'] ?? '').toString().isEmpty ? 'إسناد كابتن الآن' : 'إعادة إسناد كابتن'),
-                                  ),
+                                  ],
                                 ),
-                                if (['pending_merchant', 'awaiting_quote', 'preparing'].contains((order['status'] ?? '').toString())) ...[
-                                  const SizedBox(width: 10),
-                                  OutlinedButton.icon(
-                                    onPressed: _submitting
-                                        ? null
-                                        : () async {
-                                            setState(() => _submitting = true);
-                                            try {
-                                              await widget.api.updateAdminOrder(widget.orderId, {'mark_all_ready': true});
-                                              await _loadAll();
-                                            } catch (e) {
-                                              if (mounted) showAdminSnack(context, e.toString(), isError: true);
-                                            } finally {
-                                              if (mounted) setState(() => _submitting = false);
-                                            }
-                                          },
-                                    icon: const Icon(Icons.check_circle_outline),
-                                    label: const Text('تأكيد الجاهزية'),
-                                  ),
-                                ],
-                              ],
-                            ),
-                          ],
-                          const SizedBox(height: 16),
-                          Text(
-                            'محاولات الإسناد (${attempts.length})',
-                            style: TextStyle(fontWeight: FontWeight.w800, fontSize: 14, color: p.ink),
-                          ),
-                          const SizedBox(height: 8),
-                          if (attempts.isEmpty)
-                            Text('لا توجد محاولات مسجلة بعد.', style: TextStyle(color: p.muted))
-                          else
-                            ...attempts.map((a) {
-                              final m = Map<String, dynamic>.from(a as Map);
-                              return Padding(
-                                padding: const EdgeInsets.only(bottom: 8),
-                                child: AdminSurfaceCard(
-                                  padding: const EdgeInsets.all(12),
-                                  child: Row(
-                                    children: [
-                                      CircleAvatar(
-                                        radius: 14,
-                                        backgroundColor: AdminPalette.purple.withValues(alpha: 0.2),
-                                        child: Text(
-                                          '${m['attempt_number'] ?? 1}',
-                                          style: const TextStyle(
-                                            fontSize: 12,
-                                            fontWeight: FontWeight.w800,
+                              ),
+                              const SizedBox(height: 10),
+
+                              // 3. Route Map Preview + Delivery Address (Mockup 1)
+                              AdminSurfaceCard(
+                                padding: const EdgeInsets.all(10),
+                                child: Column(
+                                  crossAxisAlignment: CrossAxisAlignment.stretch,
+                                  children: [
+                                    LiveGeoMapPreviewCard(
+                                      height: 132,
+                                      showRouteLine: true,
+                                      badgeText: (order['zone_name'] ?? 'مسار التوصيل').toString(),
+                                      calloutTitle: (order['merchant_name'] ?? 'المتجر').toString(),
+                                      calloutSubtitle: 'إلى: ${order['customer_name'] ?? 'العميل'}',
+                                      calloutColor: AdminPalette.purpleGlow,
+                                      buttonLabel: 'عرض على الخريطة',
+                                      onOpenMap: () => _showLocationInfoSheet(order),
+                                      pins: [
+                                        GeoMapPinData(
+                                          label: 'المتجر',
+                                          subtitle: '${order['merchant_name'] ?? ''}',
+                                          color: AdminPalette.purpleBright,
+                                          icon: Icons.storefront_rounded,
+                                        ),
+                                        GeoMapPinData(
+                                          label: 'العميل',
+                                          subtitle: '${order['customer_name'] ?? ''}',
+                                          color: AdminPalette.blue,
+                                          icon: Icons.home_rounded,
+                                        ),
+                                      ],
+                                    ),
+                                    const SizedBox(height: 10),
+                                    Row(
+                                      children: [
+                                        const Icon(Icons.home_pin_rounded, color: AdminPalette.purpleGlow, size: 18),
+                                        const SizedBox(width: 8),
+                                        Expanded(
+                                          child: Column(
+                                            crossAxisAlignment: CrossAxisAlignment.start,
+                                            children: [
+                                              Text('عنوان التوصيل',
+                                                  style: TextStyle(color: p.muted, fontSize: 11, fontWeight: FontWeight.w700)),
+                                              Text(
+                                                (order['address_landmark'] ?? order['zone_name'] ?? 'غير محدد').toString(),
+                                                style: TextStyle(color: p.ink, fontSize: 13, fontWeight: FontWeight.w800),
+                                              ),
+                                            ],
+                                          ),
+                                        ),
+                                      ],
+                                    ),
+                                  ],
+                                ),
+                              ),
+                              const SizedBox(height: 10),
+
+                              // 4. Captain & Dispatch Method Card (Mockup 1)
+                              AdminSurfaceCard(
+                                padding: const EdgeInsets.all(14),
+                                child: Column(
+                                  crossAxisAlignment: CrossAxisAlignment.stretch,
+                                  children: [
+                                    Row(
+                                      children: [
+                                        CircleAvatar(
+                                          radius: 22,
+                                          backgroundColor: AdminPalette.purple.withValues(alpha: 0.22),
+                                          child: Icon(
+                                            captainName.isEmpty
+                                                ? Icons.person_search_rounded
+                                                : Icons.two_wheeler_rounded,
                                             color: AdminPalette.purpleGlow,
                                           ),
                                         ),
-                                      ),
-                                      const SizedBox(width: 10),
-                                      Expanded(
-                                        child: Column(
-                                          crossAxisAlignment: CrossAxisAlignment.start,
-                                          children: [
-                                            Text(
-                                              '${m['captain_name'] ?? 'بحث تلقائي'} • ${m['status'] ?? ''}',
-                                              style: TextStyle(fontWeight: FontWeight.w700, fontSize: 13, color: p.ink),
-                                            ),
-                                            if ((m['reason'] ?? '').toString().isNotEmpty)
-                                              Text(m['reason'].toString(), style: TextStyle(fontSize: 12, color: p.muted)),
-                                          ],
+                                        const SizedBox(width: 10),
+                                        Expanded(
+                                          child: Column(
+                                            crossAxisAlignment: CrossAxisAlignment.start,
+                                            children: [
+                                              Text('بيانات الكابتن',
+                                                  style: TextStyle(color: p.muted, fontSize: 11, fontWeight: FontWeight.w700)),
+                                              Text(
+                                                captainName.isEmpty ? 'غير مسند لكابتن بعد' : captainName,
+                                                style: TextStyle(
+                                                  color: captainName.isEmpty ? AdminPalette.danger : p.ink,
+                                                  fontSize: 14.5,
+                                                  fontWeight: FontWeight.w900,
+                                                ),
+                                              ),
+                                            ],
+                                          ),
                                         ),
-                                      ),
-                                      Text(formatShortTimestamp(m['created_at']), style: TextStyle(fontSize: 11, color: p.muted)),
-                                    ],
-                                  ),
-                                ),
-                              );
-                            }),
-                          if (alerts.isNotEmpty) ...[
-                            const SizedBox(height: 14),
-                            Text(
-                              'تنبيهات مرتبطة بالطلب (${alerts.length})',
-                              style: TextStyle(fontWeight: FontWeight.w800, fontSize: 14, color: p.ink),
-                            ),
-                            const SizedBox(height: 8),
-                            ...alerts.map((al) {
-                              final am = Map<String, dynamic>.from(al as Map);
-                              return Padding(
-                                padding: const EdgeInsets.only(bottom: 8),
-                                child: AdminSurfaceCard(
-                                  padding: const EdgeInsets.all(12),
-                                  child: Row(
-                                    children: [
-                                      Icon(
-                                        Icons.notifications_active_rounded,
-                                        color: severityColor((am['severity'] ?? 'normal').toString()),
-                                      ),
-                                      const SizedBox(width: 10),
-                                      Expanded(
-                                        child: Column(
-                                          crossAxisAlignment: CrossAxisAlignment.start,
-                                          children: [
-                                            Text(
-                                              (am['title_ar'] ?? '').toString(),
-                                              style: TextStyle(fontWeight: FontWeight.w700, fontSize: 13.5, color: p.ink),
-                                            ),
-                                            Text(
-                                              '${am['body_ar'] ?? ''}\nالحالة: ${alertStatusLabelAr((am['status'] ?? '').toString())}',
-                                              style: TextStyle(fontSize: 12, color: p.muted),
-                                            ),
-                                          ],
+                                        OutlinedButton.icon(
+                                          onPressed: () => _showLocationInfoSheet(order),
+                                          icon: const Icon(Icons.location_on_rounded, size: 15),
+                                          label: const Text('عرض الموقع', style: TextStyle(fontSize: 11.5)),
                                         ),
+                                      ],
+                                    ),
+                                    if (widget.user.canAssignOrders && !isTerminal) ...[
+                                      const SizedBox(height: 12),
+                                      Text(
+                                        'طريقة الإسناد',
+                                        style: TextStyle(color: p.muted, fontSize: 12, fontWeight: FontWeight.w800),
+                                      ),
+                                      const SizedBox(height: 8),
+                                      Row(
+                                        children: [
+                                          Expanded(
+                                            child: _DispatchModeTile(
+                                              title: 'إسناد تلقائي',
+                                              subtitle: 'توزيع ذكي لأقرب كابتن',
+                                              icon: Icons.bolt_rounded,
+                                              selected: _dispatchMode == 'auto',
+                                              onTap: () {
+                                                setState(() => _dispatchMode = 'auto');
+                                                _performAssign(assignBest: true, reason: 'إسناد تلقائي من تفاصيل الطلب');
+                                              },
+                                            ),
+                                          ),
+                                          const SizedBox(width: 8),
+                                          Expanded(
+                                            child: _DispatchModeTile(
+                                              title: 'إسناد يدوي',
+                                              subtitle: 'اختيار كابتن محدد',
+                                              icon: Icons.touch_app_rounded,
+                                              selected: _dispatchMode == 'manual',
+                                              onTap: () {
+                                                setState(() => _dispatchMode = 'manual');
+                                                _openManualCaptainSheet();
+                                              },
+                                            ),
+                                          ),
+                                        ],
                                       ),
                                     ],
-                                  ),
-                                ),
-                              );
-                            }),
-                          ],
-                        ],
-                      ),
-                      if (hasChat)
-                        Column(
-                          children: [
-                            Container(
-                              width: double.infinity,
-                              padding: const EdgeInsets.symmetric(horizontal: 14, vertical: 8),
-                              color: AdminPalette.orange.withValues(alpha: 0.14),
-                              child: const Text(
-                                'ملاحظة أمنية: يتم تسجيل الاطلاع والتدخل في محادثات الطلبات الحساسة ضمن سجل الرقابة.',
-                                style: TextStyle(
-                                  fontSize: 11.5,
-                                  color: AdminPalette.orange,
-                                  fontWeight: FontWeight.w700,
+                                  ],
                                 ),
                               ),
-                            ),
-                            Expanded(
-                              child: _chatMessages.isEmpty
-                                  ? const AdminEmptyState(
-                                      icon: Icons.chat_bubble_outline_rounded,
-                                      title: 'لا توجد رسائل بعد',
-                                      subtitle: 'ستظهر رسائل العميل والكابتن والمتجر والإدارة هنا',
-                                    )
-                                  : ListView.builder(
-                                      padding: const EdgeInsets.all(14),
-                                      itemCount: _chatMessages.length,
-                                      itemBuilder: (_, idx) {
-                                        final m = _chatMessages[idx];
-                                        final role = (m['sender_role'] ?? '').toString();
-                                        final isAdminMsg = role == 'system' || role == 'admin';
-                                        return Padding(
-                                          padding: const EdgeInsets.only(bottom: 10),
-                                          child: AdminSurfaceCard(
-                                            padding: const EdgeInsets.all(12),
-                                            borderColor: isAdminMsg
-                                                ? AdminPalette.purpleGlow.withValues(alpha: 0.6)
-                                                : null,
-                                            child: Column(
-                                              crossAxisAlignment: CrossAxisAlignment.start,
-                                              children: [
-                                                Row(
-                                                  children: [
-                                                    Text(
-                                                      '${m['sender_name'] ?? role}',
-                                                      style: TextStyle(
-                                                        fontWeight: FontWeight.w800,
-                                                        fontSize: 12,
-                                                        color: isAdminMsg ? AdminPalette.orange : p.ink,
-                                                      ),
-                                                    ),
-                                                    const Spacer(),
-                                                    Text(
-                                                      formatShortTimestamp(m['created_at']),
-                                                      style: TextStyle(fontSize: 11, color: p.muted),
-                                                    ),
-                                                  ],
+                              const SizedBox(height: 10),
+
+                              // 5. Horizontal Order Timeline (Mockup 1)
+                              AdminSurfaceCard(
+                                padding: const EdgeInsets.all(14),
+                                child: Column(
+                                  crossAxisAlignment: CrossAxisAlignment.start,
+                                  children: [
+                                    Row(
+                                      children: [
+                                        const Icon(Icons.schedule_rounded, color: AdminPalette.purpleGlow, size: 18),
+                                        const SizedBox(width: 6),
+                                        Text('الجدول الزمني للطلب',
+                                            style: TextStyle(color: p.ink, fontSize: 14, fontWeight: FontWeight.w800)),
+                                      ],
+                                    ),
+                                    const SizedBox(height: 12),
+                                    Row(
+                                      children: [
+                                        _TimelineNode(
+                                          icon: Icons.shopping_bag_rounded,
+                                          label: 'استلام الطلب',
+                                          time: formatShortTimestamp(timestamps?['created_at'] ?? order['created_at']),
+                                          active: true,
+                                          color: AdminPalette.purpleGlow,
+                                        ),
+                                        _TimelineNode(
+                                          icon: Icons.storefront_rounded,
+                                          label: 'جاهز للاستلام',
+                                          time: formatShortTimestamp(timestamps?['ready_at'] ?? order['ready_at']),
+                                          active: (timestamps?['ready_at'] ?? order['ready_at']) != null,
+                                          color: AdminPalette.orange,
+                                        ),
+                                        _TimelineNode(
+                                          icon: Icons.two_wheeler_rounded,
+                                          label: 'في الطريق',
+                                          time: formatShortTimestamp(timestamps?['picked_up_at'] ?? order['picked_up_at']),
+                                          active: (timestamps?['picked_up_at'] ?? order['picked_up_at']) != null,
+                                          color: AdminPalette.blueSky,
+                                        ),
+                                        _TimelineNode(
+                                          icon: Icons.check_circle_rounded,
+                                          label: 'مكتمل',
+                                          time: formatShortTimestamp(timestamps?['delivered_at'] ?? order['delivered_at']),
+                                          active: status == 'delivered',
+                                          color: AdminPalette.emerald,
+                                        ),
+                                      ],
+                                    ),
+                                    if ((metrics?['stall_reason'] ?? '').toString().isNotEmpty) ...[
+                                      const SizedBox(height: 10),
+                                      Container(
+                                        padding: const EdgeInsets.all(10),
+                                        decoration: BoxDecoration(
+                                          color: AdminPalette.danger.withValues(alpha: 0.14),
+                                          borderRadius: BorderRadius.circular(10),
+                                        ),
+                                        child: Row(
+                                          children: [
+                                            const Icon(Icons.warning_amber_rounded, color: AdminPalette.danger, size: 18),
+                                            const SizedBox(width: 8),
+                                            Expanded(
+                                              child: Text(
+                                                'تنبيه تعثر: ${metrics!['stall_reason']}',
+                                                style: const TextStyle(
+                                                  color: AdminPalette.danger,
+                                                  fontWeight: FontWeight.w700,
+                                                  fontSize: 12,
                                                 ),
-                                                const SizedBox(height: 4),
-                                                Text(
-                                                  (m['message_text'] ?? '').toString(),
-                                                  style: TextStyle(fontSize: 13.5, color: p.ink),
-                                                ),
-                                              ],
+                                              ),
                                             ),
+                                          ],
+                                        ),
+                                      ),
+                                    ],
+                                  ],
+                                ),
+                              ),
+
+                              if (attempts.isNotEmpty) ...[
+                                const SizedBox(height: 10),
+                                AdminSurfaceCard(
+                                  padding: const EdgeInsets.all(12),
+                                  child: Column(
+                                    crossAxisAlignment: CrossAxisAlignment.start,
+                                    children: [
+                                      Text('محاولات الإسناد (${attempts.length})',
+                                          style: TextStyle(color: p.ink, fontSize: 13.5, fontWeight: FontWeight.w800)),
+                                      const SizedBox(height: 8),
+                                      ...attempts.take(6).map((a) {
+                                        final m = Map<String, dynamic>.from(a as Map);
+                                        return Padding(
+                                          padding: const EdgeInsets.only(bottom: 6),
+                                          child: Row(
+                                            children: [
+                                              CircleAvatar(
+                                                radius: 12,
+                                                backgroundColor: AdminPalette.purple.withValues(alpha: 0.2),
+                                                child: Text(
+                                                  '${m['attempt_number'] ?? 1}',
+                                                  style: const TextStyle(
+                                                      fontSize: 11,
+                                                      fontWeight: FontWeight.w800,
+                                                      color: AdminPalette.purpleGlow),
+                                                ),
+                                              ),
+                                              const SizedBox(width: 8),
+                                              Expanded(
+                                                child: Text(
+                                                  '${m['captain_name'] ?? 'بحث تلقائي'} • ${m['status'] ?? ''}',
+                                                  style: TextStyle(color: p.ink, fontSize: 12, fontWeight: FontWeight.w700),
+                                                ),
+                                              ),
+                                              Text(formatShortTimestamp(m['created_at']),
+                                                  style: TextStyle(color: p.muted, fontSize: 10.5)),
+                                            ],
                                           ),
                                         );
-                                      },
-                                    ),
-                            ),
-                            if (widget.user.canInterveneSupport || widget.user.canAssignOrders)
-                              SafeArea(
-                                child: Padding(
-                                  padding: const EdgeInsets.fromLTRB(12, 6, 12, 10),
-                                  child: Row(
-                                    children: [
-                                      Expanded(
-                                        child: TextField(
-                                          controller: _chatCtrl,
-                                          style: TextStyle(color: p.ink),
-                                          decoration: const InputDecoration(
-                                            hintText: 'اكتب تدخل الإدارة في الشات...',
-                                            contentPadding: EdgeInsets.symmetric(horizontal: 12, vertical: 10),
-                                          ),
-                                        ),
-                                      ),
-                                      const SizedBox(width: 8),
-                                      IconButton.filled(
-                                        onPressed: _submitting ? null : _sendChatMessage,
-                                        style: IconButton.styleFrom(backgroundColor: AdminPalette.purple),
-                                        icon: const Icon(Icons.send_rounded, color: Colors.white),
-                                      ),
+                                      }),
                                     ],
                                   ),
                                 ),
-                              ),
-                          ],
+                              ],
+
+                              if (alerts.isNotEmpty) ...[
+                                const SizedBox(height: 10),
+                                AdminSurfaceCard(
+                                  padding: const EdgeInsets.all(12),
+                                  child: Column(
+                                    crossAxisAlignment: CrossAxisAlignment.start,
+                                    children: [
+                                      Text('تنبيهات الطلب (${alerts.length})',
+                                          style: TextStyle(color: p.ink, fontSize: 13.5, fontWeight: FontWeight.w800)),
+                                      const SizedBox(height: 8),
+                                      ...alerts.map((al) {
+                                        final am = Map<String, dynamic>.from(al as Map);
+                                        return Padding(
+                                          padding: const EdgeInsets.only(bottom: 6),
+                                          child: Row(
+                                            children: [
+                                              Icon(Icons.notifications_active_rounded,
+                                                  size: 16,
+                                                  color: severityColor((am['severity'] ?? 'normal').toString())),
+                                              const SizedBox(width: 8),
+                                              Expanded(
+                                                child: Text(
+                                                  '${am['title_ar'] ?? ''} — ${alertStatusLabelAr((am['status'] ?? '').toString())}',
+                                                  style: TextStyle(color: p.ink, fontSize: 12, fontWeight: FontWeight.w700),
+                                                ),
+                                              ),
+                                            ],
+                                          ),
+                                        );
+                                      }),
+                                    ],
+                                  ),
+                                ),
+                              ],
+                            ],
+                          ),
                         ),
+                      ),
+
+                      // 6. Pinned Bottom 4 Glowing Gradient Action Buttons (Mockup 1)
+                      SafeArea(
+                        top: false,
+                        child: Container(
+                          padding: const EdgeInsets.fromLTRB(12, 8, 12, 10),
+                          decoration: BoxDecoration(
+                            color: p.navBg,
+                            border: Border(top: BorderSide(color: p.border)),
+                          ),
+                          child: Column(
+                            mainAxisSize: MainAxisSize.min,
+                            children: [
+                              Row(
+                                children: [
+                                  Expanded(
+                                    child: GlowingActionPillButton(
+                                      label: 'إسناد تلقائي',
+                                      subtitle: 'أقرب كابتن متاح',
+                                      icon: Icons.bolt_rounded,
+                                      gradient: const [Color(0xFF9333EA), Color(0xFF6D28D9)],
+                                      onTap: (_submitting || !widget.user.canAssignOrders || isTerminal)
+                                          ? null
+                                          : () => _performAssign(
+                                                assignBest: true,
+                                                reason: 'إسناد تلقائي من شاشة تفاصيل الطلب',
+                                              ),
+                                    ),
+                                  ),
+                                  const SizedBox(width: 8),
+                                  Expanded(
+                                    child: GlowingActionPillButton(
+                                      label: 'إسناد يدوي',
+                                      subtitle: 'اختيار من المتاحين',
+                                      icon: Icons.two_wheeler_rounded,
+                                      gradient: const [Color(0xFF16A34A), Color(0xFF047857)],
+                                      onTap: (_submitting || !widget.user.canAssignOrders || isTerminal)
+                                          ? null
+                                          : _openManualCaptainSheet,
+                                    ),
+                                  ),
+                                ],
+                              ),
+                              const SizedBox(height: 8),
+                              Row(
+                                children: [
+                                  Expanded(
+                                    child: GlowingActionPillButton(
+                                      label: 'التواصل مع العميل',
+                                      subtitle: 'محادثة (${_chatMessages.length})',
+                                      icon: Icons.chat_rounded,
+                                      gradient: const [Color(0xFF2563EB), Color(0xFF1E40AF)],
+                                      onTap: _openOrderChatSheet,
+                                    ),
+                                  ),
+                                  const SizedBox(width: 8),
+                                  Expanded(
+                                    child: GlowingActionPillButton(
+                                      label: 'إلغاء الطلب',
+                                      subtitle: 'مع إبداء السبب',
+                                      icon: Icons.delete_forever_rounded,
+                                      gradient: const [Color(0xFFEF4444), Color(0xFFB91C1C)],
+                                      onTap: (_submitting || !widget.user.canAssignOrders || isTerminal)
+                                          ? null
+                                          : _openCancelOrderDialog,
+                                    ),
+                                  ),
+                                ],
+                              ),
+                            ],
+                          ),
+                        ),
+                      ),
                     ],
                   ),
       ),
@@ -581,31 +1079,227 @@ class _OrderDetailScreenState extends State<OrderDetailScreen>
   }
 }
 
-class _InfoLine extends StatelessWidget {
+class _CompactOrderInfoCard extends StatelessWidget {
+  final IconData icon;
+  final Color iconColor;
+  final String label;
+  final String title;
+  final String pillText;
+  final IconData pillIcon;
+  final VoidCallback? onTap;
+
+  const _CompactOrderInfoCard({
+    required this.icon,
+    required this.iconColor,
+    required this.label,
+    required this.title,
+    required this.pillText,
+    required this.pillIcon,
+    this.onTap,
+  });
+
+  @override
+  Widget build(BuildContext context) {
+    final p = AdminPalette.of(context);
+    return AdminSurfaceCard(
+      onTap: onTap,
+      padding: const EdgeInsets.all(11),
+      child: Column(
+        crossAxisAlignment: CrossAxisAlignment.start,
+        children: [
+          Row(
+            children: [
+              Icon(icon, color: iconColor, size: 17),
+              const SizedBox(width: 5),
+              Text(label, style: TextStyle(color: p.muted, fontSize: 11, fontWeight: FontWeight.w700)),
+            ],
+          ),
+          const SizedBox(height: 5),
+          Text(
+            title,
+            maxLines: 1,
+            overflow: TextOverflow.ellipsis,
+            style: TextStyle(color: p.ink, fontSize: 13.5, fontWeight: FontWeight.w900),
+          ),
+          const SizedBox(height: 6),
+          Container(
+            padding: const EdgeInsets.symmetric(horizontal: 8, vertical: 4),
+            decoration: BoxDecoration(
+              color: p.surfaceAlt,
+              borderRadius: BorderRadius.circular(10),
+              border: Border.all(color: p.border),
+            ),
+            child: Row(
+              mainAxisSize: MainAxisSize.min,
+              children: [
+                Icon(pillIcon, size: 12, color: iconColor),
+                const SizedBox(width: 4),
+                Flexible(
+                  child: Text(
+                    pillText,
+                    maxLines: 1,
+                    overflow: TextOverflow.ellipsis,
+                    style: TextStyle(color: p.ink, fontSize: 10.5, fontWeight: FontWeight.w700),
+                  ),
+                ),
+              ],
+            ),
+          ),
+        ],
+      ),
+    );
+  }
+}
+
+class _DispatchModeTile extends StatelessWidget {
+  final String title;
+  final String subtitle;
+  final IconData icon;
+  final bool selected;
+  final VoidCallback onTap;
+
+  const _DispatchModeTile({
+    required this.title,
+    required this.subtitle,
+    required this.icon,
+    required this.selected,
+    required this.onTap,
+  });
+
+  @override
+  Widget build(BuildContext context) {
+    final p = AdminPalette.of(context);
+    return Material(
+      color: Colors.transparent,
+      child: InkWell(
+        onTap: onTap,
+        borderRadius: BorderRadius.circular(14),
+        child: Container(
+          padding: const EdgeInsets.all(11),
+          decoration: BoxDecoration(
+            gradient: selected
+                ? const LinearGradient(colors: [AdminPalette.purpleBright, AdminPalette.purple])
+                : null,
+            color: selected ? null : p.surfaceAlt,
+            borderRadius: BorderRadius.circular(14),
+            border: Border.all(color: selected ? AdminPalette.purpleGlow : p.border),
+          ),
+          child: Column(
+            crossAxisAlignment: CrossAxisAlignment.start,
+            children: [
+              Row(
+                children: [
+                  Icon(icon, size: 17, color: selected ? AdminPalette.orange : AdminPalette.purpleGlow),
+                  const SizedBox(width: 6),
+                  Expanded(
+                    child: Text(
+                      title,
+                      maxLines: 1,
+                      overflow: TextOverflow.ellipsis,
+                      style: TextStyle(
+                        color: selected ? Colors.white : p.ink,
+                        fontSize: 12.5,
+                        fontWeight: FontWeight.w900,
+                      ),
+                    ),
+                  ),
+                ],
+              ),
+              const SizedBox(height: 3),
+              Text(
+                subtitle,
+                maxLines: 1,
+                overflow: TextOverflow.ellipsis,
+                style: TextStyle(
+                  color: selected ? Colors.white.withValues(alpha: 0.85) : p.muted,
+                  fontSize: 10.5,
+                  fontWeight: FontWeight.w600,
+                ),
+              ),
+            ],
+          ),
+        ),
+      ),
+    );
+  }
+}
+
+class _TimelineNode extends StatelessWidget {
+  final IconData icon;
+  final String label;
+  final String time;
+  final bool active;
+  final Color color;
+
+  const _TimelineNode({
+    required this.icon,
+    required this.label,
+    required this.time,
+    required this.active,
+    required this.color,
+  });
+
+  @override
+  Widget build(BuildContext context) {
+    final p = AdminPalette.of(context);
+    return Expanded(
+      child: Column(
+        children: [
+          Container(
+            width: 32,
+            height: 32,
+            decoration: BoxDecoration(
+              color: active ? color : p.surfaceAlt,
+              shape: BoxShape.circle,
+              border: Border.all(color: active ? color : p.border),
+            ),
+            child: Icon(icon, size: 16, color: active ? Colors.white : p.muted),
+          ),
+          const SizedBox(height: 5),
+          Text(
+            label,
+            textAlign: TextAlign.center,
+            maxLines: 1,
+            overflow: TextOverflow.ellipsis,
+            style: TextStyle(
+              color: active ? p.ink : p.muted,
+              fontSize: 10,
+              fontWeight: FontWeight.w800,
+            ),
+          ),
+          Text(
+            time,
+            textAlign: TextAlign.center,
+            maxLines: 1,
+            overflow: TextOverflow.ellipsis,
+            style: TextStyle(color: p.muted, fontSize: 9.5),
+          ),
+        ],
+      ),
+    );
+  }
+}
+
+class _DetailRow extends StatelessWidget {
   final String label;
   final String value;
-  const _InfoLine(this.label, this.value);
+
+  const _DetailRow({required this.label, required this.value});
 
   @override
   Widget build(BuildContext context) {
     final p = AdminPalette.of(context);
     return Padding(
-      padding: const EdgeInsets.symmetric(vertical: 3),
+      padding: const EdgeInsets.symmetric(vertical: 4),
       child: Row(
         crossAxisAlignment: CrossAxisAlignment.start,
         children: [
           SizedBox(
-            width: 115,
-            child: Text(
-              '$label:',
-              style: TextStyle(color: p.muted, fontSize: 12.5, fontWeight: FontWeight.w600),
-            ),
+            width: 120,
+            child: Text('$label:', style: TextStyle(color: p.muted, fontSize: 12, fontWeight: FontWeight.w700)),
           ),
           Expanded(
-            child: Text(
-              value,
-              style: TextStyle(color: p.ink, fontSize: 13, fontWeight: FontWeight.w700),
-            ),
+            child: Text(value, style: TextStyle(color: p.ink, fontSize: 12.5, fontWeight: FontWeight.w800)),
           ),
         ],
       ),

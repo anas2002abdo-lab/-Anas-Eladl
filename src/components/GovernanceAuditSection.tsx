@@ -21,7 +21,15 @@ import {
   Sparkles,
 } from 'lucide-react';
 import { api } from '../lib/api.ts';
-import type { AdminUserDetail, AuditLogRecord, ComplaintRecord, Language, RoleRecord } from '../shared/types.ts';
+import type {
+  AdminDelegatableService,
+  AdminServiceGroup,
+  AdminUserDetail,
+  AuditLogRecord,
+  ComplaintRecord,
+  Language,
+  RoleRecord,
+} from '../shared/types.ts';
 
 interface Props {
   lang: Language;
@@ -131,6 +139,10 @@ export const GovernanceAuditSection: React.FC<Props> = ({ lang, onNotify, onRefr
   const [formRoleCode, setFormRoleCode] = useState('operations_manager');
   const [formUseCustomPerms, setFormUseCustomPerms] = useState(false);
   const [formPermissions, setFormPermissions] = useState<string[]>([]);
+  const [serviceGroups, setServiceGroups] = useState<AdminServiceGroup[]>([]);
+  const [delegatableServices, setDelegatableServices] = useState<AdminDelegatableService[]>([]);
+  const [defaultsByRole, setDefaultsByRole] = useState<Record<string, string[]>>({});
+  const [formDelegatedServices, setFormDelegatedServices] = useState<string[]>([]);
   const [savingAdmin, setSavingAdmin] = useState(false);
   const [adminToDelete, setAdminToDelete] = useState<AdminUserDetail | null>(null);
   const [deletingAdminUser, setDeletingAdminUser] = useState(false);
@@ -138,7 +150,7 @@ export const GovernanceAuditSection: React.FC<Props> = ({ lang, onNotify, onRefr
   const loadAll = async () => {
     setLoadingAdmins(true);
     try {
-      const [r, c, l, srvs, caps, mers, fin, zns, admins] = await Promise.all([
+      const [r, c, l, srvs, caps, mers, fin, zns, admins, svcCatalog] = await Promise.all([
         api.getRoles(),
         api.getComplaints(),
         api.getAuditLogs(),
@@ -148,11 +160,17 @@ export const GovernanceAuditSection: React.FC<Props> = ({ lang, onNotify, onRefr
         api.getFinance(),
         api.getZones(),
         api.getAdminUsers().catch(() => []),
+        api.getAdminDelegatableServices().catch(() => null),
       ]);
       setRoles(r);
       setComplaints(c);
       setLogs(l);
       setAdminUsers(admins);
+      if (svcCatalog) {
+        setServiceGroups(svcCatalog.groups || []);
+        setDelegatableServices(svcCatalog.services || []);
+        setDefaultsByRole(svcCatalog.defaults_by_role || {});
+      }
 
       const ridesSrv = srvs.find((s: any) => s.service_key === 'rides');
       const approvedCaps = caps.filter((x: any) => x.verification_status === 'approved');
@@ -250,6 +268,7 @@ export const GovernanceAuditSection: React.FC<Props> = ({ lang, onNotify, onRefr
     setFormRoleCode(initialRole);
     const matchingRole = roles.find((r) => r.code === initialRole);
     setFormPermissions(matchingRole ? matchingRole.permissions : []);
+    setFormDelegatedServices(defaultsByRole[initialRole] || delegatableServices.map((s) => s.key));
     setFormUseCustomPerms(false);
     setShowAdminModal(true);
   };
@@ -264,16 +283,37 @@ export const GovernanceAuditSection: React.FC<Props> = ({ lang, onNotify, onRefr
     const hasCustom = user.custom_permissions !== null && user.custom_permissions !== undefined;
     setFormUseCustomPerms(hasCustom);
     setFormPermissions(user.permissions || []);
+    setFormDelegatedServices(
+      user.delegated_services && user.delegated_services.length > 0
+        ? user.delegated_services
+        : defaultsByRole[user.role_code] || []
+    );
     setShowAdminModal(true);
   };
 
   const handleRoleChangeInForm = (newRoleCode: string) => {
     setFormRoleCode(newRoleCode);
+    setFormDelegatedServices(defaultsByRole[newRoleCode] || []);
     if (!formUseCustomPerms) {
       const matchingRole = roles.find((r) => r.code === newRoleCode);
       if (matchingRole) {
         setFormPermissions(matchingRole.permissions);
       }
+    }
+  };
+
+  const handleToggleDelegatedService = (serviceKey: string) => {
+    setFormDelegatedServices((prev) =>
+      prev.includes(serviceKey) ? prev.filter((k) => k !== serviceKey) : [...prev, serviceKey]
+    );
+  };
+
+  const handleToggleServiceGroupAll = (groupKeys: string[]) => {
+    const allChecked = groupKeys.every((k) => formDelegatedServices.includes(k));
+    if (allChecked) {
+      setFormDelegatedServices((prev) => prev.filter((k) => !groupKeys.includes(k)));
+    } else {
+      setFormDelegatedServices((prev) => Array.from(new Set([...prev, ...groupKeys])));
     }
   };
 
@@ -310,12 +350,14 @@ export const GovernanceAuditSection: React.FC<Props> = ({ lang, onNotify, onRefr
         email: string;
         role_code: string;
         permissions?: string[] | null;
+        delegated_services?: string[] | null;
         password?: string;
       } = {
         full_name: formFullName.trim(),
         email: formEmail.trim(),
         role_code: formRoleCode,
         permissions: formUseCustomPerms ? formPermissions : null,
+        delegated_services: formRoleCode === 'super_admin' ? null : formDelegatedServices,
       };
       if (formPassword.trim()) {
         payload.password = formPassword.trim();
@@ -752,6 +794,78 @@ export const GovernanceAuditSection: React.FC<Props> = ({ lang, onNotify, onRefr
                   </select>
                 </div>
               </div>
+
+              {/* Granular Delegated Services Selector (3 Groups - 21 Services) */}
+              {formRoleCode !== 'super_admin' && serviceGroups.length > 0 && (
+                <div className="p-4 rounded-xl bg-violet-50/60 border border-violet-200 space-y-3">
+                  <div className="flex items-center justify-between gap-2">
+                    <div>
+                      <p className="font-bold text-slate-900 text-xs">
+                        {isAr
+                          ? 'الأعمال والخدمات الموكّلة لهذا الموظف:'
+                          : 'Delegated Services & Modules:'}
+                      </p>
+                      <p className="text-[11px] text-slate-500 mt-0.5">
+                        {isAr
+                          ? 'اختر الأقسام التي سيعمل عليها الموظف داخل تطبيق الإدارة والداشبورد'
+                          : 'Pick the exact operational services this staff member can access'}
+                      </p>
+                    </div>
+                    <span className="text-[11px] font-bold text-violet-700 tabular-nums shrink-0">
+                      {formDelegatedServices.length} / {delegatableServices.length}
+                    </span>
+                  </div>
+                  <div className="space-y-3">
+                    {serviceGroups.map((grp) => {
+                      const items = delegatableServices.filter((s) => s.group === grp.id);
+                      const grpKeys = items.map((s) => s.key);
+                      const allSelected = grpKeys.length > 0 && grpKeys.every((k) => formDelegatedServices.includes(k));
+                      return (
+                        <div key={grp.id} className="bg-white border border-slate-200 rounded-xl p-3 space-y-2">
+                          <div className="flex items-center justify-between pb-1.5 border-b border-slate-100">
+                            <span className="font-bold text-xs text-slate-900">
+                              {isAr ? grp.label_ar : grp.label_en}
+                            </span>
+                            <button
+                              type="button"
+                              onClick={() => handleToggleServiceGroupAll(grpKeys)}
+                              className="text-[11px] font-bold text-violet-700 hover:text-violet-900"
+                            >
+                              {allSelected ? (isAr ? 'إلغاء الكل' : 'Clear') : isAr ? 'تحديد الكل' : 'Select All'}
+                            </button>
+                          </div>
+                          <div className="grid grid-cols-1 sm:grid-cols-2 gap-1.5">
+                            {items.map((svc) => {
+                              const checked = formDelegatedServices.includes(svc.key);
+                              return (
+                                <label
+                                  key={svc.key}
+                                  className={`p-2 rounded-lg border flex items-start gap-2 cursor-pointer transition-colors ${
+                                    checked
+                                      ? 'bg-violet-50 border-violet-300 text-violet-950'
+                                      : 'bg-slate-50/40 border-slate-200 text-slate-700 hover:bg-slate-50'
+                                  }`}
+                                >
+                                  <input
+                                    type="checkbox"
+                                    checked={checked}
+                                    onChange={() => handleToggleDelegatedService(svc.key)}
+                                    className="mt-0.5 text-violet-600 rounded focus:ring-violet-500"
+                                  />
+                                  <div className="min-w-0 flex-1">
+                                    <p className="font-bold text-xs leading-snug">{isAr ? svc.label_ar : svc.label_en}</p>
+                                    <p className="text-[10px] text-slate-500 leading-snug">{svc.desc_ar}</p>
+                                  </div>
+                                </label>
+                              );
+                            })}
+                          </div>
+                        </div>
+                      );
+                    })}
+                  </div>
+                </div>
+              )}
 
               {/* Permissions Mode Selector */}
               <div className="p-4 rounded-xl bg-orange-50/60 border border-orange-200 space-y-3">

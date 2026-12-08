@@ -114,6 +114,291 @@ export const ADMIN_RBAC_ROLE_DEFINITIONS: Record<
   },
 };
 
+export interface AdminServiceGroupDef {
+  id: 'core_stores' | 'ops_customers' | 'finance_system';
+  label_ar: string;
+  label_en: string;
+}
+
+export interface AdminDelegatableServiceDef {
+  key: string;
+  group: AdminServiceGroupDef['id'];
+  label_ar: string;
+  label_en: string;
+  desc_ar: string;
+  permissions: string[];
+}
+
+export const ADMIN_SERVICE_GROUPS: AdminServiceGroupDef[] = [
+  { id: 'core_stores', label_ar: 'رئيسية وربط المتاجر', label_en: 'Core & Store Linking' },
+  { id: 'ops_customers', label_ar: 'التشغيل والعملاء', label_en: 'Operations & Customers' },
+  { id: 'finance_system', label_ar: 'المالية والنظام', label_en: 'Finance & System' },
+];
+
+export const ADMIN_DELEGATABLE_SERVICES: AdminDelegatableServiceDef[] = [
+  // Group 1: رئيسية وربط المتاجر
+  {
+    key: 'central_catalog',
+    group: 'core_stores',
+    label_ar: 'الكتالوج المركزي والمقارنة',
+    label_en: 'Central Catalog & Matching',
+    desc_ar: 'إدارة المنتجات الموحدة ومقارنة ومراجعة طلبات المطابقة',
+    permissions: ['merchants.verify', 'orders.view'],
+  },
+  {
+    key: 'merchant_products',
+    group: 'core_stores',
+    label_ar: 'منتجات المتاجر والأقسام',
+    label_en: 'Store Products & Categories',
+    desc_ar: 'إدارة منتجات التجار والأقسام والتوفر والأسعار',
+    permissions: ['merchants.verify', 'orders.view'],
+  },
+  {
+    key: 'smart_recipes',
+    group: 'core_stores',
+    label_ar: 'الوصفات الذكية',
+    label_en: 'Smart Recipes',
+    desc_ar: 'إدارة الوصفات الذكية وربط مكوناتها بالمنتجات',
+    permissions: ['merchants.verify', 'orders.view'],
+  },
+  {
+    key: 'invoice_design',
+    group: 'core_stores',
+    label_ar: 'تصميم فاتورة العميل',
+    label_en: 'Customer Invoice Design',
+    desc_ar: 'تخصيص قالب وشعار وبيانات فاتورة العميل',
+    permissions: ['orders.view', 'merchants.verify'],
+  },
+  // Group 2: التشغيل والعملاء
+  {
+    key: 'merchant_requests',
+    group: 'ops_customers',
+    label_ar: 'طلبات انضمام التجار',
+    label_en: 'Merchant Join Requests',
+    desc_ar: 'فحص وقبول أو رفض طلبات انضمام التجار الجدد',
+    permissions: ['merchants.verify', 'pharmacy.verify_license'],
+  },
+  {
+    key: 'merchants_orders',
+    group: 'ops_customers',
+    label_ar: 'التجار والصيدليات والطلبات',
+    label_en: 'Merchants, Pharmacies & Orders',
+    desc_ar: 'مراقبة الطلبات والمتاجر والتجهيز وإسناد الكباتن',
+    permissions: ['orders.view', 'orders.reassign', 'dispatch.manage', 'merchants.verify', 'alerts.view', 'alerts.ack', 'alerts.resolve', 'chat.view', 'chat.intervene'],
+  },
+  {
+    key: 'store_reviews',
+    group: 'ops_customers',
+    label_ar: 'تقييمات المتاجر والرقابة',
+    label_en: 'Store Reviews & Moderation',
+    desc_ar: 'مراجعة تقييمات المتاجر والمنتجات وبلاغات الإساءة',
+    permissions: ['merchants.verify', 'complaints.resolve'],
+  },
+  {
+    key: 'rides',
+    group: 'ops_customers',
+    label_ar: 'إدارة المشاوير',
+    label_en: 'Rides Management',
+    desc_ar: 'متابعة رحلات المشاوير وإسناد الكباتن وحل نزاعات الرحلات',
+    permissions: ['orders.view', 'orders.reassign', 'dispatch.manage', 'captains.monitor'],
+  },
+  {
+    key: 'parcels',
+    group: 'ops_customers',
+    label_ar: 'اطلبها طرود وانقل أشيائك',
+    label_en: 'Parcels & Moving',
+    desc_ar: 'متابعة طلبات شحن الطرود والنقل وتوزيعها',
+    permissions: ['orders.view', 'orders.reassign', 'dispatch.manage'],
+  },
+  {
+    key: 'services_craftsmen',
+    group: 'ops_customers',
+    label_ar: 'اطلبها خدمات والصنايعية',
+    label_en: 'Home Services & Craftsmen',
+    desc_ar: 'إدارة أقسام الخدمات واعتماد الصنايعية وإسناد الطلبات',
+    permissions: ['services.manage', 'orders.view', 'orders.reassign'],
+  },
+  {
+    key: 'customers',
+    group: 'ops_customers',
+    label_ar: 'العملاء والمستخدمون',
+    label_en: 'Customers & Users',
+    desc_ar: 'استعراض حسابات العملاء وسجل طلباتهم وحالات التفعيل',
+    permissions: ['customers.view', 'orders.view'],
+  },
+  {
+    key: 'captains',
+    group: 'ops_customers',
+    label_ar: 'الكباتن وتوثيق المركبات',
+    label_en: 'Captains & Vehicle KYC',
+    desc_ar: 'مراقبة الأسطول الحي واعتماد الكباتن وتوثيق المركبات',
+    permissions: ['captains.monitor', 'captains.review', 'captains.suspend', 'docs.verify'],
+  },
+  {
+    key: 'market_management',
+    group: 'ops_customers',
+    label_ar: 'إدارة السوق',
+    label_en: 'Open Market Moderation',
+    desc_ar: 'مراجعة واعتماد أو حذف إعلانات السوق المفتوح',
+    permissions: ['market.approve', 'market.delete', 'market.disputes'],
+  },
+  {
+    key: 'support_center',
+    group: 'ops_customers',
+    label_ar: 'التواصل مع العملاء والدعم',
+    label_en: 'Customer Support & Chat',
+    desc_ar: 'تذاكر الدعم والشكاوى ومراقبة والتدخل في محادثات الطلبات',
+    permissions: ['support.manage', 'complaints.resolve', 'complaints.pharmacy', 'chat.view', 'chat.intervene', 'customers.view', 'orders.view', 'alerts.view', 'alerts.ack', 'alerts.escalate'],
+  },
+  {
+    key: 'auto_chat_messages',
+    group: 'ops_customers',
+    label_ar: 'رسائل الشات التلقائية',
+    label_en: 'Automated Chat Messages',
+    desc_ar: 'ضبط رسائل الترحيب والردود التلقائية داخل محادثات الطلبات',
+    permissions: ['support.manage', 'chat.intervene'],
+  },
+  {
+    key: 'notifications_campaigns',
+    group: 'ops_customers',
+    label_ar: 'الإشعارات والحملات',
+    label_en: 'Notifications & Campaigns',
+    desc_ar: 'إرسال الإشعارات الفورية للعملاء والكباتن والتجار وفريق الإدارة',
+    permissions: ['alerts.view', 'alerts.ack', 'alerts.resolve', 'alerts.escalate', 'notifications.send'],
+  },
+  // Group 3: المالية والنظام
+  {
+    key: 'pricing_finance',
+    group: 'finance_system',
+    label_ar: 'التسعير والتوزيع والمالية',
+    label_en: 'Pricing, Dispatch & Model',
+    desc_ar: 'إدارة قواعد التسعير وخوارزمية التوزيع والنموذج المالي',
+    permissions: ['pricing.manage', 'dispatch.manage', 'reports.view'],
+  },
+  {
+    key: 'services_zones',
+    group: 'finance_system',
+    label_ar: 'الخدمات ومناطق المنزلة',
+    label_en: 'Services & Manzala Zones',
+    desc_ar: 'تشغيل/إيقاف الخدمات وإدارة مناطق وقرى المنزلة ورسوم التوصيل',
+    permissions: ['services.manage', 'zones.manage'],
+  },
+  {
+    key: 'finance_ledger',
+    group: 'finance_system',
+    label_ar: 'الدفتر المالي والمحافظ',
+    label_en: 'Finance Ledger & Wallets',
+    desc_ar: 'الدفتر المالي والتسويات وتعديل المحافظ والكوبونات والتقارير',
+    permissions: ['ledger.view', 'settlements.approve', 'wallet.adjust_with_reason', 'refunds.process', 'coupons.manage', 'reports.view', 'reports.export'],
+  },
+  {
+    key: 'cloud_database',
+    group: 'finance_system',
+    label_ar: 'قاعدة البيانات السحابية',
+    label_en: 'Cloud Database Sync',
+    desc_ar: 'متابعة حالة المزامنة والنسخ الاحتياطي السحابي لقاعدة البيانات',
+    permissions: ['reports.view', 'audit.view'],
+  },
+  {
+    key: 'roles_complaints',
+    group: 'finance_system',
+    label_ar: 'الصلاحيات والشكاوى',
+    label_en: 'Roles, Staff & Complaints',
+    desc_ar: 'متابعة الشكاوى وسجل التدقيق وإدارة صلاحيات الفريق',
+    permissions: ['complaints.resolve', 'audit.view', 'reports.view'],
+  },
+];
+
+export const ALL_ADMIN_SERVICE_KEYS = ADMIN_DELEGATABLE_SERVICES.map((s) => s.key);
+const ADMIN_SERVICE_MAP = new Map(ADMIN_DELEGATABLE_SERVICES.map((s) => [s.key, s]));
+
+export const DEFAULT_SERVICES_BY_ROLE: Record<CanonicalAdminRole, string[]> = {
+  super_admin: [...ALL_ADMIN_SERVICE_KEYS],
+  operations_manager: [
+    'central_catalog',
+    'merchant_products',
+    'smart_recipes',
+    'invoice_design',
+    'merchant_requests',
+    'merchants_orders',
+    'store_reviews',
+    'rides',
+    'parcels',
+    'services_craftsmen',
+    'customers',
+    'captains',
+    'market_management',
+    'notifications_campaigns',
+    'services_zones',
+  ],
+  customer_support: [
+    'merchants_orders',
+    'store_reviews',
+    'customers',
+    'support_center',
+    'auto_chat_messages',
+    'notifications_campaigns',
+    'roles_complaints',
+  ],
+  finance_manager: [
+    'pricing_finance',
+    'finance_ledger',
+    'notifications_campaigns',
+  ],
+};
+
+export function getDefaultServicesForRole(roleCode: string): string[] {
+  const canonical = roleCode as CanonicalAdminRole;
+  return [...(DEFAULT_SERVICES_BY_ROLE[canonical] || DEFAULT_SERVICES_BY_ROLE.operations_manager)];
+}
+
+export function extractDelegatedServices(roleCode: string, permissions: string[]): string[] {
+  if (roleCode === 'super_admin' || permissions.includes('*')) {
+    return [...ALL_ADMIN_SERVICE_KEYS];
+  }
+  const explicit = permissions
+    .filter((p) => p.startsWith('svc:'))
+    .map((p) => p.slice(4))
+    .filter((k) => ADMIN_SERVICE_MAP.has(k));
+  if (explicit.length > 0) {
+    return Array.from(new Set(explicit));
+  }
+  return getDefaultServicesForRole(roleCode);
+}
+
+export function compileDelegatedServicesToPermissions(
+  serviceKeys: string[],
+  baseRoleCode?: string
+): { validServices: string[]; compiledPermissions: string[] } {
+  const validServices = Array.from(
+    new Set(
+      serviceKeys
+        .map((k) => String(k || '').trim())
+        .filter((k) => ADMIN_SERVICE_MAP.has(k))
+    )
+  );
+  const permSet = new Set<string>(['alerts.view']);
+  for (const key of validServices) {
+    permSet.add(`svc:${key}`);
+    const def = ADMIN_SERVICE_MAP.get(key);
+    if (def) {
+      for (const perm of def.permissions) {
+        if (perm !== '*' && perm !== 'staff.manage') {
+          permSet.add(perm);
+        }
+      }
+    }
+  }
+  // Never strip core read-only reports/alerts when empty
+  if (baseRoleCode === 'super_admin') {
+    permSet.add('*');
+  }
+  return {
+    validServices,
+    compiledPermissions: Array.from(permSet),
+  };
+}
+
 export const CUSTOMER_APP_PRODUCT_ADMIN_EMAIL = 'anas2002abdo@gmail.com';
 export const ORDER_DISPATCH_ADMIN_EMAIL = 'anas2002abdo@gmail.com';
 export const DEDICATED_CAPTAINS_MERCHANT_EMAIL = 'anas2002abdo@gmail.com';
@@ -422,6 +707,7 @@ export function loadLiveActor(userId: string, userRole: string): LoadedActor | n
       }
     }
 
+    const delegatedServices = extractDelegatedServices(String(row.role_code), permissions);
     const profile = {
       id: String(row.id),
       email: String(row.email),
@@ -431,6 +717,7 @@ export function loadLiveActor(userId: string, userRole: string): LoadedActor | n
       role_name_ar: String(row.role_name_ar),
       role_name_en: String(row.role_name_en),
       permissions,
+      delegated_services: delegatedServices,
       custom_permissions_json: row.custom_permissions_json ? String(row.custom_permissions_json) : null,
       is_active: true,
       last_login_at: row.last_login_at ? String(row.last_login_at) : null,

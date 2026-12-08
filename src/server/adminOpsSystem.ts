@@ -2,10 +2,14 @@ import type { Express, Request, Response } from 'express';
 import * as XLSX from 'xlsx';
 import { db, recordAuditLog, uid } from './db.ts';
 import {
+  ADMIN_DELEGATABLE_SERVICES,
   ADMIN_RBAC_ROLE_DEFINITIONS,
+  ADMIN_SERVICE_GROUPS,
   ALL_ADMIN_ROLES,
   CANONICAL_ADMIN_ROLES,
+  DEFAULT_SERVICES_BY_ROLE,
   canAssignOrReassignOrders,
+  extractDelegatedServices,
   hasAuthPermission,
   isAdminAuth,
   requireAuth,
@@ -887,8 +891,20 @@ export function registerAdminOpsRoutes(app: Express, deps: AdminOpsDeps): void {
 
   // 1. Canonical 4-role RBAC definition endpoint
   app.get('/api/admin/rbac/roles', requireAuth, requireRole(...ALL_ADMIN_ROLES), (_req, res) => {
-    const roles = CANONICAL_ADMIN_ROLES.map((code) => ADMIN_RBAC_ROLE_DEFINITIONS[code]);
+    const roles = CANONICAL_ADMIN_ROLES.map((code) => ({
+      ...ADMIN_RBAC_ROLE_DEFINITIONS[code],
+      default_services: DEFAULT_SERVICES_BY_ROLE[code] || [],
+    }));
     res.json({ ok: true, roles });
+  });
+
+  app.get('/api/admin/rbac/services', requireAuth, requireRole(...ALL_ADMIN_ROLES), (_req, res) => {
+    res.json({
+      ok: true,
+      groups: ADMIN_SERVICE_GROUPS,
+      services: ADMIN_DELEGATABLE_SERVICES,
+      defaults_by_role: DEFAULT_SERVICES_BY_ROLE,
+    });
   });
 
   // 2. Role-scoped Dashboard Overview
@@ -1534,21 +1550,41 @@ export function registerAdminOpsRoutes(app: Express, deps: AdminOpsDeps): void {
     const rows = db
       .prepare(
         `SELECT m.id, m.business_name_ar, m.business_name_en, m.merchant_type, m.branch_name, m.zone_name,
-                m.phone, m.verification_status, m.is_open_now, m.commission_rate, m.working_hours,
+                m.phone, m.verification_status, m.is_open_now, m.commission_rate, m.working_hours, m.image_url,
                 (SELECT COUNT(*) FROM orders o WHERE o.merchant_id = m.id AND o.status NOT IN ('delivered','cancelled','refunded')) as active_orders_count,
-                (SELECT COUNT(*) FROM orders o WHERE o.merchant_id = m.id AND o.status IN ('pending_merchant','awaiting_quote','preparing')) as preparing_count
+                (SELECT COUNT(*) FROM orders o WHERE o.merchant_id = m.id AND o.status = 'pending_merchant') as new_orders_count,
+                (SELECT COUNT(*) FROM orders o WHERE o.merchant_id = m.id AND o.status IN ('pending_merchant','awaiting_quote','preparing')) as preparing_count,
+                (SELECT COUNT(*) FROM admin_alerts a
+                 JOIN orders o ON o.id = a.order_id
+                 WHERE o.merchant_id = m.id AND a.status IN ('open','escalated')) as delayed_alerts_count,
+                (SELECT ROUND(AVG(r.rating), 1) FROM store_reviews r WHERE r.merchant_id = m.id AND r.status = 'visible') as rating_avg,
+                (SELECT COUNT(*) FROM store_reviews r WHERE r.merchant_id = m.id AND r.status = 'visible') as rating_count
          FROM merchants m
          ORDER BY m.is_open_now DESC, active_orders_count DESC`
       )
       .all() as Array<Record<string, unknown>>;
 
+    const enriched = rows.map((r) => ({
+      ...r,
+      verification_status: String(r.verification_status || ''),
+      is_open_now: Number(r.is_open_now) === 1,
+      active_orders_count: Number(r.active_orders_count || 0),
+      new_orders_count: Number(r.new_orders_count || 0),
+      preparing_count: Number(r.preparing_count || 0),
+      delayed_alerts_count: Number(r.delayed_alerts_count || 0),
+      has_delay: Number(r.delayed_alerts_count || 0) > 0,
+      rating_avg: r.rating_avg !== null && r.rating_avg !== undefined ? Number(r.rating_avg) : 4.8,
+      rating_count: Number(r.rating_count || 0),
+    }));
+
     const summary = {
-      total: rows.length,
-      open_now: rows.filter((r) => Number(r.is_open_now) === 1 && r.verification_status === 'approved').length,
-      closed: rows.filter((r) => Number(r.is_open_now) !== 1).length,
-      pending_verification: rows.filter((r) => r.verification_status === 'pending').length,
+      total: enriched.length,
+      open_now: enriched.filter((r) => r.is_open_now && r.verification_status === 'approved').length,
+      delayed: enriched.filter((r) => r.has_delay).length,
+      closed: enriched.filter((r) => !r.is_open_now).length,
+      pending_verification: enriched.filter((r) => r.verification_status === 'pending').length,
     };
-    res.json({ ok: true, summary, merchants: rows.map((r) => ({ ...r, is_open_now: Number(r.is_open_now) === 1 })) });
+    res.json({ ok: true, summary, merchants: enriched });
   });
 
   // 8. Support Overview + Sensitive Escalation
@@ -1803,29 +1839,74 @@ export function registerAdminOpsRoutes(app: Express, deps: AdminOpsDeps): void {
     general: ['super_admin', 'operations_manager', 'customer_support', 'finance_manager'],
   };
 
+  const TASK_TYPE_SERVICES: Record<string, string[]> = {
+    orders: ['merchants_orders', 'rides', 'parcels'],
+    fleet: ['captains', 'rides'],
+    merchants: ['merchants_orders', 'merchant_requests', 'merchant_products', 'central_catalog'],
+    support: ['support_center', 'auto_chat_messages', 'store_reviews'],
+    complaints: ['support_center', 'roles_complaints'],
+    finance: ['finance_ledger', 'pricing_finance'],
+    settlements: ['finance_ledger'],
+    general: [],
+  };
+
+  function isAdminEligibleForTaskType(
+    roleCode: string,
+    customPermsJson: string | null | undefined,
+    taskType: string
+  ): boolean {
+    const allowedRoles = TASK_TYPE_ROLES[taskType] || TASK_TYPE_ROLES.general;
+    if (allowedRoles.includes(roleCode)) return true;
+    const neededSvcs = TASK_TYPE_SERVICES[taskType] || [];
+    if (neededSvcs.length === 0) return true;
+    let customPerms: string[] = [];
+    if (customPermsJson) {
+      try {
+        const parsed = JSON.parse(customPermsJson);
+        if (Array.isArray(parsed)) customPerms = parsed.map(String);
+      } catch {
+        customPerms = [];
+      }
+    }
+    if (customPerms.length === 0) return false;
+    const delegated = extractDelegatedServices(roleCode, customPerms);
+    return neededSvcs.some((s) => delegated.includes(s));
+  }
+
   app.get('/api/admin/tasks/assignees', requireAuth, requireRole('super_admin'), (req, res) => {
     const taskType = String(req.query.task_type || 'general').trim().toLowerCase();
     const allowedRoles = TASK_TYPE_ROLES[taskType] || TASK_TYPE_ROLES.general;
-    const placeholders = allowedRoles.map(() => '?').join(', ');
     const rows = db
       .prepare(
-        `SELECT a.id, a.full_name, a.email, a.role_code, a.is_active,
+        `SELECT a.id, a.full_name, a.email, a.role_code, a.custom_permissions_json, a.is_active,
                 (SELECT COUNT(*) FROM push_device_tokens t
                  WHERE t.user_id = a.id AND t.user_role = 'admin' AND t.is_active = 1) as push_devices_count,
                 (SELECT COUNT(*) FROM admin_tasks tk
                  WHERE tk.assigned_to_id = a.id AND tk.status IN ('new','in_progress','delayed')) as open_tasks_count
          FROM admin_users a
-         WHERE a.is_active = 1 AND a.role_code IN (${placeholders})
+         WHERE a.is_active = 1
          ORDER BY a.role_code ASC, a.full_name ASC`
       )
-      .all(...allowedRoles) as Array<Record<string, unknown>>;
+      .all() as Array<Record<string, unknown>>;
+
+    const eligible = rows.filter((r) =>
+      isAdminEligibleForTaskType(
+        String(r.role_code),
+        r.custom_permissions_json ? String(r.custom_permissions_json) : null,
+        taskType
+      )
+    );
 
     res.json({
       ok: true,
       task_type: taskType,
       allowed_roles: allowedRoles,
-      assignees: rows.map((r) => ({
-        ...r,
+      assignees: eligible.map((r) => ({
+        id: String(r.id),
+        full_name: String(r.full_name),
+        email: String(r.email),
+        role_code: String(r.role_code),
+        is_active: Number(r.is_active) === 1,
         role_name_ar:
           ADMIN_RBAC_ROLE_DEFINITIONS[String(r.role_code) as keyof typeof ADMIN_RBAC_ROLE_DEFINITIONS]?.name_ar ||
           String(r.role_code),
@@ -1957,19 +2038,18 @@ export function registerAdminOpsRoutes(app: Express, deps: AdminOpsDeps): void {
     }
 
     const assignee = db
-      .prepare('SELECT id, full_name, email, role_code, is_active FROM admin_users WHERE id = ?')
+      .prepare('SELECT id, full_name, email, role_code, custom_permissions_json, is_active FROM admin_users WHERE id = ?')
       .get(assigneeId) as
-      | { id: string; full_name: string; email: string; role_code: string; is_active: number }
+      | { id: string; full_name: string; email: string; role_code: string; custom_permissions_json: string | null; is_active: number }
       | undefined;
 
     if (!assignee || Number(assignee.is_active) !== 1) {
       return res.status(404).json({ error: 'الموظف المحدد غير موجود أو حسابه غير مفعّل' });
     }
 
-    const allowedRoles = TASK_TYPE_ROLES[cleanType] || TASK_TYPE_ROLES.general;
-    if (!allowedRoles.includes(assignee.role_code)) {
+    if (!isAdminEligibleForTaskType(assignee.role_code, assignee.custom_permissions_json, cleanType)) {
       return res.status(400).json({
-        error: `دور الموظف (${assignee.role_code}) غير مطابق لنوع المهمة (${cleanType})`,
+        error: `دور الموظف (${assignee.role_code}) وصلاحياته الموكلة غير مطابقة لنوع المهمة (${cleanType})`,
       });
     }
 

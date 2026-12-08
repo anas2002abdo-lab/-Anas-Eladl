@@ -24,6 +24,7 @@ class AdminSessionUser {
   final String roleCode;
   final String roleNameAr;
   final List<String> permissions;
+  final List<String> delegatedServices;
 
   const AdminSessionUser({
     required this.id,
@@ -32,12 +33,17 @@ class AdminSessionUser {
     required this.roleCode,
     required this.roleNameAr,
     required this.permissions,
+    this.delegatedServices = const [],
   });
 
   factory AdminSessionUser.fromJson(Map<String, dynamic> json) {
     final rawPerms = json['permissions'];
     final perms = rawPerms is List
         ? rawPerms.map((e) => e.toString()).toList()
+        : <String>[];
+    final rawServices = json['delegated_services'];
+    final services = rawServices is List
+        ? rawServices.map((e) => e.toString()).toList()
         : <String>[];
     final roleCode = (json['role_code'] ?? json['role'] ?? '').toString();
     return AdminSessionUser(
@@ -47,6 +53,7 @@ class AdminSessionUser {
       roleCode: roleCode,
       roleNameAr: (json['role_name_ar'] ?? _fallbackRoleLabel(roleCode)).toString(),
       permissions: perms,
+      delegatedServices: services,
     );
   }
 
@@ -57,6 +64,7 @@ class AdminSessionUser {
         'role_code': roleCode,
         'role_name_ar': roleNameAr,
         'permissions': permissions,
+        'delegated_services': delegatedServices,
       };
 
   static String _fallbackRoleLabel(String roleCode) {
@@ -90,16 +98,59 @@ class AdminSessionUser {
     return false;
   }
 
-  bool get canViewOrders => hasAnyPermission(['orders.view', 'orders.reassign', 'dispatch.manage']);
+  bool canAccessService(String serviceKey) {
+    if (isSuperAdmin) return true;
+    if (delegatedServices.isNotEmpty) {
+      return delegatedServices.contains(serviceKey);
+    }
+    switch (serviceKey) {
+      case 'merchants_orders':
+        return canViewOrders || canViewMerchants;
+      case 'captains':
+        return canViewFleet;
+      case 'support_center':
+        return canViewSupport;
+      case 'finance_ledger':
+        return canViewFinance;
+      case 'notifications_campaigns':
+        return isOperations || isSupport || hasPermission('notifications.send');
+      case 'roles_complaints':
+        return canManageStaff || canViewSupport;
+      case 'merchant_requests':
+      case 'rides':
+      case 'parcels':
+      case 'services_craftsmen':
+      case 'market_management':
+      case 'services_zones':
+      case 'merchant_products':
+      case 'central_catalog':
+      case 'smart_recipes':
+        return isOperations;
+      case 'customers':
+      case 'store_reviews':
+      case 'auto_chat_messages':
+        return isOperations || isSupport;
+      case 'pricing_finance':
+      case 'invoice_design':
+        return isFinance || isOperations;
+      case 'cloud_database':
+        return isSuperAdmin;
+      default:
+        return false;
+    }
+  }
+
+  bool get canViewOrders => hasAnyPermission(['orders.view', 'orders.reassign', 'dispatch.manage']) || canAccessService('merchants_orders');
   bool get canAssignOrders => hasAnyPermission(['orders.reassign', 'dispatch.manage']);
-  bool get canViewFleet => hasAnyPermission(['captains.monitor', 'captains.review', 'orders.reassign']);
-  bool get canViewMerchants => hasAnyPermission(['merchants.verify', 'orders.reassign', 'orders.view']);
-  bool get canViewSupport => hasAnyPermission(['complaints.resolve', 'support.manage', 'chat.view']);
+  bool get canViewFleet => hasAnyPermission(['captains.monitor', 'captains.review', 'orders.reassign']) || canAccessService('captains');
+  bool get canViewMerchants => hasAnyPermission(['merchants.verify', 'orders.reassign', 'orders.view']) || canAccessService('merchants_orders');
+  bool get canViewSupport => hasAnyPermission(['complaints.resolve', 'support.manage', 'chat.view']) || canAccessService('support_center');
   bool get canInterveneSupport => hasAnyPermission(['complaints.resolve', 'chat.intervene']);
-  bool get canViewFinance => hasAnyPermission(['ledger.view', 'settlements.approve', 'reports.export']);
+  bool get canViewFinance => hasAnyPermission(['ledger.view', 'settlements.approve', 'reports.export']) || canAccessService('finance_ledger');
   bool get canMutateFinance => hasAnyPermission(['settlements.approve', 'wallet.adjust_with_reason', 'refunds.process', 'coupons.manage']);
   bool get canManageStaff => hasPermission('staff.manage');
   bool get canViewActivity => isSuperAdmin || isOperations || hasPermission('audit.view');
+  bool get canSendNotifications => isSuperAdmin || hasPermission('notifications.send') || canAccessService('notifications_campaigns');
 }
 
 class OtlobhaAdminApi {
@@ -615,12 +666,17 @@ class OtlobhaAdminApi {
     return res.map((e) => Map<String, dynamic>.from(e as Map)).toList();
   }
 
+  Future<Map<String, dynamic>> fetchDelegatableServices() async {
+    return Map<String, dynamic>.from(await _request('GET', '/api/admin/rbac/services') as Map);
+  }
+
   Future<Map<String, dynamic>> createStaffUser({
     required String fullName,
     required String email,
     required String password,
     required String roleCode,
     List<String>? customPermissions,
+    List<String>? delegatedServices,
   }) async {
     return Map<String, dynamic>.from(
       await _request('POST', '/api/admin/users', body: {
@@ -629,6 +685,7 @@ class OtlobhaAdminApi {
         'password': password,
         'role_code': roleCode,
         if (customPermissions != null && customPermissions.isNotEmpty) 'permissions': customPermissions,
+        if (delegatedServices != null) 'delegated_services': delegatedServices,
       }) as Map,
     );
   }
@@ -743,5 +800,385 @@ class OtlobhaAdminApi {
       'app': 'admin',
       if (_currentUser != null) 'recipient_id': _currentUser!.id,
     });
+  }
+
+  // ---- Notifications & Campaigns Broadcaster (Customers / Captains / Merchants / Admins) ----
+  Future<Map<String, dynamic>> fetchFcmStatus({bool probe = false}) async {
+    return Map<String, dynamic>.from(
+      await _request('GET', '/api/notifications/fcm-status${probe ? '?probe=1' : ''}') as Map,
+    );
+  }
+
+  Future<List<Map<String, dynamic>>> fetchNotificationsHistory() async {
+    final res = await _request('GET', '/api/notifications');
+    if (res is List) {
+      return res.map((e) => Map<String, dynamic>.from(e as Map)).toList();
+    }
+    return const [];
+  }
+
+  Future<Map<String, dynamic>> sendNotificationCampaign({
+    required String titleAr,
+    required String bodyAr,
+    required String targetAudience,
+    String targetZone = 'الكل',
+    String? targetRecipientId,
+    String? targetRecipientName,
+    String? category,
+    String? deepLink,
+  }) async {
+    return Map<String, dynamic>.from(
+      await _request('POST', '/api/notifications', body: {
+        'title_ar': titleAr.trim(),
+        'body_ar': bodyAr.trim(),
+        'target_audience': targetAudience,
+        'target_zone': targetZone,
+        if (targetRecipientId != null && targetRecipientId.trim().isNotEmpty)
+          'target_recipient_id': targetRecipientId.trim(),
+        if (targetRecipientName != null && targetRecipientName.trim().isNotEmpty)
+          'target_recipient_name': targetRecipientName.trim(),
+        if (category != null && category.trim().isNotEmpty) 'category': category.trim(),
+        if (deepLink != null && deepLink.trim().isNotEmpty) 'deep_link': deepLink.trim(),
+      }) as Map,
+    );
+  }
+
+  // ---- Services & Manzala Zones ----
+  Future<List<Map<String, dynamic>>> fetchServices() async {
+    final res = await _request('GET', '/api/services');
+    if (res is List) return res.map((e) => Map<String, dynamic>.from(e as Map)).toList();
+    return const [];
+  }
+
+  Future<void> toggleService(String serviceKey, bool isEnabled) async {
+    await _request('PATCH', '/api/services/${Uri.encodeComponent(serviceKey)}', body: {
+      'is_enabled': isEnabled,
+    });
+  }
+
+  Future<List<Map<String, dynamic>>> fetchZones() async {
+    final res = await _request('GET', '/api/zones');
+    if (res is List) return res.map((e) => Map<String, dynamic>.from(e as Map)).toList();
+    return const [];
+  }
+
+  Future<void> createZone({
+    required String nameAr,
+    required String zoneType,
+    required double baseDeliveryFee,
+    required double perKmFee,
+    required double radiusKm,
+  }) async {
+    await _request('POST', '/api/zones', body: {
+      'name_ar': nameAr.trim(),
+      'zone_type': zoneType,
+      'base_delivery_fee': baseDeliveryFee,
+      'per_km_fee': perKmFee,
+      'radius_km': radiusKm,
+    });
+  }
+
+  Future<void> updateZone(String zoneId, Map<String, dynamic> payload) async {
+    await _request('PATCH', '/api/zones/${Uri.encodeComponent(zoneId)}', body: payload);
+  }
+
+  // ---- Group 1: Core & Store Linking Services ----
+  Future<Map<String, dynamic>> fetchMasterProducts({String q = '', int limit = 60}) async {
+    final qp = <String>['limit=$limit'];
+    if (q.trim().isNotEmpty) qp.add('q=${Uri.encodeQueryComponent(q.trim())}');
+    final res = await _request('GET', '/api/admin/master-products?${qp.join('&')}');
+    if (res is Map) return Map<String, dynamic>.from(res);
+    return {'items': res is List ? res : []};
+  }
+
+  Future<Map<String, dynamic>> fetchMatchingRequests({String status = 'pending'}) async {
+    final res = await _request('GET', '/api/admin/matching-requests?status=${Uri.encodeQueryComponent(status)}');
+    if (res is Map) return Map<String, dynamic>.from(res);
+    return {'items': res is List ? res : []};
+  }
+
+  Future<void> reviewMatchingRequest(String id, {required String action, String? note}) async {
+    await _request('POST', '/api/admin/matching-requests/${Uri.encodeComponent(id)}/review', body: {
+      'action': action,
+      if (note != null && note.isNotEmpty) 'review_note': note,
+    });
+  }
+
+  Future<List<Map<String, dynamic>>> fetchProducts({String q = '', int limit = 80}) async {
+    final qp = <String>['limit=$limit'];
+    if (q.trim().isNotEmpty) qp.add('q=${Uri.encodeQueryComponent(q.trim())}');
+    final res = await _request('GET', '/api/products?${qp.join('&')}');
+    if (res is List) return res.map((e) => Map<String, dynamic>.from(e as Map)).toList();
+    if (res is Map && res['items'] is List) {
+      return (res['items'] as List).map((e) => Map<String, dynamic>.from(e as Map)).toList();
+    }
+    return const [];
+  }
+
+  Future<List<Map<String, dynamic>>> fetchCategories() async {
+    final res = await _request('GET', '/api/categories');
+    if (res is List) return res.map((e) => Map<String, dynamic>.from(e as Map)).toList();
+    return const [];
+  }
+
+  Future<void> updateProduct(String productId, Map<String, dynamic> payload) async {
+    await _request('PATCH', '/api/products/${Uri.encodeComponent(productId)}', body: payload);
+  }
+
+  Future<List<Map<String, dynamic>>> fetchRecipes() async {
+    final res = await _request('GET', '/api/admin/recipes');
+    if (res is Map && res['recipes'] is List) {
+      return (res['recipes'] as List).map((e) => Map<String, dynamic>.from(e as Map)).toList();
+    }
+    if (res is List) return res.map((e) => Map<String, dynamic>.from(e as Map)).toList();
+    return const [];
+  }
+
+  Future<void> toggleRecipe(String recipeId, bool isActive) async {
+    await _request('PATCH', '/api/admin/recipes/${Uri.encodeComponent(recipeId)}/toggle', body: {
+      'is_active': isActive,
+    });
+  }
+
+  Future<void> deleteRecipe(String recipeId) async {
+    await _request('DELETE', '/api/admin/recipes/${Uri.encodeComponent(recipeId)}');
+  }
+
+  Future<Map<String, dynamic>> fetchInvoiceDesign() async {
+    return Map<String, dynamic>.from(await _request('GET', '/api/invoice-design') as Map);
+  }
+
+  Future<Map<String, dynamic>> updateInvoiceDesign(Map<String, dynamic> payload) async {
+    return Map<String, dynamic>.from(await _request('PUT', '/api/invoice-design', body: payload) as Map);
+  }
+
+  // ---- Group 2: Operations & Customers Services ----
+  Future<Map<String, dynamic>> fetchMerchantApplications({String status = 'all', String q = ''}) async {
+    final qp = <String>['status=${Uri.encodeQueryComponent(status)}'];
+    if (q.trim().isNotEmpty) qp.add('q=${Uri.encodeQueryComponent(q.trim())}');
+    return Map<String, dynamic>.from(
+      await _request('GET', '/api/admin/merchant-onboarding/applications?${qp.join('&')}') as Map,
+    );
+  }
+
+  Future<void> decideMerchantApplication(
+    String id, {
+    required String action,
+    String? reviewNote,
+    String? rejectionReason,
+  }) async {
+    await _request('POST', '/api/admin/merchant-onboarding/applications/${Uri.encodeComponent(id)}/decision', body: {
+      'action': action,
+      if (reviewNote != null && reviewNote.isNotEmpty) 'review_note': reviewNote,
+      if (rejectionReason != null && rejectionReason.isNotEmpty) 'rejection_reason': rejectionReason,
+    });
+  }
+
+  Future<Map<String, dynamic>> fetchStoreReviewsOverview() async {
+    return Map<String, dynamic>.from(await _request('GET', '/api/admin/store-reviews/overview') as Map);
+  }
+
+  Future<List<Map<String, dynamic>>> fetchStoreReviews({String status = 'all', String q = ''}) async {
+    final qp = <String>['status=${Uri.encodeQueryComponent(status)}'];
+    if (q.trim().isNotEmpty) qp.add('q=${Uri.encodeQueryComponent(q.trim())}');
+    final res = await _request('GET', '/api/admin/store-reviews?${qp.join('&')}') as Map<String, dynamic>;
+    final list = res['reviews'] as List? ?? [];
+    return list.map((e) => Map<String, dynamic>.from(e as Map)).toList();
+  }
+
+  Future<void> moderateStoreReview(String type, String id, {required String status, String? reason}) async {
+    await _request(
+      'PATCH',
+      '/api/admin/store-reviews/${Uri.encodeComponent(type)}/${Uri.encodeComponent(id)}/moderate',
+      body: {
+        'status': status,
+        if (reason != null && reason.isNotEmpty) 'reason': reason,
+      },
+    );
+  }
+
+  Future<List<Map<String, dynamic>>> fetchReviewReports({String status = 'open'}) async {
+    final res = await _request('GET', '/api/admin/review-reports?status=${Uri.encodeQueryComponent(status)}')
+        as Map<String, dynamic>;
+    final list = res['reports'] as List? ?? [];
+    return list.map((e) => Map<String, dynamic>.from(e as Map)).toList();
+  }
+
+  Future<void> resolveReviewReport(String reportId, {required String status, bool hideReview = false}) async {
+    await _request('PATCH', '/api/admin/review-reports/${Uri.encodeComponent(reportId)}', body: {
+      'status': status,
+      'hide_review': hideReview,
+    });
+  }
+
+  Future<Map<String, dynamic>> fetchRidesDashboard() async {
+    return Map<String, dynamic>.from(await _request('GET', '/api/admin/rides/dashboard') as Map);
+  }
+
+  Future<List<Map<String, dynamic>>> fetchRidesTrips({String status = 'all'}) async {
+    final q = status != 'all' ? '?status=${Uri.encodeQueryComponent(status)}' : '';
+    final res = await _request('GET', '/api/admin/rides/trips$q');
+    if (res is Map && res['trips'] is List) {
+      return (res['trips'] as List).map((e) => Map<String, dynamic>.from(e as Map)).toList();
+    }
+    if (res is List) return res.map((e) => Map<String, dynamic>.from(e as Map)).toList();
+    return const [];
+  }
+
+  Future<List<Map<String, dynamic>>> fetchRidesDisputes() async {
+    final res = await _request('GET', '/api/admin/rides/disputes');
+    if (res is Map && res['disputes'] is List) {
+      return (res['disputes'] as List).map((e) => Map<String, dynamic>.from(e as Map)).toList();
+    }
+    if (res is List) return res.map((e) => Map<String, dynamic>.from(e as Map)).toList();
+    return const [];
+  }
+
+  Future<void> resolveRideDispute(String id, {required String status, String? note}) async {
+    await _request('PATCH', '/api/admin/rides/disputes/${Uri.encodeComponent(id)}', body: {
+      'status': status,
+      if (note != null && note.isNotEmpty) 'resolution_notes': note,
+    });
+  }
+
+  Future<void> cancelTrip(String tripId, {String? reason}) async {
+    await _request('POST', '/api/trips/${Uri.encodeComponent(tripId)}/cancel', body: {
+      if (reason != null && reason.isNotEmpty) 'reason': reason,
+    });
+  }
+
+  Future<List<Map<String, dynamic>>> fetchParcels() async {
+    final res = await _request('GET', '/api/mobile/parcels');
+    if (res is List) return res.map((e) => Map<String, dynamic>.from(e as Map)).toList();
+    if (res is Map && res['parcels'] is List) {
+      return (res['parcels'] as List).map((e) => Map<String, dynamic>.from(e as Map)).toList();
+    }
+    if (res is Map && res['items'] is List) {
+      return (res['items'] as List).map((e) => Map<String, dynamic>.from(e as Map)).toList();
+    }
+    return const [];
+  }
+
+  Future<List<Map<String, dynamic>>> fetchHomeServiceCategories() async {
+    final res = await _request('GET', '/api/admin/home-services/categories');
+    if (res is Map && res['categories'] is List) {
+      return (res['categories'] as List).map((e) => Map<String, dynamic>.from(e as Map)).toList();
+    }
+    if (res is List) return res.map((e) => Map<String, dynamic>.from(e as Map)).toList();
+    return const [];
+  }
+
+  Future<List<Map<String, dynamic>>> fetchHomeServiceProviders({String status = 'all'}) async {
+    final q = status != 'all' ? '?status=${Uri.encodeQueryComponent(status)}' : '';
+    final res = await _request('GET', '/api/admin/home-services/providers$q');
+    if (res is Map && res['providers'] is List) {
+      return (res['providers'] as List).map((e) => Map<String, dynamic>.from(e as Map)).toList();
+    }
+    if (res is List) return res.map((e) => Map<String, dynamic>.from(e as Map)).toList();
+    return const [];
+  }
+
+  Future<void> reviewHomeServiceProvider(String id, {required String status, String? reason}) async {
+    await _request('PATCH', '/api/admin/home-services/providers/${Uri.encodeComponent(id)}/review', body: {
+      'status': status,
+      if (reason != null && reason.isNotEmpty) 'rejection_reason': reason,
+    });
+  }
+
+  Future<List<Map<String, dynamic>>> fetchHomeServiceRequests() async {
+    final res = await _request('GET', '/api/home-services/requests');
+    if (res is Map && res['requests'] is List) {
+      return (res['requests'] as List).map((e) => Map<String, dynamic>.from(e as Map)).toList();
+    }
+    if (res is List) return res.map((e) => Map<String, dynamic>.from(e as Map)).toList();
+    return const [];
+  }
+
+  Future<List<Map<String, dynamic>>> fetchCustomers({String q = ''}) async {
+    final suffix = q.trim().isNotEmpty ? '?q=${Uri.encodeQueryComponent(q.trim())}' : '';
+    final res = await _request('GET', '/api/admin/customers$suffix');
+    if (res is Map && res['customers'] is List) {
+      return (res['customers'] as List).map((e) => Map<String, dynamic>.from(e as Map)).toList();
+    }
+    if (res is List) return res.map((e) => Map<String, dynamic>.from(e as Map)).toList();
+    return const [];
+  }
+
+  Future<Map<String, dynamic>> fetchCustomerDetail(String customerId) async {
+    return Map<String, dynamic>.from(
+      await _request('GET', '/api/admin/customers/${Uri.encodeComponent(customerId)}') as Map,
+    );
+  }
+
+  Future<List<Map<String, dynamic>>> fetchMarketListings() async {
+    final res = await _request('GET', '/api/market');
+    if (res is List) return res.map((e) => Map<String, dynamic>.from(e as Map)).toList();
+    if (res is Map && res['items'] is List) {
+      return (res['items'] as List).map((e) => Map<String, dynamic>.from(e as Map)).toList();
+    }
+    return const [];
+  }
+
+  Future<void> moderateMarketListing(String id, {required String status, String? reason}) async {
+    await _request('PATCH', '/api/market/${Uri.encodeComponent(id)}/moderate', body: {
+      'status': status,
+      if (reason != null && reason.isNotEmpty) 'reason': reason,
+    });
+  }
+
+  Future<Map<String, dynamic>> fetchAutoChatConfig() async {
+    return Map<String, dynamic>.from(await _request('GET', '/api/admin/auto-chat-config') as Map);
+  }
+
+  Future<Map<String, dynamic>> updateAutoChatConfig(Map<String, dynamic> payload) async {
+    return Map<String, dynamic>.from(
+      await _request('PUT', '/api/admin/auto-chat-config', body: payload) as Map,
+    );
+  }
+
+  Future<void> reviewCaptainDoc(String docId, {required String status, String? note}) async {
+    await _request('PATCH', '/api/captain-docs/${Uri.encodeComponent(docId)}', body: {
+      'status': status,
+      if (note != null && note.isNotEmpty) 'note': note,
+    });
+  }
+
+  // ---- Group 3: Pricing, Dispatch, Financial Model & Cloud Database ----
+  Future<List<Map<String, dynamic>>> fetchPricingRules() async {
+    final res = await _request('GET', '/api/pricing');
+    if (res is List) return res.map((e) => Map<String, dynamic>.from(e as Map)).toList();
+    return const [];
+  }
+
+  Future<void> updatePricingRule(String id, Map<String, dynamic> payload) async {
+    await _request('PUT', '/api/pricing/${Uri.encodeComponent(id)}', body: payload);
+  }
+
+  Future<Map<String, dynamic>> fetchDispatchConfig() async {
+    return Map<String, dynamic>.from(await _request('GET', '/api/dispatch-config') as Map);
+  }
+
+  Future<Map<String, dynamic>> updateDispatchConfig(Map<String, dynamic> payload) async {
+    return Map<String, dynamic>.from(await _request('PUT', '/api/dispatch-config', body: payload) as Map);
+  }
+
+  Future<Map<String, dynamic>> fetchFinancialModel() async {
+    return Map<String, dynamic>.from(await _request('GET', '/api/financial-model') as Map);
+  }
+
+  Future<Map<String, dynamic>> updateFinancialModel(Map<String, dynamic> payload) async {
+    return Map<String, dynamic>.from(await _request('PUT', '/api/financial-model', body: payload) as Map);
+  }
+
+  Future<Map<String, dynamic>> fetchCloudSyncStatus() async {
+    return Map<String, dynamic>.from(await _request('GET', '/api/admin/cloud-sync/status') as Map);
+  }
+
+  Future<Map<String, dynamic>> markCloudSynced() async {
+    return Map<String, dynamic>.from(await _request('POST', '/api/admin/cloud-sync/mark-synced') as Map);
+  }
+
+  Future<void> createCoupon(Map<String, dynamic> payload) async {
+    await _request('POST', '/api/coupons', body: payload);
   }
 }

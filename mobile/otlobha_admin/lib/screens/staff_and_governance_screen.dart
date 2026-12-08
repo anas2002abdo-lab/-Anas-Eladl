@@ -26,6 +26,9 @@ class _StaffAndGovernanceScreenState extends State<StaffAndGovernanceScreen>
   bool _loading = true;
   List<Map<String, dynamic>> _staff = [];
   List<Map<String, dynamic>> _logs = [];
+  List<Map<String, dynamic>> _serviceGroups = [];
+  List<Map<String, dynamic>> _delegatableServices = [];
+  Map<String, List<String>> _defaultsByRole = {};
   String _roleFilter = 'all';
   bool _soundEnabled = AdminPushNotificationService.instance.soundEnabled;
   bool _vibEnabled = AdminPushNotificationService.instance.vibrationEnabled;
@@ -47,19 +50,57 @@ class _StaffAndGovernanceScreenState extends State<StaffAndGovernanceScreen>
   Future<void> _load() async {
     setState(() => _loading = true);
     try {
-      final staffFuture = widget.user.canManageStaff ? widget.api.fetchStaffUsers() : Future.value(<Map<String, dynamic>>[]);
-      final logsFuture = widget.user.canViewActivity ? widget.api.fetchActivityLogs(role: _roleFilter) : Future.value(<Map<String, dynamic>>[]);
-      final res = await Future.wait([staffFuture, logsFuture]);
+      final staffFuture = widget.user.canManageStaff
+          ? widget.api.fetchStaffUsers()
+          : Future.value(<Map<String, dynamic>>[]);
+      final logsFuture = widget.user.canViewActivity
+          ? widget.api.fetchActivityLogs(role: _roleFilter)
+          : Future.value(<Map<String, dynamic>>[]);
+      final servicesFuture = widget.user.canManageStaff
+          ? widget.api.fetchDelegatableServices().catchError((_) => <String, dynamic>{})
+          : Future.value(<String, dynamic>{});
+
+      final res = await Future.wait([staffFuture, logsFuture, servicesFuture]);
       if (!mounted) return;
+
+      final svcRes = res[2] as Map<String, dynamic>;
+      final groups = ((svcRes['groups'] as List?) ?? [])
+          .map((e) => Map<String, dynamic>.from(e as Map))
+          .toList();
+      final services = ((svcRes['services'] as List?) ?? [])
+          .map((e) => Map<String, dynamic>.from(e as Map))
+          .toList();
+      final rawDefaults = svcRes['defaults_by_role'];
+      final defaultsMap = <String, List<String>>{};
+      if (rawDefaults is Map) {
+        rawDefaults.forEach((k, v) {
+          if (v is List) {
+            defaultsMap[k.toString()] = v.map((e) => e.toString()).toList();
+          }
+        });
+      }
+
       setState(() {
-        _staff = res[0];
-        _logs = res[1];
+        _staff = res[0] as List<Map<String, dynamic>>;
+        _logs = res[1] as List<Map<String, dynamic>>;
+        _serviceGroups = groups;
+        _delegatableServices = services;
+        _defaultsByRole = defaultsMap;
       });
     } catch (e) {
       if (mounted) showAdminSnack(context, e.toString(), isError: true);
     } finally {
       if (mounted) setState(() => _loading = false);
     }
+  }
+
+  String _serviceLabelAr(String key) {
+    for (final s in _delegatableServices) {
+      if ((s['key'] ?? '').toString() == key) {
+        return (s['label_ar'] ?? key).toString();
+      }
+    }
+    return key;
   }
 
   Future<void> _openCreateOrEditStaff({Map<String, dynamic>? existing}) async {
@@ -78,6 +119,14 @@ class _StaffAndGovernanceScreenState extends State<StaffAndGovernanceScreen>
     }
     var isActive = existing == null ? true : (existing['is_active'] == true || existing['is_active'] == 1);
 
+    final initialServices = <String>{};
+    final existingDelegated = existing?['delegated_services'];
+    if (existingDelegated is List && existingDelegated.isNotEmpty) {
+      initialServices.addAll(existingDelegated.map((e) => e.toString()));
+    } else {
+      initialServices.addAll(_defaultsByRole[roleCode] ?? const []);
+    }
+
     final ok = await showModalBottomSheet<bool>(
       context: context,
       isScrollControlled: true,
@@ -86,62 +135,218 @@ class _StaffAndGovernanceScreenState extends State<StaffAndGovernanceScreen>
           final p = AdminPalette.of(ctx);
           return Directionality(
             textDirection: TextDirection.rtl,
-            child: Padding(
-              padding: EdgeInsets.fromLTRB(16, 16, 16, MediaQuery.of(ctx).viewInsets.bottom + 16),
-              child: SingleChildScrollView(
+            child: SizedBox(
+              height: MediaQuery.of(ctx).size.height * 0.88,
+              child: Padding(
+                padding: EdgeInsets.fromLTRB(16, 14, 16, MediaQuery.of(ctx).viewInsets.bottom + 14),
                 child: Column(
-                  mainAxisSize: MainAxisSize.min,
                   crossAxisAlignment: CrossAxisAlignment.stretch,
                   children: [
-                    Text(
-                      existing == null ? 'إضافة موظف إداري جديد' : 'تعديل صلاحيات الموظف',
-                      style: TextStyle(fontWeight: FontWeight.w800, fontSize: 16, color: p.ink),
-                    ),
-                    const SizedBox(height: 12),
-                    TextField(
-                      controller: nameCtrl,
-                      decoration: const InputDecoration(labelText: 'الاسم الكامل'),
-                    ),
-                    const SizedBox(height: 10),
-                    TextField(
-                      controller: emailCtrl,
-                      keyboardType: TextInputType.emailAddress,
-                      textDirection: TextDirection.ltr,
-                      decoration: const InputDecoration(labelText: 'البريد الإلكتروني'),
-                    ),
-                    const SizedBox(height: 10),
-                    TextField(
-                      controller: passCtrl,
-                      obscureText: true,
-                      textDirection: TextDirection.ltr,
-                      decoration: InputDecoration(
-                        labelText: existing == null ? 'كلمة المرور (6 أحرف فأكثر)' : 'كلمة مرور جديدة (اختياري)',
-                      ),
-                    ),
-                    const SizedBox(height: 10),
-                    DropdownButtonFormField<String>(
-                      value: roleCode,
-                      decoration: const InputDecoration(labelText: 'الدور الوظيفي المعتمد (RBAC)'),
-                      items: [
-                        const DropdownMenuItem(value: 'operations_manager', child: Text('المدير التشغيلي')),
-                        const DropdownMenuItem(value: 'customer_support', child: Text('موظف الدعم الفني')),
-                        const DropdownMenuItem(value: 'finance_manager', child: Text('المحاسب')),
-                        if (widget.user.isProtectedOwner)
-                          const DropdownMenuItem(value: 'super_admin', child: Text('السوبر أدمن (يتطلب تفويض المالك)')),
+                    Row(
+                      children: [
+                        const Icon(Icons.admin_panel_settings_rounded, color: AdminPalette.purpleGlow),
+                        const SizedBox(width: 8),
+                        Expanded(
+                          child: Text(
+                            existing == null ? 'إضافة موظف وتوكيل الأعمال' : 'تعديل الرتبة والأعمال الموكلة',
+                            style: TextStyle(fontWeight: FontWeight.w900, fontSize: 16, color: p.ink),
+                          ),
+                        ),
+                        IconButton(icon: const Icon(Icons.close_rounded), onPressed: () => Navigator.pop(ctx, false)),
                       ],
-                      onChanged: (v) => setSheet(() => roleCode = v ?? 'operations_manager'),
                     ),
-                    if (existing != null)
-                      SwitchListTile(
-                        value: isActive,
-                        title: Text('الحساب مفعّل', style: TextStyle(color: p.ink)),
-                        onChanged: (v) => setSheet(() => isActive = v),
+                    const SizedBox(height: 8),
+                    Expanded(
+                      child: SingleChildScrollView(
+                        child: Column(
+                          crossAxisAlignment: CrossAxisAlignment.stretch,
+                          children: [
+                            TextField(
+                              controller: nameCtrl,
+                              style: TextStyle(color: p.ink),
+                              decoration: const InputDecoration(labelText: 'الاسم الكامل'),
+                            ),
+                            const SizedBox(height: 10),
+                            TextField(
+                              controller: emailCtrl,
+                              style: TextStyle(color: p.ink),
+                              keyboardType: TextInputType.emailAddress,
+                              textDirection: TextDirection.ltr,
+                              decoration: const InputDecoration(labelText: 'البريد الإلكتروني'),
+                            ),
+                            const SizedBox(height: 10),
+                            TextField(
+                              controller: passCtrl,
+                              style: TextStyle(color: p.ink),
+                              obscureText: true,
+                              textDirection: TextDirection.ltr,
+                              decoration: InputDecoration(
+                                labelText:
+                                    existing == null ? 'كلمة المرور (6 أحرف فأكثر)' : 'كلمة مرور جديدة (اختياري)',
+                              ),
+                            ),
+                            const SizedBox(height: 10),
+                            DropdownButtonFormField<String>(
+                              value: roleCode,
+                              dropdownColor: p.surface,
+                              decoration: const InputDecoration(labelText: 'الرتبة / الدور الوظيفي (RBAC)'),
+                              items: [
+                                const DropdownMenuItem(value: 'operations_manager', child: Text('المدير التشغيلي')),
+                                const DropdownMenuItem(value: 'customer_support', child: Text('موظف الدعم الفني')),
+                                const DropdownMenuItem(value: 'finance_manager', child: Text('المحاسب')),
+                                if (widget.user.isProtectedOwner)
+                                  const DropdownMenuItem(
+                                      value: 'super_admin', child: Text('السوبر أدمن (كامل الخدمات)')),
+                              ],
+                              onChanged: (v) {
+                                final next = v ?? 'operations_manager';
+                                setSheet(() {
+                                  roleCode = next;
+                                  initialServices
+                                    ..clear()
+                                    ..addAll(_defaultsByRole[next] ?? const []);
+                                });
+                              },
+                            ),
+                            if (existing != null)
+                              SwitchListTile(
+                                contentPadding: EdgeInsets.zero,
+                                value: isActive,
+                                title: Text('الحساب مفعّل', style: TextStyle(color: p.ink, fontWeight: FontWeight.w700)),
+                                onChanged: (v) => setSheet(() => isActive = v),
+                              ),
+                            const SizedBox(height: 12),
+
+                            // Granular 21-Service Delegation Checklist (3 Exact Groups)
+                            if (roleCode == 'super_admin')
+                              Container(
+                                padding: const EdgeInsets.all(12),
+                                decoration: BoxDecoration(
+                                  color: AdminPalette.purple.withValues(alpha: 0.16),
+                                  borderRadius: BorderRadius.circular(14),
+                                  border: Border.all(color: AdminPalette.purpleGlow.withValues(alpha: 0.5)),
+                                ),
+                                child: const Text(
+                                  'رتبة السوبر أدمن تمنح صلاحية الوصول لكافة الخدمات الـ 21 تلقائياً.',
+                                  style: TextStyle(
+                                      color: AdminPalette.purpleGlow, fontSize: 12, fontWeight: FontWeight.w800),
+                                ),
+                              )
+                            else if (_serviceGroups.isNotEmpty) ...[
+                              Row(
+                                children: [
+                                  Expanded(
+                                    child: Text(
+                                      'الأعمال والخدمات الموكلة (${initialServices.length}/${_delegatableServices.length})',
+                                      style: TextStyle(color: p.ink, fontSize: 13.5, fontWeight: FontWeight.w900),
+                                    ),
+                                  ),
+                                  TextButton(
+                                    onPressed: () {
+                                      setSheet(() {
+                                        initialServices
+                                          ..clear()
+                                          ..addAll(_defaultsByRole[roleCode] ?? const []);
+                                      });
+                                    },
+                                    child: const Text('افتراضي الرتبة', style: TextStyle(fontSize: 11.5)),
+                                  ),
+                                ],
+                              ),
+                              const SizedBox(height: 6),
+                              ..._serviceGroups.map((grp) {
+                                final grpKey = (grp['key'] ?? '').toString();
+                                final grpLabel = (grp['label_ar'] ?? grpKey).toString();
+                                final grpServices = _delegatableServices
+                                    .where((s) => (s['group_key'] ?? '').toString() == grpKey)
+                                    .toList();
+                                final allSelected = grpServices.isNotEmpty &&
+                                    grpServices.every((s) => initialServices.contains((s['key'] ?? '').toString()));
+                                return Padding(
+                                  padding: const EdgeInsets.only(bottom: 10),
+                                  child: AdminSurfaceCard(
+                                    padding: const EdgeInsets.all(10),
+                                    child: Column(
+                                      crossAxisAlignment: CrossAxisAlignment.start,
+                                      children: [
+                                        Row(
+                                          children: [
+                                            Expanded(
+                                              child: Text(
+                                                grpLabel,
+                                                style: const TextStyle(
+                                                  color: AdminPalette.orange,
+                                                  fontSize: 13,
+                                                  fontWeight: FontWeight.w900,
+                                                ),
+                                              ),
+                                            ),
+                                            TextButton(
+                                              onPressed: () {
+                                                setSheet(() {
+                                                  for (final s in grpServices) {
+                                                    final sk = (s['key'] ?? '').toString();
+                                                    if (allSelected) {
+                                                      initialServices.remove(sk);
+                                                    } else {
+                                                      initialServices.add(sk);
+                                                    }
+                                                  }
+                                                });
+                                              },
+                                              child: Text(
+                                                allSelected ? 'إلغاء الكل' : 'تحديد الكل',
+                                                style: const TextStyle(fontSize: 11.5),
+                                              ),
+                                            ),
+                                          ],
+                                        ),
+                                        const Divider(height: 8),
+                                        Wrap(
+                                          spacing: 6,
+                                          runSpacing: 6,
+                                          children: grpServices.map((s) {
+                                            final sk = (s['key'] ?? '').toString();
+                                            final sLabel = (s['label_ar'] ?? sk).toString();
+                                            final checked = initialServices.contains(sk);
+                                            return FilterChip(
+                                              label: Text(sLabel),
+                                              selected: checked,
+                                              selectedColor: AdminPalette.purple,
+                                              checkmarkColor: Colors.white,
+                                              labelStyle: TextStyle(
+                                                color: checked ? Colors.white : p.ink,
+                                                fontSize: 11.5,
+                                                fontWeight: FontWeight.w700,
+                                              ),
+                                              onSelected: (sel) {
+                                                setSheet(() {
+                                                  if (sel) {
+                                                    initialServices.add(sk);
+                                                  } else {
+                                                    initialServices.remove(sk);
+                                                  }
+                                                });
+                                              },
+                                            );
+                                          }).toList(),
+                                        ),
+                                      ],
+                                    ),
+                                  ),
+                                );
+                              }),
+                            ],
+                          ],
+                        ),
                       ),
-                    const SizedBox(height: 12),
-                    FilledButton(
-                      onPressed: () => Navigator.pop(ctx, true),
-                      style: FilledButton.styleFrom(backgroundColor: AdminPalette.purple),
-                      child: Text(existing == null ? 'إنشاء الحساب' : 'حفظ التعديلات'),
+                    ),
+                    const SizedBox(height: 10),
+                    GlowingActionPillButton(
+                      label: existing == null ? 'إنشاء الحساب وتوكيل الأعمال' : 'حفظ التعديلات والصلاحيات',
+                      icon: Icons.check_circle_rounded,
+                      gradient: const [Color(0xFF9333EA), Color(0xFF6D28D9)],
+                      onTap: () => Navigator.pop(ctx, true),
                     ),
                   ],
                 ),
@@ -160,6 +365,8 @@ class _StaffAndGovernanceScreenState extends State<StaffAndGovernanceScreen>
     passCtrl.dispose();
 
     if (ok != true) return;
+    final delegatedList = roleCode == 'super_admin' ? null : initialServices.toList();
+
     try {
       if (existing == null) {
         await widget.api.createStaffUser(
@@ -167,17 +374,19 @@ class _StaffAndGovernanceScreenState extends State<StaffAndGovernanceScreen>
           email: email,
           password: password,
           roleCode: roleCode,
+          delegatedServices: delegatedList,
         );
-        if (mounted) showAdminSnack(context, 'تم إنشاء حساب الموظف بنجاح');
+        if (mounted) showAdminSnack(context, 'تم إنشاء حساب الموظف وتوكيل أعماله بنجاح');
       } else {
         await widget.api.updateStaffUser(existing['id'].toString(), {
           'full_name': fullName,
           'email': email,
           'role_code': roleCode,
           'is_active': isActive,
+          if (delegatedList != null) 'delegated_services': delegatedList,
           if (password.trim().isNotEmpty) 'password': password,
         });
-        if (mounted) showAdminSnack(context, 'تم تحديث بيانات وصلاحيات الموظف');
+        if (mounted) showAdminSnack(context, 'تم تحديث رتبة وأعمال الموظف بنجاح');
       }
       await _load();
     } catch (e) {
@@ -189,7 +398,7 @@ class _StaffAndGovernanceScreenState extends State<StaffAndGovernanceScreen>
   Widget build(BuildContext context) {
     final p = AdminPalette.of(context);
     final tabs = <Tab>[
-      if (widget.user.canManageStaff) const Tab(text: 'الموظفون'),
+      if (widget.user.canManageStaff) const Tab(text: 'الموظفون والتوكيل'),
       if (widget.user.canViewActivity) const Tab(text: 'سجل النشاط'),
       const Tab(text: 'الإعدادات والحساب'),
     ];
@@ -239,7 +448,7 @@ class _StaffAndGovernanceScreenState extends State<StaffAndGovernanceScreen>
         backgroundColor: AdminPalette.orange,
         foregroundColor: Colors.white,
         icon: const Icon(Icons.person_add_rounded),
-        label: const Text('موظف جديد', style: TextStyle(fontWeight: FontWeight.w800)),
+        label: const Text('موظف جديد وتوكيل', style: TextStyle(fontWeight: FontWeight.w800)),
       ),
       body: RefreshIndicator(
         onRefresh: _load,
@@ -251,8 +460,11 @@ class _StaffAndGovernanceScreenState extends State<StaffAndGovernanceScreen>
             final u = _staff[idx];
             final isOwner = (u['email'] ?? '').toString().toLowerCase() == 'anas2002abdo@gmail.com';
             final active = u['is_active'] == true || u['is_active'] == 1;
-            return AdminSurfaceCard(
-              borderColor: isOwner ? AdminPalette.purpleGlow.withValues(alpha: 0.7) : null,
+            final delegated = ((u['delegated_services'] as List?) ?? []).map((e) => e.toString()).toList();
+            return StatusAccentCard(
+              accentColor: isOwner
+                  ? AdminPalette.purpleGlow
+                  : (active ? AdminPalette.emerald : AdminPalette.danger),
               child: Column(
                 crossAxisAlignment: CrossAxisAlignment.start,
                 children: [
@@ -261,13 +473,17 @@ class _StaffAndGovernanceScreenState extends State<StaffAndGovernanceScreen>
                       Expanded(
                         child: Text(
                           (u['full_name'] ?? '').toString(),
-                          style: TextStyle(fontWeight: FontWeight.w800, fontSize: 14.5, color: p.ink),
+                          style: TextStyle(fontWeight: FontWeight.w900, fontSize: 14.5, color: p.ink),
                         ),
                       ),
                       if (isOwner)
-                        const StatusPill(text: 'حساب المالك المحمي', color: AdminPalette.purpleGlow)
+                        const StatusPill(text: 'حساب المالك المحمي', color: AdminPalette.purpleGlow, solid: true)
                       else
-                        StatusPill(text: active ? 'نشط' : 'موقوف', color: active ? AdminPalette.emerald : AdminPalette.danger),
+                        StatusPill(
+                          text: active ? 'نشط' : 'موقوف',
+                          color: active ? AdminPalette.emerald : AdminPalette.danger,
+                          solid: true,
+                        ),
                     ],
                   ),
                   const SizedBox(height: 4),
@@ -275,6 +491,49 @@ class _StaffAndGovernanceScreenState extends State<StaffAndGovernanceScreen>
                     '${u['email'] ?? ''}  •  ${roleLabelAr((u['role_code'] ?? '').toString())}',
                     style: TextStyle(fontSize: 12.5, color: p.muted),
                   ),
+                  if (delegated.isNotEmpty) ...[
+                    const SizedBox(height: 8),
+                    Wrap(
+                      spacing: 5,
+                      runSpacing: 5,
+                      children: [
+                        ...delegated.take(4).map(
+                              (sk) => Container(
+                                padding: const EdgeInsets.symmetric(horizontal: 8, vertical: 3),
+                                decoration: BoxDecoration(
+                                  color: AdminPalette.purple.withValues(alpha: 0.14),
+                                  borderRadius: BorderRadius.circular(10),
+                                  border: Border.all(color: AdminPalette.purpleGlow.withValues(alpha: 0.35)),
+                                ),
+                                child: Text(
+                                  _serviceLabelAr(sk),
+                                  style: const TextStyle(
+                                    color: AdminPalette.purpleGlow,
+                                    fontSize: 10.5,
+                                    fontWeight: FontWeight.w700,
+                                  ),
+                                ),
+                              ),
+                            ),
+                        if (delegated.length > 4)
+                          Container(
+                            padding: const EdgeInsets.symmetric(horizontal: 8, vertical: 3),
+                            decoration: BoxDecoration(
+                              color: AdminPalette.orange.withValues(alpha: 0.16),
+                              borderRadius: BorderRadius.circular(10),
+                            ),
+                            child: Text(
+                              '+${delegated.length - 4} أخرى',
+                              style: const TextStyle(
+                                color: AdminPalette.orange,
+                                fontSize: 10.5,
+                                fontWeight: FontWeight.w800,
+                              ),
+                            ),
+                          ),
+                      ],
+                    ),
+                  ],
                   if (!isOwner) ...[
                     const SizedBox(height: 10),
                     Row(
@@ -282,7 +541,7 @@ class _StaffAndGovernanceScreenState extends State<StaffAndGovernanceScreen>
                         OutlinedButton.icon(
                           onPressed: () => _openCreateOrEditStaff(existing: u),
                           icon: const Icon(Icons.edit_outlined, size: 16),
-                          label: const Text('تعديل الصلاحيات'),
+                          label: const Text('تعديل الرتبة والأعمال'),
                         ),
                         const SizedBox(width: 8),
                         if (u['id'].toString() != widget.user.id)
@@ -456,7 +715,8 @@ class _StaffAndGovernanceScreenState extends State<StaffAndGovernanceScreen>
               const Divider(height: 1),
               ListTile(
                 leading: const Icon(Icons.notifications_active_rounded, color: AdminPalette.emerald),
-                title: Text('إعادة مزامنة إشعارات الخلفية (FCM)', style: TextStyle(color: p.ink, fontWeight: FontWeight.w700, fontSize: 13.5)),
+                title: Text('إعادة مزامنة إشعارات الخلفية (FCM)',
+                    style: TextStyle(color: p.ink, fontWeight: FontWeight.w700, fontSize: 13.5)),
                 subtitle: Text(
                   AdminPushNotificationService.instance.isFirebaseReady
                       ? 'متصل بخدمة الإشعارات الفورية'

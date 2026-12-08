@@ -100,7 +100,9 @@ import {
   authenticateWsUpgrade,
   canAssignOrReassignOrders,
   closeSocketsForSession,
+  compileDelegatedServicesToPermissions,
   DEDICATED_CAPTAINS_MERCHANT_EMAIL,
+  extractDelegatedServices,
   extractRefreshToken,
   hasAuthPermission,
   isAdminAuth,
@@ -1887,6 +1889,7 @@ app.post('/api/auth/admin/login', (req, res) => {
       role_name_ar: String(admin.role_name_ar),
       role_name_en: String(admin.role_name_en),
       permissions,
+      delegated_services: extractDelegatedServices(String(admin.role_code), permissions),
       is_active: true,
     },
     tokens: {
@@ -8387,6 +8390,7 @@ app.get('/api/admin/users', requireAuth, requirePermission('staff.manage', 'audi
       }
     }
 
+    const effectivePerms = customPerms !== null ? customPerms : rolePerms;
     return {
       id: String(u.id),
       email: String(u.email),
@@ -8395,7 +8399,8 @@ app.get('/api/admin/users', requireAuth, requirePermission('staff.manage', 'audi
       role_name_ar: String(u.role_name_ar),
       role_name_en: String(u.role_name_en),
       is_active: Number(u.is_active) === 1,
-      permissions: customPerms !== null ? customPerms : rolePerms,
+      permissions: effectivePerms,
+      delegated_services: extractDelegatedServices(String(u.role_code), effectivePerms),
       custom_permissions: customPerms,
       last_login_at: u.last_login_at ? String(u.last_login_at) : null,
       created_at: String(u.created_at),
@@ -8406,12 +8411,13 @@ app.get('/api/admin/users', requireAuth, requirePermission('staff.manage', 'audi
 });
 
 app.post('/api/admin/users', requireAuth, requirePermission('staff.manage'), (req, res) => {
-  const { email: rawEmail, password: rawPassword, full_name, role_code, permissions } = req.body as {
+  const { email: rawEmail, password: rawPassword, full_name, role_code, permissions, delegated_services } = req.body as {
     email?: string;
     password?: string;
     full_name?: string;
     role_code?: string;
     permissions?: string[];
+    delegated_services?: string[];
   };
 
   const email = normalizeEmail(String(rawEmail || ''));
@@ -8454,7 +8460,21 @@ app.post('/api/admin/users', requireAuth, requirePermission('staff.manage'), (re
   const newId = uid('adm');
   const pwHash = hashPassword(password);
   let customPermsJson: string | null = null;
-  if (Array.isArray(permissions) && permissions.length > 0) {
+  if (role !== 'super_admin' && Array.isArray(delegated_services) && delegated_services.length > 0) {
+    const compiled = compileDelegatedServicesToPermissions(delegated_services, role);
+    if (compiled.validServices.length === 0) {
+      return res.status(400).json({ error: 'يرجى اختيار خدمة واحدة صالحة على الأقل للموظف' });
+    }
+    const merged = Array.from(
+      new Set([
+        ...compiled.compiledPermissions,
+        ...(Array.isArray(permissions)
+          ? permissions.map(String).filter((p) => p !== '*' && p !== 'staff.manage')
+          : []),
+      ])
+    );
+    customPermsJson = JSON.stringify(merged);
+  } else if (Array.isArray(permissions) && permissions.length > 0) {
     customPermsJson = JSON.stringify(permissions.map(String));
   }
 
@@ -8488,6 +8508,7 @@ app.post('/api/admin/users', requireAuth, requirePermission('staff.manage'), (re
     rolePerms = [];
   }
 
+  const createdEffectivePerms: string[] = customPermsJson ? JSON.parse(customPermsJson) : rolePerms;
   res.status(201).json({
     ok: true,
     user: {
@@ -8498,7 +8519,8 @@ app.post('/api/admin/users', requireAuth, requirePermission('staff.manage'), (re
       role_name_ar: String(createdUser.role_name_ar),
       role_name_en: String(createdUser.role_name_en),
       is_active: true,
-      permissions: customPermsJson ? JSON.parse(customPermsJson) : rolePerms,
+      permissions: createdEffectivePerms,
+      delegated_services: extractDelegatedServices(String(createdUser.role_code), createdEffectivePerms),
       custom_permissions: customPermsJson ? JSON.parse(customPermsJson) : null,
       last_login_at: null,
       created_at: String(createdUser.created_at),
@@ -8508,12 +8530,13 @@ app.post('/api/admin/users', requireAuth, requirePermission('staff.manage'), (re
 
 app.patch('/api/admin/users/:id', requireAuth, requirePermission('staff.manage'), (req, res) => {
   const { id } = req.params;
-  const { full_name, email: rawEmail, password, role_code, permissions, is_active } = req.body as {
+  const { full_name, email: rawEmail, password, role_code, permissions, delegated_services, is_active } = req.body as {
     full_name?: string;
     email?: string;
     password?: string;
     role_code?: string;
     permissions?: string[] | null;
+    delegated_services?: string[] | null;
     is_active?: boolean;
   };
 
@@ -8604,7 +8627,34 @@ app.patch('/api/admin/users/:id', requireAuth, requirePermission('staff.manage')
     }
   }
 
-  if (permissions !== undefined) {
+  const effectiveRoleForUpdate =
+    role_code !== undefined && String(role_code).trim()
+      ? String(role_code).trim()
+      : String(existing.role_code);
+
+  if (delegated_services !== undefined) {
+    if (effectiveRoleForUpdate === 'super_admin' || delegated_services === null) {
+      updates.push('custom_permissions_json = NULL');
+    } else if (Array.isArray(delegated_services)) {
+      if (delegated_services.length === 0) {
+        return res.status(400).json({ error: 'يرجى اختيار خدمة واحدة على الأقل للموظف' });
+      }
+      const compiled = compileDelegatedServicesToPermissions(delegated_services, effectiveRoleForUpdate);
+      if (compiled.validServices.length === 0) {
+        return res.status(400).json({ error: 'يرجى اختيار خدمة واحدة صالحة على الأقل للموظف' });
+      }
+      const merged = Array.from(
+        new Set([
+          ...compiled.compiledPermissions,
+          ...(Array.isArray(permissions)
+            ? permissions.map(String).filter((p) => p !== '*' && p !== 'staff.manage')
+            : []),
+        ])
+      );
+      updates.push('custom_permissions_json = ?');
+      params.push(JSON.stringify(merged));
+    }
+  } else if (permissions !== undefined) {
     if (permissions === null || (Array.isArray(permissions) && permissions.length === 0)) {
       updates.push('custom_permissions_json = NULL');
     } else if (Array.isArray(permissions)) {
@@ -8653,6 +8703,7 @@ app.patch('/api/admin/users/:id', requireAuth, requirePermission('staff.manage')
     }
   }
 
+  const finalEffectivePerms = customPerms !== null ? customPerms : rolePerms;
   res.json({
     ok: true,
     user: {
@@ -8663,7 +8714,8 @@ app.patch('/api/admin/users/:id', requireAuth, requirePermission('staff.manage')
       role_name_ar: String(updatedUser.role_name_ar),
       role_name_en: String(updatedUser.role_name_en),
       is_active: Number(updatedUser.is_active) === 1,
-      permissions: customPerms !== null ? customPerms : rolePerms,
+      permissions: finalEffectivePerms,
+      delegated_services: extractDelegatedServices(String(updatedUser.role_code), finalEffectivePerms),
       custom_permissions: customPerms,
       last_login_at: updatedUser.last_login_at ? String(updatedUser.last_login_at) : null,
       created_at: String(updatedUser.created_at),

@@ -73,8 +73,19 @@ let initAttempted = false;
 let initSource: 'service_account_json' | 'fcm_env_vars' | 'google_application_credentials' | 'application_default' | 'none' = 'none';
 let initProjectId: string | null = null;
 let lastFcmError: { code: string; message: string; at: string } | null = null;
+let fcmApiDisabled = false;
 let customTransportForTests: CustomMulticastTransport | null = null;
 const pendingPushPromises = new Set<Promise<unknown>>();
+
+function isFcmApiDisabledError(code: string, msg: string): boolean {
+  const lower = String(msg || '').toLowerCase();
+  return (
+    code === 'messaging/mismatched-credential' ||
+    lower.includes('has not been used in project') ||
+    lower.includes('fcm.googleapis.com') ||
+    lower.includes('cloudmessaging.messages.create')
+  );
+}
 
 export function setPushTransportForTest(transport: CustomMulticastTransport | null): void {
   customTransportForTests = transport;
@@ -182,29 +193,35 @@ function ensureFirebaseAdmin(): App | null {
   const explicitProjectId = String(
     process.env.FCM_PROJECT_ID || process.env.FIREBASE_PROJECT_ID || process.env.GOOGLE_CLOUD_PROJECT || ''
   ).trim();
+  const isAiStudioPreviewProject = /^ais-/i.test(explicitProjectId);
+  const canUseAdc =
+    (Boolean(gac) && fs.existsSync(gac)) ||
+    (Boolean(explicitProjectId) && !isAiStudioPreviewProject);
 
-  try {
-    initializedApp = initializeApp(
-      explicitProjectId
-        ? {
-            credential: applicationDefault(),
-            projectId: explicitProjectId,
-          }
-        : {
-            credential: applicationDefault(),
-          },
-      FCM_ADMIN_APP_NAME
-    );
-    initSource = gac ? 'google_application_credentials' : 'application_default';
-    initProjectId = explicitProjectId || (initializedApp.options?.projectId ?? null);
-    console.log(`[FCM] Firebase Admin SDK initialized via ${initSource} (project: ${initProjectId || 'auto'})`);
-    return initializedApp;
-  } catch (err) {
-    console.warn('[FCM] applicationDefault() initialization failed:', err instanceof Error ? err.message : err);
+  if (canUseAdc) {
+    try {
+      initializedApp = initializeApp(
+        explicitProjectId
+          ? {
+              credential: applicationDefault(),
+              projectId: explicitProjectId,
+            }
+          : {
+              credential: applicationDefault(),
+            },
+        FCM_ADMIN_APP_NAME
+      );
+      initSource = gac ? 'google_application_credentials' : 'application_default';
+      initProjectId = explicitProjectId || (initializedApp.options?.projectId ?? null);
+      console.log(`[FCM] Firebase Admin SDK initialized via ${initSource} (project: ${initProjectId || 'auto'})`);
+      return initializedApp;
+    } catch (err) {
+      console.warn('[FCM] applicationDefault() initialization failed:', err instanceof Error ? err.message : err);
+    }
   }
 
-  console.warn(
-    '[FCM] Firebase Admin credentials not configured (set FIREBASE_SERVICE_ACCOUNT_JSON or FCM_PROJECT_ID/FCM_CLIENT_EMAIL/FCM_PRIVATE_KEY). In-app notifications will still be saved in SQLite.'
+  console.info(
+    '[FCM] Push delivery skipped in preview/local environment (set FIREBASE_SERVICE_ACCOUNT_JSON or FIREBASE_PROJECT_ID on Cloud Run to enable live FCM). In-app notifications and WebSocket alerts remain active.'
   );
   return null;
 }
@@ -230,6 +247,7 @@ export async function probeFcmAuth(): Promise<{
       },
       true
     );
+    fcmApiDisabled = false;
     return { ok: true, message: 'اتصال Firebase Cloud Messaging مفعل ويعمل بنجاح.' };
   } catch (err: any) {
     const code = String(err?.code || 'unknown');
@@ -239,7 +257,11 @@ export async function probeFcmAuth(): Promise<{
       code === 'messaging/registration-token-not-registered' ||
       code === 'messaging/invalid-registration-token'
     ) {
+      fcmApiDisabled = false;
       return { ok: true, code, message: 'صلاحيات Firebase Cloud Messaging (FCM v1) مفعلة وتعمل بنجاح.' };
+    }
+    if (isFcmApiDisabledError(code, msg)) {
+      fcmApiDisabled = true;
     }
     lastFcmError = { code, message: msg, at: new Date().toISOString() };
     return {
@@ -292,7 +314,7 @@ export function getFcmStatus(): {
   ).c;
 
   return {
-    configured: Boolean(app || customTransportForTests),
+    configured: Boolean((app && !fcmApiDisabled) || customTransportForTests),
     source: customTransportForTests ? 'test_transport' : initSource,
     project_id: initProjectId,
     last_error: lastFcmError,
@@ -650,10 +672,10 @@ export async function sendPushToTokens(
   const channelId = payload.channelId || resolveChannelId(payload.category, payload.deepLink, payload.targetApp);
   const app = customTransportForTests ? null : ensureFirebaseAdmin();
 
-  if (!customTransportForTests && !app) {
+  if (!customTransportForTests && (!app || fcmApiDisabled)) {
     return {
       fcm_enabled: false,
-      reason: 'fcm_not_configured',
+      reason: fcmApiDisabled ? 'fcm_api_disabled' : 'fcm_not_configured',
       targeted_devices: uniqueTokens.length,
       sent_count: 0,
       failed_count: 0,
@@ -758,7 +780,14 @@ export async function sendPushToTokens(
       const code = String(err?.code || 'fcm_batch_error');
       const msg = err instanceof Error ? err.message : String(err);
       lastFcmError = { code, message: msg, at: new Date().toISOString() };
-      console.error(`[FCM] Batch multicast send error (${code}):`, msg);
+      if (isFcmApiDisabledError(code, msg)) {
+        if (!fcmApiDisabled) {
+          fcmApiDisabled = true;
+          console.warn(`[FCM] Disabling live FCM dispatch until credentials/API are configured (${code}).`);
+        }
+      } else {
+        console.error(`[FCM] Batch multicast send error (${code}):`, msg);
+      }
       failedCount += chunk.length;
     }
   }
@@ -784,8 +813,13 @@ export async function sendPushToTopic(
   }
   const channelId = payload.channelId || resolveChannelId(payload.category, payload.deepLink, payload.targetApp);
   const app = customTransportForTests ? null : ensureFirebaseAdmin();
-  if (!app) {
-    return { ok: false, topic: cleanTopic, errorCode: 'fcm_not_configured', errorMessage: 'FCM Admin not configured' };
+  if (!app || fcmApiDisabled) {
+    return {
+      ok: false,
+      topic: cleanTopic,
+      errorCode: fcmApiDisabled ? 'fcm_api_disabled' : 'fcm_not_configured',
+      errorMessage: fcmApiDisabled ? 'FCM API disabled for current project' : 'FCM Admin not configured',
+    };
   }
   const dataMap = buildFcmDataMap(payload, channelId);
   try {
@@ -831,7 +865,14 @@ export async function sendPushToTopic(
     const code = String(err?.code || 'fcm_topic_error');
     const msg = err instanceof Error ? err.message : String(err);
     lastFcmError = { code, message: msg, at: new Date().toISOString() };
-    console.error(`[FCM] Topic send error (${cleanTopic}) [${code}]:`, msg);
+    if (isFcmApiDisabledError(code, msg)) {
+      if (!fcmApiDisabled) {
+        fcmApiDisabled = true;
+        console.warn(`[FCM] Disabling live FCM topic dispatch until credentials/API are configured (${code}).`);
+      }
+    } else {
+      console.error(`[FCM] Topic send error (${cleanTopic}) [${code}]:`, msg);
+    }
     return { ok: false, topic: cleanTopic, errorCode: code, errorMessage: msg };
   }
 }
