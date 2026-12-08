@@ -10241,9 +10241,9 @@ app.post('/api/notifications', requireAuth, requireRole(...ALL_ADMIN_ROLES), asy
   if (!title_ar || !body_ar) {
     return res.status(400).json({ error: 'عنوان الإشعار ونص الرسالة مطلوبان' });
   }
-  const appTarget = (['customer', 'captain', 'merchant', 'all'].includes(String(target_app))
+  const appTarget = (['customer', 'captain', 'merchant', 'admin', 'all'].includes(String(target_app))
     ? String(target_app)
-    : 'customer') as 'customer' | 'captain' | 'merchant' | 'all';
+    : 'customer') as 'customer' | 'captain' | 'merchant' | 'admin' | 'all';
   const zoneTarget = String(target_zone || 'all');
   const cleanDeepLink = String(deep_link || 'notifications').trim() || 'notifications';
   const cleanSegment = String(target_segment || 'all').trim().toLowerCase();
@@ -10352,6 +10352,9 @@ app.post('/api/notifications', requireAuth, requireRole(...ALL_ADMIN_ROLES), asy
       .prepare(zoneTarget === 'all' ? 'SELECT COUNT(*) as c FROM merchants' : 'SELECT COUNT(*) as c FROM merchants WHERE zone_name = ?')
       .get(...(zoneTarget === 'all' ? [] : [zoneTarget])) as { c: number };
     audienceCount = Math.max(m.c, 1);
+  } else if (appTarget === 'admin') {
+    const a = db.prepare('SELECT COUNT(*) as c FROM admin_users WHERE is_active = 1').get() as { c: number };
+    audienceCount = Math.max(a.c, 1);
   } else {
     const custCnt = (db.prepare('SELECT COUNT(*) as c FROM customers').get() as { c: number }).c;
     const capCnt = (db.prepare('SELECT COUNT(*) as c FROM captains').get() as { c: number }).c;
@@ -10481,8 +10484,14 @@ app.get('/api/mobile/notifications', requireAuth, (req, res) => {
     });
   }
   const isAdmin = isAdminAuth(auth);
-  const appName = isAdmin ? String(req.query.app || 'customer') : auth.role;
-  const recipientId = isAdmin ? (req.query.recipient_id ? String(req.query.recipient_id) : '') : auth.id;
+  const appName = isAdmin ? String(req.query.app || 'admin') : auth.role;
+  const recipientId = isAdmin
+    ? req.query.recipient_id
+      ? String(req.query.recipient_id)
+      : appName === 'admin'
+      ? auth.id
+      : ''
+    : auth.id;
   let customerIsVerified = false;
   if (!isAdmin && auth.role === 'customer') {
     const custRow = db.prepare('SELECT is_email_verified FROM customers WHERE id = ?').get(auth.id) as

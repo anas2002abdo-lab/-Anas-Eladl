@@ -710,7 +710,66 @@ export interface FinancialModelInput {
   fixed_cost_optimistic: number;
 }
 
-export type NotificationTargetApp = 'customer' | 'captain' | 'merchant' | 'all';
+export type NotificationTargetApp = 'customer' | 'captain' | 'merchant' | 'admin' | 'all';
+
+export type AdminTaskType =
+  | 'orders'
+  | 'fleet'
+  | 'merchants'
+  | 'support'
+  | 'complaints'
+  | 'finance'
+  | 'settlements'
+  | 'general';
+
+export type AdminTaskStatus = 'new' | 'in_progress' | 'completed' | 'delayed';
+export type AdminTaskPriority = 'normal' | 'important' | 'urgent';
+
+export interface AdminTaskAssignee {
+  id: string;
+  full_name: string;
+  email: string;
+  role_code: string;
+  role_name_ar: string;
+  is_active: number | boolean;
+  push_devices_count: number;
+  open_tasks_count: number;
+}
+
+export interface AdminTaskRecord {
+  id: string;
+  title_ar: string;
+  description_ar: string;
+  task_type: AdminTaskType;
+  priority: AdminTaskPriority;
+  status: AdminTaskStatus;
+  assigned_to_id: string;
+  assigned_to_name: string;
+  assigned_to_role: string;
+  assigned_by_id: string;
+  assigned_by_name: string;
+  related_order_id?: string | null;
+  related_alert_id?: string | null;
+  due_at?: string | null;
+  accepted_at?: string | null;
+  completed_at?: string | null;
+  staff_notes?: string | null;
+  created_at: string;
+  updated_at: string;
+}
+
+export interface AdminTaskEvent {
+  id: string;
+  task_id: string;
+  event_type: string;
+  actor_id?: string | null;
+  actor_name: string;
+  actor_role?: string | null;
+  old_status?: string | null;
+  new_status?: string | null;
+  note?: string | null;
+  created_at: string;
+}
 
 export interface NotificationRecord {
   id: string;

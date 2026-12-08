@@ -1,5 +1,6 @@
 import 'package:flutter/material.dart';
 import '../core/admin_api_client.dart';
+import '../core/admin_theme.dart';
 import '../widgets/admin_ui.dart';
 
 class FleetAndMerchantsScreen extends StatefulWidget {
@@ -18,7 +19,8 @@ class FleetAndMerchantsScreen extends StatefulWidget {
   State<FleetAndMerchantsScreen> createState() => _FleetAndMerchantsScreenState();
 }
 
-class _FleetAndMerchantsScreenState extends State<FleetAndMerchantsScreen> with SingleTickerProviderStateMixin {
+class _FleetAndMerchantsScreenState extends State<FleetAndMerchantsScreen>
+    with SingleTickerProviderStateMixin {
   late TabController _tabCtrl;
   bool _loading = true;
   String _captainFilter = 'all';
@@ -31,6 +33,14 @@ class _FleetAndMerchantsScreenState extends State<FleetAndMerchantsScreen> with 
     super.initState();
     _tabCtrl = TabController(length: 2, vsync: this, initialIndex: widget.initialTab.clamp(0, 1));
     _load();
+  }
+
+  @override
+  void didUpdateWidget(covariant FleetAndMerchantsScreen oldWidget) {
+    super.didUpdateWidget(oldWidget);
+    if (oldWidget.initialTab != widget.initialTab) {
+      _tabCtrl.animateTo(widget.initialTab.clamp(0, 1));
+    }
   }
 
   @override
@@ -64,16 +74,19 @@ class _FleetAndMerchantsScreenState extends State<FleetAndMerchantsScreen> with 
       final ctrl = TextEditingController();
       reason = await showDialog<String>(
         context: context,
-        builder: (ctx) => AlertDialog(
-          title: const Text('سبب الرفض أو التعليق'),
-          content: TextField(controller: ctrl, decoration: const InputDecoration(hintText: 'اكتب السبب بوضوح...')),
-          actions: [
-            TextButton(onPressed: () => Navigator.pop(ctx), child: const Text('إلغاء')),
-            FilledButton(
-              onPressed: () => Navigator.pop(ctx, ctrl.text.trim()),
-              child: const Text('تأكيد'),
-            ),
-          ],
+        builder: (ctx) => Directionality(
+          textDirection: TextDirection.rtl,
+          child: AlertDialog(
+            title: const Text('سبب الرفض أو التعليق'),
+            content: TextField(controller: ctrl, decoration: const InputDecoration(hintText: 'اكتب السبب بوضوح...')),
+            actions: [
+              TextButton(onPressed: () => Navigator.pop(ctx), child: const Text('إلغاء')),
+              FilledButton(
+                onPressed: () => Navigator.pop(ctx, ctrl.text.trim()),
+                child: const Text('تأكيد'),
+              ),
+            ],
+          ),
         ),
       );
       ctrl.dispose();
@@ -116,15 +129,27 @@ class _FleetAndMerchantsScreenState extends State<FleetAndMerchantsScreen> with 
 
   @override
   Widget build(BuildContext context) {
+    final p = AdminPalette.of(context);
     return Column(
       children: [
         Container(
-          color: Colors.white,
+          margin: const EdgeInsets.fromLTRB(14, 8, 14, 4),
+          decoration: BoxDecoration(
+            color: p.surface,
+            borderRadius: BorderRadius.circular(14),
+            border: Border.all(color: p.border),
+          ),
           child: TabBar(
             controller: _tabCtrl,
-            labelColor: AdminColors.primary,
-            unselectedLabelColor: AdminColors.muted,
-            indicatorColor: AdminColors.primary,
+            indicatorSize: TabBarIndicatorSize.tab,
+            dividerColor: Colors.transparent,
+            indicator: BoxDecoration(
+              gradient: const LinearGradient(colors: [AdminPalette.purpleBright, AdminPalette.purple]),
+              borderRadius: BorderRadius.circular(12),
+            ),
+            labelColor: Colors.white,
+            unselectedLabelColor: p.muted,
+            labelStyle: const TextStyle(fontWeight: FontWeight.w800, fontSize: 12.5),
             tabs: [
               Tab(text: 'الكباتن والأسطول (${_captains.length})'),
               Tab(text: 'المتاجر والصيدليات (${_merchants.length})'),
@@ -137,8 +162,8 @@ class _FleetAndMerchantsScreenState extends State<FleetAndMerchantsScreen> with 
               : TabBarView(
                   controller: _tabCtrl,
                   children: [
-                    _buildCaptainsTab(),
-                    _buildMerchantsTab(),
+                    _buildCaptainsTab(p),
+                    _buildMerchantsTab(p),
                   ],
                 ),
         ),
@@ -146,7 +171,7 @@ class _FleetAndMerchantsScreenState extends State<FleetAndMerchantsScreen> with 
     );
   }
 
-  Widget _buildCaptainsTab() {
+  Widget _buildCaptainsTab(AdminPalette p) {
     final filtered = _captains.where((c) {
       final avail = (c['availability_status'] ?? '').toString();
       final ver = (c['verification_status'] ?? '').toString();
@@ -163,7 +188,7 @@ class _FleetAndMerchantsScreenState extends State<FleetAndMerchantsScreen> with 
           height: 46,
           child: ListView(
             scrollDirection: Axis.horizontal,
-            padding: const EdgeInsets.symmetric(horizontal: 16, vertical: 6),
+            padding: const EdgeInsets.symmetric(horizontal: 14, vertical: 6),
             children: [
               for (final f in [
                 ('all', 'الكل'),
@@ -177,6 +202,12 @@ class _FleetAndMerchantsScreenState extends State<FleetAndMerchantsScreen> with 
                   child: ChoiceChip(
                     label: Text(f.$2),
                     selected: _captainFilter == f.$1,
+                    selectedColor: AdminPalette.purple,
+                    labelStyle: TextStyle(
+                      color: _captainFilter == f.$1 ? Colors.white : p.ink,
+                      fontWeight: FontWeight.w700,
+                      fontSize: 12,
+                    ),
                     onSelected: (_) => setState(() => _captainFilter = f.$1),
                   ),
                 ),
@@ -185,11 +216,15 @@ class _FleetAndMerchantsScreenState extends State<FleetAndMerchantsScreen> with 
         ),
         Expanded(
           child: filtered.isEmpty
-              ? const AdminEmptyState(icon: Icons.delivery_dining, title: 'لا يوجد كباتن في هذا التصنيف', subtitle: 'اسحب للتحديث أو اختر تصنيفًا آخر')
+              ? const AdminEmptyState(
+                  icon: Icons.delivery_dining_rounded,
+                  title: 'لا يوجد كباتن في هذا التصنيف',
+                  subtitle: 'اسحب للتحديث أو اختر تصنيفاً آخر',
+                )
               : RefreshIndicator(
                   onRefresh: _load,
                   child: ListView.separated(
-                    padding: const EdgeInsets.all(16),
+                    padding: const EdgeInsets.all(14),
                     itemCount: filtered.length,
                     separatorBuilder: (_, __) => const SizedBox(height: 10),
                     itemBuilder: (_, idx) {
@@ -197,13 +232,7 @@ class _FleetAndMerchantsScreenState extends State<FleetAndMerchantsScreen> with 
                       final ver = (c['verification_status'] ?? '').toString();
                       final avail = (c['availability_status'] ?? '').toString();
                       final activeOrders = int.tryParse('${c['active_orders_count'] ?? 0}') ?? 0;
-                      return Container(
-                        padding: const EdgeInsets.all(14),
-                        decoration: BoxDecoration(
-                          color: Colors.white,
-                          borderRadius: BorderRadius.circular(14),
-                          border: Border.all(color: AdminColors.border),
-                        ),
+                      return AdminSurfaceCard(
                         child: Column(
                           crossAxisAlignment: CrossAxisAlignment.start,
                           children: [
@@ -212,7 +241,7 @@ class _FleetAndMerchantsScreenState extends State<FleetAndMerchantsScreen> with 
                                 Expanded(
                                   child: Text(
                                     (c['full_name'] ?? '').toString(),
-                                    style: const TextStyle(fontWeight: FontWeight.w800, fontSize: 14.5),
+                                    style: TextStyle(fontWeight: FontWeight.w800, fontSize: 14.5, color: p.ink),
                                   ),
                                 ),
                                 StatusPill(
@@ -220,36 +249,40 @@ class _FleetAndMerchantsScreenState extends State<FleetAndMerchantsScreen> with 
                                       ? (avail == 'available' ? 'متاح' : (avail == 'busy' ? 'مشغول' : 'أوفلاين'))
                                       : 'بانتظار الاعتماد',
                                   color: ver == 'approved'
-                                      ? (avail == 'available' ? AdminColors.success : AdminColors.warning)
-                                      : AdminColors.info,
+                                      ? (avail == 'available' ? AdminPalette.emerald : AdminPalette.orange)
+                                      : AdminPalette.blue,
                                 ),
                               ],
                             ),
                             const SizedBox(height: 6),
                             Text(
                               '${c['phone'] ?? '—'} • ${c['zone_name'] ?? '—'} • ${c['vehicle_type'] ?? ''}',
-                              style: const TextStyle(fontSize: 12.5, color: AdminColors.muted),
+                              style: TextStyle(fontSize: 12.5, color: p.muted),
                             ),
                             const SizedBox(height: 4),
                             Text(
                               'طلبات نشطة: $activeOrders  •  المكتملة: ${c['completed_count'] ?? 0}  •  التقييم: ${c['rating_avg'] ?? 5.0}  •  الكاش: ${formatMoney(c['cash_on_hand'])}',
-                              style: const TextStyle(fontSize: 12, color: AdminColors.ink, fontWeight: FontWeight.w600),
+                              style: TextStyle(fontSize: 12, color: p.ink, fontWeight: FontWeight.w600),
                             ),
                             if (widget.user.hasAnyPermission(['captains.review', 'captains.suspend'])) ...[
-                              const SizedBox(height: 8),
+                              const SizedBox(height: 10),
                               Row(
                                 children: [
                                   if (ver != 'approved')
                                     FilledButton.icon(
                                       onPressed: () => _updateCaptainStatus(c, 'approved'),
-                                      style: FilledButton.styleFrom(backgroundColor: AdminColors.success),
-                                      icon: const Icon(Icons.verified, size: 16),
+                                      style: FilledButton.styleFrom(backgroundColor: AdminPalette.emerald),
+                                      icon: const Icon(Icons.verified_rounded, size: 16),
                                       label: const Text('اعتماد الكابتن'),
                                     ),
                                   if (ver == 'approved')
                                     OutlinedButton(
                                       onPressed: () => _updateCaptainStatus(c, 'rejected'),
-                                      child: const Text('تعليق الحساب', style: TextStyle(color: AdminColors.danger)),
+                                      style: OutlinedButton.styleFrom(
+                                        foregroundColor: AdminPalette.danger,
+                                        side: const BorderSide(color: AdminPalette.danger),
+                                      ),
+                                      child: const Text('تعليق الحساب'),
                                     ),
                                 ],
                               ),
@@ -265,7 +298,7 @@ class _FleetAndMerchantsScreenState extends State<FleetAndMerchantsScreen> with 
     );
   }
 
-  Widget _buildMerchantsTab() {
+  Widget _buildMerchantsTab(AdminPalette p) {
     final filtered = _merchants.where((m) {
       final isOpen = m['is_open_now'] == true || m['is_open_now'] == 1;
       final ver = (m['verification_status'] ?? '').toString();
@@ -281,7 +314,7 @@ class _FleetAndMerchantsScreenState extends State<FleetAndMerchantsScreen> with 
           height: 46,
           child: ListView(
             scrollDirection: Axis.horizontal,
-            padding: const EdgeInsets.symmetric(horizontal: 16, vertical: 6),
+            padding: const EdgeInsets.symmetric(horizontal: 14, vertical: 6),
             children: [
               for (final f in [
                 ('all', 'الكل'),
@@ -294,6 +327,12 @@ class _FleetAndMerchantsScreenState extends State<FleetAndMerchantsScreen> with 
                   child: ChoiceChip(
                     label: Text(f.$2),
                     selected: _merchantFilter == f.$1,
+                    selectedColor: AdminPalette.purple,
+                    labelStyle: TextStyle(
+                      color: _merchantFilter == f.$1 ? Colors.white : p.ink,
+                      fontWeight: FontWeight.w700,
+                      fontSize: 12,
+                    ),
                     onSelected: (_) => setState(() => _merchantFilter = f.$1),
                   ),
                 ),
@@ -302,24 +341,22 @@ class _FleetAndMerchantsScreenState extends State<FleetAndMerchantsScreen> with 
         ),
         Expanded(
           child: filtered.isEmpty
-              ? const AdminEmptyState(icon: Icons.storefront, title: 'لا توجد متاجر مطابقة', subtitle: 'اسحب للتحديث أو اختر تصنيفًا آخر')
+              ? const AdminEmptyState(
+                  icon: Icons.storefront_rounded,
+                  title: 'لا توجد متاجر مطابقة',
+                  subtitle: 'اسحب للتحديث أو اختر تصنيفاً آخر',
+                )
               : RefreshIndicator(
                   onRefresh: _load,
                   child: ListView.separated(
-                    padding: const EdgeInsets.all(16),
+                    padding: const EdgeInsets.all(14),
                     itemCount: filtered.length,
                     separatorBuilder: (_, __) => const SizedBox(height: 10),
                     itemBuilder: (_, idx) {
                       final m = filtered[idx];
                       final isOpen = m['is_open_now'] == true || m['is_open_now'] == 1;
                       final ver = (m['verification_status'] ?? '').toString();
-                      return Container(
-                        padding: const EdgeInsets.all(14),
-                        decoration: BoxDecoration(
-                          color: Colors.white,
-                          borderRadius: BorderRadius.circular(14),
-                          border: Border.all(color: AdminColors.border),
-                        ),
+                      return AdminSurfaceCard(
                         child: Column(
                           crossAxisAlignment: CrossAxisAlignment.start,
                           children: [
@@ -328,36 +365,36 @@ class _FleetAndMerchantsScreenState extends State<FleetAndMerchantsScreen> with 
                                 Expanded(
                                   child: Text(
                                     (m['business_name_ar'] ?? '').toString(),
-                                    style: const TextStyle(fontWeight: FontWeight.w800, fontSize: 14.5),
+                                    style: TextStyle(fontWeight: FontWeight.w800, fontSize: 14.5, color: p.ink),
                                   ),
                                 ),
                                 StatusPill(
                                   text: ver != 'approved' ? 'تحت المراجعة' : (isOpen ? 'مفتوح' : 'مغلق'),
                                   color: ver != 'approved'
-                                      ? AdminColors.warning
-                                      : (isOpen ? AdminColors.success : AdminColors.muted),
+                                      ? AdminPalette.orange
+                                      : (isOpen ? AdminPalette.emerald : AdminColors.muted),
                                 ),
                               ],
                             ),
                             const SizedBox(height: 6),
                             Text(
                               '${m['merchant_type'] ?? 'store'} • ${m['zone_name'] ?? '—'} • ${m['phone'] ?? '—'}',
-                              style: const TextStyle(fontSize: 12.5, color: AdminColors.muted),
+                              style: TextStyle(fontSize: 12.5, color: p.muted),
                             ),
                             const SizedBox(height: 4),
                             Text(
                               'طلبات نشطة: ${m['active_orders_count'] ?? 0}  •  قيد التجهيز: ${m['preparing_count'] ?? 0}  •  العمولة: ${m['commission_rate'] ?? 10}%',
-                              style: const TextStyle(fontSize: 12, color: AdminColors.ink, fontWeight: FontWeight.w600),
+                              style: TextStyle(fontSize: 12, color: p.ink, fontWeight: FontWeight.w600),
                             ),
                             if (widget.user.hasPermission('merchants.verify')) ...[
-                              const SizedBox(height: 8),
+                              const SizedBox(height: 10),
                               Row(
                                 children: [
                                   if (ver != 'approved')
                                     FilledButton.icon(
                                       onPressed: () => _approveMerchant(m),
-                                      style: FilledButton.styleFrom(backgroundColor: AdminColors.success),
-                                      icon: const Icon(Icons.check, size: 16),
+                                      style: FilledButton.styleFrom(backgroundColor: AdminPalette.emerald),
+                                      icon: const Icon(Icons.check_rounded, size: 16),
                                       label: const Text('اعتماد المتجر'),
                                     ),
                                   if (ver == 'approved')

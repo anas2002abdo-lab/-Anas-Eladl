@@ -11,6 +11,7 @@ import 'package:shared_preferences/shared_preferences.dart';
 import 'admin_api_client.dart';
 
 class AdminPushChannels {
+  static const String tasks = 'otlobha_tasks_channel';
   static const String dispatch = 'otlobha_dispatch_channel';
   static const String admin = 'otlobha_admin_channel';
   static const String orders = 'otlobha_orders_channel';
@@ -18,6 +19,15 @@ class AdminPushChannels {
   static const String silent = 'otlobha_silent_channel';
 
   static List<AndroidNotificationChannel> all() => [
+        AndroidNotificationChannel(
+          tasks,
+          'مهام وتكليفات الإدارة',
+          description: 'إشعارات المهام والتكليفات الفورية من السوبر أدمن وتحديثات حالتها',
+          importance: Importance.max,
+          playSound: true,
+          enableVibration: true,
+          vibrationPattern: Int64List.fromList([0, 420, 160, 420, 160, 420]),
+        ),
         AndroidNotificationChannel(
           dispatch,
           'تنبيهات تشغيلية عاجلة',
@@ -71,8 +81,12 @@ Future<void> otlobhaAdminBackgroundHandler(RemoteMessage message) async {
     if (Firebase.apps.isEmpty) {
       await Firebase.initializeApp();
     }
+    // When FCM sends a data-only message (or without notification block), display it via local notifications
+    // with the proper high-priority channel so it wakes the screen even when the app is terminated.
     if (message.notification == null && message.data.isNotEmpty) {
-      final title = message.data['title_ar']?.toString() ?? message.data['title']?.toString() ?? 'تنبيه إداري – اطلبها';
+      final title = message.data['title_ar']?.toString() ??
+          message.data['title']?.toString() ??
+          'تنبيه إداري – اطلبها';
       final body = message.data['body_ar']?.toString() ?? message.data['body']?.toString() ?? '';
       if (title.isNotEmpty || body.isNotEmpty) {
         final plugin = FlutterLocalNotificationsPlugin();
@@ -81,13 +95,17 @@ Future<void> otlobhaAdminBackgroundHandler(RemoteMessage message) async {
           iOS: DarwinInitializationSettings(),
         );
         await plugin.initialize(initSettings);
-        final androidPlugin = plugin.resolvePlatformSpecificImplementation<AndroidFlutterLocalNotificationsPlugin>();
+        final androidPlugin = plugin.resolvePlatformSpecificImplementation<
+            AndroidFlutterLocalNotificationsPlugin>();
         if (androidPlugin != null) {
           for (final ch in AdminPushChannels.all()) {
             await androidPlugin.createNotificationChannel(ch);
           }
         }
-        final channelId = message.data['channel_id']?.toString() ?? AdminPushChannels.admin;
+        final channelId = message.data['channel_id']?.toString() ??
+            ((message.data['task_id']?.toString() ?? '').isNotEmpty
+                ? AdminPushChannels.tasks
+                : AdminPushChannels.admin);
         await plugin.show(
           DateTime.now().millisecondsSinceEpoch.remainder(1000000),
           title,
@@ -103,7 +121,11 @@ Future<void> otlobhaAdminBackgroundHandler(RemoteMessage message) async {
               icon: '@mipmap/ic_launcher',
               styleInformation: BigTextStyleInformation(body),
             ),
-            iOS: const DarwinNotificationDetails(presentAlert: true, presentBadge: true, presentSound: true),
+            iOS: const DarwinNotificationDetails(
+              presentAlert: true,
+              presentBadge: true,
+              presentSound: true,
+            ),
           ),
           payload: jsonEncode(message.data),
         );
@@ -121,6 +143,7 @@ class AdminPushNotificationService {
   static const String _prefDeviceIdKey = 'otlobha_admin_push_device_id_v1';
   static const String _prefSoundKey = 'otlobha_admin_push_sound_v1';
   static const String _prefVibrationKey = 'otlobha_admin_push_vibration_v1';
+  static const String _prefSubscribedTopicsKey = 'otlobha_admin_fcm_topics_v1';
 
   final FlutterLocalNotificationsPlugin _local = FlutterLocalNotificationsPlugin();
   bool _initialized = false;
@@ -174,7 +197,11 @@ class AdminPushNotificationService {
     try {
       const initSettings = InitializationSettings(
         android: AndroidInitializationSettings('@mipmap/ic_launcher'),
-        iOS: DarwinInitializationSettings(requestAlertPermission: false, requestBadgePermission: false, requestSoundPermission: false),
+        iOS: DarwinInitializationSettings(
+          requestAlertPermission: false,
+          requestBadgePermission: false,
+          requestSoundPermission: false,
+        ),
       );
       await _local.initialize(
         initSettings,
@@ -190,7 +217,21 @@ class AdminPushNotificationService {
           }
         },
       );
-      final androidPlugin = _local.resolvePlatformSpecificImplementation<AndroidFlutterLocalNotificationsPlugin>();
+
+      // Handle cold-start tap when launched from a local notification while terminated
+      final launchDetails = await _local.getNotificationAppLaunchDetails();
+      final launchPayload = launchDetails?.notificationResponse?.payload ?? '';
+      if (launchDetails?.didNotificationLaunchApp == true && launchPayload.isNotEmpty) {
+        try {
+          final decoded = jsonDecode(launchPayload);
+          if (decoded is Map) {
+            _pendingTap = Map<String, dynamic>.from(decoded);
+          }
+        } catch (_) {}
+      }
+
+      final androidPlugin = _local.resolvePlatformSpecificImplementation<
+          AndroidFlutterLocalNotificationsPlugin>();
       if (androidPlugin != null) {
         for (final ch in AdminPushChannels.all()) {
           await androidPlugin.createNotificationChannel(ch);
@@ -205,11 +246,11 @@ class AdminPushNotificationService {
   Future<void> _initFirebaseMessaging() async {
     try {
       if (Firebase.apps.isEmpty) {
-        await Firebase.initializeApp().timeout(const Duration(seconds: 4));
+        await Firebase.initializeApp().timeout(const Duration(seconds: 5));
       }
       _firebaseReady = Firebase.apps.isNotEmpty;
     } catch (e) {
-      debugPrint('[AdminPush] Firebase init skipped (google-services.json not active?): $e');
+      debugPrint('[AdminPush] Firebase init skipped: $e');
       _firebaseReady = false;
       return;
     }
@@ -217,8 +258,18 @@ class AdminPushNotificationService {
 
     try {
       final messaging = FirebaseMessaging.instance;
-      await messaging.requestPermission(alert: true, badge: true, sound: true);
-      await messaging.setForegroundNotificationPresentationOptions(alert: true, badge: true, sound: true);
+      await messaging.setAutoInitEnabled(true);
+      await messaging.requestPermission(
+        alert: true,
+        badge: true,
+        sound: true,
+        provisional: false,
+      );
+      await messaging.setForegroundNotificationPresentationOptions(
+        alert: true,
+        badge: true,
+        sound: true,
+      );
 
       _msgSub?.cancel();
       _msgSub = FirebaseMessaging.onMessage.listen((RemoteMessage msg) {
@@ -238,13 +289,18 @@ class AdminPushNotificationService {
 
       _refreshSub?.cancel();
       _refreshSub = messaging.onTokenRefresh.listen((newToken) {
-        _currentToken = newToken;
-        if (_boundApi != null && _boundApi!.isAuthenticated) {
-          unawaited(syncTokenToBackend(_boundApi!));
+        final clean = newToken.trim();
+        if (clean.isNotEmpty) {
+          _currentToken = clean;
+          if (_boundApi != null && _boundApi!.isAuthenticated) {
+            unawaited(syncTokenToBackend(_boundApi!));
+          }
         }
       });
 
-      final tok = await messaging.getToken().timeout(const Duration(seconds: 6), onTimeout: () => null);
+      final tok = await messaging
+          .getToken()
+          .timeout(const Duration(seconds: 8), onTimeout: () => null);
       if (tok != null && tok.trim().isNotEmpty) {
         _currentToken = tok.trim();
       }
@@ -254,10 +310,16 @@ class AdminPushNotificationService {
   }
 
   Future<void> _showLocalFromRemote(RemoteMessage msg) async {
-    final title = msg.notification?.title ?? msg.data['title_ar']?.toString() ?? 'تنبيه إداري – اطلبها';
+    final title = msg.notification?.title ??
+        msg.data['title_ar']?.toString() ??
+        'تنبيه إداري – اطلبها';
     final body = msg.notification?.body ?? msg.data['body_ar']?.toString() ?? '';
-    final requestedChannel = msg.data['channel_id']?.toString() ?? AdminPushChannels.admin;
-    final channelId = (!_soundEnabled && !_vibrationEnabled) ? AdminPushChannels.silent : requestedChannel;
+    final requestedChannel = msg.data['channel_id']?.toString() ??
+        ((msg.data['task_id']?.toString() ?? '').isNotEmpty
+            ? AdminPushChannels.tasks
+            : AdminPushChannels.admin);
+    final channelId =
+        (!_soundEnabled && !_vibrationEnabled) ? AdminPushChannels.silent : requestedChannel;
 
     try {
       await _local.show(
@@ -275,36 +337,101 @@ class AdminPushNotificationService {
             icon: '@mipmap/ic_launcher',
             styleInformation: BigTextStyleInformation(body),
           ),
-          iOS: DarwinNotificationDetails(presentAlert: true, presentBadge: true, presentSound: _soundEnabled),
+          iOS: DarwinNotificationDetails(
+            presentAlert: true,
+            presentBadge: true,
+            presentSound: _soundEnabled,
+          ),
         ),
         payload: jsonEncode(msg.data),
       );
     } catch (_) {}
   }
 
+  String _sanitizeTopic(String raw) {
+    return raw.replaceAll(RegExp(r'[^a-zA-Z0-9-_.~%]'), '_');
+  }
+
+  Future<void> _syncAdminTopics(AdminSessionUser user) async {
+    if (!_firebaseReady) return;
+    try {
+      final desired = <String>{
+        'otlobha_admin_all',
+        _sanitizeTopic('otlobha_admin_${user.id}'),
+        _sanitizeTopic('otlobha_admin_role_${user.roleCode}'),
+      };
+      final prefs = await SharedPreferences.getInstance();
+      final prev = (prefs.getStringList(_prefSubscribedTopicsKey) ?? const []).toSet();
+
+      for (final oldTopic in prev.difference(desired)) {
+        try {
+          await FirebaseMessaging.instance.unsubscribeFromTopic(oldTopic);
+        } catch (_) {}
+      }
+      for (final topic in desired) {
+        try {
+          await FirebaseMessaging.instance.subscribeToTopic(topic);
+        } catch (_) {}
+      }
+      await prefs.setStringList(_prefSubscribedTopicsKey, desired.toList());
+    } catch (e) {
+      debugPrint('[AdminPush] Topic sync warning: $e');
+    }
+  }
+
+  Future<void> unsubscribeAllTopicsOnLogout() async {
+    if (!_firebaseReady) return;
+    try {
+      final prefs = await SharedPreferences.getInstance();
+      final prev = prefs.getStringList(_prefSubscribedTopicsKey) ?? const [];
+      for (final topic in prev) {
+        try {
+          await FirebaseMessaging.instance.unsubscribeFromTopic(topic);
+        } catch (_) {}
+      }
+      await prefs.remove(_prefSubscribedTopicsKey);
+    } catch (_) {}
+  }
+
   Future<void> syncTokenToBackend(OtlobhaAdminApi api) async {
     _boundApi = api;
-    if (!api.isAuthenticated) return;
+    final user = api.currentUser;
+    if (!api.isAuthenticated || user == null) return;
+
+    // Subscribe to role/user/broadcast topics for resilient background & terminated delivery
+    unawaited(_syncAdminTopics(user));
+
     if ((_currentToken ?? '').isEmpty && _firebaseReady) {
       try {
-        final t = await FirebaseMessaging.instance.getToken().timeout(const Duration(seconds: 5), onTimeout: () => null);
+        final t = await FirebaseMessaging.instance
+            .getToken()
+            .timeout(const Duration(seconds: 6), onTimeout: () => null);
         if (t != null && t.trim().isNotEmpty) {
           _currentToken = t.trim();
         }
       } catch (_) {}
     }
+
     final tok = _currentToken;
     final dev = _deviceId;
     if (tok == null || tok.length < 20 || dev == null) return;
-    try {
-      await api.registerPushDevice(
-        fcmToken: tok,
-        deviceId: dev,
-        appVersion: '1.0.0',
-        deviceLabel: Platform.isIOS ? 'iOS Admin' : 'Android Admin',
-      );
-    } catch (e) {
-      debugPrint('[AdminPush] Token sync warning: $e');
+
+    // Retry up to 3 times with backoff so intermittent network never leaves a device unregistered
+    for (var attempt = 1; attempt <= 3; attempt++) {
+      try {
+        final ok = await api.registerPushDevice(
+          fcmToken: tok,
+          deviceId: dev,
+          appVersion: '2.0.0',
+          deviceLabel: '${Platform.isIOS ? 'iOS' : 'Android'} Admin (${user.roleCode})',
+        );
+        if (ok) return;
+      } catch (e) {
+        debugPrint('[AdminPush] Token sync attempt $attempt failed: $e');
+      }
+      if (attempt < 3) {
+        await Future<void>.delayed(Duration(seconds: attempt * 2));
+      }
     }
   }
 

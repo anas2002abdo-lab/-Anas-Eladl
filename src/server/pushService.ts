@@ -20,6 +20,7 @@ export type PushChannelId =
   | 'otlobha_dispatch_channel'
   | 'otlobha_chat_channel'
   | 'otlobha_admin_channel'
+  | 'otlobha_tasks_channel'
   | 'otlobha_promos_channel';
 
 export interface PushDeliverySummary {
@@ -302,6 +303,7 @@ export function getFcmStatus(): {
 export function resolveChannelId(category?: string, deepLink?: string, targetApp?: string): PushChannelId {
   const dl = String(deepLink || '').toLowerCase();
   const cat = String(category || '').toLowerCase();
+  if (dl.includes('task') || cat === 'task') return 'otlobha_tasks_channel';
   if (dl.includes('chat')) return 'otlobha_chat_channel';
   if (cat === 'promo' || dl === 'offers' || dl === 'promo') return 'otlobha_admin_channel';
   if (
@@ -309,6 +311,9 @@ export function resolveChannelId(category?: string, deepLink?: string, targetApp
     (cat === 'operational' || dl === 'orders' || dl === 'order' || dl === 'trip' || dl === 'rides' || dl === 'parcels')
   ) {
     return 'otlobha_dispatch_channel';
+  }
+  if (targetApp === 'admin') {
+    return cat === 'alert' ? 'otlobha_dispatch_channel' : 'otlobha_admin_channel';
   }
   if (
     cat === 'compliance' ||
@@ -965,11 +970,13 @@ export async function createAndSendNotification(params: {
     : '';
   const eagerTargetedRecipientTopic =
     Boolean(cleanRecipientTopicSegment) &&
-    (appTarget === 'merchant' || appTarget === 'captain') &&
-    (category === 'operational' || tokens.length === 0)
+    (appTarget === 'merchant' || appTarget === 'captain' || appTarget === 'admin') &&
+    (category === 'operational' || category === 'alert' || appTarget === 'admin' || tokens.length === 0)
       ? appTarget === 'merchant'
         ? `otlobha_merchant_${cleanRecipientTopicSegment}`
-        : `otlobha_captain_${cleanRecipientTopicSegment}`
+        : appTarget === 'captain'
+        ? `otlobha_captain_${cleanRecipientTopicSegment}`
+        : `otlobha_admin_${cleanRecipientTopicSegment}`
       : null;
 
   const isCaptainOperationalBroadcast =
@@ -983,9 +990,12 @@ export async function createAndSendNotification(params: {
       ? 'otlobha_captain_all'
       : appTarget === 'merchant'
       ? 'otlobha_merchant_all'
+      : appTarget === 'admin'
+      ? 'otlobha_admin_all'
       : 'otlobha_customer_all';
   const eagerBroadcastTopic =
-    !params.recipientId && (isCaptainOperationalBroadcast || (zoneTarget === 'all' && tokens.length === 0))
+    !params.recipientId &&
+    (isCaptainOperationalBroadcast || appTarget === 'admin' || (zoneTarget === 'all' && tokens.length === 0))
       ? broadcastTopicName
       : null;
 
@@ -1004,13 +1014,15 @@ export async function createAndSendNotification(params: {
   if (
     !targetedRes &&
     Boolean(cleanRecipientTopicSegment) &&
-    (appTarget === 'merchant' || appTarget === 'captain') &&
+    (appTarget === 'merchant' || appTarget === 'captain' || appTarget === 'admin') &&
     fcmDelivery.sent_count === 0
   ) {
     targetedTopicUsed =
       appTarget === 'merchant'
         ? `otlobha_merchant_${cleanRecipientTopicSegment}`
-        : `otlobha_captain_${cleanRecipientTopicSegment}`;
+        : appTarget === 'captain'
+        ? `otlobha_captain_${cleanRecipientTopicSegment}`
+        : `otlobha_admin_${cleanRecipientTopicSegment}`;
     targetedRes = await sendPushToTopic(targetedTopicUsed, pushPayload);
   }
 

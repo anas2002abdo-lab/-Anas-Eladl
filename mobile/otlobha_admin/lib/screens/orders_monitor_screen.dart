@@ -1,5 +1,6 @@
 import 'package:flutter/material.dart';
 import '../core/admin_api_client.dart';
+import '../core/admin_theme.dart';
 import '../widgets/admin_ui.dart';
 import 'order_detail_screen.dart';
 
@@ -93,34 +94,26 @@ class _OrdersMonitorScreenState extends State<OrdersMonitorScreen> {
 
   @override
   Widget build(BuildContext context) {
+    final p = AdminPalette.of(context);
     return Column(
       children: [
         Padding(
-          padding: const EdgeInsets.fromLTRB(16, 12, 16, 8),
+          padding: const EdgeInsets.fromLTRB(14, 10, 14, 8),
           child: TextField(
             controller: _searchCtrl,
+            style: TextStyle(color: p.ink),
             onSubmitted: (_) => _load(),
             decoration: InputDecoration(
               hintText: 'ابحث برقم الطلب، العميل، الهاتف، أو المتجر...',
-              prefixIcon: const Icon(Icons.search),
+              prefixIcon: const Icon(Icons.search_rounded),
               suffixIcon: IconButton(
-                icon: const Icon(Icons.clear),
+                icon: const Icon(Icons.clear_rounded),
                 onPressed: () {
                   _searchCtrl.clear();
                   _load();
                 },
               ),
-              filled: true,
-              fillColor: Colors.white,
               contentPadding: const EdgeInsets.symmetric(horizontal: 14, vertical: 10),
-              border: OutlineInputBorder(
-                borderRadius: BorderRadius.circular(12),
-                borderSide: const BorderSide(color: AdminColors.border),
-              ),
-              enabledBorder: OutlineInputBorder(
-                borderRadius: BorderRadius.circular(12),
-                borderSide: const BorderSide(color: AdminColors.border),
-              ),
             ),
           ),
         ),
@@ -128,7 +121,7 @@ class _OrdersMonitorScreenState extends State<OrdersMonitorScreen> {
           height: 44,
           child: ListView.separated(
             scrollDirection: Axis.horizontal,
-            padding: const EdgeInsets.symmetric(horizontal: 16),
+            padding: const EdgeInsets.symmetric(horizontal: 14),
             itemCount: _filters.length,
             separatorBuilder: (_, __) => const SizedBox(width: 8),
             itemBuilder: (_, idx) {
@@ -137,10 +130,11 @@ class _OrdersMonitorScreenState extends State<OrdersMonitorScreen> {
               return ChoiceChip(
                 selected: selected,
                 label: Text(label),
-                selectedColor: AdminColors.primary.withValues(alpha: 0.14),
+                selectedColor: AdminPalette.purple,
                 labelStyle: TextStyle(
-                  color: selected ? AdminColors.primary : AdminColors.ink,
-                  fontWeight: selected ? FontWeight.w700 : FontWeight.w500,
+                  color: selected ? Colors.white : p.ink,
+                  fontWeight: FontWeight.w700,
+                  fontSize: 12,
                 ),
                 onSelected: (_) {
                   setState(() => _filter = key);
@@ -161,7 +155,7 @@ class _OrdersMonitorScreenState extends State<OrdersMonitorScreen> {
                         child: Column(
                           mainAxisSize: MainAxisSize.min,
                           children: [
-                            Text(_error!, style: const TextStyle(color: AdminColors.danger)),
+                            Text(_error!, style: const TextStyle(color: AdminPalette.danger)),
                             const SizedBox(height: 12),
                             OutlinedButton(onPressed: _load, child: const Text('إعادة المحاولة')),
                           ],
@@ -177,7 +171,7 @@ class _OrdersMonitorScreenState extends State<OrdersMonitorScreen> {
                       : RefreshIndicator(
                           onRefresh: _load,
                           child: ListView.separated(
-                            padding: const EdgeInsets.all(16),
+                            padding: const EdgeInsets.all(14),
                             itemCount: _orders.length,
                             separatorBuilder: (_, __) => const SizedBox(height: 10),
                             itemBuilder: (_, idx) {
@@ -186,8 +180,10 @@ class _OrdersMonitorScreenState extends State<OrdersMonitorScreen> {
                               final waitMin = _waitMinutes(o);
                               final unassigned = (o['captain_id'] ?? '').toString().isEmpty &&
                                   !['delivered', 'cancelled', 'refunded'].contains(st);
-                              return InkWell(
-                                borderRadius: BorderRadius.circular(14),
+                              return AdminSurfaceCard(
+                                borderColor: unassigned && waitMin >= 5
+                                    ? AdminPalette.danger.withValues(alpha: 0.65)
+                                    : null,
                                 onTap: () async {
                                   await Navigator.of(context).push(
                                     MaterialPageRoute(
@@ -200,76 +196,79 @@ class _OrdersMonitorScreenState extends State<OrdersMonitorScreen> {
                                   );
                                   _load();
                                 },
-                                child: Container(
-                                  padding: const EdgeInsets.all(14),
-                                  decoration: BoxDecoration(
-                                    color: Colors.white,
-                                    borderRadius: BorderRadius.circular(14),
-                                    border: Border.all(
-                                      color: unassigned && waitMin >= 5
-                                          ? AdminColors.danger.withValues(alpha: 0.45)
-                                          : AdminColors.border,
+                                child: Column(
+                                  crossAxisAlignment: CrossAxisAlignment.start,
+                                  children: [
+                                    Row(
+                                      children: [
+                                        Text(
+                                          '#${o['order_number'] ?? o['id']}',
+                                          style: TextStyle(
+                                            fontWeight: FontWeight.w800,
+                                            fontSize: 15,
+                                            color: p.ink,
+                                          ),
+                                        ),
+                                        const SizedBox(width: 8),
+                                        StatusPill(
+                                          text: orderStatusLabelAr(st),
+                                          color: orderStatusColor(st),
+                                          solid: st == 'delivered',
+                                        ),
+                                        const Spacer(),
+                                        Text(
+                                          formatMoney(o['total_amount']),
+                                          style: const TextStyle(
+                                            fontWeight: FontWeight.w900,
+                                            color: AdminPalette.orange,
+                                          ),
+                                        ),
+                                      ],
                                     ),
-                                  ),
-                                  child: Column(
-                                    crossAxisAlignment: CrossAxisAlignment.start,
-                                    children: [
-                                      Row(
-                                        children: [
-                                          Text(
-                                            '#${o['order_number'] ?? o['id']}',
-                                            style: const TextStyle(fontWeight: FontWeight.w800, fontSize: 15, color: AdminColors.ink),
-                                          ),
-                                          const SizedBox(width: 8),
-                                          StatusPill(text: orderStatusLabelAr(st), color: orderStatusColor(st)),
-                                          const Spacer(),
-                                          Text(
-                                            formatMoney(o['total_amount']),
-                                            style: const TextStyle(fontWeight: FontWeight.w800, color: AdminColors.primary),
-                                          ),
-                                        ],
+                                    const SizedBox(height: 8),
+                                    Text(
+                                      'المتجر: ${o['merchant_name'] ?? '—'}  •  العميل: ${o['customer_name'] ?? '—'}',
+                                      style: TextStyle(
+                                        fontSize: 13,
+                                        color: p.ink,
+                                        fontWeight: FontWeight.w600,
                                       ),
-                                      const SizedBox(height: 8),
-                                      Text(
-                                        'المتجر: ${o['merchant_name'] ?? '—'}  •  العميل: ${o['customer_name'] ?? '—'}',
-                                        style: const TextStyle(fontSize: 13, color: AdminColors.ink, fontWeight: FontWeight.w600),
-                                      ),
-                                      const SizedBox(height: 4),
-                                      Row(
-                                        children: [
-                                          Icon(
-                                            unassigned ? Icons.person_off_outlined : Icons.delivery_dining,
-                                            size: 15,
-                                            color: unassigned ? AdminColors.danger : AdminColors.success,
-                                          ),
-                                          const SizedBox(width: 6),
-                                          Expanded(
-                                            child: Text(
-                                              unassigned
-                                                  ? 'غير مسند لكابتن'
-                                                  : 'الكابتن: ${o['captain_name'] ?? o['captain_id']}',
-                                              style: TextStyle(
-                                                fontSize: 12.5,
-                                                fontWeight: FontWeight.w600,
-                                                color: unassigned ? AdminColors.danger : AdminColors.muted,
-                                              ),
+                                    ),
+                                    const SizedBox(height: 6),
+                                    Row(
+                                      children: [
+                                        Icon(
+                                          unassigned ? Icons.person_off_outlined : Icons.delivery_dining_rounded,
+                                          size: 15,
+                                          color: unassigned ? AdminPalette.danger : AdminPalette.emerald,
+                                        ),
+                                        const SizedBox(width: 6),
+                                        Expanded(
+                                          child: Text(
+                                            unassigned
+                                                ? 'غير مسند لكابتن'
+                                                : 'الكابتن: ${o['captain_name'] ?? o['captain_id']}',
+                                            style: TextStyle(
+                                              fontSize: 12.5,
+                                              fontWeight: FontWeight.w700,
+                                              color: unassigned ? AdminPalette.danger : p.muted,
                                             ),
                                           ),
-                                          if (waitMin > 0)
-                                            Text(
-                                              'منذ $waitMin د',
-                                              style: TextStyle(
-                                                fontSize: 12,
-                                                fontWeight: FontWeight.w700,
-                                                color: waitMin >= 10
-                                                    ? AdminColors.danger
-                                                    : (waitMin >= 5 ? AdminColors.warning : AdminColors.muted),
-                                              ),
+                                        ),
+                                        if (waitMin > 0)
+                                          Text(
+                                            'منذ $waitMin د',
+                                            style: TextStyle(
+                                              fontSize: 12,
+                                              fontWeight: FontWeight.w800,
+                                              color: waitMin >= 10
+                                                  ? AdminPalette.danger
+                                                  : (waitMin >= 5 ? AdminPalette.orange : p.muted),
                                             ),
-                                        ],
-                                      ),
-                                    ],
-                                  ),
+                                          ),
+                                      ],
+                                    ),
+                                  ],
                                 ),
                               );
                             },

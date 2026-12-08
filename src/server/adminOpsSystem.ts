@@ -13,7 +13,12 @@ import {
   requireRole,
   type AuthContext,
 } from './auth.ts';
-import { enqueueSystemPushNotification, sendPushToTokens } from './pushService.ts';
+import {
+  createAndSendNotification,
+  enqueueSystemPushNotification,
+  sendPushToTokens,
+  sendPushToTopic,
+} from './pushService.ts';
 import {
   extractIdempotencyKey,
   readIdempotentReplay,
@@ -111,6 +116,45 @@ export function initAdminOpsSchema(): void {
       responded_at TEXT
     );
     CREATE INDEX IF NOT EXISTS idx_dispatch_attempts_order ON order_dispatch_attempts(order_id, created_at);
+
+    CREATE TABLE IF NOT EXISTS admin_tasks (
+      id TEXT PRIMARY KEY,
+      title_ar TEXT NOT NULL,
+      description_ar TEXT NOT NULL,
+      task_type TEXT NOT NULL DEFAULT 'general',
+      priority TEXT NOT NULL DEFAULT 'important',
+      status TEXT NOT NULL DEFAULT 'new',
+      assigned_to_id TEXT NOT NULL,
+      assigned_to_name TEXT NOT NULL,
+      assigned_to_role TEXT NOT NULL,
+      assigned_by_id TEXT NOT NULL,
+      assigned_by_name TEXT NOT NULL,
+      related_order_id TEXT,
+      related_alert_id TEXT,
+      due_at TEXT,
+      accepted_at TEXT,
+      completed_at TEXT,
+      staff_notes TEXT,
+      dedupe_key TEXT UNIQUE,
+      created_at TEXT NOT NULL DEFAULT (datetime('now')),
+      updated_at TEXT NOT NULL DEFAULT (datetime('now'))
+    );
+    CREATE INDEX IF NOT EXISTS idx_admin_tasks_assignee_status ON admin_tasks(assigned_to_id, status, created_at);
+    CREATE INDEX IF NOT EXISTS idx_admin_tasks_status_due ON admin_tasks(status, due_at);
+
+    CREATE TABLE IF NOT EXISTS admin_task_events (
+      id TEXT PRIMARY KEY,
+      task_id TEXT NOT NULL,
+      event_type TEXT NOT NULL,
+      actor_id TEXT,
+      actor_name TEXT NOT NULL,
+      actor_role TEXT NOT NULL,
+      old_status TEXT,
+      new_status TEXT,
+      note TEXT,
+      created_at TEXT NOT NULL DEFAULT (datetime('now'))
+    );
+    CREATE INDEX IF NOT EXISTS idx_admin_task_events_task ON admin_task_events(task_id, created_at);
   `);
 }
 
@@ -212,25 +256,32 @@ function dispatchAdminAlertPushAndWs(
   const tokens = getAdminTokensForRoles([targetRole]);
   const orderId = alertRow.order_id ? String(alertRow.order_id) : null;
   const severity = String(alertRow.severity || 'important');
+  const pushPayload = {
+    title: String(alertRow.title_ar || 'تنبيه إداري – اطلبها'),
+    body: String(alertRow.body_ar || ''),
+    channelId: (severity === 'urgent' ? 'otlobha_dispatch_channel' : 'otlobha_admin_channel') as
+      | 'otlobha_dispatch_channel'
+      | 'otlobha_admin_channel',
+    category: 'alert',
+    deepLink: orderId ? `order:${orderId}` : 'alerts',
+    notificationId: String(alertRow.id),
+    orderId,
+    targetApp: 'admin',
+    extraData: {
+      alert_id: String(alertRow.id),
+      alert_type: String(alertRow.alert_type || ''),
+      severity,
+      target_role: targetRole,
+      escalation_level: String(alertRow.escalation_level ?? 0),
+    },
+  };
 
   if (tokens.length > 0) {
-    void sendPushToTokens(tokens, {
-      title: String(alertRow.title_ar || 'تنبيه إداري – اطلبها'),
-      body: String(alertRow.body_ar || ''),
-      channelId: severity === 'urgent' ? 'otlobha_dispatch_channel' : 'otlobha_admin_channel',
-      category: 'alert',
-      deepLink: orderId ? 'order' : 'alerts',
-      notificationId: String(alertRow.id),
-      orderId,
-      targetApp: 'admin',
-      extraData: {
-        alert_id: String(alertRow.id),
-        alert_type: String(alertRow.alert_type || ''),
-        severity,
-        target_role: targetRole,
-        escalation_level: String(alertRow.escalation_level ?? 0),
-      },
-    }).catch(() => undefined);
+    void sendPushToTokens(tokens, pushPayload).catch(() => undefined);
+  }
+  const roleTopics = Array.from(new Set([`otlobha_admin_role_${targetRole}`, 'otlobha_admin_role_super_admin']));
+  for (const topic of roleTopics) {
+    void sendPushToTopic(topic, pushPayload).catch(() => undefined);
   }
 
   deps?.broadcastAdminEvent({
@@ -704,6 +755,61 @@ export function runAdminOpsAlertSweep(
     if (res.escalated) escalated++;
   }
 
+  // 7. Overdue operational tasks -> auto-mark delayed and notify assignee + Super Admin
+  const overdueTasks = db
+    .prepare(
+      `SELECT * FROM admin_tasks
+       WHERE status IN ('new', 'in_progress')
+         AND due_at IS NOT NULL
+         AND datetime(due_at) < datetime(?)`
+    )
+    .all(new Date(nowMs).toISOString()) as Array<Record<string, unknown>>;
+
+  for (const task of overdueTasks) {
+    const taskId = String(task.id);
+    const prevStatus = String(task.status);
+    db.prepare(
+      `UPDATE admin_tasks SET status = 'delayed', updated_at = datetime('now') WHERE id = ? AND status IN ('new', 'in_progress')`
+    ).run(taskId);
+    db.prepare(
+      `INSERT INTO admin_task_events (id, task_id, event_type, actor_id, actor_name, actor_role, old_status, new_status, note)
+       VALUES (?, ?, 'auto_delayed', 'system', 'نظام المراقبة الذكي', 'system', ?, 'delayed', ?)`
+    ).run(uid('tev'), taskId, prevStatus, 'تجاوزت المهمة الموعد المحدد للتنفيذ');
+
+    const alertRes = createOrUpdateAdminAlert(
+      {
+        alertType: 'task_delayed',
+        severity: 'urgent',
+        targetRole: 'super_admin',
+        entityType: 'admin_tasks',
+        entityId: taskId,
+        orderId: task.related_order_id ? String(task.related_order_id) : null,
+        titleAr: `تأخر إنجاز مهمة: ${String(task.title_ar || '')}`,
+        bodyAr: `المهمة المسندة إلى ${String(task.assigned_to_name || '')} تجاوزت الموعد المحدد.`,
+        dedupeKey: `task_delayed:${taskId}`,
+        occurredAt: String(task.due_at || new Date(nowMs).toISOString()),
+        escalationIntervalMin: settings.escalation_interval_min,
+        metadata: { task_id: taskId, assigned_to_id: task.assigned_to_id },
+        nowMs,
+      },
+      deps
+    );
+    if (alertRes.created) created++;
+    if (alertRes.escalated) escalated++;
+
+    enqueueSystemPushNotification({
+      targetApp: 'admin',
+      recipientId: String(task.assigned_to_id),
+      category: 'alert',
+      channelId: 'otlobha_tasks_channel',
+      titleAr: `تنبيه تأخر مهمة: ${String(task.title_ar || '')}`,
+      bodyAr: 'تجاوزت هذه المهمة الوقت المحدد؛ يرجى التحديث أو الإنجاز فوراً.',
+      deepLink: `task:${taskId}`,
+      orderId: task.related_order_id ? String(task.related_order_id) : null,
+      extraData: { task_id: taskId, task_status: 'delayed' },
+    });
+  }
+
   return { created, escalated, auto_resolved: autoResolved };
 }
 
@@ -800,21 +906,84 @@ export function registerAdminOpsRoutes(app: Express, deps: AdminOpsDeps): void {
       db.prepare("SELECT COUNT(*) as c FROM admin_alerts WHERE status IN ('open','escalated') AND severity = 'urgent'").get() as { c: number }
     ).c;
 
+    const myTasksOpen = (
+      db
+        .prepare("SELECT COUNT(*) as c FROM admin_tasks WHERE assigned_to_id = ? AND status IN ('new','in_progress','delayed')")
+        .get(auth.id) as { c: number }
+    ).c;
+    const tasksNew = (
+      db
+        .prepare(isSuper ? "SELECT COUNT(*) as c FROM admin_tasks WHERE status = 'new'" : "SELECT COUNT(*) as c FROM admin_tasks WHERE assigned_to_id = ? AND status = 'new'")
+        .get(...(isSuper ? [] : [auth.id])) as { c: number }
+    ).c;
+    const tasksInProgress = (
+      db
+        .prepare(isSuper ? "SELECT COUNT(*) as c FROM admin_tasks WHERE status = 'in_progress'" : "SELECT COUNT(*) as c FROM admin_tasks WHERE assigned_to_id = ? AND status = 'in_progress'")
+        .get(...(isSuper ? [] : [auth.id])) as { c: number }
+    ).c;
+    const tasksCompleted = (
+      db
+        .prepare(isSuper ? "SELECT COUNT(*) as c FROM admin_tasks WHERE status = 'completed'" : "SELECT COUNT(*) as c FROM admin_tasks WHERE assigned_to_id = ? AND status = 'completed'")
+        .get(...(isSuper ? [] : [auth.id])) as { c: number }
+    ).c;
+    const tasksDelayed = (
+      db
+        .prepare(isSuper ? "SELECT COUNT(*) as c FROM admin_tasks WHERE status = 'delayed'" : "SELECT COUNT(*) as c FROM admin_tasks WHERE assigned_to_id = ? AND status = 'delayed'")
+        .get(...(isSuper ? [] : [auth.id])) as { c: number }
+    ).c;
+
     const payload: Record<string, unknown> = {
       role: auth.role,
       role_name_ar: auth.roleNameAr || ADMIN_RBAC_ROLE_DEFINITIONS[auth.role as keyof typeof ADMIN_RBAC_ROLE_DEFINITIONS]?.name_ar || auth.role,
       permissions: auth.permissions,
       alerts_open: alertsOpen,
       alerts_urgent: alertsUrgent,
+      alerts: {
+        open: alertsOpen,
+        urgent: alertsUrgent,
+      },
+      tasks: {
+        new_count: tasksNew,
+        in_progress_count: tasksInProgress,
+        completed_count: tasksCompleted,
+        delayed_count: tasksDelayed,
+        my_open_count: myTasksOpen,
+        total_open: tasksNew + tasksInProgress + tasksDelayed,
+      },
     };
 
     if (canOps || isSuper) {
       const ordersTotal = (db.prepare('SELECT COUNT(*) as c FROM orders').get() as { c: number }).c;
+      const ordersCompleted = (
+        db.prepare("SELECT COUNT(*) as c FROM orders WHERE status = 'delivered'").get() as { c: number }
+      ).c;
       const ordersActive = (
         db.prepare("SELECT COUNT(*) as c FROM orders WHERE status NOT IN ('delivered','cancelled','refunded')").get() as { c: number }
       ).c;
       const ordersUnassigned = (
         db.prepare("SELECT COUNT(*) as c FROM orders WHERE captain_id IS NULL AND status NOT IN ('delivered','cancelled','refunded')").get() as { c: number }
+      ).c;
+      const ordersToday = (
+        db.prepare("SELECT COUNT(*) as c FROM orders WHERE date(created_at) = date('now')").get() as { c: number }
+      ).c;
+      const ordersPrev7d = (
+        db.prepare("SELECT COUNT(*) as c FROM orders WHERE created_at >= datetime('now', '-14 days') AND created_at < datetime('now', '-7 days')").get() as { c: number }
+      ).c;
+      const ordersLast7d = (
+        db.prepare("SELECT COUNT(*) as c FROM orders WHERE created_at >= datetime('now', '-7 days')").get() as { c: number }
+      ).c;
+      const growthPct =
+        ordersPrev7d > 0
+          ? Math.round(((ordersLast7d - ordersPrev7d) / ordersPrev7d) * 100)
+          : ordersLast7d > 0
+          ? 100
+          : 0;
+      const ordersDelayed = (
+        db
+          .prepare(
+            "SELECT COUNT(DISTINCT order_id) as c FROM admin_alerts WHERE order_id IS NOT NULL AND status IN ('open','escalated')"
+          )
+          .get() as { c: number }
       ).c;
       const captainsAvailable = (
         db.prepare("SELECT COUNT(*) as c FROM captains WHERE verification_status = 'approved' AND availability_status = 'available'").get() as { c: number }
@@ -822,20 +991,64 @@ export function registerAdminOpsRoutes(app: Express, deps: AdminOpsDeps): void {
       const captainsBusy = (
         db.prepare("SELECT COUNT(*) as c FROM captains WHERE verification_status = 'approved' AND availability_status = 'busy'").get() as { c: number }
       ).c;
+      const captainsPending = (
+        db.prepare("SELECT COUNT(*) as c FROM captains WHERE verification_status != 'approved'").get() as { c: number }
+      ).c;
       const captainsTotal = (db.prepare('SELECT COUNT(*) as c FROM captains').get() as { c: number }).c;
       const merchantsOpen = (db.prepare("SELECT COUNT(*) as c FROM merchants WHERE is_open_now = 1 AND verification_status = 'approved'").get() as { c: number }).c;
+      const merchantsPending = (db.prepare("SELECT COUNT(*) as c FROM merchants WHERE verification_status != 'approved'").get() as { c: number }).c;
       const merchantsTotal = (db.prepare('SELECT COUNT(*) as c FROM merchants').get() as { c: number }).c;
+
+      const dailyRows = db
+        .prepare(
+          `SELECT date(created_at) as d, COUNT(*) as c
+           FROM orders
+           WHERE created_at >= date('now', '-6 days')
+           GROUP BY date(created_at)
+           ORDER BY d ASC`
+        )
+        .all() as Array<{ d: string; c: number }>;
+      const dailyMap = new Map(dailyRows.map((r) => [r.d, Number(r.c || 0)]));
+      const dayNamesAr = ['الأحد', 'الإثنين', 'الثلاثاء', 'الأربعاء', 'الخميس', 'الجمعة', 'السبت'];
+      const series7d: Array<{ date: string; label_ar: string; count: number }> = [];
+      for (let i = 6; i >= 0; i--) {
+        const dt = new Date(Date.now() - i * 86400000);
+        const isoDate = dt.toISOString().slice(0, 10);
+        series7d.push({
+          date: isoDate,
+          label_ar: dayNamesAr[dt.getUTCDay()] || isoDate.slice(5),
+          count: dailyMap.get(isoDate) ?? 0,
+        });
+      }
+
+      const recentOrders = db
+        .prepare(
+          `SELECT id, order_number, customer_name, merchant_name, captain_name, status, total_amount, created_at
+           FROM orders
+           ORDER BY created_at DESC
+           LIMIT 6`
+        )
+        .all();
 
       payload.operations = {
         orders_total: ordersTotal,
+        orders_completed: ordersCompleted,
         orders_active: ordersActive,
+        orders_in_progress: ordersActive,
         orders_unassigned: ordersUnassigned,
+        orders_delayed: ordersDelayed,
+        orders_today: ordersToday,
+        growth_pct: growthPct,
         captains_available: captainsAvailable,
         captains_busy: captainsBusy,
+        captains_pending: captainsPending,
         captains_total: captainsTotal,
         merchants_open: merchantsOpen,
+        merchants_pending: merchantsPending,
         merchants_total: merchantsTotal,
       };
+      payload.orders_series_7d = series7d;
+      payload.recent_orders = recentOrders;
     }
 
     if (canSupport || isSuper) {
@@ -851,6 +1064,7 @@ export function registerAdminOpsRoutes(app: Express, deps: AdminOpsDeps): void {
       payload.support = {
         complaints_open: complaintsOpen,
         tickets_open: ticketsOpen,
+        active_order_chats: activeChats,
         active_order_chats_24h: activeChats,
       };
     }
@@ -859,20 +1073,27 @@ export function registerAdminOpsRoutes(app: Express, deps: AdminOpsDeps): void {
       const gmvRow = db
         .prepare("SELECT COALESCE(SUM(total_amount), 0) as total FROM orders WHERE status != 'cancelled'")
         .get() as { total: number };
+      const revTodayRow = db
+        .prepare("SELECT COALESCE(SUM(total_amount), 0) as total FROM orders WHERE status != 'cancelled' AND date(created_at) = date('now')")
+        .get() as { total: number };
       const revRow = db
         .prepare("SELECT COALESCE(SUM(credit), 0) as total FROM ledger_entries WHERE account_type = 'platform_revenue'")
         .get() as { total: number };
-      const settlementsPending = (
-        db.prepare("SELECT COALESCE(SUM(net_payout), 0) as total FROM settlements WHERE status IN ('requested','approved')").get() as { total: number }
-      ).total;
+      const settlementsPendingRow = db
+        .prepare("SELECT COUNT(*) as cnt, COALESCE(SUM(net_payout), 0) as total FROM settlements WHERE status IN ('requested','approved')")
+        .get() as { cnt: number; total: number };
       const refundsRow = db
         .prepare("SELECT COALESCE(SUM(total_amount), 0) as total FROM orders WHERE status = 'refunded'")
         .get() as { total: number };
       payload.finance = {
         gmv_total: Number(gmvRow.total.toFixed(2)),
+        revenue_today: Number(revTodayRow.total.toFixed(2)),
         platform_revenue: Number(revRow.total.toFixed(2)),
-        settlements_pending: Number(settlementsPending.toFixed(2)),
+        settlements_pending: Number(settlementsPendingRow.total.toFixed(2)),
+        settlements_pending_count: Number(settlementsPendingRow.cnt || 0),
+        settlements_pending_amount: Number(settlementsPendingRow.total.toFixed(2)),
         refunds_total: Number(refundsRow.total.toFixed(2)),
+        refunded_total: Number(refundsRow.total.toFixed(2)),
       };
     }
 
@@ -1568,6 +1789,475 @@ export function registerAdminOpsRoutes(app: Express, deps: AdminOpsDeps): void {
     const dispatchConfig = db.prepare("SELECT * FROM dispatch_config WHERE id = 'default'").get();
     const alertSettings = getAdminAlertSettings();
     res.json({ ok: true, services, dispatch_config: dispatchConfig, alert_settings: alertSettings });
+  });
+
+  // 12. Super Admin Operational Tasks & Staff Assignment (with FCM push & full audit trail)
+  const TASK_TYPE_ROLES: Record<string, string[]> = {
+    orders: ['operations_manager', 'super_admin'],
+    fleet: ['operations_manager', 'super_admin'],
+    merchants: ['operations_manager', 'super_admin'],
+    support: ['customer_support', 'super_admin'],
+    complaints: ['customer_support', 'super_admin'],
+    finance: ['finance_manager', 'super_admin'],
+    settlements: ['finance_manager', 'super_admin'],
+    general: ['super_admin', 'operations_manager', 'customer_support', 'finance_manager'],
+  };
+
+  app.get('/api/admin/tasks/assignees', requireAuth, requireRole('super_admin'), (req, res) => {
+    const taskType = String(req.query.task_type || 'general').trim().toLowerCase();
+    const allowedRoles = TASK_TYPE_ROLES[taskType] || TASK_TYPE_ROLES.general;
+    const placeholders = allowedRoles.map(() => '?').join(', ');
+    const rows = db
+      .prepare(
+        `SELECT a.id, a.full_name, a.email, a.role_code, a.is_active,
+                (SELECT COUNT(*) FROM push_device_tokens t
+                 WHERE t.user_id = a.id AND t.user_role = 'admin' AND t.is_active = 1) as push_devices_count,
+                (SELECT COUNT(*) FROM admin_tasks tk
+                 WHERE tk.assigned_to_id = a.id AND tk.status IN ('new','in_progress','delayed')) as open_tasks_count
+         FROM admin_users a
+         WHERE a.is_active = 1 AND a.role_code IN (${placeholders})
+         ORDER BY a.role_code ASC, a.full_name ASC`
+      )
+      .all(...allowedRoles) as Array<Record<string, unknown>>;
+
+    res.json({
+      ok: true,
+      task_type: taskType,
+      allowed_roles: allowedRoles,
+      assignees: rows.map((r) => ({
+        ...r,
+        role_name_ar:
+          ADMIN_RBAC_ROLE_DEFINITIONS[String(r.role_code) as keyof typeof ADMIN_RBAC_ROLE_DEFINITIONS]?.name_ar ||
+          String(r.role_code),
+        push_devices_count: Number(r.push_devices_count || 0),
+        open_tasks_count: Number(r.open_tasks_count || 0),
+      })),
+    });
+  });
+
+  app.get('/api/admin/tasks', requireAuth, requireRole(...ALL_ADMIN_ROLES), (req, res) => {
+    const auth = req.auth!;
+    const isSuper = auth.role === 'super_admin' || auth.permissions.includes('*');
+    const status = String(req.query.status || 'all').trim().toLowerCase();
+    const taskType = String(req.query.task_type || 'all').trim().toLowerCase();
+    const assignedToId = String(req.query.assigned_to_id || '').trim();
+    const onlyMine = req.query.mine === '1' || req.query.mine === 'true';
+
+    // Auto-mark overdue tasks before listing
+    db.prepare(
+      `UPDATE admin_tasks
+       SET status = 'delayed', updated_at = datetime('now')
+       WHERE status IN ('new', 'in_progress')
+         AND due_at IS NOT NULL
+         AND datetime(due_at) < datetime('now')`
+    ).run();
+
+    const clauses: string[] = [];
+    const params: unknown[] = [];
+
+    if (!isSuper || onlyMine) {
+      clauses.push('(assigned_to_id = ? OR assigned_by_id = ?)');
+      params.push(auth.id, auth.id);
+    } else if (assignedToId) {
+      clauses.push('assigned_to_id = ?');
+      params.push(assignedToId);
+    }
+
+    if (status && status !== 'all') {
+      if (status === 'active') {
+        clauses.push("status IN ('new', 'in_progress', 'delayed')");
+      } else if (['new', 'in_progress', 'completed', 'delayed'].includes(status)) {
+        clauses.push('status = ?');
+        params.push(status);
+      }
+    }
+
+    if (taskType && taskType !== 'all' && TASK_TYPE_ROLES[taskType]) {
+      clauses.push('task_type = ?');
+      params.push(taskType);
+    }
+
+    const whereSql = clauses.length > 0 ? `WHERE ${clauses.join(' AND ')}` : '';
+    const tasks = db
+      .prepare(
+        `SELECT * FROM admin_tasks
+         ${whereSql}
+         ORDER BY
+           CASE status WHEN 'delayed' THEN 1 WHEN 'new' THEN 2 WHEN 'in_progress' THEN 3 ELSE 4 END,
+           CASE priority WHEN 'urgent' THEN 1 WHEN 'important' THEN 2 ELSE 3 END,
+           created_at DESC
+         LIMIT 150`
+      )
+      .all(...params) as Array<Record<string, unknown>>;
+
+    const summary = {
+      total: tasks.length,
+      new_count: tasks.filter((t) => t.status === 'new').length,
+      in_progress_count: tasks.filter((t) => t.status === 'in_progress').length,
+      delayed_count: tasks.filter((t) => t.status === 'delayed').length,
+      completed_count: tasks.filter((t) => t.status === 'completed').length,
+    };
+
+    res.json({ ok: true, summary, tasks });
+  });
+
+  app.get('/api/admin/tasks/:id', requireAuth, requireRole(...ALL_ADMIN_ROLES), (req, res) => {
+    const auth = req.auth!;
+    const isSuper = auth.role === 'super_admin' || auth.permissions.includes('*');
+    const taskId = String(req.params.id);
+    const task = db.prepare('SELECT * FROM admin_tasks WHERE id = ?').get(taskId) as Record<string, unknown> | undefined;
+    if (!task) {
+      return res.status(404).json({ error: 'المهمة غير موجودة' });
+    }
+    if (!isSuper && String(task.assigned_to_id) !== auth.id && String(task.assigned_by_id) !== auth.id) {
+      return res.status(403).json({ error: 'ليس لديك صلاحية للاطلاع على هذه المهمة' });
+    }
+    const events = db
+      .prepare('SELECT * FROM admin_task_events WHERE task_id = ? ORDER BY created_at ASC')
+      .all(taskId);
+    res.json({ ok: true, task, events });
+  });
+
+  app.post('/api/admin/tasks', requireAuth, requireRole('super_admin'), async (req, res) => {
+    const auth = req.auth!;
+    const scope = 'admin_task_create';
+    if (sendIdemReplay(req, res, scope, auth.id)) return;
+
+    const {
+      title_ar,
+      description_ar,
+      task_type,
+      priority,
+      assigned_to_id,
+      related_order_id,
+      related_alert_id,
+      due_in_minutes,
+      due_at,
+      dedupe_key,
+    } = req.body as Record<string, unknown>;
+
+    const cleanTitle = String(title_ar || '').trim();
+    const cleanDesc = String(description_ar || '').trim();
+    if (!cleanTitle || cleanTitle.length < 3) {
+      return res.status(400).json({ error: 'عنوان المهمة مطلوب (3 أحرف على الأقل)' });
+    }
+    if (!cleanDesc || cleanDesc.length < 3) {
+      return res.status(400).json({ error: 'تفاصيل التكليف مطلوبة' });
+    }
+
+    const cleanType = TASK_TYPE_ROLES[String(task_type || 'general').trim().toLowerCase()]
+      ? String(task_type || 'general').trim().toLowerCase()
+      : 'general';
+    const cleanPriority = ['normal', 'important', 'urgent'].includes(String(priority || 'important'))
+      ? String(priority || 'important')
+      : 'important';
+    const assigneeId = String(assigned_to_id || '').trim();
+    if (!assigneeId) {
+      return res.status(400).json({ error: 'يرجى تحديد الموظف المسؤول عن تنفيذ المهمة' });
+    }
+
+    const assignee = db
+      .prepare('SELECT id, full_name, email, role_code, is_active FROM admin_users WHERE id = ?')
+      .get(assigneeId) as
+      | { id: string; full_name: string; email: string; role_code: string; is_active: number }
+      | undefined;
+
+    if (!assignee || Number(assignee.is_active) !== 1) {
+      return res.status(404).json({ error: 'الموظف المحدد غير موجود أو حسابه غير مفعّل' });
+    }
+
+    const allowedRoles = TASK_TYPE_ROLES[cleanType] || TASK_TYPE_ROLES.general;
+    if (!allowedRoles.includes(assignee.role_code)) {
+      return res.status(400).json({
+        error: `دور الموظف (${assignee.role_code}) غير مطابق لنوع المهمة (${cleanType})`,
+      });
+    }
+
+    const cleanDedupe = dedupe_key
+      ? String(dedupe_key).trim().slice(0, 140)
+      : `task:${assignee.id}:${cleanType}:${cleanTitle.toLowerCase().slice(0, 60)}:${String(related_order_id || '').trim()}`;
+
+    const existingActive = db
+      .prepare(
+        `SELECT * FROM admin_tasks
+         WHERE (dedupe_key = ? OR dedupe_key LIKE ?) AND status IN ('new', 'in_progress', 'delayed')
+         LIMIT 1`
+      )
+      .get(cleanDedupe, `${cleanDedupe}:%`) as Record<string, unknown> | undefined;
+
+    if (existingActive) {
+      return res.status(409).json({
+        error: 'يوجد تكليف نشط مطابق بالفعل لهذا الموظف؛ تم منع التكرار',
+        existing_task: existingActive,
+      });
+    }
+
+    let resolvedDueAt: string | null = null;
+    if (due_at && !Number.isNaN(Date.parse(String(due_at)))) {
+      resolvedDueAt = new Date(String(due_at)).toISOString();
+    } else if (due_in_minutes !== undefined && Number(due_in_minutes) > 0) {
+      const mins = Math.min(Math.max(Number(due_in_minutes), 5), 60 * 24 * 30);
+      resolvedDueAt = new Date(Date.now() + mins * 60_000).toISOString();
+    }
+
+    const taskId = uid('tsk');
+    const storedDedupe = `${cleanDedupe}:${Date.now()}`;
+
+    db.transaction(() => {
+      db.prepare(
+        `INSERT INTO admin_tasks (
+          id, title_ar, description_ar, task_type, priority, status,
+          assigned_to_id, assigned_to_name, assigned_to_role,
+          assigned_by_id, assigned_by_name,
+          related_order_id, related_alert_id, due_at, dedupe_key
+        ) VALUES (?, ?, ?, ?, ?, 'new', ?, ?, ?, ?, ?, ?, ?, ?, ?)`
+      ).run(
+        taskId,
+        cleanTitle,
+        cleanDesc,
+        cleanType,
+        cleanPriority,
+        assignee.id,
+        assignee.full_name,
+        assignee.role_code,
+        auth.id,
+        auth.fullName,
+        related_order_id ? String(related_order_id).trim() : null,
+        related_alert_id ? String(related_alert_id).trim() : null,
+        resolvedDueAt,
+        storedDedupe
+      );
+
+      db.prepare(
+        `INSERT INTO admin_task_events (
+          id, task_id, event_type, actor_id, actor_name, actor_role, old_status, new_status, note
+        ) VALUES (?, ?, 'assigned', ?, ?, ?, NULL, 'new', ?)`
+      ).run(
+        uid('tev'),
+        taskId,
+        auth.id,
+        auth.fullName,
+        auth.role,
+        `تم إسناد المهمة إلى ${assignee.full_name}`
+      );
+    })();
+
+    const createdTask = db.prepare('SELECT * FROM admin_tasks WHERE id = ?').get(taskId) as Record<string, unknown>;
+
+    const pushRes = await createAndSendNotification({
+      targetApp: 'admin',
+      recipientId: assignee.id,
+      category: cleanPriority === 'urgent' ? 'alert' : 'operational',
+      channelId: 'otlobha_tasks_channel',
+      titleAr: `تكليف جديد من الإدارة: ${cleanTitle}`,
+      bodyAr: cleanDesc,
+      deepLink: `task:${taskId}`,
+      sentBy: auth.fullName,
+      audienceCount: 1,
+      orderId: related_order_id ? String(related_order_id).trim() : null,
+      extraData: {
+        task_id: taskId,
+        task_type: cleanType,
+        priority: cleanPriority,
+        assigned_to_id: assignee.id,
+      },
+    });
+
+    deps.broadcastAdminEvent({
+      type: 'admin:task',
+      action: 'created',
+      task: createdTask,
+    });
+
+    recordAuditLog({
+      actor_name: auth.fullName,
+      actor_role: auth.role,
+      action: 'ADMIN_TASK_ASSIGNED',
+      entity_type: 'admin_tasks',
+      entity_id: taskId,
+      details: `إسناد مهمة "${cleanTitle}" (${cleanType}) إلى ${assignee.full_name} (${assignee.role_code})`,
+    });
+
+    const responseBody = {
+      ok: true,
+      task: createdTask,
+      fcm_delivery: pushRes.fcm_delivery,
+    };
+
+    const idemKey = extractIdempotencyKey(req);
+    if (idemKey) {
+      saveIdempotentResponse(idemKey, scope, auth.id, 201, responseBody);
+    }
+
+    res.status(201).json(responseBody);
+  });
+
+  app.patch('/api/admin/tasks/:id', requireAuth, requireRole(...ALL_ADMIN_ROLES), async (req, res) => {
+    const auth = req.auth!;
+    const isSuper = auth.role === 'super_admin' || auth.permissions.includes('*');
+    const taskId = String(req.params.id);
+    const existing = db.prepare('SELECT * FROM admin_tasks WHERE id = ?').get(taskId) as
+      | Record<string, unknown>
+      | undefined;
+
+    if (!existing) {
+      return res.status(404).json({ error: 'المهمة غير موجودة' });
+    }
+    const isAssignee = String(existing.assigned_to_id) === auth.id;
+    if (!isSuper && !isAssignee) {
+      return res.status(403).json({ error: 'لا يمكنك تعديل مهمة مسندة لموظف آخر' });
+    }
+
+    const { status, staff_notes, assigned_to_id, due_at } = req.body as Record<string, unknown>;
+    const oldStatus = String(existing.status || 'new');
+    let nextStatus = oldStatus;
+    if (status !== undefined) {
+      const candidate = String(status).trim().toLowerCase();
+      if (!['new', 'in_progress', 'completed', 'delayed'].includes(candidate)) {
+        return res.status(400).json({ error: 'حالة المهمة غير صالحة' });
+      }
+      nextStatus = candidate;
+    }
+
+    let nextAssigneeId = String(existing.assigned_to_id);
+    let nextAssigneeName = String(existing.assigned_to_name);
+    let nextAssigneeRole = String(existing.assigned_to_role);
+    let reassigned = false;
+
+    if (assigned_to_id !== undefined && String(assigned_to_id).trim() !== nextAssigneeId) {
+      if (!isSuper) {
+        return res.status(403).json({ error: 'إعادة إسناد المهمة متاحة للسوبر أدمن فقط' });
+      }
+      const nextEmp = db
+        .prepare('SELECT id, full_name, role_code, is_active FROM admin_users WHERE id = ?')
+        .get(String(assigned_to_id).trim()) as
+        | { id: string; full_name: string; role_code: string; is_active: number }
+        | undefined;
+      if (!nextEmp || Number(nextEmp.is_active) !== 1) {
+        return res.status(404).json({ error: 'الموظف المختار لإعادة الإسناد غير متاح' });
+      }
+      const allowedRoles = TASK_TYPE_ROLES[String(existing.task_type || 'general')] || TASK_TYPE_ROLES.general;
+      if (!allowedRoles.includes(nextEmp.role_code)) {
+        return res.status(400).json({ error: 'دور الموظف الجديد لا يتطابق مع اختصاص هذه المهمة' });
+      }
+      nextAssigneeId = nextEmp.id;
+      nextAssigneeName = nextEmp.full_name;
+      nextAssigneeRole = nextEmp.role_code;
+      reassigned = true;
+    }
+
+    const cleanNote = staff_notes !== undefined ? String(staff_notes || '').trim().slice(0, 1000) : null;
+    const nowIso = new Date().toISOString();
+    const acceptedAt =
+      nextStatus === 'in_progress' && !existing.accepted_at ? nowIso : existing.accepted_at ? String(existing.accepted_at) : null;
+    const completedAt =
+      nextStatus === 'completed' ? nowIso : existing.completed_at ? String(existing.completed_at) : null;
+    const nextDueAt =
+      isSuper && due_at !== undefined && due_at !== null && !Number.isNaN(Date.parse(String(due_at)))
+        ? new Date(String(due_at)).toISOString()
+        : existing.due_at
+        ? String(existing.due_at)
+        : null;
+
+    db.transaction(() => {
+      db.prepare(
+        `UPDATE admin_tasks
+         SET status = ?,
+             assigned_to_id = ?,
+             assigned_to_name = ?,
+             assigned_to_role = ?,
+             due_at = ?,
+             accepted_at = ?,
+             completed_at = ?,
+             staff_notes = COALESCE(?, staff_notes),
+             updated_at = datetime('now')
+         WHERE id = ?`
+      ).run(
+        nextStatus,
+        nextAssigneeId,
+        nextAssigneeName,
+        nextAssigneeRole,
+        nextDueAt,
+        acceptedAt,
+        completedAt,
+        cleanNote,
+        taskId
+      );
+
+      const eventType = reassigned
+        ? 'reassigned'
+        : nextStatus === 'completed'
+        ? 'completed'
+        : nextStatus === 'in_progress' && oldStatus === 'new'
+        ? 'accepted'
+        : 'updated';
+
+      db.prepare(
+        `INSERT INTO admin_task_events (
+          id, task_id, event_type, actor_id, actor_name, actor_role, old_status, new_status, note
+        ) VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?)`
+      ).run(
+        uid('tev'),
+        taskId,
+        eventType,
+        auth.id,
+        auth.fullName,
+        auth.role,
+        oldStatus,
+        nextStatus,
+        reassigned
+          ? `إعادة إسناد إلى ${nextAssigneeName}${cleanNote ? ` — ${cleanNote}` : ''}`
+          : cleanNote || `تحديث الحالة إلى ${nextStatus}`
+      );
+    })();
+
+    const updated = db.prepare('SELECT * FROM admin_tasks WHERE id = ?').get(taskId) as Record<string, unknown>;
+
+    if (reassigned) {
+      enqueueSystemPushNotification({
+        targetApp: 'admin',
+        recipientId: nextAssigneeId,
+        category: 'operational',
+        channelId: 'otlobha_tasks_channel',
+        titleAr: `تم إسناد مهمة إليك: ${String(updated.title_ar || '')}`,
+        bodyAr: String(updated.description_ar || ''),
+        deepLink: `task:${taskId}`,
+        sentBy: auth.fullName,
+        extraData: { task_id: taskId, task_status: nextStatus },
+      });
+    } else if (isAssignee && nextStatus !== oldStatus) {
+      // Notify Super Admin (task creator) when employee accepts or completes the task
+      const statusAr =
+        nextStatus === 'completed' ? 'مكتملة' : nextStatus === 'in_progress' ? 'قيد التنفيذ' : nextStatus === 'delayed' ? 'متأخرة' : 'جديدة';
+      enqueueSystemPushNotification({
+        targetApp: 'admin',
+        recipientId: String(existing.assigned_by_id),
+        category: 'operational',
+        channelId: 'otlobha_tasks_channel',
+        titleAr: `تحديث مهمة (${statusAr}): ${String(updated.title_ar || '')}`,
+        bodyAr: `${auth.fullName} حدّث حالة المهمة إلى "${statusAr}"${cleanNote ? ` — ${cleanNote}` : ''}`,
+        deepLink: `task:${taskId}`,
+        sentBy: auth.fullName,
+        extraData: { task_id: taskId, task_status: nextStatus },
+      });
+    }
+
+    deps.broadcastAdminEvent({
+      type: 'admin:task',
+      action: 'updated',
+      task: updated,
+    });
+
+    recordAuditLog({
+      actor_name: auth.fullName,
+      actor_role: auth.role,
+      action: reassigned ? 'ADMIN_TASK_REASSIGNED' : 'ADMIN_TASK_UPDATED',
+      entity_type: 'admin_tasks',
+      entity_id: taskId,
+      details: `المهمة "${String(updated.title_ar || '')}": ${oldStatus} -> ${nextStatus}${reassigned ? ` (إسناد جديد: ${nextAssigneeName})` : ''}${cleanNote ? ` | ملاحظة: ${cleanNote}` : ''}`,
+    });
+
+    res.json({ ok: true, task: updated });
   });
 }
 

@@ -617,8 +617,225 @@ async function run() {
       .get().c;
     assert.ok(exportAudit >= 1, 'Expected ADMIN_REPORT_EXPORTED audit entry');
 
-    db.close();
     console.log('PASS: Sensitive chat audit logs, unified search, alert settings, and real .xlsx Excel export verified.');
+
+    console.log('\n=== [5] Enriched Dashboard, Admin Notifications & Operational Tasks Assignment ===');
+    // 5a. Enriched Dashboard payload for redesigned Otlobha Admin home
+    const dashRes = await jsonFetch('/api/admin/dashboard', {
+      headers: { Authorization: `Bearer ${ops.token}` },
+    });
+    assert.equal(dashRes.status, 200, JSON.stringify(dashRes.body));
+    const dash = dashRes.body.dashboard;
+    assert.ok(Array.isArray(dash?.orders_series_7d) && dash.orders_series_7d.length === 7, 'Expected 7-day orders series');
+    assert.ok(Array.isArray(dash?.recent_orders) && dash.recent_orders.length >= 1, 'Expected recent orders list');
+    assert.ok(typeof dash?.operations?.growth_pct === 'number', 'Expected numeric growth_pct');
+    assert.ok(dash?.tasks && typeof dash.tasks.total_open === 'number', 'Expected tasks KPI block');
+
+    // 5b. Super Admin sends direct notification to Admin app staff & staff reads it via /api/mobile/notifications?app=admin
+    const adminNotifRes = await jsonFetch('/api/notifications', {
+      method: 'POST',
+      headers: { Authorization: `Bearer ${owner.token}` },
+      body: JSON.stringify({
+        title_ar: 'تنبيه إداري عاجل',
+        body_ar: 'يرجى متابعة ضغط الطلبات في وسط المنزلة الآن',
+        target_app: 'admin',
+        recipient_id: ops.user.id,
+        deep_link: `order:${orderId}`,
+      }),
+    });
+    assert.equal(adminNotifRes.status, 201, JSON.stringify(adminNotifRes.body));
+
+    const opsInbox = await jsonFetch('/api/mobile/notifications?app=admin', {
+      headers: { Authorization: `Bearer ${ops.token}` },
+    });
+    assert.equal(opsInbox.status, 200, JSON.stringify(opsInbox.body));
+    assert.ok(
+      Array.isArray(opsInbox.body) &&
+        opsInbox.body.some((n) => n.title_ar === 'تنبيه إداري عاجل' && n.recipient_id === ops.user.id),
+      'Expected ops manager to receive targeted admin notification'
+    );
+
+    // Support user MUST NOT see ops manager's personal admin notification
+    const supInbox = await jsonFetch('/api/mobile/notifications?app=admin', {
+      headers: { Authorization: `Bearer ${sup.token}` },
+    });
+    assert.equal(supInbox.status, 200);
+    assert.ok(
+      Array.isArray(supInbox.body) &&
+        !supInbox.body.some((n) => n.title_ar === 'تنبيه إداري عاجل'),
+      'Personal admin notifications must be scoped to recipient_id'
+    );
+
+    // 5c. RBAC-filtered task assignees endpoint
+    const orderAssigneesRes = await jsonFetch('/api/admin/tasks/assignees?task_type=orders', {
+      headers: { Authorization: `Bearer ${owner.token}` },
+    });
+    assert.equal(orderAssigneesRes.status, 200, JSON.stringify(orderAssigneesRes.body));
+    const orderAssigneeIds = orderAssigneesRes.body.assignees.map((a) => a.id);
+    assert.ok(orderAssigneeIds.includes(ops.user.id), 'Operations manager must be eligible for orders tasks');
+    assert.ok(!orderAssigneeIds.includes(fin.user.id), 'Finance manager must NOT be eligible for orders tasks');
+    assert.ok(!orderAssigneeIds.includes(sup.user.id), 'Customer support must NOT be eligible for orders tasks');
+
+    // Non-Super-Admin cannot assign operational tasks to others
+    const forbiddenTaskCreate = await jsonFetch('/api/admin/tasks', {
+      method: 'POST',
+      headers: { Authorization: `Bearer ${ops.token}` },
+      body: JSON.stringify({
+        title_ar: 'محاولة غير مصرح بها',
+        description_ar: 'وصف اختبار',
+        task_type: 'orders',
+        assigned_to_id: ops.user.id,
+      }),
+    });
+    assert.equal(forbiddenTaskCreate.status, 403);
+
+    // Assigning orders task to Finance Manager MUST be rejected (400 role mismatch)
+    const mismatchTask = await jsonFetch('/api/admin/tasks', {
+      method: 'POST',
+      headers: { Authorization: `Bearer ${owner.token}` },
+      body: JSON.stringify({
+        title_ar: 'متابعة طلب متأخر',
+        description_ar: 'تفاصيل المتابعة العاجلة',
+        task_type: 'orders',
+        assigned_to_id: fin.user.id,
+      }),
+    });
+    assert.equal(mismatchTask.status, 400, 'Role-mismatched assignee must fail with 400');
+
+    // Valid operational task creation with Idempotency-Key + duplicate guard
+    const taskIdemKey = 'idem-task-create-001';
+    const createdTaskRes = await jsonFetch('/api/admin/tasks', {
+      method: 'POST',
+      headers: {
+        Authorization: `Bearer ${owner.token}`,
+        'Idempotency-Key': taskIdemKey,
+      },
+      body: JSON.stringify({
+        title_ar: 'إسناد فوري للطلب المتعثر',
+        description_ar: 'تواصل مع الكابتن وأكد استلام الطلب من المتجر خلال 10 دقائق',
+        task_type: 'orders',
+        priority: 'urgent',
+        assigned_to_id: ops.user.id,
+        related_order_id: orderId,
+        due_in_minutes: 30,
+      }),
+    });
+    assert.equal(createdTaskRes.status, 201, JSON.stringify(createdTaskRes.body));
+    const taskId = createdTaskRes.body.task.id;
+    assert.equal(createdTaskRes.body.task.status, 'new');
+    assert.equal(createdTaskRes.body.task.assigned_to_id, ops.user.id);
+
+    // Idempotency replay returns same task without creating a duplicate
+    const replayTaskRes = await jsonFetch('/api/admin/tasks', {
+      method: 'POST',
+      headers: {
+        Authorization: `Bearer ${owner.token}`,
+        'Idempotency-Key': taskIdemKey,
+      },
+      body: JSON.stringify({
+        title_ar: 'إسناد فوري للطلب المتعثر',
+        description_ar: 'تكرار بالـ Idempotency-Key',
+        task_type: 'orders',
+        assigned_to_id: ops.user.id,
+        related_order_id: orderId,
+      }),
+    });
+    assert.equal(replayTaskRes.status, 201);
+    assert.equal(replayTaskRes.body.task.id, taskId);
+
+    // Same active task with new request (no Idempotency-Key) MUST be blocked with 409 duplicate guard
+    const dupTaskRes = await jsonFetch('/api/admin/tasks', {
+      method: 'POST',
+      headers: { Authorization: `Bearer ${owner.token}` },
+      body: JSON.stringify({
+        title_ar: 'إسناد فوري للطلب المتعثر',
+        description_ar: 'محاولة تكرار بدون مفتاح',
+        task_type: 'orders',
+        assigned_to_id: ops.user.id,
+        related_order_id: orderId,
+      }),
+    });
+    assert.equal(dupTaskRes.status, 409, 'Duplicate active task must be prevented with 409');
+
+    // Another employee (Support) cannot update Ops Manager's task
+    const unauthTaskPatch = await jsonFetch(`/api/admin/tasks/${taskId}`, {
+      method: 'PATCH',
+      headers: { Authorization: `Bearer ${sup.token}` },
+      body: JSON.stringify({ status: 'in_progress' }),
+    });
+    assert.equal(unauthTaskPatch.status, 403);
+
+    // Assignee accepts task -> status becomes in_progress and accepted_at is recorded
+    const acceptTaskRes = await jsonFetch(`/api/admin/tasks/${taskId}`, {
+      method: 'PATCH',
+      headers: { Authorization: `Bearer ${ops.token}` },
+      body: JSON.stringify({
+        status: 'in_progress',
+        staff_notes: 'تم التواصل مع الكابتن وجاري المتابعة',
+      }),
+    });
+    assert.equal(acceptTaskRes.status, 200, JSON.stringify(acceptTaskRes.body));
+    assert.equal(acceptTaskRes.body.task.status, 'in_progress');
+    assert.ok(acceptTaskRes.body.task.accepted_at, 'Expected accepted_at timestamp');
+
+    // Assignee completes task -> status becomes completed and completed_at is recorded
+    const completeTaskRes = await jsonFetch(`/api/admin/tasks/${taskId}`, {
+      method: 'PATCH',
+      headers: { Authorization: `Bearer ${ops.token}` },
+      body: JSON.stringify({
+        status: 'completed',
+        staff_notes: 'تم تسليم الطلب للعميل بنجاح',
+      }),
+    });
+    assert.equal(completeTaskRes.status, 200, JSON.stringify(completeTaskRes.body));
+    assert.equal(completeTaskRes.body.task.status, 'completed');
+    assert.ok(completeTaskRes.body.task.completed_at, 'Expected completed_at timestamp');
+
+    // Super Admin inspects full task detail + audit event trail
+    const taskDetailRes = await jsonFetch(`/api/admin/tasks/${taskId}`, {
+      headers: { Authorization: `Bearer ${owner.token}` },
+    });
+    assert.equal(taskDetailRes.status, 200);
+    assert.ok(Array.isArray(taskDetailRes.body.events) && taskDetailRes.body.events.length >= 3, 'Expected full event trail (created, accepted, completed)');
+
+    // 5d. Overdue task auto-marked delayed during alert sweep + Super Admin reassignment
+    const overdueTaskRes = await jsonFetch('/api/admin/tasks', {
+      method: 'POST',
+      headers: { Authorization: `Bearer ${owner.token}` },
+      body: JSON.stringify({
+        title_ar: 'مهمة متأخرة للاختبار',
+        description_ar: 'تحقق من حالة الشكوى المتأخرة فوراً',
+        task_type: 'support',
+        priority: 'important',
+        assigned_to_id: sup.user.id,
+        due_at: new Date(Date.now() - 10 * 60 * 1000).toISOString(),
+      }),
+    });
+    assert.equal(overdueTaskRes.status, 201, JSON.stringify(overdueTaskRes.body));
+    const overdueTaskId = overdueTaskRes.body.task.id;
+
+    const overdueSweep = await jsonFetch('/api/admin/alerts/sweep', {
+      method: 'POST',
+      headers: { Authorization: `Bearer ${owner.token}` },
+    });
+    assert.equal(overdueSweep.status, 200);
+    const overdueRow = db.prepare('SELECT status FROM admin_tasks WHERE id = ?').get(overdueTaskId);
+    assert.equal(overdueRow.status, 'delayed', 'Overdue active task must automatically transition to delayed');
+
+    // Super Admin reassigns overdue support task to Deputy Super Admin (also eligible)
+    const reassignRes = await jsonFetch(`/api/admin/tasks/${overdueTaskId}`, {
+      method: 'PATCH',
+      headers: { Authorization: `Bearer ${owner.token}` },
+      body: JSON.stringify({
+        assigned_to_id: deputySuper.user.id,
+        staff_notes: 'إعادة إسناد بسبب التأخير',
+      }),
+    });
+    assert.equal(reassignRes.status, 200, JSON.stringify(reassignRes.body));
+    assert.equal(reassignRes.body.task.assigned_to_id, deputySuper.user.id);
+
+    db.close();
+    console.log('PASS: Enriched dashboard, admin notifications, RBAC task assignment, duplicate guard, lifecycle, and overdue sweep verified.');
     console.log('\nALL OTLOBHA ADMIN RBAC & SMART OPS TESTS PASSED!');
   } catch (err) {
     console.error('\nADMIN OPS TEST FAILURE:', err);

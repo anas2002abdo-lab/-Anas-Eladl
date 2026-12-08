@@ -1,13 +1,16 @@
 import 'dart:async';
 import 'dart:convert';
+import 'package:firebase_core/firebase_core.dart';
 import 'package:firebase_messaging/firebase_messaging.dart';
 import 'package:flutter/material.dart';
+import 'package:flutter/services.dart';
 import 'package:flutter_localizations/flutter_localizations.dart';
 import 'package:web_socket_channel/io.dart';
 import 'package:web_socket_channel/web_socket_channel.dart';
 
 import 'core/admin_api_client.dart';
 import 'core/admin_push_service.dart';
+import 'core/admin_theme.dart';
 import 'core/ws_backoff.dart';
 import 'screens/admin_login_screen.dart';
 import 'screens/alerts_center_screen.dart';
@@ -18,16 +21,21 @@ import 'screens/orders_monitor_screen.dart';
 import 'screens/role_dashboard_screen.dart';
 import 'screens/staff_and_governance_screen.dart';
 import 'screens/support_center_screen.dart';
+import 'screens/tasks_screen.dart';
 import 'screens/unified_search_screen.dart';
 import 'widgets/admin_ui.dart';
 
-void main() {
+Future<void> main() async {
   WidgetsFlutterBinding.ensureInitialized();
   try {
+    if (Firebase.apps.isEmpty) {
+      await Firebase.initializeApp().timeout(const Duration(seconds: 4));
+    }
     FirebaseMessaging.onBackgroundMessage(otlobhaAdminBackgroundHandler);
   } catch (e) {
-    debugPrint('[OtlobhaAdmin] Background push registration skipped: $e');
+    debugPrint('[OtlobhaAdmin] Firebase/Background push init note: $e');
   }
+  await AdminThemeController.instance.load();
   runApp(const OtlobhaAdminApp());
 }
 
@@ -36,33 +44,25 @@ class OtlobhaAdminApp extends StatelessWidget {
 
   @override
   Widget build(BuildContext context) {
-    return MaterialApp(
-      title: 'اطلبها الإدارة',
-      debugShowCheckedModeBanner: false,
-      locale: const Locale('ar', 'EG'),
-      supportedLocales: const [Locale('ar', 'EG'), Locale('ar'), Locale('en')],
-      localizationsDelegates: const [
-        GlobalMaterialLocalizations.delegate,
-        GlobalWidgetsLocalizations.delegate,
-        GlobalCupertinoLocalizations.delegate,
-      ],
-      theme: ThemeData(
-        useMaterial3: true,
-        colorScheme: ColorScheme.fromSeed(
-          seedColor: AdminColors.primary,
-          primary: AdminColors.primary,
-          secondary: AdminColors.accent,
-          surface: Colors.white,
-        ),
-        scaffoldBackgroundColor: AdminColors.canvas,
-        appBarTheme: const AppBarTheme(
-          backgroundColor: Colors.white,
-          foregroundColor: AdminColors.ink,
-          elevation: 0.5,
-          centerTitle: false,
-        ),
-      ),
-      home: const AdminRootGate(),
+    return AnimatedBuilder(
+      animation: AdminThemeController.instance,
+      builder: (context, _) {
+        return MaterialApp(
+          title: 'اطلبها الإدارة',
+          debugShowCheckedModeBanner: false,
+          locale: const Locale('ar', 'EG'),
+          supportedLocales: const [Locale('ar', 'EG'), Locale('ar'), Locale('en')],
+          localizationsDelegates: const [
+            GlobalMaterialLocalizations.delegate,
+            GlobalWidgetsLocalizations.delegate,
+            GlobalCupertinoLocalizations.delegate,
+          ],
+          themeMode: AdminThemeController.instance.themeMode,
+          theme: buildAdminLightTheme(),
+          darkTheme: buildAdminDarkTheme(),
+          home: const AdminRootGate(),
+        );
+      },
     );
   }
 }
@@ -92,18 +92,24 @@ class _AdminRootGateState extends State<AdminRootGate> {
 
   @override
   Widget build(BuildContext context) {
+    final p = AdminPalette.of(context);
     if (_booting) {
-      return const Directionality(
+      return Directionality(
         textDirection: TextDirection.rtl,
         child: Scaffold(
-          backgroundColor: Colors.white,
+          backgroundColor: p.bg,
           body: Center(
             child: Column(
               mainAxisSize: MainAxisSize.min,
               children: [
-                CircularProgressIndicator(color: AdminColors.primary),
-                SizedBox(height: 14),
-                Text('جارٍ تهيئة مركز الإدارة...', style: TextStyle(fontWeight: FontWeight.w700)),
+                const OtlobhaBrandMark(size: 46, subtitle: 'لوحة التحكم الإدارية'),
+                const SizedBox(height: 22),
+                const CircularProgressIndicator(color: AdminPalette.orange),
+                const SizedBox(height: 14),
+                Text(
+                  'جارٍ تهيئة مركز الإدارة...',
+                  style: TextStyle(color: p.ink, fontWeight: FontWeight.w700),
+                ),
               ],
             ),
           ),
@@ -158,11 +164,16 @@ class AdminShell extends StatefulWidget {
   State<AdminShell> createState() => _AdminShellState();
 }
 
-class _AdminShellState extends State<AdminShell> {
+class _AdminShellState extends State<AdminShell> with WidgetsBindingObserver {
+  final GlobalKey<ScaffoldState> _scaffoldKey = GlobalKey<ScaffoldState>();
+
   String _activeKey = 'dashboard';
+  final List<String> _navHistory = <String>[];
   String _ordersInitialFilter = 'all';
   int _fleetInitialTab = 0;
+  String? _focusedTaskId;
   bool _loadingDashboard = true;
+  bool _wsConnected = false;
   Map<String, dynamic>? _dashboardData;
 
   WebSocketChannel? _wsChannel;
@@ -173,6 +184,7 @@ class _AdminShellState extends State<AdminShell> {
   @override
   void initState() {
     super.initState();
+    WidgetsBinding.instance.addObserver(this);
     _initPushAndSync();
     _loadDashboard();
     _connectWebSocket();
@@ -181,10 +193,22 @@ class _AdminShellState extends State<AdminShell> {
   @override
   void dispose() {
     _disposed = true;
+    WidgetsBinding.instance.removeObserver(this);
     _wsBackoff.dispose();
     _wsSub?.cancel();
     _wsChannel?.sink.close();
     super.dispose();
+  }
+
+  @override
+  void didChangeAppLifecycleState(AppLifecycleState state) {
+    if (state == AppLifecycleState.resumed && mounted) {
+      unawaited(AdminPushNotificationService.instance.syncTokenToBackend(widget.api));
+      _loadDashboard();
+      if (!_wsConnected) {
+        _connectWebSocket();
+      }
+    }
   }
 
   Future<void> _initPushAndSync() async {
@@ -198,25 +222,82 @@ class _AdminShellState extends State<AdminShell> {
     await AdminPushNotificationService.instance.syncTokenToBackend(widget.api);
   }
 
+  void _navigateToKey(String targetKey, {bool recordHistory = true}) {
+    if (_activeKey == targetKey) return;
+    setState(() {
+      if (recordHistory) {
+        _navHistory.remove(targetKey);
+        _navHistory.add(_activeKey);
+        if (_navHistory.length > 15) {
+          _navHistory.removeAt(0);
+        }
+      }
+      _activeKey = targetKey;
+    });
+  }
+
   void _handlePushTap(Map<String, dynamic> data) {
     if (!mounted) return;
-    final orderId = data['order_id']?.toString();
-    final alertId = data['alert_id']?.toString();
-    if (orderId != null && orderId.isNotEmpty && widget.user.canViewOrders) {
-      Navigator.of(context).push(
-        MaterialPageRoute(
-          builder: (_) => OrderDetailScreen(
-            api: widget.api,
-            user: widget.user,
-            orderId: orderId,
-          ),
-        ),
-      );
+    final deepLink = (data['deep_link'] ?? '').toString().trim();
+    final taskId = (data['task_id'] ?? '').toString().trim();
+    final orderId = (data['order_id'] ?? '').toString().trim();
+    final alertId = (data['alert_id'] ?? '').toString().trim();
+
+    if (taskId.isNotEmpty) {
+      setState(() => _focusedTaskId = taskId);
+      _navigateToKey('tasks');
       return;
     }
-    if (alertId != null && alertId.isNotEmpty) {
-      setState(() => _activeKey = 'alerts');
+    if (deepLink.startsWith('task:')) {
+      final id = deepLink.substring(5).trim();
+      if (id.isNotEmpty) {
+        setState(() => _focusedTaskId = id);
+      }
+      _navigateToKey('tasks');
+      return;
     }
+    if (orderId.isNotEmpty && widget.user.canViewOrders) {
+      _openOrderDetail(orderId);
+      return;
+    }
+    if (deepLink.startsWith('order:') && widget.user.canViewOrders) {
+      final id = deepLink.substring(6).trim();
+      if (id.isNotEmpty) {
+        _openOrderDetail(id);
+        return;
+      }
+    }
+    if (alertId.isNotEmpty || deepLink == 'alerts' || deepLink == 'notifications') {
+      _navigateToKey('alerts');
+      return;
+    }
+    if (deepLink == 'tasks') {
+      _navigateToKey('tasks');
+    } else if (deepLink == 'orders' && widget.user.canViewOrders) {
+      _navigateToKey('orders');
+    } else if (deepLink == 'support' && widget.user.canViewSupport) {
+      _navigateToKey('support');
+    } else if (deepLink == 'finance' && widget.user.canViewFinance) {
+      _navigateToKey('finance');
+    } else if (deepLink == 'fleet' && widget.user.canViewFleet) {
+      _fleetInitialTab = 0;
+      _navigateToKey('fleet_merchants');
+    } else {
+      _navigateToKey('alerts');
+    }
+  }
+
+  void _openOrderDetail(String orderId) {
+    if (!mounted || orderId.isEmpty) return;
+    Navigator.of(context).push(
+      MaterialPageRoute(
+        builder: (_) => OrderDetailScreen(
+          api: widget.api,
+          user: widget.user,
+          orderId: orderId,
+        ),
+      ),
+    );
   }
 
   Future<void> _loadDashboard() async {
@@ -248,6 +329,7 @@ class _AdminShellState extends State<AdminShell> {
       final wsUri = Uri.parse(widget.api.adminWebSocketUrl);
       _wsChannel = IOWebSocketChannel.connect(wsUri, headers: widget.api.wsHeaders);
       _wsBackoff.onConnected();
+      if (mounted) setState(() => _wsConnected = true);
       _wsSub = _wsChannel!.stream.listen(
         (raw) {
           if (_disposed || !mounted) return;
@@ -258,8 +340,12 @@ class _AdminShellState extends State<AdminShell> {
             }
           } catch (_) {}
         },
-        onError: (_) => _scheduleReconnect(),
+        onError: (_) {
+          if (mounted) setState(() => _wsConnected = false);
+          _scheduleReconnect();
+        },
         onDone: () {
+          if (mounted) setState(() => _wsConnected = false);
           final closeCode = _wsChannel?.closeCode;
           if (closeCode == 4401) {
             widget.api.clearLocalSession().then((_) {
@@ -271,6 +357,7 @@ class _AdminShellState extends State<AdminShell> {
         },
       );
     } catch (_) {
+      if (mounted) setState(() => _wsConnected = false);
       _scheduleReconnect();
     }
   }
@@ -290,6 +377,16 @@ class _AdminShellState extends State<AdminShell> {
         showAdminSnack(context, title, isError: sev == 'urgent');
       }
       _loadDashboard();
+    } else if (type == 'admin:task') {
+      final task = msg['task'];
+      if (task is Map) {
+        final assigneeId = (task['assigned_to_id'] ?? '').toString();
+        final title = (task['title_ar'] ?? 'تحديث مهمة').toString();
+        if (assigneeId == widget.user.id || widget.user.isSuperAdmin) {
+          showAdminSnack(context, 'مهمة إدارية: $title');
+        }
+      }
+      _loadDashboard();
     } else if (type.startsWith('order:') ||
         type.startsWith('complaint:') ||
         type.startsWith('settlement:') ||
@@ -298,21 +395,106 @@ class _AdminShellState extends State<AdminShell> {
     }
   }
 
+  Future<void> _confirmAndLogout() async {
+    final confirmed = await showDialog<bool>(
+      context: context,
+      builder: (ctx) => Directionality(
+        textDirection: TextDirection.rtl,
+        child: AlertDialog(
+          title: const Text('تسجيل الخروج', style: TextStyle(fontWeight: FontWeight.w800)),
+          content: const Text('هل تريد تسجيل الخروج من حساب الإدارة على هذا الجهاز؟'),
+          actions: [
+            TextButton(
+              onPressed: () => Navigator.pop(ctx, false),
+              child: const Text('إلغاء'),
+            ),
+            FilledButton(
+              style: FilledButton.styleFrom(backgroundColor: AdminPalette.danger),
+              onPressed: () => Navigator.pop(ctx, true),
+              child: const Text('تسجيل الخروج'),
+            ),
+          ],
+        ),
+      ),
+    );
+    if (confirmed != true || !mounted) return;
+    await AdminPushNotificationService.instance.unsubscribeAllTopicsOnLogout();
+    await widget.api.logout(
+      fcmToken: AdminPushNotificationService.instance.currentToken,
+      deviceId: AdminPushNotificationService.instance.deviceId,
+    );
+    if (mounted) widget.onLoggedOut();
+  }
+
+  Future<void> _handleHardwareBack() async {
+    // 1. Close open Drawer first
+    if (_scaffoldKey.currentState?.isDrawerOpen == true) {
+      Navigator.of(context).pop();
+      return;
+    }
+
+    // 2. Pop back through real tab navigation history
+    if (_navHistory.isNotEmpty) {
+      final prev = _navHistory.removeLast();
+      setState(() => _activeKey = prev);
+      return;
+    }
+
+    // 3. If not on Dashboard, return to Dashboard before considering exit
+    if (_activeKey != 'dashboard') {
+      setState(() => _activeKey = 'dashboard');
+      return;
+    }
+
+    // 4. On Dashboard: confirm before exiting app to prevent accidental exit
+    final shouldExit = await showDialog<bool>(
+      context: context,
+      builder: (ctx) => Directionality(
+        textDirection: TextDirection.rtl,
+        child: AlertDialog(
+          title: const Text('تأكيد الخروج', style: TextStyle(fontWeight: FontWeight.w800)),
+          content: const Text('هل تريد إغلاق تطبيق اطلبها الإدارة؟'),
+          actions: [
+            TextButton(
+              onPressed: () => Navigator.pop(ctx, false),
+              child: const Text('البقاء في التطبيق'),
+            ),
+            FilledButton(
+              style: FilledButton.styleFrom(backgroundColor: AdminPalette.orange),
+              onPressed: () => Navigator.pop(ctx, true),
+              child: const Text('خروج'),
+            ),
+          ],
+        ),
+      ),
+    );
+
+    if (shouldExit == true) {
+      await SystemNavigator.pop();
+    }
+  }
+
   List<_NavItem> _buildNavItems() {
     final alertsMap = (_dashboardData?['alerts'] as Map?)?.cast<String, dynamic>();
+    final tasksMap = (_dashboardData?['tasks'] as Map?)?.cast<String, dynamic>();
     final openAlerts = int.tryParse('${alertsMap?['open'] ?? 0}') ?? 0;
+    final openTasks = int.tryParse(
+          '${widget.user.isSuperAdmin ? (tasksMap?['total_open'] ?? 0) : (tasksMap?['my_open_count'] ?? 0)}',
+        ) ??
+        0;
 
     final items = <_NavItem>[
       _NavItem(
         keyId: 'dashboard',
         label: 'الرئيسية',
-        icon: Icons.dashboard_outlined,
+        icon: Icons.home_rounded,
         builder: (_) => RoleDashboardScreen(
           user: widget.user,
           dashboardData: _dashboardData,
           loading: _loadingDashboard,
           onRefresh: _loadDashboard,
           onNavigateTo: _handleQuickNavigate,
+          onOpenOrder: _openOrderDetail,
         ),
       ),
     ];
@@ -322,7 +504,7 @@ class _AdminShellState extends State<AdminShell> {
         _NavItem(
           keyId: 'orders',
           label: 'الطلبات',
-          icon: Icons.receipt_long_outlined,
+          icon: Icons.shopping_cart_rounded,
           builder: (_) => OrdersMonitorScreen(
             api: widget.api,
             user: widget.user,
@@ -332,12 +514,27 @@ class _AdminShellState extends State<AdminShell> {
       );
     }
 
+    items.add(
+      _NavItem(
+        keyId: 'tasks',
+        label: 'المهام والتكليفات',
+        icon: Icons.assignment_turned_in_rounded,
+        badgeCount: openTasks,
+        builder: (_) => TasksScreen(
+          api: widget.api,
+          user: widget.user,
+          initialTaskId: _focusedTaskId,
+          onTasksChanged: _loadDashboard,
+        ),
+      ),
+    );
+
     if (widget.user.canViewFleet || widget.user.canViewMerchants) {
       items.add(
         _NavItem(
           keyId: 'fleet_merchants',
-          label: 'الأسطول والمتاجر',
-          icon: Icons.store_mall_directory_outlined,
+          label: 'الكباتن والمتاجر',
+          icon: Icons.delivery_dining_rounded,
           builder: (_) => FleetAndMerchantsScreen(
             api: widget.api,
             user: widget.user,
@@ -347,23 +544,12 @@ class _AdminShellState extends State<AdminShell> {
       );
     }
 
-    if (widget.user.canViewSupport) {
-      items.add(
-        _NavItem(
-          keyId: 'support',
-          label: 'الدعم والمحادثات',
-          icon: Icons.support_agent_outlined,
-          builder: (_) => SupportCenterScreen(api: widget.api, user: widget.user),
-        ),
-      );
-    }
-
     if (widget.user.canViewFinance) {
       items.add(
         _NavItem(
           keyId: 'finance',
-          label: 'المالية والتقارير',
-          icon: Icons.account_balance_wallet_outlined,
+          label: 'التقارير والمالية',
+          icon: Icons.bar_chart_rounded,
           builder: (_) => FinanceHubScreen(api: widget.api, user: widget.user),
         ),
       );
@@ -372,18 +558,29 @@ class _AdminShellState extends State<AdminShell> {
     items.add(
       _NavItem(
         keyId: 'alerts',
-        label: 'التنبيهات',
-        icon: Icons.notifications_active_outlined,
+        label: 'الإشعارات',
+        icon: Icons.notifications_rounded,
         badgeCount: openAlerts,
         builder: (_) => AlertsCenterScreen(api: widget.api, user: widget.user),
       ),
     );
 
+    if (widget.user.canViewSupport) {
+      items.add(
+        _NavItem(
+          keyId: 'support',
+          label: 'المساعدة والدعم',
+          icon: Icons.headset_mic_rounded,
+          builder: (_) => SupportCenterScreen(api: widget.api, user: widget.user),
+        ),
+      );
+    }
+
     items.add(
       _NavItem(
         keyId: 'governance',
-        label: widget.user.canManageStaff ? 'الحوكمة' : 'الإعدادات',
-        icon: widget.user.canManageStaff ? Icons.admin_panel_settings_outlined : Icons.settings_outlined,
+        label: widget.user.canManageStaff ? 'الإعدادات والحوكمة' : 'الإعدادات',
+        icon: Icons.settings_rounded,
         builder: (_) => StaffAndGovernanceScreen(
           api: widget.api,
           user: widget.user,
@@ -396,135 +593,566 @@ class _AdminShellState extends State<AdminShell> {
   }
 
   void _handleQuickNavigate(String dest) {
-    setState(() {
-      switch (dest) {
-        case 'orders_unassigned':
-          _ordersInitialFilter = 'unassigned';
-          _activeKey = 'orders';
-          break;
-        case 'orders':
-          _ordersInitialFilter = 'all';
-          _activeKey = 'orders';
-          break;
-        case 'fleet':
-          _fleetInitialTab = 0;
-          _activeKey = 'fleet_merchants';
-          break;
-        case 'merchants':
-          _fleetInitialTab = 1;
-          _activeKey = 'fleet_merchants';
-          break;
-        case 'support':
-          _activeKey = 'support';
-          break;
-        case 'finance':
-        case 'reports':
-          _activeKey = 'finance';
-          break;
-        case 'alerts':
-          _activeKey = 'alerts';
-          break;
-        case 'staff':
-        case 'activity':
-        case 'governance':
-          _activeKey = 'governance';
-          break;
-        default:
-          _activeKey = 'dashboard';
+    switch (dest) {
+      case 'orders_unassigned':
+        _ordersInitialFilter = 'unassigned';
+        _navigateToKey('orders');
+        break;
+      case 'orders':
+        _ordersInitialFilter = 'all';
+        _navigateToKey('orders');
+        break;
+      case 'tasks':
+        _navigateToKey('tasks');
+        break;
+      case 'fleet':
+        _fleetInitialTab = 0;
+        _navigateToKey('fleet_merchants');
+        break;
+      case 'merchants':
+        _fleetInitialTab = 1;
+        _navigateToKey('fleet_merchants');
+        break;
+      case 'support':
+        _navigateToKey('support');
+        break;
+      case 'finance':
+      case 'reports':
+        _navigateToKey('finance');
+        break;
+      case 'alerts':
+        _navigateToKey('alerts');
+        break;
+      case 'staff':
+      case 'activity':
+      case 'governance':
+        _navigateToKey('governance');
+        break;
+      default:
+        _navigateToKey('dashboard');
+    }
+  }
+
+  List<_NavItem> _selectBottomItems(List<_NavItem> all) {
+    // Keep bottom bar crisp (4 items matching mockup: الرئيسية، المهام/التقارير، الإشعارات، الطلبات/المساعدة)
+    final preferredOrder = <String>[
+      'dashboard',
+      if (widget.user.canViewOrders) 'orders',
+      'tasks',
+      'alerts',
+      if (widget.user.canViewFinance) 'finance',
+      if (widget.user.canViewSupport) 'support',
+    ];
+    final result = <_NavItem>[];
+    for (final k in preferredOrder) {
+      final idx = all.indexWhere((n) => n.keyId == k);
+      if (idx >= 0 && result.length < 4) {
+        result.add(all[idx]);
       }
-    });
+    }
+    return result;
   }
 
   @override
   Widget build(BuildContext context) {
+    final p = AdminPalette.of(context);
     final navItems = _buildNavItems();
     var currentIndex = navItems.indexWhere((n) => n.keyId == _activeKey);
     if (currentIndex < 0) currentIndex = 0;
     final activeItem = navItems[currentIndex];
-
-    // Material NavigationBar supports max 5 destinations comfortably; overflow goes into drawer automatically
-    final bottomItems = navItems.length <= 5 ? navItems : navItems.sublist(0, 4);
-    final hasOverflowDrawer = navItems.length > 5;
+    final bottomItems = _selectBottomItems(navItems);
+    final alertsMap = (_dashboardData?['alerts'] as Map?)?.cast<String, dynamic>();
+    final openAlerts = int.tryParse('${alertsMap?['open'] ?? 0}') ?? 0;
 
     return Directionality(
       textDirection: TextDirection.rtl,
-      child: Scaffold(
-        appBar: AppBar(
-          title: Column(
-            crossAxisAlignment: CrossAxisAlignment.start,
-            children: [
-              Text(activeItem.label, style: const TextStyle(fontWeight: FontWeight.w800, fontSize: 16.5)),
-              Text(widget.user.roleNameAr, style: const TextStyle(fontSize: 11.5, color: AdminColors.muted)),
-            ],
-          ),
-          actions: [
-            IconButton(
-              tooltip: 'بحث مركزي',
-              icon: const Icon(Icons.search),
-              onPressed: () {
-                Navigator.of(context).push(
-                  MaterialPageRoute(
-                    builder: (_) => UnifiedSearchScreen(api: widget.api, user: widget.user),
+      child: PopScope(
+        canPop: false,
+        onPopInvokedWithResult: (didPop, _) {
+          if (didPop) return;
+          _handleHardwareBack();
+        },
+        child: Scaffold(
+          key: _scaffoldKey,
+          backgroundColor: p.bg,
+          appBar: AppBar(
+            backgroundColor: p.bg,
+            elevation: 0,
+            automaticallyImplyLeading: false,
+            toolbarHeight: 62,
+            titleSpacing: 12,
+            title: Row(
+              children: [
+                // Right side (RTL start): Hamburger Drawer Button
+                InkWell(
+                  onTap: () => _scaffoldKey.currentState?.openDrawer(),
+                  borderRadius: BorderRadius.circular(12),
+                  child: Container(
+                    width: 40,
+                    height: 40,
+                    decoration: BoxDecoration(
+                      color: p.isDark ? const Color(0xFF23255B) : p.surfaceAlt,
+                      borderRadius: BorderRadius.circular(12),
+                      border: Border.all(color: p.border),
+                    ),
+                    child: Icon(Icons.menu_rounded, color: p.ink, size: 22),
                   ),
-                );
-              },
-            ),
-            IconButton(
-              tooltip: 'تحديث',
-              icon: const Icon(Icons.refresh),
-              onPressed: _loadDashboard,
-            ),
-          ],
-        ),
-        drawer: hasOverflowDrawer
-            ? Drawer(
-                child: SafeArea(
-                  child: Column(
+                ),
+                const SizedBox(width: 8),
+                // Center: Brand Logo & Active screen title
+                Expanded(
+                  child: Center(
+                    child: activeItem.keyId == 'dashboard'
+                        ? const OtlobhaBrandMark(size: 30, subtitle: 'لوحة التحكم الإدارية')
+                        : Column(
+                            mainAxisSize: MainAxisSize.min,
+                            children: [
+                              Text(
+                                activeItem.label,
+                                style: TextStyle(
+                                  color: p.ink,
+                                  fontSize: 15.5,
+                                  fontWeight: FontWeight.w800,
+                                ),
+                              ),
+                              Text(
+                                widget.user.roleNameAr,
+                                style: TextStyle(color: p.muted, fontSize: 11),
+                              ),
+                            ],
+                          ),
+                  ),
+                ),
+                // Left side (RTL end): Live chip + Search + Bell with badge
+                Container(
+                  padding: const EdgeInsets.symmetric(horizontal: 8, vertical: 4),
+                  decoration: BoxDecoration(
+                    color: p.surface,
+                    borderRadius: BorderRadius.circular(18),
+                    border: Border.all(color: p.border),
+                  ),
+                  child: Row(
+                    mainAxisSize: MainAxisSize.min,
                     children: [
-                      UserAccountsDrawerHeader(
-                        decoration: const BoxDecoration(color: AdminColors.primary),
-                        accountName: Text(widget.user.fullName, style: const TextStyle(fontWeight: FontWeight.w800)),
-                        accountEmail: Text('${widget.user.roleNameAr}\n${widget.user.email}'),
+                      Container(
+                        width: 7,
+                        height: 7,
+                        decoration: BoxDecoration(
+                          color: _wsConnected ? AdminPalette.emerald : AdminPalette.warning,
+                          shape: BoxShape.circle,
+                        ),
                       ),
-                      Expanded(
-                        child: ListView(
-                          children: navItems.map((item) {
-                            final selected = item.keyId == activeItem.keyId;
-                            return ListTile(
-                              selected: selected,
-                              selectedColor: AdminColors.primary,
-                              leading: Icon(item.icon),
-                              title: Text(item.label, style: const TextStyle(fontWeight: FontWeight.w700)),
-                              trailing: item.badgeCount > 0
-                                  ? StatusPill(text: '${item.badgeCount}', color: AdminColors.danger)
-                                  : null,
-                              onTap: () {
-                                Navigator.pop(context);
-                                setState(() => _activeKey = item.keyId);
-                              },
-                            );
-                          }).toList(),
+                      const SizedBox(width: 5),
+                      Text(
+                        _wsConnected ? 'متصل الآن' : 'تحديث...',
+                        style: TextStyle(
+                          color: p.ink,
+                          fontSize: 10.5,
+                          fontWeight: FontWeight.w700,
                         ),
                       ),
                     ],
                   ),
                 ),
-              )
-            : null,
-        body: activeItem.builder(context),
-        bottomNavigationBar: NavigationBar(
-          selectedIndex: bottomItems.indexWhere((b) => b.keyId == activeItem.keyId).clamp(0, bottomItems.length - 1).toInt(),
-          onDestinationSelected: (idx) {
-            setState(() => _activeKey = bottomItems[idx].keyId);
-          },
-          destinations: bottomItems.map((item) {
-            return NavigationDestination(
-              icon: item.badgeCount > 0
-                  ? Badge(label: Text('${item.badgeCount}'), child: Icon(item.icon))
-                  : Icon(item.icon),
-              label: item.label,
-            );
-          }).toList(),
+                const SizedBox(width: 4),
+                IconButton(
+                  tooltip: 'بحث مركزي',
+                  visualDensity: VisualDensity.compact,
+                  icon: Icon(Icons.search_rounded, color: p.ink, size: 22),
+                  onPressed: () {
+                    Navigator.of(context).push(
+                      MaterialPageRoute(
+                        builder: (_) => UnifiedSearchScreen(api: widget.api, user: widget.user),
+                      ),
+                    );
+                  },
+                ),
+                InkWell(
+                  onTap: () => _navigateToKey('alerts'),
+                  borderRadius: BorderRadius.circular(20),
+                  child: Padding(
+                    padding: const EdgeInsets.all(4),
+                    child: Stack(
+                      clipBehavior: Clip.none,
+                      children: [
+                        Icon(Icons.notifications_none_rounded, color: p.ink, size: 24),
+                        if (openAlerts > 0)
+                          Positioned(
+                            top: -4,
+                            left: -4,
+                            child: Container(
+                              padding: const EdgeInsets.symmetric(horizontal: 5, vertical: 1),
+                              decoration: const BoxDecoration(
+                                color: AdminPalette.danger,
+                                shape: BoxShape.rectangle,
+                                borderRadius: BorderRadius.all(Radius.circular(10)),
+                              ),
+                              child: Text(
+                                openAlerts > 99 ? '99+' : '$openAlerts',
+                                style: const TextStyle(
+                                  color: Colors.white,
+                                  fontSize: 10,
+                                  fontWeight: FontWeight.w900,
+                                ),
+                              ),
+                            ),
+                          ),
+                      ],
+                    ),
+                  ),
+                ),
+              ],
+            ),
+          ),
+          drawer: _buildSideDrawer(p, navItems, activeItem.keyId),
+          // IndexedStack preserves scroll position and state of visited screens when switching back
+          body: IndexedStack(
+            index: currentIndex,
+            children: navItems.map((item) => item.builder(context)).toList(),
+          ),
+          bottomNavigationBar: _buildBottomBar(p, bottomItems, activeItem.keyId),
+        ),
+      ),
+    );
+  }
+
+  Widget _buildSideDrawer(AdminPalette p, List<_NavItem> navItems, String activeKey) {
+    final isDark = AdminThemeController.instance.isDark;
+    return Drawer(
+      width: 295,
+      backgroundColor: p.navBg,
+      shape: const RoundedRectangleBorder(
+        borderRadius: BorderRadius.horizontal(left: Radius.circular(24)),
+      ),
+      child: SafeArea(
+        child: Column(
+          children: [
+            // Brand Header matching reference mockup
+            Padding(
+              padding: const EdgeInsets.fromLTRB(18, 18, 18, 14),
+              child: Column(
+                children: [
+                  const OtlobhaBrandMark(size: 42, subtitle: 'إدارة أسهل .. لعمل أكبر'),
+                  const SizedBox(height: 12),
+                  Container(
+                    padding: const EdgeInsets.symmetric(horizontal: 12, vertical: 8),
+                    decoration: BoxDecoration(
+                      color: p.surfaceAlt,
+                      borderRadius: BorderRadius.circular(14),
+                      border: Border.all(color: p.border),
+                    ),
+                    child: Row(
+                      children: [
+                        const CircleAvatar(
+                          radius: 17,
+                          backgroundColor: AdminPalette.purple,
+                          child: Icon(Icons.person_rounded, color: Colors.white, size: 19),
+                        ),
+                        const SizedBox(width: 10),
+                        Expanded(
+                          child: Column(
+                            crossAxisAlignment: CrossAxisAlignment.start,
+                            children: [
+                              Text(
+                                widget.user.fullName,
+                                maxLines: 1,
+                                overflow: TextOverflow.ellipsis,
+                                style: TextStyle(
+                                  color: p.ink,
+                                  fontSize: 13,
+                                  fontWeight: FontWeight.w800,
+                                ),
+                              ),
+                              Text(
+                                widget.user.roleNameAr,
+                                maxLines: 1,
+                                overflow: TextOverflow.ellipsis,
+                                style: const TextStyle(
+                                  color: AdminPalette.orange,
+                                  fontSize: 11,
+                                  fontWeight: FontWeight.w700,
+                                ),
+                              ),
+                            ],
+                          ),
+                        ),
+                      ],
+                    ),
+                  ),
+                ],
+              ),
+            ),
+
+            // Role-scoped Navigation Items with glowing purple active pill & orange side accent
+            Expanded(
+              child: ListView(
+                padding: const EdgeInsets.symmetric(horizontal: 12, vertical: 4),
+                children: navItems.map((item) {
+                  final selected = item.keyId == activeKey;
+                  return Padding(
+                    padding: const EdgeInsets.only(bottom: 6),
+                    child: InkWell(
+                      onTap: () {
+                        Navigator.of(context).pop();
+                        _navigateToKey(item.keyId);
+                      },
+                      borderRadius: BorderRadius.circular(14),
+                      child: Container(
+                        padding: const EdgeInsets.symmetric(horizontal: 14, vertical: 11),
+                        decoration: BoxDecoration(
+                          gradient: selected
+                              ? const LinearGradient(
+                                  colors: [Color(0xFF9333EA), Color(0xFF5B21B6)],
+                                  begin: Alignment.centerRight,
+                                  end: Alignment.centerLeft,
+                                )
+                              : null,
+                          borderRadius: BorderRadius.circular(14),
+                          border: selected
+                              ? const Border(
+                                  right: BorderSide(color: AdminPalette.orange, width: 4),
+                                )
+                              : null,
+                        ),
+                        child: Row(
+                          children: [
+                            Icon(
+                              item.icon,
+                              size: 21,
+                              color: selected ? Colors.white : p.muted,
+                            ),
+                            const SizedBox(width: 12),
+                            Expanded(
+                              child: Text(
+                                item.label,
+                                style: TextStyle(
+                                  color: selected ? Colors.white : p.ink,
+                                  fontSize: 13.5,
+                                  fontWeight: selected ? FontWeight.w800 : FontWeight.w700,
+                                ),
+                              ),
+                            ),
+                            if (item.badgeCount > 0)
+                              Container(
+                                padding: const EdgeInsets.symmetric(horizontal: 7, vertical: 2),
+                                decoration: BoxDecoration(
+                                  color: AdminPalette.danger,
+                                  borderRadius: BorderRadius.circular(12),
+                                ),
+                                child: Text(
+                                  '${item.badgeCount}',
+                                  style: const TextStyle(
+                                    color: Colors.white,
+                                    fontSize: 11,
+                                    fontWeight: FontWeight.w800,
+                                  ),
+                                ),
+                              ),
+                          ],
+                        ),
+                      ),
+                    ),
+                  );
+                }).toList(),
+              ),
+            ),
+
+            // Dark/Light Mode Switch matching reference mockup
+            Padding(
+              padding: const EdgeInsets.fromLTRB(14, 6, 14, 8),
+              child: Container(
+                padding: const EdgeInsets.symmetric(horizontal: 14, vertical: 4),
+                decoration: BoxDecoration(
+                  color: p.surfaceAlt,
+                  borderRadius: BorderRadius.circular(14),
+                  border: Border.all(color: p.border),
+                ),
+                child: Row(
+                  children: [
+                    Icon(
+                      isDark ? Icons.dark_mode_rounded : Icons.light_mode_rounded,
+                      color: isDark ? AdminPalette.purpleGlow : AdminPalette.orange,
+                      size: 20,
+                    ),
+                    const SizedBox(width: 10),
+                    Expanded(
+                      child: Text(
+                        isDark ? 'الوضع الليلي' : 'الوضع النهاري',
+                        style: TextStyle(color: p.ink, fontSize: 13, fontWeight: FontWeight.w700),
+                      ),
+                    ),
+                    Switch(
+                      value: isDark,
+                      activeColor: Colors.white,
+                      activeTrackColor: AdminPalette.purpleBright,
+                      onChanged: (v) => AdminThemeController.instance.setDarkMode(v),
+                    ),
+                  ],
+                ),
+              ),
+            ),
+
+            // Promo Banner Card matching reference mockup
+            Padding(
+              padding: const EdgeInsets.fromLTRB(14, 0, 14, 10),
+              child: Container(
+                padding: const EdgeInsets.all(12),
+                decoration: BoxDecoration(
+                  gradient: const LinearGradient(
+                    colors: [Color(0xFF4C1D95), Color(0xFF1E1B4B)],
+                    begin: Alignment.topRight,
+                    end: Alignment.bottomLeft,
+                  ),
+                  borderRadius: BorderRadius.circular(16),
+                  border: Border.all(color: AdminPalette.purpleGlow.withValues(alpha: 0.4)),
+                ),
+                child: const Row(
+                  children: [
+                    Expanded(
+                      child: Column(
+                        crossAxisAlignment: CrossAxisAlignment.start,
+                        children: [
+                          Text(
+                            'اطلبها ..',
+                            style: TextStyle(
+                              color: Colors.white,
+                              fontSize: 13.5,
+                              fontWeight: FontWeight.w900,
+                            ),
+                          ),
+                          SizedBox(height: 2),
+                          Text(
+                            'منصة إدارة شاملة لخدمات التوصيل',
+                            style: TextStyle(
+                              color: Color(0xFFCBD5E1),
+                              fontSize: 11,
+                              fontWeight: FontWeight.w600,
+                            ),
+                          ),
+                        ],
+                      ),
+                    ),
+                    SizedBox(width: 8),
+                    Icon(Icons.rocket_launch_rounded, color: AdminPalette.orange, size: 28),
+                  ],
+                ),
+              ),
+            ),
+
+            // Red-outlined Logout Button matching reference mockup
+            Padding(
+              padding: const EdgeInsets.fromLTRB(14, 0, 14, 14),
+              child: SizedBox(
+                width: double.infinity,
+                child: OutlinedButton.icon(
+                  style: OutlinedButton.styleFrom(
+                    foregroundColor: AdminPalette.danger,
+                    side: const BorderSide(color: AdminPalette.danger, width: 1.4),
+                    padding: const EdgeInsets.symmetric(vertical: 12),
+                    shape: RoundedRectangleBorder(borderRadius: BorderRadius.circular(14)),
+                  ),
+                  onPressed: () {
+                    Navigator.of(context).pop();
+                    _confirmAndLogout();
+                  },
+                  icon: const Icon(Icons.logout_rounded, size: 19),
+                  label: const Text(
+                    'تسجيل الخروج',
+                    style: TextStyle(fontWeight: FontWeight.w800, fontSize: 13.5),
+                  ),
+                ),
+              ),
+            ),
+          ],
+        ),
+      ),
+    );
+  }
+
+  Widget _buildBottomBar(AdminPalette p, List<_NavItem> items, String activeKey) {
+    return Container(
+      decoration: BoxDecoration(
+        color: p.navBg,
+        borderRadius: const BorderRadius.vertical(top: Radius.circular(22)),
+        border: Border(top: BorderSide(color: p.border)),
+        boxShadow: [
+          BoxShadow(
+            color: Colors.black.withValues(alpha: p.isDark ? 0.35 : 0.08),
+            blurRadius: 16,
+            offset: const Offset(0, -4),
+          ),
+        ],
+      ),
+      child: SafeArea(
+        top: false,
+        child: SizedBox(
+          height: 64,
+          child: Row(
+            children: items.map((item) {
+              final selected = item.keyId == activeKey;
+              return Expanded(
+                child: InkWell(
+                  onTap: () => _navigateToKey(item.keyId),
+                  child: Column(
+                    mainAxisAlignment: MainAxisAlignment.center,
+                    children: [
+                      Stack(
+                        clipBehavior: Clip.none,
+                        children: [
+                          Icon(
+                            item.icon,
+                            size: 24,
+                            color: selected ? AdminPalette.orange : p.muted,
+                          ),
+                          if (item.badgeCount > 0)
+                            Positioned(
+                              top: -5,
+                              left: -8,
+                              child: Container(
+                                padding: const EdgeInsets.symmetric(horizontal: 5, vertical: 1),
+                                decoration: BoxDecoration(
+                                  color: AdminPalette.danger,
+                                  borderRadius: BorderRadius.circular(10),
+                                ),
+                                child: Text(
+                                  item.badgeCount > 99 ? '99+' : '${item.badgeCount}',
+                                  style: const TextStyle(
+                                    color: Colors.white,
+                                    fontSize: 9.5,
+                                    fontWeight: FontWeight.w900,
+                                  ),
+                                ),
+                              ),
+                            ),
+                        ],
+                      ),
+                      const SizedBox(height: 3),
+                      Text(
+                        item.label,
+                        maxLines: 1,
+                        overflow: TextOverflow.ellipsis,
+                        style: TextStyle(
+                          color: selected ? AdminPalette.orange : p.muted,
+                          fontSize: 11,
+                          fontWeight: selected ? FontWeight.w800 : FontWeight.w600,
+                        ),
+                      ),
+                      const SizedBox(height: 3),
+                      AnimatedContainer(
+                        duration: const Duration(milliseconds: 200),
+                        width: selected ? 34 : 0,
+                        height: 3,
+                        decoration: BoxDecoration(
+                          color: AdminPalette.orange,
+                          borderRadius: BorderRadius.circular(3),
+                        ),
+                      ),
+                    ],
+                  ),
+                ),
+              );
+            }).toList(),
+          ),
         ),
       ),
     );

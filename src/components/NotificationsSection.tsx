@@ -1,7 +1,36 @@
 import React, { useEffect, useMemo, useState } from 'react';
-import { Bell, Send, Smartphone, Truck, Store, Users, ExternalLink, Compass } from 'lucide-react';
+import {
+  Bell,
+  Send,
+  Smartphone,
+  Truck,
+  Store,
+  Users,
+  ExternalLink,
+  Compass,
+  ShieldCheck,
+  ClipboardList,
+  Clock,
+  CheckCircle2,
+  AlertTriangle,
+  RefreshCw,
+  UserCheck,
+  History,
+} from 'lucide-react';
 import { api } from '../lib/api.ts';
-import type { CaptainRecord, Language, NotificationRecord, NotificationTargetApp, ServiceZone } from '../shared/types.ts';
+import type {
+  AdminTaskAssignee,
+  AdminTaskEvent,
+  AdminTaskPriority,
+  AdminTaskRecord,
+  AdminTaskStatus,
+  AdminTaskType,
+  CaptainRecord,
+  Language,
+  NotificationRecord,
+  NotificationTargetApp,
+  ServiceZone,
+} from '../shared/types.ts';
 
 interface Props {
   lang: Language;
@@ -31,6 +60,10 @@ type RedirectKind =
   | 'verify_email'
   | 'kyc_upload'
   | 'notifications'
+  | 'tasks'
+  | 'alerts'
+  | 'finance'
+  | 'fleet'
   | 'url';
 
 interface SimpleCategory {
@@ -78,6 +111,7 @@ export const NotificationsSection: React.FC<Props> = ({ lang, zones, captains, o
   const [selectedProductId, setSelectedProductId] = useState<string>('');
   const [customUrl, setCustomUrl] = useState<string>('');
 
+  const [activeTab, setActiveTab] = useState<'broadcasts' | 'tasks'>('broadcasts');
   const [titleAr, setTitleAr] = useState<string>('');
   const [bodyAr, setBodyAr] = useState<string>('');
   const [sending, setSending] = useState<boolean>(false);
@@ -85,9 +119,42 @@ export const NotificationsSection: React.FC<Props> = ({ lang, zones, captains, o
     configured: boolean;
     source: string;
     project_id: string | null;
-    registered_devices: { total: number; customer: number; captain: number };
+    registered_devices: {
+      total: number;
+      customer: number;
+      captain: number;
+      merchant?: number;
+      admin?: number;
+    };
     auth_probe?: { ok: boolean; code?: string; message?: string };
   } | null>(null);
+
+  // Admin staff list & Operational Tasks assignment state
+  const [allAdminStaff, setAllAdminStaff] = useState<AdminTaskAssignee[]>([]);
+  const [taskType, setTaskType] = useState<AdminTaskType>('orders');
+  const [taskAssignees, setTaskAssignees] = useState<AdminTaskAssignee[]>([]);
+  const [taskAssigneeId, setTaskAssigneeId] = useState<string>('');
+  const [taskPriority, setTaskPriority] = useState<AdminTaskPriority>('important');
+  const [taskDueMinutes, setTaskDueMinutes] = useState<number>(60);
+  const [taskOrderId, setTaskOrderId] = useState<string>('');
+  const [taskTitle, setTaskTitle] = useState<string>('');
+  const [taskDesc, setTaskDesc] = useState<string>('');
+  const [creatingTask, setCreatingTask] = useState<boolean>(false);
+
+  const [tasksList, setTasksList] = useState<AdminTaskRecord[]>([]);
+  const [tasksSummary, setTasksSummary] = useState({
+    total: 0,
+    new_count: 0,
+    in_progress_count: 0,
+    delayed_count: 0,
+    completed_count: 0,
+  });
+  const [tasksStatusFilter, setTasksStatusFilter] = useState<string>('all');
+  const [tasksLoading, setTasksLoading] = useState<boolean>(false);
+  const [selectedTaskId, setSelectedTaskId] = useState<string | null>(null);
+  const [selectedTaskEvents, setSelectedTaskEvents] = useState<AdminTaskEvent[]>([]);
+  const [reassignTargetId, setReassignTargetId] = useState<string>('');
+  const [updatingTaskId, setUpdatingTaskId] = useState<string | null>(null);
 
   const unverifiedCustomersCount = customers.filter((c) => !Boolean(c.is_email_verified)).length;
 
@@ -135,12 +202,42 @@ export const NotificationsSection: React.FC<Props> = ({ lang, zones, captains, o
     loadHistory();
   }, [filterApp]);
 
+  const loadTasks = async (statusOverride?: string) => {
+    setTasksLoading(true);
+    try {
+      const st = statusOverride ?? tasksStatusFilter;
+      const res = await api.getAdminTasks(st === 'all' ? undefined : { status: st });
+      setTasksList(Array.isArray(res.tasks) ? res.tasks : []);
+      if (res.summary) setTasksSummary(res.summary);
+    } catch {
+      // Non-super-admin or offline fallback handled silently
+    } finally {
+      setTasksLoading(false);
+    }
+  };
+
+  useEffect(() => {
+    loadTasks();
+  }, [tasksStatusFilter]);
+
+  useEffect(() => {
+    api
+      .getAdminTaskAssignees(taskType)
+      .then((res) => {
+        const list = Array.isArray(res.assignees) ? res.assignees : [];
+        setTaskAssignees(list);
+        setTaskAssigneeId((prev) => (list.some((a) => a.id === prev) ? prev : list[0]?.id || ''));
+      })
+      .catch(() => setTaskAssignees([]));
+  }, [taskType]);
+
   useEffect(() => {
     Promise.all([
       api.getCategories().catch(() => []),
       api.getMerchants().catch(() => []),
       api.getProductsPaginated({ page: 1, limit: 100 }).catch(() => ({ items: [] })),
-    ]).then(([catRows, merRows, prodRes]) => {
+      api.getAdminTaskAssignees('general').catch(() => ({ assignees: [] })),
+    ]).then(([catRows, merRows, prodRes, staffRes]) => {
       if (Array.isArray(catRows)) setCategories(catRows);
       if (Array.isArray(merRows)) setMerchants(merRows);
       const prodList = Array.isArray((prodRes as any)?.items)
@@ -149,8 +246,83 @@ export const NotificationsSection: React.FC<Props> = ({ lang, zones, captains, o
         ? (prodRes as any).products
         : [];
       setProducts(prodList);
+      if (Array.isArray((staffRes as any)?.assignees)) {
+        setAllAdminStaff((staffRes as any).assignees);
+      }
     });
   }, []);
+
+  const handleCreateTask = async (e: React.FormEvent) => {
+    e.preventDefault();
+    if (!taskTitle.trim() || !taskDesc.trim() || !taskAssigneeId) {
+      onNotify(isAr ? 'يرجى استكمال عنوان المهمة والتفاصيل وتحديد الموظف المسؤول' : 'Fill task title, details, and assignee');
+      return;
+    }
+    setCreatingTask(true);
+    try {
+      const res = await api.createAdminTask({
+        title_ar: taskTitle.trim(),
+        description_ar: taskDesc.trim(),
+        task_type: taskType,
+        priority: taskPriority,
+        assigned_to_id: taskAssigneeId,
+        due_in_minutes: taskDueMinutes,
+        related_order_id: taskOrderId.trim() || undefined,
+      });
+      setTaskTitle('');
+      setTaskDesc('');
+      setTaskOrderId('');
+      await Promise.all([loadTasks(), loadHistory()]);
+      const fcm = res.fcm_delivery;
+      const pushMsg = fcm?.topic_sent
+        ? isAr
+          ? ' — وصل الإشعار فوراً لهاتف الموظف عبر FCM'
+          : ' — Instant FCM push delivered'
+        : fcm && fcm.sent_count > 0
+        ? isAr
+          ? ` — تم إرسال الإشعار لـ ${fcm.sent_count} جهاز`
+          : ` — Delivered to ${fcm.sent_count} device(s)`
+        : '';
+      onNotify((isAr ? 'تم إسناد المهمة التشغيلية بنجاح' : 'Operational task assigned') + pushMsg);
+    } catch (err) {
+      onNotify((err as Error).message);
+    } finally {
+      setCreatingTask(false);
+    }
+  };
+
+  const openTaskAudit = async (task: AdminTaskRecord) => {
+    if (selectedTaskId === task.id) {
+      setSelectedTaskId(null);
+      setSelectedTaskEvents([]);
+      return;
+    }
+    setSelectedTaskId(task.id);
+    setReassignTargetId(task.assigned_to_id);
+    try {
+      const detail = await api.getAdminTaskDetail(task.id);
+      setSelectedTaskEvents(Array.isArray(detail.events) ? detail.events : []);
+    } catch {
+      setSelectedTaskEvents([]);
+    }
+  };
+
+  const handleUpdateTask = async (taskId: string, payload: Record<string, unknown>) => {
+    setUpdatingTaskId(taskId);
+    try {
+      await api.updateAdminTask(taskId, payload);
+      await loadTasks();
+      if (selectedTaskId === taskId) {
+        const detail = await api.getAdminTaskDetail(taskId).catch(() => null);
+        if (detail?.events) setSelectedTaskEvents(detail.events);
+      }
+      onNotify(isAr ? 'تم تحديث المهمة وتسجيل الإجراء في السجل' : 'Task updated and logged');
+    } catch (err) {
+      onNotify((err as Error).message);
+    } finally {
+      setUpdatingTaskId(null);
+    }
+  };
 
   const applyTemplate = (preset: 'cust_verify_email' | 'cust_promo' | 'cust_offers' | 'cust_rx' | 'cap_peak' | 'cap_kyc') => {
     if (preset === 'cust_verify_email') {
@@ -275,7 +447,35 @@ export const NotificationsSection: React.FC<Props> = ({ lang, zones, captains, o
     if (app === 'customer') return isAr ? 'التطبيق الرئيسي (العملاء)' : 'Customer App';
     if (app === 'captain') return isAr ? 'تطبيق الطيارين (الكباتن)' : 'Captain App';
     if (app === 'merchant') return isAr ? 'بوابة التجار والصيدليات' : 'Merchant Portal';
+    if (app === 'admin') return isAr ? 'تطبيق الإدارة (الموظفون)' : 'Otlobha Admin App';
     return isAr ? 'جميع التطبيقات' : 'All Apps';
+  };
+
+  const taskTypeLabel = (type: string) => {
+    const map: Record<string, string> = {
+      orders: 'متابعة الطلبات',
+      fleet: 'الكباتن والأسطول',
+      merchants: 'المتاجر والتجهيز',
+      support: 'الدعم الفني والتذاكر',
+      complaints: 'الشكاوى والتصعيد',
+      finance: 'المالية والمحافظ',
+      settlements: 'التسويات والتحويلات',
+      general: 'تكليف إداري عام',
+    };
+    return isAr ? map[type] || type : type;
+  };
+
+  const taskStatusBadge = (status: AdminTaskStatus) => {
+    switch (status) {
+      case 'new':
+        return { label: isAr ? 'جديدة' : 'New', cls: 'bg-blue-50 text-blue-700 border-blue-200' };
+      case 'in_progress':
+        return { label: isAr ? 'قيد التنفيذ' : 'In Progress', cls: 'bg-amber-50 text-amber-800 border-amber-200' };
+      case 'completed':
+        return { label: isAr ? 'مكتملة' : 'Completed', cls: 'bg-emerald-50 text-emerald-700 border-emerald-200' };
+      case 'delayed':
+        return { label: isAr ? 'متأخرة' : 'Delayed', cls: 'bg-red-50 text-red-700 border-red-200' };
+    }
   };
 
   const describeDeepLink = (dl?: string | null) => {
@@ -318,7 +518,13 @@ export const NotificationsSection: React.FC<Props> = ({ lang, zones, captains, o
       verify_email: 'توثيق البريد الإلكتروني',
       kyc_upload: 'مستندات الكابتن (KYC)',
       notifications: 'صندوق الإشعارات',
+      tasks: 'المهام والتكليفات (تطبيق الإدارة)',
+      alerts: 'مركز التنبيهات الذكية (تطبيق الإدارة)',
+      finance: 'المالية والتسويات (تطبيق الإدارة)',
+      fleet: 'الكباتن والأسطول (تطبيق الإدارة)',
     };
+    if (low.startsWith('task:')) return isAr ? `تكليف إداري #${raw.slice(5)}` : `Task #${raw.slice(5)}`;
+    if (low.startsWith('order:')) return isAr ? `طلب #${raw.slice(6)}` : `Order #${raw.slice(6)}`;
     return isAr ? mapAr[low] || raw : raw;
   };
 
@@ -326,6 +532,48 @@ export const NotificationsSection: React.FC<Props> = ({ lang, zones, captains, o
 
   return (
     <div className="space-y-6">
+      <div className="flex flex-wrap items-center justify-between gap-3 bg-white border border-slate-200 rounded-xl p-2">
+        <div className="flex items-center gap-2">
+          <button
+            type="button"
+            onClick={() => setActiveTab('broadcasts')}
+            className={`flex items-center gap-2 px-4 py-2 rounded-lg text-xs font-bold transition-colors ${
+              activeTab === 'broadcasts'
+                ? 'bg-orange-600 text-white shadow-sm'
+                : 'text-slate-600 hover:bg-slate-100'
+            }`}
+          >
+            <Bell className="w-4 h-4" />
+            <span>{isAr ? 'إرسال الإشعارات والحملات' : 'Push Broadcasts'}</span>
+          </button>
+          <button
+            type="button"
+            onClick={() => {
+              setActiveTab('tasks');
+              loadTasks();
+            }}
+            className={`flex items-center gap-2 px-4 py-2 rounded-lg text-xs font-bold transition-colors ${
+              activeTab === 'tasks'
+                ? 'bg-violet-700 text-white shadow-sm'
+                : 'text-slate-600 hover:bg-slate-100'
+            }`}
+          >
+            <ClipboardList className="w-4 h-4" />
+            <span>{isAr ? 'تكليفات ومهام فريق الإدارة' : 'Admin Staff Tasks'}</span>
+            {tasksSummary.new_count + tasksSummary.delayed_count > 0 && (
+              <span className="px-1.5 py-0.5 rounded-full text-[10px] bg-red-500 text-white tabular-nums">
+                {tasksSummary.new_count + tasksSummary.delayed_count}
+              </span>
+            )}
+          </button>
+        </div>
+        <div className="text-xs text-slate-500 px-2">
+          {isAr
+            ? `أجهزة الإدارة المسجلة للـ Push: ${fcmStatus?.registered_devices.admin ?? 0}`
+            : `Admin Push Devices: ${fcmStatus?.registered_devices.admin ?? 0}`}
+        </div>
+      </div>
+
       <div className="grid grid-cols-1 md:grid-cols-4 gap-4">
         <div className="bg-white border border-slate-200 rounded-lg p-4">
           <div className="flex items-center justify-between text-slate-500 text-xs mb-1">
@@ -336,20 +584,25 @@ export const NotificationsSection: React.FC<Props> = ({ lang, zones, captains, o
         </div>
         <div className="bg-white border border-slate-200 rounded-lg p-4">
           <div className="flex items-center justify-between text-slate-500 text-xs mb-1">
-            <span>{isAr ? 'إشعارات تطبيق العملاء' : 'Customer App Push'}</span>
-            <Smartphone className="w-4 h-4 text-teal-600" />
+            <span>{isAr ? 'تكليفات إدارية نشطة' : 'Active Admin Tasks'}</span>
+            <ClipboardList className="w-4 h-4 text-violet-600" />
           </div>
           <p className="text-2xl font-bold text-slate-900 tabular-nums">
-            {history.filter((h) => h.target_app === 'customer' || h.target_app === 'all').length}
+            {tasksSummary.new_count + tasksSummary.in_progress_count + tasksSummary.delayed_count}
+          </p>
+          <p className="text-[11px] text-slate-500 tabular-nums">
+            {isAr
+              ? `جديدة ${tasksSummary.new_count} · تنفيذ ${tasksSummary.in_progress_count} · متأخرة ${tasksSummary.delayed_count}`
+              : `New ${tasksSummary.new_count} · Active ${tasksSummary.in_progress_count} · Delayed ${tasksSummary.delayed_count}`}
           </p>
         </div>
         <div className="bg-white border border-slate-200 rounded-lg p-4">
           <div className="flex items-center justify-between text-slate-500 text-xs mb-1">
-            <span>{isAr ? 'إشعارات تطبيق الطيارين' : 'Captain App Push'}</span>
-            <Truck className="w-4 h-4 text-slate-700" />
+            <span>{isAr ? 'إشعارات فريق الإدارة' : 'Admin App Push'}</span>
+            <ShieldCheck className="w-4 h-4 text-indigo-600" />
           </div>
           <p className="text-2xl font-bold text-slate-900 tabular-nums">
-            {history.filter((h) => h.target_app === 'captain' || h.target_app === 'all').length}
+            {history.filter((h) => h.target_app === 'admin' || h.target_app === 'all').length}
           </p>
         </div>
         <div className="bg-white border border-slate-200 rounded-lg p-4">
@@ -368,8 +621,8 @@ export const NotificationsSection: React.FC<Props> = ({ lang, zones, captains, o
           </p>
           <p className="text-xs text-slate-500 tabular-nums">
             {isAr
-              ? `أجهزة مسجلة: ${fcmStatus?.registered_devices.total ?? 0} (عملاء ${fcmStatus?.registered_devices.customer ?? 0} · طيارون ${fcmStatus?.registered_devices.captain ?? 0})`
-              : `Devices: ${fcmStatus?.registered_devices.total ?? 0} (Cust ${fcmStatus?.registered_devices.customer ?? 0} · Cap ${fcmStatus?.registered_devices.captain ?? 0})`}
+              ? `الإجمالي: ${fcmStatus?.registered_devices.total ?? 0} (عملاء ${fcmStatus?.registered_devices.customer ?? 0} · طيارون ${fcmStatus?.registered_devices.captain ?? 0} · إدارة ${fcmStatus?.registered_devices.admin ?? 0})`
+              : `Devices: ${fcmStatus?.registered_devices.total ?? 0} (Cust ${fcmStatus?.registered_devices.customer ?? 0} · Cap ${fcmStatus?.registered_devices.captain ?? 0} · Admin ${fcmStatus?.registered_devices.admin ?? 0})`}
           </p>
           {!fcmReady && fcmStatus?.auth_probe?.message && (
             <p className="text-[11px] text-amber-700 mt-1 leading-snug">
@@ -379,6 +632,330 @@ export const NotificationsSection: React.FC<Props> = ({ lang, zones, captains, o
         </div>
       </div>
 
+      {activeTab === 'tasks' ? (
+        <div className="grid grid-cols-1 lg:grid-cols-12 gap-6">
+          <form onSubmit={handleCreateTask} className="lg:col-span-5 bg-white border border-slate-200 rounded-xl p-5 space-y-4">
+            <div className="flex items-center justify-between">
+              <h3 className="text-base font-bold text-slate-900 flex items-center gap-2">
+                <ClipboardList className="w-5 h-5 text-violet-700" />
+                <span>{isAr ? 'إسناد مهمة أو تكليف تشغيلي لموظف' : 'Assign Operational Task'}</span>
+              </h3>
+            </div>
+
+            <div className="grid grid-cols-1 sm:grid-cols-2 gap-3">
+              <div>
+                <label className="text-xs font-semibold text-slate-700 block mb-1">
+                  {isAr ? 'نوع المهمة (يحدد الصلاحية المختصة)' : 'Task Type'}
+                </label>
+                <select
+                  value={taskType}
+                  onChange={(e) => setTaskType(e.target.value as AdminTaskType)}
+                  className="w-full px-3 py-2 border border-slate-200 rounded-lg text-xs bg-white"
+                >
+                  <option value="orders">{isAr ? 'متابعة الطلبات (تشغيل)' : 'Orders (Operations)'}</option>
+                  <option value="fleet">{isAr ? 'الكباتن والأسطول (تشغيل)' : 'Fleet (Operations)'}</option>
+                  <option value="merchants">{isAr ? 'المتاجر والتجهيز (تشغيل)' : 'Merchants (Operations)'}</option>
+                  <option value="support">{isAr ? 'الدعم الفني والتذاكر (دعم)' : 'Support Tickets'}</option>
+                  <option value="complaints">{isAr ? 'الشكاوى والتصعيد (دعم)' : 'Complaints'}</option>
+                  <option value="finance">{isAr ? 'المالية والمحافظ (مالية)' : 'Finance & Wallets'}</option>
+                  <option value="settlements">{isAr ? 'التسويات والتحويلات (مالية)' : 'Settlements'}</option>
+                  <option value="general">{isAr ? 'تكليف عام (كل الموظفين)' : 'General (All Staff)'}</option>
+                </select>
+              </div>
+              <div>
+                <label className="text-xs font-semibold text-slate-700 block mb-1">
+                  {isAr ? 'الأولوية' : 'Priority'}
+                </label>
+                <select
+                  value={taskPriority}
+                  onChange={(e) => setTaskPriority(e.target.value as AdminTaskPriority)}
+                  className="w-full px-3 py-2 border border-slate-200 rounded-lg text-xs bg-white"
+                >
+                  <option value="urgent">{isAr ? 'عاجل وفوري' : 'Urgent'}</option>
+                  <option value="important">{isAr ? 'مهم' : 'Important'}</option>
+                  <option value="normal">{isAr ? 'عادي' : 'Normal'}</option>
+                </select>
+              </div>
+            </div>
+
+            <div>
+              <label className="text-xs font-semibold text-slate-700 block mb-1">
+                {isAr ? 'الموظف المسؤول (مصفّى تلقائياً حسب الاختصاص والصلاحية)' : 'Eligible Assignee'}
+              </label>
+              <select
+                value={taskAssigneeId}
+                onChange={(e) => setTaskAssigneeId(e.target.value)}
+                required
+                className="w-full px-3 py-2 border border-slate-200 rounded-lg text-xs bg-white"
+              >
+                {taskAssignees.length === 0 ? (
+                  <option value="">{isAr ? 'لا يوجد موظفون مفعّلون لهذا الاختصاص' : 'No eligible staff found'}</option>
+                ) : (
+                  taskAssignees.map((emp) => (
+                    <option key={emp.id} value={emp.id}>
+                      {emp.full_name} — {emp.role_name_ar} (أجهزة Push: {emp.push_devices_count} · مهام مفتوحة: {emp.open_tasks_count})
+                    </option>
+                  ))
+                )}
+              </select>
+              <p className="text-[11px] text-slate-500 mt-1">
+                {isAr
+                  ? 'سيصل إشعار فوري إلى تطبيق Otlobha Admin على هاتف الموظف المختار حتى لو كان التطبيق مغلقاً.'
+                  : 'An instant FCM push notification will reach the employee even when the app is closed.'}
+              </p>
+            </div>
+
+            <div className="grid grid-cols-1 sm:grid-cols-2 gap-3">
+              <div>
+                <label className="text-xs font-semibold text-slate-700 block mb-1">
+                  {isAr ? 'الموعد المستهدف للإنجاز' : 'Due In'}
+                </label>
+                <select
+                  value={taskDueMinutes}
+                  onChange={(e) => setTaskDueMinutes(Number(e.target.value))}
+                  className="w-full px-3 py-2 border border-slate-200 rounded-lg text-xs bg-white"
+                >
+                  <option value={15}>{isAr ? 'خلال 15 دقيقة' : '15 minutes'}</option>
+                  <option value={30}>{isAr ? 'خلال 30 دقيقة' : '30 minutes'}</option>
+                  <option value={60}>{isAr ? 'خلال ساعة' : '1 hour'}</option>
+                  <option value={120}>{isAr ? 'خلال ساعتين' : '2 hours'}</option>
+                  <option value={240}>{isAr ? 'خلال 4 ساعات' : '4 hours'}</option>
+                  <option value={1440}>{isAr ? 'خلال 24 ساعة' : '24 hours'}</option>
+                </select>
+              </div>
+              <div>
+                <label className="text-xs font-semibold text-slate-700 block mb-1">
+                  {isAr ? 'رقم / معرف طلب مرتبط (اختياري)' : 'Related Order ID (Optional)'}
+                </label>
+                <input
+                  type="text"
+                  value={taskOrderId}
+                  onChange={(e) => setTaskOrderId(e.target.value)}
+                  placeholder="ord_..."
+                  dir="ltr"
+                  className="w-full px-3 py-2 border border-slate-200 rounded-lg text-xs"
+                />
+              </div>
+            </div>
+
+            <div>
+              <label className="text-xs font-semibold text-slate-700 block mb-1">
+                {isAr ? 'عنوان المهمة' : 'Task Title'}
+              </label>
+              <input
+                type="text"
+                required
+                value={taskTitle}
+                onChange={(e) => setTaskTitle(e.target.value)}
+                placeholder={isAr ? 'مثال: متابعة تأخير طلب #7844 وإعادة إسناد كابتن' : 'Task title...'}
+                className="w-full px-3 py-2 border border-slate-200 rounded-lg text-xs"
+              />
+            </div>
+
+            <div>
+              <label className="text-xs font-semibold text-slate-700 block mb-1">
+                {isAr ? 'تفاصيل وتعليمات التنفيذ' : 'Instructions'}
+              </label>
+              <textarea
+                rows={3}
+                required
+                value={taskDesc}
+                onChange={(e) => setTaskDesc(e.target.value)}
+                placeholder={isAr ? 'اكتب المطلوب بدقة ليظهر في إشعار الموظف وشاشة المهام...' : 'Task details...'}
+                className="w-full px-3 py-2 border border-slate-200 rounded-lg text-xs"
+              />
+            </div>
+
+            <button
+              type="submit"
+              disabled={creatingTask || !taskAssigneeId}
+              className="w-full flex items-center justify-center gap-2 py-2.5 px-4 bg-violet-700 hover:bg-violet-800 text-white text-sm font-semibold rounded-lg transition-colors disabled:opacity-60"
+            >
+              <Send className="w-4 h-4" />
+              <span>
+                {creatingTask
+                  ? isAr
+                    ? 'جاري إسناد المهمة وإرسال الإشعار...'
+                    : 'Assigning...'
+                  : isAr
+                  ? 'إسناد المهمة وإرسال إشعار فوري'
+                  : 'Assign Task & Push Now'}
+              </span>
+            </button>
+          </form>
+
+          <div className="lg:col-span-7 bg-white border border-slate-200 rounded-xl p-5 space-y-4">
+            <div className="flex flex-wrap items-center justify-between gap-3">
+              <h3 className="text-base font-bold text-slate-900">
+                {isAr ? 'متابعة حالة المهام والتكليفات' : 'Task Tracking & Audit Log'}
+              </h3>
+              <div className="flex items-center gap-2">
+                <select
+                  value={tasksStatusFilter}
+                  onChange={(e) => setTasksStatusFilter(e.target.value)}
+                  className="px-3 py-1.5 border border-slate-200 rounded-lg text-xs bg-white"
+                >
+                  <option value="all">{isAr ? 'كل الحالات' : 'All Statuses'}</option>
+                  <option value="new">{isAr ? 'جديدة' : 'New'}</option>
+                  <option value="in_progress">{isAr ? 'قيد التنفيذ' : 'In Progress'}</option>
+                  <option value="delayed">{isAr ? 'متأخرة' : 'Delayed'}</option>
+                  <option value="completed">{isAr ? 'مكتملة' : 'Completed'}</option>
+                </select>
+                <button
+                  type="button"
+                  onClick={() => loadTasks()}
+                  className="p-1.5 border border-slate-200 rounded-lg text-slate-600 hover:bg-slate-50"
+                  title={isAr ? 'تحديث' : 'Refresh'}
+                >
+                  <RefreshCw className={`w-4 h-4 ${tasksLoading ? 'animate-spin' : ''}`} />
+                </button>
+              </div>
+            </div>
+
+            {tasksList.length === 0 ? (
+              <p className="text-xs text-slate-500 py-10 text-center">
+                {isAr ? 'لا توجد مهام تشغيلية مسجلة في هذا التصنيف حالياً.' : 'No operational tasks found.'}
+              </p>
+            ) : (
+              <div className="space-y-3 max-h-[640px] overflow-y-auto pr-1">
+                {tasksList.map((task) => {
+                  const badge = taskStatusBadge(task.status);
+                  const isOpen = selectedTaskId === task.id;
+                  return (
+                    <div key={task.id} className="border border-slate-200 rounded-xl p-3.5 space-y-2 hover:border-violet-300 transition-colors">
+                      <div className="flex flex-wrap items-center justify-between gap-2">
+                        <div className="flex items-center gap-2 flex-wrap">
+                          <span className={`px-2 py-0.5 text-[11px] font-bold rounded-md border ${badge.cls}`}>
+                            {badge.label}
+                          </span>
+                          <span className="px-2 py-0.5 text-[11px] font-semibold rounded-md bg-slate-100 text-slate-700">
+                            {taskTypeLabel(task.task_type)}
+                          </span>
+                          {task.priority === 'urgent' && (
+                            <span className="px-2 py-0.5 text-[11px] font-bold rounded-md bg-red-600 text-white">
+                              {isAr ? 'عاجل' : 'Urgent'}
+                            </span>
+                          )}
+                        </div>
+                        <span className="text-[11px] font-mono-num text-slate-500">{task.created_at}</span>
+                      </div>
+
+                      <p className="text-sm font-bold text-slate-900">{task.title_ar}</p>
+                      <p className="text-xs text-slate-600 leading-relaxed">{task.description_ar}</p>
+
+                      <div className="flex flex-wrap items-center gap-x-4 gap-y-1 text-xs text-slate-600 pt-1">
+                        <span className="flex items-center gap-1">
+                          <UserCheck className="w-3.5 h-3.5 text-violet-600" />
+                          <span>{isAr ? 'المسؤول:' : 'Assignee:'}</span>
+                          <strong className="text-slate-900">{task.assigned_to_name}</strong>
+                        </span>
+                        {task.due_at && (
+                          <span className="flex items-center gap-1">
+                            <Clock className="w-3.5 h-3.5 text-amber-600" />
+                            <span>{isAr ? 'الموعد:' : 'Due:'}</span>
+                            <span className="font-mono-num">{task.due_at.replace('T', ' ').slice(0, 16)}</span>
+                          </span>
+                        )}
+                        {task.completed_at && (
+                          <span className="flex items-center gap-1 text-emerald-700 font-semibold">
+                            <CheckCircle2 className="w-3.5 h-3.5" />
+                            <span>
+                              {isAr ? 'أُنجزت:' : 'Done:'} {task.completed_at.replace('T', ' ').slice(0, 16)}
+                            </span>
+                          </span>
+                        )}
+                      </div>
+
+                      {task.staff_notes && (
+                        <div className="bg-slate-50 border border-slate-200 rounded-lg px-3 py-2 text-xs text-slate-700">
+                          <span className="font-bold text-slate-900">{isAr ? 'ملاحظات الموظف: ' : 'Staff notes: '}</span>
+                          {task.staff_notes}
+                        </div>
+                      )}
+
+                      <div className="flex flex-wrap items-center justify-between gap-2 pt-2 border-t border-slate-100">
+                        <div className="flex items-center gap-1.5 flex-wrap">
+                          {task.status !== 'completed' && (
+                            <button
+                              type="button"
+                              disabled={updatingTaskId === task.id}
+                              onClick={() => handleUpdateTask(task.id, { status: 'completed' })}
+                              className="px-2.5 py-1 rounded-md bg-emerald-50 hover:bg-emerald-100 text-emerald-800 border border-emerald-200 text-xs font-semibold"
+                            >
+                              {isAr ? 'إغلاق كمكتملة' : 'Mark Complete'}
+                            </button>
+                          )}
+                          <button
+                            type="button"
+                            onClick={() => openTaskAudit(task)}
+                            className="flex items-center gap-1 px-2.5 py-1 rounded-md bg-slate-100 hover:bg-slate-200 text-slate-700 text-xs font-semibold"
+                          >
+                            <History className="w-3.5 h-3.5" />
+                            <span>{isOpen ? (isAr ? 'إخفاء السجل' : 'Hide Log') : isAr ? 'السجل وإعادة الإسناد' : 'Log & Reassign'}</span>
+                          </button>
+                        </div>
+                        {task.status === 'delayed' && (
+                          <span className="flex items-center gap-1 text-[11px] text-red-600 font-semibold">
+                            <AlertTriangle className="w-3.5 h-3.5" />
+                            <span>{isAr ? 'تجاوزت الموعد المحدد' : 'Overdue'}</span>
+                          </span>
+                        )}
+                      </div>
+
+                      {isOpen && (
+                        <div className="mt-2 pt-3 border-t border-slate-200 space-y-3 bg-slate-50/70 rounded-lg p-3">
+                          {task.status !== 'completed' && allAdminStaff.length > 0 && (
+                            <div className="flex flex-wrap items-center gap-2">
+                              <select
+                                value={reassignTargetId}
+                                onChange={(e) => setReassignTargetId(e.target.value)}
+                                className="flex-1 min-w-[180px] px-2.5 py-1.5 border border-slate-200 rounded-lg text-xs bg-white"
+                              >
+                                {allAdminStaff.map((emp) => (
+                                  <option key={emp.id} value={emp.id}>
+                                    {emp.full_name} ({emp.role_name_ar})
+                                  </option>
+                                ))}
+                              </select>
+                              <button
+                                type="button"
+                                disabled={updatingTaskId === task.id || reassignTargetId === task.assigned_to_id}
+                                onClick={() => handleUpdateTask(task.id, { assigned_to_id: reassignTargetId })}
+                                className="px-3 py-1.5 rounded-lg bg-violet-700 hover:bg-violet-800 text-white text-xs font-semibold disabled:opacity-50"
+                              >
+                                {isAr ? 'إعادة إسناد' : 'Reassign'}
+                              </button>
+                            </div>
+                          )}
+
+                          <div className="space-y-1.5">
+                            <p className="text-[11px] font-bold text-slate-700">
+                              {isAr ? 'سجل الإسناد والتعديلات:' : 'Audit History:'}
+                            </p>
+                            {selectedTaskEvents.length === 0 ? (
+                              <p className="text-[11px] text-slate-500">{isAr ? 'جاري تحميل السجل...' : 'Loading...'}</p>
+                            ) : (
+                              selectedTaskEvents.map((ev) => (
+                                <div key={ev.id} className="text-[11px] text-slate-600 flex items-start justify-between gap-2 bg-white border border-slate-200 rounded px-2.5 py-1.5">
+                                  <div>
+                                    <strong className="text-slate-900">{ev.actor_name}</strong>
+                                    {ev.note ? ` — ${ev.note}` : ''}
+                                  </div>
+                                  <span className="font-mono-num text-slate-400 shrink-0">{ev.created_at}</span>
+                                </div>
+                              ))
+                            )}
+                          </div>
+                        </div>
+                      )}
+                    </div>
+                  );
+                })}
+              </div>
+            )}
+          </div>
+        </div>
+      ) : (
       <div className="grid grid-cols-1 lg:grid-cols-12 gap-6">
         <form onSubmit={handleSend} className="lg:col-span-5 bg-white border border-slate-200 rounded-lg p-5 space-y-4">
           <div className="flex items-center justify-between">
@@ -396,6 +973,7 @@ export const NotificationsSection: React.FC<Props> = ({ lang, zones, captains, o
                 { id: 'customer' as const, label: isAr ? 'التطبيق الرئيسي (العملاء)' : 'Customer App', icon: Smartphone },
                 { id: 'captain' as const, label: isAr ? 'تطبيق الطيارين (الكباتن)' : 'Captain App', icon: Truck },
                 { id: 'merchant' as const, label: isAr ? 'بوابة التجار' : 'Merchant Portal', icon: Store },
+                { id: 'admin' as const, label: isAr ? 'تطبيق الإدارة (الموظفون)' : 'Otlobha Admin App', icon: ShieldCheck },
                 { id: 'all' as const, label: isAr ? 'جميع التطبيقات' : 'All Apps', icon: Users },
               ].map((item) => {
                 const Icon = item.icon;
@@ -514,6 +1092,26 @@ export const NotificationsSection: React.FC<Props> = ({ lang, zones, captains, o
             </div>
           )}
 
+          {targetApp === 'admin' && (
+            <div>
+              <label className="text-xs font-semibold text-slate-700 block mb-1">
+                {isAr ? 'استهداف موظف إداري محدد (أو كل الفريق)' : 'Specific Admin Staff (Optional)'}
+              </label>
+              <select
+                value={recipientId}
+                onChange={(e) => setRecipientId(e.target.value)}
+                className="w-full px-3 py-2 border border-slate-200 rounded-lg text-xs bg-white"
+              >
+                <option value="">{isAr ? 'جميع موظفي تطبيق الإدارة (Otlobha Admin)' : 'All Admin Staff'}</option>
+                {allAdminStaff.map((emp) => (
+                  <option key={emp.id} value={emp.id}>
+                    {emp.full_name} — {emp.role_name_ar} (أجهزة Push: {emp.push_devices_count})
+                  </option>
+                ))}
+              </select>
+            </div>
+          )}
+
           {/* Custom Notification Redirect / Deep-Link Target */}
           <div className="bg-slate-50 border border-slate-200 rounded-lg p-3.5 space-y-2.5">
             <div className="flex items-center gap-1.5 text-xs font-bold text-slate-800">
@@ -559,6 +1157,12 @@ export const NotificationsSection: React.FC<Props> = ({ lang, zones, captains, o
                 <option value="free_order">{isAr ? 'طلب نصي حر' : 'Free-Text Order'}</option>
                 <option value="verify_email">{isAr ? 'توثيق البريد الإلكتروني' : 'Verify Email'}</option>
                 <option value="kyc_upload">{isAr ? 'مستندات الكابتن (KYC)' : 'Captain KYC'}</option>
+              </optgroup>
+              <optgroup label={isAr ? 'شاشات تطبيق الإدارة (Otlobha Admin)' : 'Admin App Screens'}>
+                <option value="tasks">{isAr ? 'شاشة المهام والتكليفات' : 'Admin Tasks Screen'}</option>
+                <option value="alerts">{isAr ? 'مركز التنبيهات الذكية' : 'Smart Alerts Center'}</option>
+                <option value="fleet">{isAr ? 'الكباتن والأسطول' : 'Fleet & Captains'}</option>
+                <option value="finance">{isAr ? 'المالية والتسويات' : 'Finance Hub'}</option>
               </optgroup>
             </select>
 
@@ -755,6 +1359,7 @@ export const NotificationsSection: React.FC<Props> = ({ lang, zones, captains, o
               <option value="customer">{isAr ? 'تطبيق العملاء فقط' : 'Customer App'}</option>
               <option value="captain">{isAr ? 'تطبيق الطيارين فقط' : 'Captain App'}</option>
               <option value="merchant">{isAr ? 'بوابة التجار' : 'Merchant Portal'}</option>
+              <option value="admin">{isAr ? 'تطبيق الإدارة (الموظفون)' : 'Otlobha Admin App'}</option>
               <option value="all">{isAr ? 'إشعارات عامة للجميع' : 'Broadcast to All'}</option>
             </select>
           </div>
@@ -800,6 +1405,7 @@ export const NotificationsSection: React.FC<Props> = ({ lang, zones, captains, o
           )}
         </div>
       </div>
+      )}
     </div>
   );
 };

@@ -657,4 +657,91 @@ class OtlobhaAdminApi {
   Future<Map<String, dynamic>> fetchSystemSettings() async {
     return Map<String, dynamic>.from(await _request('GET', '/api/admin/system/settings') as Map);
   }
+
+  // ---- Operational Tasks & Super Admin Assignment ----
+  Future<List<Map<String, dynamic>>> fetchTaskAssignees(String taskType) async {
+    final res = await _request(
+      'GET',
+      '/api/admin/tasks/assignees?task_type=${Uri.encodeQueryComponent(taskType)}',
+    ) as Map<String, dynamic>;
+    final list = res['assignees'] as List? ?? [];
+    return list.map((e) => Map<String, dynamic>.from(e as Map)).toList();
+  }
+
+  Future<Map<String, dynamic>> fetchTasks({
+    String status = 'all',
+    String taskType = 'all',
+    bool onlyMine = false,
+  }) async {
+    final params = <String>[
+      if (status.isNotEmpty && status != 'all') 'status=${Uri.encodeQueryComponent(status)}',
+      if (taskType.isNotEmpty && taskType != 'all') 'task_type=${Uri.encodeQueryComponent(taskType)}',
+      if (onlyMine) 'mine=1',
+    ];
+    final suffix = params.isNotEmpty ? '?${params.join('&')}' : '';
+    return Map<String, dynamic>.from(await _request('GET', '/api/admin/tasks$suffix') as Map);
+  }
+
+  Future<Map<String, dynamic>> fetchTaskDetail(String taskId) async {
+    return Map<String, dynamic>.from(
+      await _request('GET', '/api/admin/tasks/${Uri.encodeComponent(taskId)}') as Map,
+    );
+  }
+
+  Future<Map<String, dynamic>> createTask({
+    required String titleAr,
+    required String descriptionAr,
+    required String taskType,
+    required String priority,
+    required String assignedToId,
+    int? dueInMinutes,
+    String? relatedOrderId,
+    String? relatedAlertId,
+  }) async {
+    return Map<String, dynamic>.from(
+      await _request(
+        'POST',
+        '/api/admin/tasks',
+        idempotencyKey: generateIdempotencyKey(),
+        body: {
+          'title_ar': titleAr.trim(),
+          'description_ar': descriptionAr.trim(),
+          'task_type': taskType,
+          'priority': priority,
+          'assigned_to_id': assignedToId,
+          if (dueInMinutes != null && dueInMinutes > 0) 'due_in_minutes': dueInMinutes,
+          if (relatedOrderId != null && relatedOrderId.trim().isNotEmpty)
+            'related_order_id': relatedOrderId.trim(),
+          if (relatedAlertId != null && relatedAlertId.trim().isNotEmpty)
+            'related_alert_id': relatedAlertId.trim(),
+        },
+      ) as Map,
+    );
+  }
+
+  Future<Map<String, dynamic>> updateTask(String taskId, Map<String, dynamic> payload) async {
+    return Map<String, dynamic>.from(
+      await _request('PATCH', '/api/admin/tasks/${Uri.encodeComponent(taskId)}', body: payload) as Map,
+    );
+  }
+
+  // ---- Admin Notifications Inbox ----
+  Future<List<Map<String, dynamic>>> fetchAdminNotifications() async {
+    final res = await _request('GET', '/api/mobile/notifications?app=admin');
+    if (res is List) {
+      return res.map((e) => Map<String, dynamic>.from(e as Map)).toList();
+    }
+    return const [];
+  }
+
+  Future<void> markAdminNotificationRead(String id) async {
+    await _request('PATCH', '/api/mobile/notifications/${Uri.encodeComponent(id)}/read');
+  }
+
+  Future<void> markAllAdminNotificationsRead() async {
+    await _request('PATCH', '/api/mobile/notifications/read-all', body: {
+      'app': 'admin',
+      if (_currentUser != null) 'recipient_id': _currentUser!.id,
+    });
+  }
 }

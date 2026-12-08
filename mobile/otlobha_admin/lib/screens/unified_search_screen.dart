@@ -1,5 +1,6 @@
 import 'package:flutter/material.dart';
 import '../core/admin_api_client.dart';
+import '../core/admin_theme.dart';
 import '../widgets/admin_ui.dart';
 import 'order_detail_screen.dart';
 
@@ -50,6 +51,7 @@ class _UnifiedSearchScreenState extends State<UnifiedSearchScreen> {
 
   @override
   Widget build(BuildContext context) {
+    final p = AdminPalette.of(context);
     final orders = ((_results?['orders'] as List?) ?? []).map((e) => Map<String, dynamic>.from(e as Map)).toList();
     final customers = ((_results?['customers'] as List?) ?? []).map((e) => Map<String, dynamic>.from(e as Map)).toList();
     final captains = ((_results?['captains'] as List?) ?? []).map((e) => Map<String, dynamic>.from(e as Map)).toList();
@@ -58,24 +60,28 @@ class _UnifiedSearchScreenState extends State<UnifiedSearchScreen> {
     return Directionality(
       textDirection: TextDirection.rtl,
       child: Scaffold(
-        backgroundColor: AdminColors.canvas,
+        backgroundColor: p.bg,
         appBar: AppBar(
-          backgroundColor: Colors.white,
-          foregroundColor: AdminColors.ink,
-          elevation: 0.5,
+          backgroundColor: p.surface,
+          foregroundColor: p.ink,
+          elevation: 0,
           title: TextField(
             controller: _ctrl,
             autofocus: true,
+            style: TextStyle(color: p.ink),
             textInputAction: TextInputAction.search,
             onSubmitted: (_) => _search(),
             decoration: const InputDecoration(
-              hintText: 'ابحث برقم الطلب، اسم العميل، الهاتف، الكابتن أو المتجر...',
+              hintText: 'ابحث برقم الطلب، العميل، الهاتف، الكابتن أو المتجر...',
               border: InputBorder.none,
+              enabledBorder: InputBorder.none,
+              focusedBorder: InputBorder.none,
+              filled: false,
             ),
           ),
           actions: [
             IconButton(
-              icon: const Icon(Icons.search),
+              icon: const Icon(Icons.search_rounded),
               onPressed: _search,
             ),
           ],
@@ -83,40 +89,28 @@ class _UnifiedSearchScreenState extends State<UnifiedSearchScreen> {
         body: _loading
             ? const Center(child: CircularProgressIndicator())
             : _error != null
-                ? Center(child: Text(_error!, style: const TextStyle(color: AdminColors.danger)))
+                ? Center(child: Text(_error!, style: const TextStyle(color: AdminPalette.danger)))
                 : _results == null
                     ? const AdminEmptyState(
-                        icon: Icons.manage_search,
+                        icon: Icons.manage_search_rounded,
                         title: 'البحث المركزي',
                         subtitle: 'ابحث فورياً في الطلبات والعملاء والكباتن والمتاجر المصرح لك بها',
                       )
                     : (orders.isEmpty && customers.isEmpty && captains.isEmpty && merchants.isEmpty)
                         ? const AdminEmptyState(
-                            icon: Icons.search_off,
+                            icon: Icons.search_off_rounded,
                             title: 'لا توجد نتائج مطابقة',
                             subtitle: 'جرّب رقم الطلب أو جزء من الاسم أو رقم الهاتف',
                           )
                         : ListView(
-                            padding: const EdgeInsets.all(16),
+                            padding: const EdgeInsets.all(14),
                             children: [
                               if (orders.isNotEmpty) ...[
-                                _sectionHeader('الطلبات (${orders.length})'),
-                                ...orders.map((o) => Card(
-                                      margin: const EdgeInsets.only(bottom: 8),
-                                      child: ListTile(
-                                        leading: const CircleAvatar(
-                                          backgroundColor: AdminColors.canvas,
-                                          child: Icon(Icons.receipt_long, color: AdminColors.primary),
-                                        ),
-                                        title: Text(
-                                          'طلب #${o['order_number'] ?? o['id']} • ${formatMoney(o['total_amount'])}',
-                                          style: const TextStyle(fontWeight: FontWeight.w700),
-                                        ),
-                                        subtitle: Text('${o['customer_name'] ?? ''} • ${o['merchant_name'] ?? ''}'),
-                                        trailing: StatusPill(
-                                          text: orderStatusLabelAr((o['status'] ?? '').toString()),
-                                          color: orderStatusColor((o['status'] ?? '').toString()),
-                                        ),
+                                _sectionHeader(p, 'الطلبات (${orders.length})'),
+                                ...orders.map((o) => Padding(
+                                      padding: const EdgeInsets.only(bottom: 8),
+                                      child: AdminSurfaceCard(
+                                        padding: const EdgeInsets.symmetric(horizontal: 12, vertical: 8),
                                         onTap: () => Navigator.of(context).push(
                                           MaterialPageRoute(
                                             builder: (_) => OrderDetailScreen(
@@ -126,43 +120,82 @@ class _UnifiedSearchScreenState extends State<UnifiedSearchScreen> {
                                             ),
                                           ),
                                         ),
+                                        child: ListTile(
+                                          contentPadding: EdgeInsets.zero,
+                                          leading: CircleAvatar(
+                                            backgroundColor: AdminPalette.purple.withValues(alpha: 0.2),
+                                            child: const Icon(Icons.receipt_long_rounded, color: AdminPalette.purpleGlow),
+                                          ),
+                                          title: Text(
+                                            'طلب #${o['order_number'] ?? o['id']} • ${formatMoney(o['total_amount'])}',
+                                            style: TextStyle(fontWeight: FontWeight.w800, color: p.ink),
+                                          ),
+                                          subtitle: Text(
+                                            '${o['customer_name'] ?? ''} • ${o['merchant_name'] ?? ''}',
+                                            style: TextStyle(color: p.muted),
+                                          ),
+                                          trailing: StatusPill(
+                                            text: orderStatusLabelAr((o['status'] ?? '').toString()),
+                                            color: orderStatusColor((o['status'] ?? '').toString()),
+                                          ),
+                                        ),
                                       ),
                                     )),
                                 const SizedBox(height: 12),
                               ],
                               if (customers.isNotEmpty) ...[
-                                _sectionHeader('العملاء (${customers.length})'),
-                                ...customers.map((c) => Card(
-                                      margin: const EdgeInsets.only(bottom: 8),
-                                      child: ListTile(
-                                        leading: const CircleAvatar(
-                                          backgroundColor: AdminColors.canvas,
-                                          child: Icon(Icons.person_outline, color: AdminColors.info),
+                                _sectionHeader(p, 'العملاء (${customers.length})'),
+                                ...customers.map((c) => Padding(
+                                      padding: const EdgeInsets.only(bottom: 8),
+                                      child: AdminSurfaceCard(
+                                        padding: const EdgeInsets.symmetric(horizontal: 12, vertical: 8),
+                                        child: ListTile(
+                                          contentPadding: EdgeInsets.zero,
+                                          leading: CircleAvatar(
+                                            backgroundColor: AdminPalette.blue.withValues(alpha: 0.2),
+                                            child: const Icon(Icons.person_outline_rounded, color: AdminPalette.blueSky),
+                                          ),
+                                          title: Text(
+                                            (c['full_name'] ?? '').toString(),
+                                            style: TextStyle(fontWeight: FontWeight.w800, color: p.ink),
+                                          ),
+                                          subtitle: Text(
+                                            '${c['phone'] ?? ''} • ${c['email'] ?? ''}',
+                                            style: TextStyle(color: p.muted),
+                                          ),
                                         ),
-                                        title: Text((c['full_name'] ?? '').toString(), style: const TextStyle(fontWeight: FontWeight.w700)),
-                                        subtitle: Text('${c['phone'] ?? ''} • ${c['email'] ?? ''}'),
                                       ),
                                     )),
                                 const SizedBox(height: 12),
                               ],
                               if (captains.isNotEmpty) ...[
-                                _sectionHeader('الكباتن (${captains.length})'),
+                                _sectionHeader(p, 'الكباتن (${captains.length})'),
                                 ...captains.map((c) {
                                   final avail = (c['availability_status'] ?? 'offline').toString();
                                   final isAvailable = avail == 'available';
                                   final isBusy = avail == 'busy';
-                                  return Card(
-                                    margin: const EdgeInsets.only(bottom: 8),
-                                    child: ListTile(
-                                      leading: const CircleAvatar(
-                                        backgroundColor: AdminColors.canvas,
-                                        child: Icon(Icons.delivery_dining, color: AdminColors.success),
-                                      ),
-                                      title: Text((c['full_name'] ?? '').toString(), style: const TextStyle(fontWeight: FontWeight.w700)),
-                                      subtitle: Text('${c['phone'] ?? ''} • ${c['vehicle_type'] ?? ''} • ${c['zone_name'] ?? ''}'),
-                                      trailing: StatusPill(
-                                        text: isAvailable ? 'متاح' : (isBusy ? 'مشغول' : 'غير متصل'),
-                                        color: isAvailable ? AdminColors.success : (isBusy ? AdminColors.warning : AdminColors.muted),
+                                  return Padding(
+                                    padding: const EdgeInsets.only(bottom: 8),
+                                    child: AdminSurfaceCard(
+                                      padding: const EdgeInsets.symmetric(horizontal: 12, vertical: 8),
+                                      child: ListTile(
+                                        contentPadding: EdgeInsets.zero,
+                                        leading: CircleAvatar(
+                                          backgroundColor: AdminPalette.emerald.withValues(alpha: 0.2),
+                                          child: const Icon(Icons.delivery_dining_rounded, color: AdminPalette.emerald),
+                                        ),
+                                        title: Text(
+                                          (c['full_name'] ?? '').toString(),
+                                          style: TextStyle(fontWeight: FontWeight.w800, color: p.ink),
+                                        ),
+                                        subtitle: Text(
+                                          '${c['phone'] ?? ''} • ${c['vehicle_type'] ?? ''} • ${c['zone_name'] ?? ''}',
+                                          style: TextStyle(color: p.muted),
+                                        ),
+                                        trailing: StatusPill(
+                                          text: isAvailable ? 'متاح' : (isBusy ? 'مشغول' : 'غير متصل'),
+                                          color: isAvailable ? AdminPalette.emerald : (isBusy ? AdminPalette.orange : AdminColors.muted),
+                                        ),
                                       ),
                                     ),
                                   );
@@ -170,21 +203,31 @@ class _UnifiedSearchScreenState extends State<UnifiedSearchScreen> {
                                 const SizedBox(height: 12),
                               ],
                               if (merchants.isNotEmpty) ...[
-                                _sectionHeader('المتاجر (${merchants.length})'),
+                                _sectionHeader(p, 'المتاجر (${merchants.length})'),
                                 ...merchants.map((m) {
                                   final isOpen = m['is_open_now'] == 1 || m['is_open_now'] == true;
-                                  return Card(
-                                    margin: const EdgeInsets.only(bottom: 8),
-                                    child: ListTile(
-                                      leading: const CircleAvatar(
-                                        backgroundColor: AdminColors.canvas,
-                                        child: Icon(Icons.storefront, color: AdminColors.warning),
-                                      ),
-                                      title: Text((m['business_name_ar'] ?? '').toString(), style: const TextStyle(fontWeight: FontWeight.w700)),
-                                      subtitle: Text('${m['phone'] ?? ''} • ${m['zone_name'] ?? ''}'),
-                                      trailing: StatusPill(
-                                        text: isOpen ? 'مفتوح' : 'مغلق',
-                                        color: isOpen ? AdminColors.success : AdminColors.danger,
+                                  return Padding(
+                                    padding: const EdgeInsets.only(bottom: 8),
+                                    child: AdminSurfaceCard(
+                                      padding: const EdgeInsets.symmetric(horizontal: 12, vertical: 8),
+                                      child: ListTile(
+                                        contentPadding: EdgeInsets.zero,
+                                        leading: CircleAvatar(
+                                          backgroundColor: AdminPalette.orange.withValues(alpha: 0.2),
+                                          child: const Icon(Icons.storefront_rounded, color: AdminPalette.orange),
+                                        ),
+                                        title: Text(
+                                          (m['business_name_ar'] ?? '').toString(),
+                                          style: TextStyle(fontWeight: FontWeight.w800, color: p.ink),
+                                        ),
+                                        subtitle: Text(
+                                          '${m['phone'] ?? ''} • ${m['zone_name'] ?? ''}',
+                                          style: TextStyle(color: p.muted),
+                                        ),
+                                        trailing: StatusPill(
+                                          text: isOpen ? 'مفتوح' : 'مغلق',
+                                          color: isOpen ? AdminPalette.emerald : AdminPalette.danger,
+                                        ),
                                       ),
                                     ),
                                   );
@@ -196,12 +239,12 @@ class _UnifiedSearchScreenState extends State<UnifiedSearchScreen> {
     );
   }
 
-  Widget _sectionHeader(String title) {
+  Widget _sectionHeader(AdminPalette p, String title) {
     return Padding(
       padding: const EdgeInsets.only(bottom: 8),
       child: Text(
         title,
-        style: const TextStyle(fontWeight: FontWeight.w800, fontSize: 14, color: AdminColors.ink),
+        style: TextStyle(fontWeight: FontWeight.w800, fontSize: 14, color: p.ink),
       ),
     );
   }

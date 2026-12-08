@@ -645,7 +645,13 @@ export const api = {
       configured: boolean;
       source: string;
       project_id: string | null;
-      registered_devices: { total: number; customer: number; captain: number };
+      registered_devices: {
+        total: number;
+        customer: number;
+        captain: number;
+        merchant?: number;
+        admin?: number;
+      };
       auth_probe?: { ok: boolean; code?: string; message?: string };
     }>(`/api/notifications/fcm-status${probe ? '?probe=1' : ''}`),
   getNotifications: (targetApp?: string) =>
@@ -670,11 +676,71 @@ export const api = {
       method: 'POST',
       body: JSON.stringify(body),
     }),
-  getMobileNotifications: (app: 'customer' | 'captain' | 'merchant', recipientId?: string) =>
+  getAdminTaskAssignees: (taskType: string) =>
+    request<{
+      ok: boolean;
+      task_type: string;
+      allowed_roles: string[];
+      assignees: Array<{
+        id: string;
+        full_name: string;
+        email: string;
+        role_code: string;
+        role_name_ar: string;
+        is_active: number | boolean;
+        push_devices_count: number;
+        open_tasks_count: number;
+      }>;
+    }>(`/api/admin/tasks/assignees?task_type=${encodeURIComponent(taskType || 'general')}`),
+  getAdminTasks: (params?: { status?: string; task_type?: string; assigned_to_id?: string; mine?: boolean }) => {
+    const qs = new URLSearchParams();
+    if (params?.status) qs.set('status', params.status);
+    if (params?.task_type) qs.set('task_type', params.task_type);
+    if (params?.assigned_to_id) qs.set('assigned_to_id', params.assigned_to_id);
+    if (params?.mine) qs.set('mine', '1');
+    const suffix = qs.toString() ? `?${qs.toString()}` : '';
+    return request<{
+      ok: boolean;
+      summary: {
+        total: number;
+        new_count: number;
+        in_progress_count: number;
+        delayed_count: number;
+        completed_count: number;
+      };
+      tasks: any[];
+    }>(`/api/admin/tasks${suffix}`);
+  },
+  getAdminTaskDetail: (id: string) =>
+    request<{ ok: boolean; task: any; events: any[] }>(`/api/admin/tasks/${encodeURIComponent(id)}`),
+  createAdminTask: (body: Record<string, unknown>, idempotencyKey?: string) => {
+    const key = resolveIdempotencyKey(body, idempotencyKey, 'admin_task');
+    return request<{
+      ok: boolean;
+      task: any;
+      fcm_delivery?: {
+        fcm_enabled: boolean;
+        targeted_devices: number;
+        sent_count: number;
+        topic_sent?: boolean;
+        topic_name?: string;
+      };
+    }>('/api/admin/tasks', {
+      method: 'POST',
+      headers: { 'Idempotency-Key': key },
+      body: JSON.stringify(body),
+    });
+  },
+  updateAdminTask: (id: string, body: Record<string, unknown>) =>
+    request<{ ok: boolean; task: any }>(`/api/admin/tasks/${encodeURIComponent(id)}`, {
+      method: 'PATCH',
+      body: JSON.stringify(body),
+    }),
+  getMobileNotifications: (app: 'customer' | 'captain' | 'merchant' | 'admin', recipientId?: string) =>
     request<any[]>(`/api/mobile/notifications?app=${app}${recipientId ? `&recipient_id=${recipientId}` : ''}`),
   markNotificationRead: (id: string) =>
     request('/api/mobile/notifications/' + id + '/read', { method: 'PATCH' }),
-  markAllNotificationsRead: (opts?: { ids?: string[]; app?: 'customer' | 'captain' | 'merchant'; recipient_id?: string }) =>
+  markAllNotificationsRead: (opts?: { ids?: string[]; app?: 'customer' | 'captain' | 'merchant' | 'admin'; recipient_id?: string }) =>
     request<{ ok: boolean; updated: number }>('/api/mobile/notifications/read-all', {
       method: 'PATCH',
       body: JSON.stringify(opts || {}),

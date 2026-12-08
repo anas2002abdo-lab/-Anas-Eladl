@@ -1,6 +1,7 @@
 import 'package:flutter/material.dart';
 import '../core/admin_api_client.dart';
 import '../core/admin_push_service.dart';
+import '../core/admin_theme.dart';
 import '../widgets/admin_ui.dart';
 
 class StaffAndGovernanceScreen extends StatefulWidget {
@@ -19,7 +20,8 @@ class StaffAndGovernanceScreen extends StatefulWidget {
   State<StaffAndGovernanceScreen> createState() => _StaffAndGovernanceScreenState();
 }
 
-class _StaffAndGovernanceScreenState extends State<StaffAndGovernanceScreen> with SingleTickerProviderStateMixin {
+class _StaffAndGovernanceScreenState extends State<StaffAndGovernanceScreen>
+    with SingleTickerProviderStateMixin {
   late TabController _tabCtrl;
   bool _loading = true;
   List<Map<String, dynamic>> _staff = [];
@@ -79,70 +81,74 @@ class _StaffAndGovernanceScreenState extends State<StaffAndGovernanceScreen> wit
     final ok = await showModalBottomSheet<bool>(
       context: context,
       isScrollControlled: true,
-      shape: const RoundedRectangleBorder(borderRadius: BorderRadius.vertical(top: Radius.circular(20))),
       builder: (ctx) => StatefulBuilder(
-        builder: (ctx, setSheet) => Padding(
-          padding: EdgeInsets.fromLTRB(16, 16, 16, MediaQuery.of(ctx).viewInsets.bottom + 16),
-          child: SingleChildScrollView(
-            child: Column(
-              mainAxisSize: MainAxisSize.min,
-              crossAxisAlignment: CrossAxisAlignment.stretch,
-              children: [
-                Text(
-                  existing == null ? 'إضافة موظف إداري جديد' : 'تعديل صلاحيات الموظف',
-                  style: const TextStyle(fontWeight: FontWeight.w800, fontSize: 16),
-                ),
-                const SizedBox(height: 12),
-                TextField(
-                  controller: nameCtrl,
-                  decoration: const InputDecoration(labelText: 'الاسم الكامل', border: OutlineInputBorder()),
-                ),
-                const SizedBox(height: 10),
-                TextField(
-                  controller: emailCtrl,
-                  keyboardType: TextInputType.emailAddress,
-                  textDirection: TextDirection.ltr,
-                  decoration: const InputDecoration(labelText: 'البريد الإلكتروني', border: OutlineInputBorder()),
-                ),
-                const SizedBox(height: 10),
-                TextField(
-                  controller: passCtrl,
-                  obscureText: true,
-                  textDirection: TextDirection.ltr,
-                  decoration: InputDecoration(
-                    labelText: existing == null ? 'كلمة المرور (6 أحرف فأكثر)' : 'كلمة مرور جديدة (اتركها فارغة للإبقاء)',
-                    border: const OutlineInputBorder(),
-                  ),
-                ),
-                const SizedBox(height: 10),
-                DropdownButtonFormField<String>(
-                  value: roleCode,
-                  decoration: const InputDecoration(labelText: 'الدور الوظيفي المعتمد (RBAC)', border: OutlineInputBorder()),
-                  items: [
-                    const DropdownMenuItem(value: 'operations_manager', child: Text('المدير التشغيلي')),
-                    const DropdownMenuItem(value: 'customer_support', child: Text('موظف الدعم الفني')),
-                    const DropdownMenuItem(value: 'finance_manager', child: Text('المحاسب')),
-                    if (widget.user.isProtectedOwner)
-                      const DropdownMenuItem(value: 'super_admin', child: Text('السوبر أدمن (يتطلب تفويض المالك)')),
+        builder: (ctx, setSheet) {
+          final p = AdminPalette.of(ctx);
+          return Directionality(
+            textDirection: TextDirection.rtl,
+            child: Padding(
+              padding: EdgeInsets.fromLTRB(16, 16, 16, MediaQuery.of(ctx).viewInsets.bottom + 16),
+              child: SingleChildScrollView(
+                child: Column(
+                  mainAxisSize: MainAxisSize.min,
+                  crossAxisAlignment: CrossAxisAlignment.stretch,
+                  children: [
+                    Text(
+                      existing == null ? 'إضافة موظف إداري جديد' : 'تعديل صلاحيات الموظف',
+                      style: TextStyle(fontWeight: FontWeight.w800, fontSize: 16, color: p.ink),
+                    ),
+                    const SizedBox(height: 12),
+                    TextField(
+                      controller: nameCtrl,
+                      decoration: const InputDecoration(labelText: 'الاسم الكامل'),
+                    ),
+                    const SizedBox(height: 10),
+                    TextField(
+                      controller: emailCtrl,
+                      keyboardType: TextInputType.emailAddress,
+                      textDirection: TextDirection.ltr,
+                      decoration: const InputDecoration(labelText: 'البريد الإلكتروني'),
+                    ),
+                    const SizedBox(height: 10),
+                    TextField(
+                      controller: passCtrl,
+                      obscureText: true,
+                      textDirection: TextDirection.ltr,
+                      decoration: InputDecoration(
+                        labelText: existing == null ? 'كلمة المرور (6 أحرف فأكثر)' : 'كلمة مرور جديدة (اختياري)',
+                      ),
+                    ),
+                    const SizedBox(height: 10),
+                    DropdownButtonFormField<String>(
+                      value: roleCode,
+                      decoration: const InputDecoration(labelText: 'الدور الوظيفي المعتمد (RBAC)'),
+                      items: [
+                        const DropdownMenuItem(value: 'operations_manager', child: Text('المدير التشغيلي')),
+                        const DropdownMenuItem(value: 'customer_support', child: Text('موظف الدعم الفني')),
+                        const DropdownMenuItem(value: 'finance_manager', child: Text('المحاسب')),
+                        if (widget.user.isProtectedOwner)
+                          const DropdownMenuItem(value: 'super_admin', child: Text('السوبر أدمن (يتطلب تفويض المالك)')),
+                      ],
+                      onChanged: (v) => setSheet(() => roleCode = v ?? 'operations_manager'),
+                    ),
+                    if (existing != null)
+                      SwitchListTile(
+                        value: isActive,
+                        title: Text('الحساب مفعّل', style: TextStyle(color: p.ink)),
+                        onChanged: (v) => setSheet(() => isActive = v),
+                      ),
+                    const SizedBox(height: 12),
+                    FilledButton(
+                      onPressed: () => Navigator.pop(ctx, true),
+                      style: FilledButton.styleFrom(backgroundColor: AdminPalette.purple),
+                      child: Text(existing == null ? 'إنشاء الحساب' : 'حفظ التعديلات'),
+                    ),
                   ],
-                  onChanged: (v) => setSheet(() => roleCode = v ?? 'operations_manager'),
                 ),
-                if (existing != null)
-                  SwitchListTile(
-                    value: isActive,
-                    title: const Text('الحساب مفعّل'),
-                    onChanged: (v) => setSheet(() => isActive = v),
-                  ),
-                const SizedBox(height: 12),
-                FilledButton(
-                  onPressed: () => Navigator.pop(ctx, true),
-                  style: FilledButton.styleFrom(backgroundColor: AdminColors.primary),
-                  child: Text(existing == null ? 'إنشاء الحساب' : 'حفظ التعديلات'),
-                ),
-              ],
+              ),
             ),
-          ),
-        ),
+          );
+        },
       ),
     );
 
@@ -181,26 +187,38 @@ class _StaffAndGovernanceScreenState extends State<StaffAndGovernanceScreen> wit
 
   @override
   Widget build(BuildContext context) {
+    final p = AdminPalette.of(context);
     final tabs = <Tab>[
-      if (widget.user.canManageStaff) const Tab(text: 'الموظفون والصلاحيات'),
+      if (widget.user.canManageStaff) const Tab(text: 'الموظفون'),
       if (widget.user.canViewActivity) const Tab(text: 'سجل النشاط'),
-      const Tab(text: 'الحساب والإشعارات'),
+      const Tab(text: 'الإعدادات والحساب'),
     ];
     final views = <Widget>[
-      if (widget.user.canManageStaff) _buildStaffTab(),
-      if (widget.user.canViewActivity) _buildActivityTab(),
-      _buildAccountSettingsTab(),
+      if (widget.user.canManageStaff) _buildStaffTab(p),
+      if (widget.user.canViewActivity) _buildActivityTab(p),
+      _buildAccountSettingsTab(p),
     ];
 
     return Column(
       children: [
         Container(
-          color: Colors.white,
+          margin: const EdgeInsets.fromLTRB(14, 8, 14, 4),
+          decoration: BoxDecoration(
+            color: p.surface,
+            borderRadius: BorderRadius.circular(14),
+            border: Border.all(color: p.border),
+          ),
           child: TabBar(
             controller: _tabCtrl,
-            labelColor: AdminColors.primary,
-            unselectedLabelColor: AdminColors.muted,
-            indicatorColor: AdminColors.primary,
+            indicatorSize: TabBarIndicatorSize.tab,
+            dividerColor: Colors.transparent,
+            indicator: BoxDecoration(
+              gradient: const LinearGradient(colors: [AdminPalette.purpleBright, AdminPalette.purple]),
+              borderRadius: BorderRadius.circular(12),
+            ),
+            labelColor: Colors.white,
+            unselectedLabelColor: p.muted,
+            labelStyle: const TextStyle(fontWeight: FontWeight.w800, fontSize: 12),
             tabs: tabs,
           ),
         ),
@@ -213,49 +231,52 @@ class _StaffAndGovernanceScreenState extends State<StaffAndGovernanceScreen> wit
     );
   }
 
-  Widget _buildStaffTab() {
+  Widget _buildStaffTab(AdminPalette p) {
     return Scaffold(
-      backgroundColor: AdminColors.canvas,
+      backgroundColor: Colors.transparent,
       floatingActionButton: FloatingActionButton.extended(
         onPressed: () => _openCreateOrEditStaff(),
-        backgroundColor: AdminColors.primary,
+        backgroundColor: AdminPalette.orange,
         foregroundColor: Colors.white,
-        icon: const Icon(Icons.person_add),
-        label: const Text('موظف جديد'),
+        icon: const Icon(Icons.person_add_rounded),
+        label: const Text('موظف جديد', style: TextStyle(fontWeight: FontWeight.w800)),
       ),
       body: RefreshIndicator(
         onRefresh: _load,
         child: ListView.separated(
-          padding: const EdgeInsets.fromLTRB(16, 16, 16, 84),
+          padding: const EdgeInsets.fromLTRB(14, 14, 14, 84),
           itemCount: _staff.length,
           separatorBuilder: (_, __) => const SizedBox(height: 10),
           itemBuilder: (_, idx) {
             final u = _staff[idx];
             final isOwner = (u['email'] ?? '').toString().toLowerCase() == 'anas2002abdo@gmail.com';
             final active = u['is_active'] == true || u['is_active'] == 1;
-            return Container(
-              padding: const EdgeInsets.all(14),
-              decoration: BoxDecoration(
-                color: Colors.white,
-                borderRadius: BorderRadius.circular(14),
-                border: Border.all(color: isOwner ? AdminColors.primary.withValues(alpha: 0.4) : AdminColors.border),
-              ),
+            return AdminSurfaceCard(
+              borderColor: isOwner ? AdminPalette.purpleGlow.withValues(alpha: 0.7) : null,
               child: Column(
                 crossAxisAlignment: CrossAxisAlignment.start,
                 children: [
                   Row(
                     children: [
-                      Expanded(child: Text((u['full_name'] ?? '').toString(), style: const TextStyle(fontWeight: FontWeight.w800, fontSize: 14.5))),
+                      Expanded(
+                        child: Text(
+                          (u['full_name'] ?? '').toString(),
+                          style: TextStyle(fontWeight: FontWeight.w800, fontSize: 14.5, color: p.ink),
+                        ),
+                      ),
                       if (isOwner)
-                        const StatusPill(text: 'حساب المالك المحمي', color: AdminColors.primary)
+                        const StatusPill(text: 'حساب المالك المحمي', color: AdminPalette.purpleGlow)
                       else
-                        StatusPill(text: active ? 'نشط' : 'موقوف', color: active ? AdminColors.success : AdminColors.danger),
+                        StatusPill(text: active ? 'نشط' : 'موقوف', color: active ? AdminPalette.emerald : AdminPalette.danger),
                     ],
                   ),
                   const SizedBox(height: 4),
-                  Text('${u['email'] ?? ''}  •  ${roleLabelAr((u['role_code'] ?? '').toString())}', style: const TextStyle(fontSize: 12.5, color: AdminColors.muted)),
+                  Text(
+                    '${u['email'] ?? ''}  •  ${roleLabelAr((u['role_code'] ?? '').toString())}',
+                    style: TextStyle(fontSize: 12.5, color: p.muted),
+                  ),
                   if (!isOwner) ...[
-                    const SizedBox(height: 8),
+                    const SizedBox(height: 10),
                     Row(
                       children: [
                         OutlinedButton.icon(
@@ -275,7 +296,7 @@ class _StaffAndGovernanceScreenState extends State<StaffAndGovernanceScreen> wit
                                 if (mounted) showAdminSnack(context, e.toString(), isError: true);
                               }
                             },
-                            child: const Text('حذف', style: TextStyle(color: AdminColors.danger)),
+                            child: const Text('حذف', style: TextStyle(color: AdminPalette.danger)),
                           ),
                       ],
                     ),
@@ -289,14 +310,14 @@ class _StaffAndGovernanceScreenState extends State<StaffAndGovernanceScreen> wit
     );
   }
 
-  Widget _buildActivityTab() {
+  Widget _buildActivityTab(AdminPalette p) {
     return Column(
       children: [
         SizedBox(
           height: 44,
           child: ListView(
             scrollDirection: Axis.horizontal,
-            padding: const EdgeInsets.symmetric(horizontal: 16, vertical: 6),
+            padding: const EdgeInsets.symmetric(horizontal: 14, vertical: 6),
             children: [
               for (final f in [
                 ('all', 'كل الأدوار'),
@@ -311,6 +332,12 @@ class _StaffAndGovernanceScreenState extends State<StaffAndGovernanceScreen> wit
                   child: ChoiceChip(
                     label: Text(f.$2),
                     selected: _roleFilter == f.$1,
+                    selectedColor: AdminPalette.purple,
+                    labelStyle: TextStyle(
+                      color: _roleFilter == f.$1 ? Colors.white : p.ink,
+                      fontWeight: FontWeight.w700,
+                      fontSize: 12,
+                    ),
                     onSelected: (_) {
                       setState(() => _roleFilter = f.$1);
                       _load();
@@ -324,30 +351,32 @@ class _StaffAndGovernanceScreenState extends State<StaffAndGovernanceScreen> wit
           child: RefreshIndicator(
             onRefresh: _load,
             child: ListView.separated(
-              padding: const EdgeInsets.all(16),
+              padding: const EdgeInsets.all(14),
               itemCount: _logs.length,
               separatorBuilder: (_, __) => const SizedBox(height: 8),
               itemBuilder: (_, idx) {
                 final log = _logs[idx];
-                return Container(
+                return AdminSurfaceCard(
                   padding: const EdgeInsets.all(12),
-                  decoration: BoxDecoration(
-                    color: Colors.white,
-                    borderRadius: BorderRadius.circular(12),
-                    border: Border.all(color: AdminColors.border),
-                  ),
                   child: Column(
                     crossAxisAlignment: CrossAxisAlignment.start,
                     children: [
                       Row(
                         children: [
-                          Text('${log['actor_name'] ?? ''} (${roleLabelAr((log['actor_role'] ?? '').toString())})', style: const TextStyle(fontWeight: FontWeight.w800, fontSize: 12.5)),
-                          const Spacer(),
-                          Text(formatShortTimestamp(log['created_at']), style: const TextStyle(fontSize: 11, color: AdminColors.muted)),
+                          Expanded(
+                            child: Text(
+                              '${log['actor_name'] ?? ''} (${roleLabelAr((log['actor_role'] ?? '').toString())})',
+                              style: TextStyle(fontWeight: FontWeight.w800, fontSize: 12.5, color: p.ink),
+                            ),
+                          ),
+                          Text(formatShortTimestamp(log['created_at']), style: TextStyle(fontSize: 11, color: p.muted)),
                         ],
                       ),
                       const SizedBox(height: 4),
-                      Text('${log['action'] ?? ''} • ${log['details'] ?? ''}', style: const TextStyle(fontSize: 12.5)),
+                      Text(
+                        '${log['action'] ?? ''} • ${log['details'] ?? ''}',
+                        style: TextStyle(fontSize: 12.5, color: p.muted),
+                      ),
                     ],
                   ),
                 );
@@ -359,40 +388,57 @@ class _StaffAndGovernanceScreenState extends State<StaffAndGovernanceScreen> wit
     );
   }
 
-  Widget _buildAccountSettingsTab() {
+  Widget _buildAccountSettingsTab(AdminPalette p) {
+    final isDark = AdminThemeController.instance.isDark;
     return ListView(
-      padding: const EdgeInsets.all(16),
+      padding: const EdgeInsets.all(14),
       children: [
-        Container(
+        AdminSurfaceCard(
           padding: const EdgeInsets.all(16),
-          decoration: BoxDecoration(
-            color: Colors.white,
-            borderRadius: BorderRadius.circular(14),
-            border: Border.all(color: AdminColors.border),
-          ),
-          child: Column(
-            crossAxisAlignment: CrossAxisAlignment.start,
+          child: Row(
             children: [
-              Text(widget.user.fullName, style: const TextStyle(fontWeight: FontWeight.w800, fontSize: 16)),
-              const SizedBox(height: 4),
-              Text(widget.user.email, style: const TextStyle(color: AdminColors.muted)),
-              const SizedBox(height: 8),
-              StatusPill(text: widget.user.roleNameAr, color: AdminColors.primary),
+              const CircleAvatar(
+                radius: 24,
+                backgroundColor: AdminPalette.purple,
+                child: Icon(Icons.person_rounded, color: Colors.white, size: 28),
+              ),
+              const SizedBox(width: 14),
+              Expanded(
+                child: Column(
+                  crossAxisAlignment: CrossAxisAlignment.start,
+                  children: [
+                    Text(widget.user.fullName, style: TextStyle(fontWeight: FontWeight.w800, fontSize: 16, color: p.ink)),
+                    const SizedBox(height: 2),
+                    Text(widget.user.email, style: TextStyle(color: p.muted, fontSize: 12.5)),
+                    const SizedBox(height: 8),
+                    StatusPill(text: widget.user.roleNameAr, color: AdminPalette.orange),
+                  ],
+                ),
+              ),
             ],
           ),
         ),
         const SizedBox(height: 14),
-        Container(
-          decoration: BoxDecoration(
-            color: Colors.white,
-            borderRadius: BorderRadius.circular(14),
-            border: Border.all(color: AdminColors.border),
-          ),
+        AdminSurfaceCard(
+          padding: EdgeInsets.zero,
           child: Column(
             children: [
               SwitchListTile(
+                value: isDark,
+                title: Text('الوضع الليلي (Dark Mode)', style: TextStyle(color: p.ink, fontWeight: FontWeight.w700)),
+                subtitle: Text(
+                  isDark ? 'مفعّل — يمكنك التبديل للوضع النهاري' : 'الوضع النهاري مفعّل',
+                  style: TextStyle(color: p.muted, fontSize: 12),
+                ),
+                onChanged: (v) async {
+                  await AdminThemeController.instance.setDarkMode(v);
+                  if (mounted) setState(() {});
+                },
+              ),
+              const Divider(height: 1),
+              SwitchListTile(
                 value: _soundEnabled,
-                title: const Text('صوت إشعارات الإدارة'),
+                title: Text('صوت إشعارات الإدارة', style: TextStyle(color: p.ink, fontWeight: FontWeight.w700)),
                 onChanged: (v) async {
                   await AdminPushNotificationService.instance.setSoundEnabled(v);
                   setState(() => _soundEnabled = v);
@@ -401,10 +447,25 @@ class _StaffAndGovernanceScreenState extends State<StaffAndGovernanceScreen> wit
               const Divider(height: 1),
               SwitchListTile(
                 value: _vibEnabled,
-                title: const Text('اهتزاز التنبيهات العاجلة'),
+                title: Text('اهتزاز التنبيهات العاجلة', style: TextStyle(color: p.ink, fontWeight: FontWeight.w700)),
                 onChanged: (v) async {
                   await AdminPushNotificationService.instance.setVibrationEnabled(v);
                   setState(() => _vibEnabled = v);
+                },
+              ),
+              const Divider(height: 1),
+              ListTile(
+                leading: const Icon(Icons.notifications_active_rounded, color: AdminPalette.emerald),
+                title: Text('إعادة مزامنة إشعارات الخلفية (FCM)', style: TextStyle(color: p.ink, fontWeight: FontWeight.w700, fontSize: 13.5)),
+                subtitle: Text(
+                  AdminPushNotificationService.instance.isFirebaseReady
+                      ? 'متصل بخدمة الإشعارات الفورية'
+                      : 'اضغط لمحاولة المزامنة مع الخادم',
+                  style: TextStyle(color: p.muted, fontSize: 11.5),
+                ),
+                onTap: () async {
+                  await AdminPushNotificationService.instance.syncTokenToBackend(widget.api);
+                  if (mounted) showAdminSnack(context, 'تم تحديث ربط إشعارات الهاتف بالحساب');
                 },
               ),
             ],
@@ -415,6 +476,7 @@ class _StaffAndGovernanceScreenState extends State<StaffAndGovernanceScreen> wit
           height: 48,
           child: OutlinedButton.icon(
             onPressed: () async {
+              await AdminPushNotificationService.instance.unsubscribeAllTopicsOnLogout();
               await widget.api.logout(
                 fcmToken: AdminPushNotificationService.instance.currentToken,
                 deviceId: AdminPushNotificationService.instance.deviceId,
@@ -422,12 +484,12 @@ class _StaffAndGovernanceScreenState extends State<StaffAndGovernanceScreen> wit
               widget.onLoggedOut();
             },
             style: OutlinedButton.styleFrom(
-              foregroundColor: AdminColors.danger,
-              side: const BorderSide(color: AdminColors.danger),
-              shape: RoundedRectangleBorder(borderRadius: BorderRadius.circular(12)),
+              foregroundColor: AdminPalette.danger,
+              side: const BorderSide(color: AdminPalette.danger, width: 1.4),
+              shape: RoundedRectangleBorder(borderRadius: BorderRadius.circular(14)),
             ),
-            icon: const Icon(Icons.logout),
-            label: const Text('تسجيل الخروج الآمن', style: TextStyle(fontWeight: FontWeight.w700)),
+            icon: const Icon(Icons.logout_rounded),
+            label: const Text('تسجيل الخروج الآمن', style: TextStyle(fontWeight: FontWeight.w800)),
           ),
         ),
       ],
