@@ -536,7 +536,24 @@ class _CaptainShellState extends State<CaptainShell> with WidgetsBindingObserver
               unawaited(_pushCaptainGps(force: true));
               return;
             }
-            if (type == 'captain:wallet_updated' || type == 'captain:wallet_chat_message') {
+            if (type == 'captain:wallet_updated' ||
+                type == 'captain:wallet_chat_message' ||
+                type == 'captains:updated') {
+              if (mounted && _activeCaptain != null) {
+                final patched = Map<String, dynamic>.from(_activeCaptain!);
+                final rawBal = payload['wallet_balance'] ?? payload['balance'];
+                if (rawBal is num) {
+                  patched['wallet_balance'] = rawBal.toDouble();
+                  patched['wallet_zero_blocked'] =
+                      payload['wallet_zero_blocked'] == true ||
+                      payload['is_blocked_zero_balance'] == true ||
+                      rawBal.toDouble() <= 0;
+                }
+                if (payload['availability_status'] != null) {
+                  patched['availability_status'] = payload['availability_status'].toString();
+                }
+                setState(() => _activeCaptain = patched);
+              }
               _silentSync();
               return;
             }
@@ -623,6 +640,9 @@ class _CaptainShellState extends State<CaptainShell> with WidgetsBindingObserver
         selectedId.isNotEmpty
             ? api.getNotifications(selectedId).timeout(const Duration(seconds: 18)).catchError((_) => _notifications)
             : Future.value(<dynamic>[]),
+        selectedId.isNotEmpty
+            ? api.getCaptainWallet(selectedId).timeout(const Duration(seconds: 18)).catchError((_) => <String, dynamic>{})
+            : Future.value(<String, dynamic>{}),
       ]);
 
       if (!mounted || seq != _loadSeq) return;
@@ -634,11 +654,22 @@ class _CaptainShellState extends State<CaptainShell> with WidgetsBindingObserver
       final trips = results[3] is List ? results[3] as List<dynamic> : _trips;
       final settlementsRes = results[4] is Map ? Map<String, dynamic>.from(results[4] as Map) : <String, dynamic>{};
       final notifs = results[5] is List ? results[5] as List<dynamic> : _notifications;
+      final walletRes = results[6] is Map ? Map<String, dynamic>.from(results[6] as Map) : <String, dynamic>{};
 
       final prevApproved = _activeCaptain?['verification_status'] == 'approved';
-      final nextCap = user is Map ? Map<String, dynamic>.from(user) : _activeCaptain;
-      if (user is Map) {
-        unawaited(api.persistCaptainSnapshot(Map<String, dynamic>.from(user)));
+      final nextCap = user is Map
+          ? Map<String, dynamic>.from(user)
+          : (_activeCaptain != null ? Map<String, dynamic>.from(_activeCaptain!) : null);
+      if (nextCap != null && walletRes['balance'] is num) {
+        final liveBal = (walletRes['balance'] as num).toDouble();
+        nextCap['wallet_balance'] = liveBal;
+        nextCap['wallet_zero_blocked'] = walletRes['is_blocked_zero_balance'] == true || liveBal <= 0;
+        if (walletRes['availability_status'] != null) {
+          nextCap['availability_status'] = walletRes['availability_status'].toString();
+        }
+      }
+      if (nextCap != null) {
+        unawaited(api.persistCaptainSnapshot(Map<String, dynamic>.from(nextCap)));
       }
       final nextApproved = nextCap?['verification_status'] == 'approved';
 

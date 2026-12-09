@@ -86,6 +86,7 @@ import {
   listAllServicesOrdered,
 } from './src/server/serviceControl.ts';
 import {
+  creditOrAdjustCaptainWallet,
   deductCaptainWalletForCompletedWork,
   getCaptainWalletBalance,
   initCaptainWalletTables,
@@ -8314,6 +8315,27 @@ app.post('/api/finance/wallet-adjust', requireAuth, requirePermission('wallet.ad
     return res.status(400).json({ error: 'الرصيد المتاح لا يكفي للخصم' });
   }
 
+  // If this wallet belongs to a Captain, route through the unified captain wallet system so
+  // transactions, auto-unblock/re-open availability, chat receipt & live WebSocket events stay in sync!
+  if (String(wallet.owner_type || '') === 'captain' && wallet.user_id) {
+    try {
+      const capResult = creditOrAdjustCaptainWallet({
+        captainId: String(wallet.user_id),
+        direction: direction === 'debit' ? 'debit' : 'credit',
+        amount: numAmount,
+        paymentMethod: 'admin',
+        noteAr: String(reason).trim(),
+        actorId: req.auth?.id || 'admin',
+        actorName: req.auth?.fullName || 'الإدارة المالية',
+        actorRole: req.auth?.role || 'finance_manager',
+        idempotencyKey: idempotency_key ? String(idempotency_key) : undefined,
+      });
+      return res.json({ ok: true, ...capResult });
+    } catch (err) {
+      return res.status(400).json({ error: (err as Error).message });
+    }
+  }
+
   const idem = idempotency_key || `manual_${wallet_id}_${Date.now()}`;
   const runAdjust = db.transaction(() => {
     const ledgerRes = postDoubleEntryLedger({
@@ -16500,7 +16522,7 @@ async function startServer() {
           return rejectWsUpgrade(socket, 403, 'يجب اعتماد حساب الكابتن قبل الاشتراك في قناة طلبات المشاوير');
         }
       }
-      roomKeys = ['rides:all'];
+      roomKeys = auth.role === 'captain' ? ['rides:all', `captain:${auth.id}`] : ['rides:all'];
     } else if (channel === 'captain') {
       const targetCapId = urlObj.searchParams.get('captainId') || auth.id;
       if (!isAdmin && (auth.role !== 'captain' || targetCapId !== auth.id)) {

@@ -122,7 +122,12 @@ export interface CaptainWalletRow {
 
 export function ensureCaptainWallet(captainId: string, captainName?: string): CaptainWalletRow {
   const existing = db
-    .prepare('SELECT * FROM wallets WHERE user_id = ? LIMIT 1')
+    .prepare(
+      `SELECT * FROM wallets
+       WHERE user_id = ?
+       ORDER BY CASE WHEN owner_type = 'captain' THEN 0 ELSE 1 END, id ASC
+       LIMIT 1`
+    )
     .get(captainId) as Record<string, unknown> | undefined;
 
   if (existing) {
@@ -152,7 +157,12 @@ export function ensureCaptainWallet(captainId: string, captainName?: string): Ca
   `).run(walletId, captainId, resolvedName);
 
   const created = db
-    .prepare('SELECT * FROM wallets WHERE user_id = ? LIMIT 1')
+    .prepare(
+      `SELECT * FROM wallets
+       WHERE user_id = ?
+       ORDER BY CASE WHEN owner_type = 'captain' THEN 0 ELSE 1 END, id ASC
+       LIMIT 1`
+    )
     .get(captainId) as Record<string, unknown>;
 
   return {
@@ -168,7 +178,12 @@ export function ensureCaptainWallet(captainId: string, captainName?: string): Ca
 
 export function getCaptainWalletBalance(captainId: string): number {
   const row = db
-    .prepare('SELECT available_balance, is_frozen FROM wallets WHERE user_id = ? LIMIT 1')
+    .prepare(
+      `SELECT available_balance, is_frozen FROM wallets
+       WHERE user_id = ?
+       ORDER BY CASE WHEN owner_type = 'captain' THEN 0 ELSE 1 END, id ASC
+       LIMIT 1`
+    )
     .get(captainId) as { available_balance?: number; is_frozen?: number } | undefined;
   if (!row || row.is_frozen) return 0;
   return Number(Number(row.available_balance || 0).toFixed(2));
@@ -416,8 +431,10 @@ export function creditOrAdjustCaptainWallet(params: {
     throw new Error('المبلغ غير صالح — يجب أن يكون أكبر من صفر وأقل من 200,000 ج.م');
   }
 
-  const cap = db.prepare('SELECT id, full_name FROM captains WHERE id = ?').get(params.captainId) as
-    | { id: string; full_name: string }
+  const cap = db
+    .prepare('SELECT id, full_name, verification_status, availability_status FROM captains WHERE id = ?')
+    .get(params.captainId) as
+    | { id: string; full_name: string; verification_status?: string; availability_status?: string }
     | undefined;
   if (!cap) {
     throw new Error('حساب الطيار غير موجود');
@@ -487,8 +504,20 @@ export function creditOrAdjustCaptainWallet(params: {
       `).run(numAmount, params.actorId, params.actorName, params.chatMessageId, params.captainId);
     }
 
+    let nextAvailability = String(cap.availability_status || 'offline');
     if (stoppedAtZero) {
+      nextAvailability = 'offline';
       db.prepare("UPDATE captains SET availability_status = 'offline' WHERE id = ?").run(params.captainId);
+    } else if (
+      params.direction === 'credit' &&
+      balanceBefore <= 0 &&
+      balanceAfter > 0 &&
+      !wallet.is_frozen &&
+      cap.verification_status === 'approved' &&
+      nextAvailability === 'offline'
+    ) {
+      nextAvailability = 'available';
+      db.prepare("UPDATE captains SET availability_status = 'available' WHERE id = ?").run(params.captainId);
     }
 
     const sysChatText =
@@ -550,13 +579,27 @@ export function creditOrAdjustCaptainWallet(params: {
   runTx();
 
   const updatedWallet = ensureCaptainWallet(params.captainId, cap.full_name);
+  const freshCap = db
+    .prepare('SELECT availability_status FROM captains WHERE id = ?')
+    .get(params.captainId) as { availability_status?: string } | undefined;
+  const effectiveAvailability = String(freshCap?.availability_status || cap.availability_status || 'offline');
 
   if (_deps) {
     _deps.broadcastToRooms([`captain:${params.captainId}`, 'admin:all'], {
       type: 'captain:wallet_updated',
       captain_id: params.captainId,
       balance: balanceAfter,
-      is_blocked_zero_balance: stoppedAtZero,
+      wallet_balance: balanceAfter,
+      is_blocked_zero_balance: stoppedAtZero || updatedWallet.is_frozen,
+      wallet_zero_blocked: stoppedAtZero || updatedWallet.is_frozen,
+      availability_status: effectiveAvailability,
+    });
+    _deps.broadcastToRooms([`captain:${params.captainId}`, 'admin:all'], {
+      type: 'captains:updated',
+      captain_id: params.captainId,
+      availability_status: effectiveAvailability,
+      wallet_balance: balanceAfter,
+      wallet_zero_blocked: stoppedAtZero || updatedWallet.is_frozen,
     });
     _deps.broadcastToRooms([`captain:${params.captainId}`, 'admin:all'], {
       type: 'captain:wallet_chat_message',
@@ -570,7 +613,7 @@ export function creditOrAdjustCaptainWallet(params: {
         params.direction === 'credit'
           ? `تم شحن محفظتك بـ ${numAmount} ج.م بنجاح`
           : `تحديث رصيد محفظتك (-${numAmount} ج.م)`,
-      bodyAr: `رصيدك الحالي الآن: ${balanceAfter} ج.م.${balanceAfter > 0 ? ' يمكنك تشغيل حالتك واستقبال الطلبات.' : ''}`,
+      bodyAr: `رصيدك الحالي الآن: ${balanceAfter} ج.م.${balanceAfter > 0 ? ' تم فتح استقبال الطلبات بنجاح.' : ''}`,
       deepLink: 'wallet_chat',
       channelId: 'otlobha_orders_channel',
       sentBy: params.actorName,

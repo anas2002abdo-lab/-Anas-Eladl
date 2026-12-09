@@ -806,8 +806,23 @@ export function loadLiveActor(userId: string, userRole: string): LoadedActor | n
     } catch {
       allowedServices = [];
     }
+    const walletRow = db
+      .prepare(
+        `SELECT available_balance, is_frozen FROM wallets
+         WHERE user_id = ?
+         ORDER BY CASE WHEN owner_type = 'captain' THEN 0 ELSE 1 END, id ASC
+         LIMIT 1`
+      )
+      .get(userId) as { available_balance?: number; is_frozen?: number } | undefined;
+    const walletIsFrozen = Boolean(walletRow?.is_frozen);
+    const walletBalance =
+      walletRow && !walletIsFrozen ? Number(Number(walletRow.available_balance || 0).toFixed(2)) : 0;
+
     const profile = {
       ...safeRow,
+      wallet_balance: walletBalance,
+      wallet_is_frozen: walletIsFrozen,
+      wallet_zero_blocked: walletBalance <= 0 || walletIsFrozen,
       is_eligible_for_rides: Boolean(row.is_eligible_for_rides),
       can_publish_private_travel: Boolean(Number(row.can_publish_private_travel || 0)),
       can_publish_public_travel: Boolean(Number(row.can_publish_public_travel || 0)),

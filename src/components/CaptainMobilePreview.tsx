@@ -393,6 +393,16 @@ export const CaptainMobilePreview: React.FC<Props> = ({ lang, captains, orders, 
         try {
           const payload = JSON.parse(String(evt.data || '{}'));
           if (
+            payload.type === 'captain:wallet_updated' ||
+            payload.type === 'captain:wallet_chat_message' ||
+            payload.type === 'captains:updated'
+          ) {
+            const rawBal = payload.wallet_balance ?? payload.balance;
+            if (typeof rawBal === 'number' && Number.isFinite(rawBal)) {
+              setLiveWalletBalance(rawBal);
+            }
+            Promise.all([loadCaptainData(activeCaptain.id), onRefreshCore()]).catch(() => {});
+          } else if (
             payload.type === 'trip:created' ||
             payload.type === 'trip:accepted' ||
             payload.type === 'trip:status' ||

@@ -159,7 +159,10 @@ class _CaptainHomeScreenState extends State<CaptainHomeScreen> {
               unawaited(_sendFreshLocationFix(force: true));
               return;
             }
-            if (type == 'ride:offer' ||
+            if (type == 'captain:wallet_updated' ||
+                type == 'captain:wallet_chat_message' ||
+                type == 'captains:updated' ||
+                type == 'ride:offer' ||
                 type == 'ride:offer_expired' ||
                 type == 'ride:offer_cancelled' ||
                 type == 'notification:new' ||

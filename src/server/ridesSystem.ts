@@ -3492,6 +3492,18 @@ export function registerRidesRoutes(app: Express, deps: RidesSystemDeps) {
     if (status === 'available' && cap.verification_status !== 'approved') {
       return res.status(403).json({ error: 'لا يمكنك تفعيل وضع الاتصال لاستقبال الرحلات قبل اعتماد حسابك ومستنداتك من الإدارة' });
     }
+    let currentWalletBalance = getCaptainWalletBalance(capId);
+    if (status === 'available') {
+      const walletCheck = isCaptainWalletEligibleForOrders(capId);
+      currentWalletBalance = walletCheck.balance;
+      if (!walletCheck.ok) {
+        return res.status(403).json({
+          error: walletCheck.reason_ar,
+          wallet_zero_blocked: true,
+          wallet_balance: walletCheck.balance,
+        });
+      }
+    }
     const activeTrip = db
       .prepare("SELECT id FROM trips WHERE captain_id = ? AND status IN ('accepted','captain_accepted','arrived','captain_arrived','in_progress') LIMIT 1")
       .get(capId);
@@ -3520,7 +3532,14 @@ export function registerRidesRoutes(app: Express, deps: RidesSystemDeps) {
       type: 'captains:updated',
       captain_id: capId,
       availability_status: status,
+      wallet_balance: currentWalletBalance,
+      wallet_zero_blocked: currentWalletBalance <= 0,
     });
-    res.json({ ok: true, availability_status: status });
+    res.json({
+      ok: true,
+      availability_status: status,
+      wallet_balance: currentWalletBalance,
+      wallet_zero_blocked: currentWalletBalance <= 0,
+    });
   });
 }
