@@ -1,3 +1,4 @@
+import 'dart:async';
 import 'package:flutter/material.dart';
 import 'package:flutter/services.dart';
 import '../core/admin_api_client.dart';
@@ -30,18 +31,33 @@ class _OrderDetailScreenState extends State<OrderDetailScreen> {
   List<Map<String, dynamic>> _chatMessages = [];
   String _dispatchMode = 'auto'; // auto | manual
   bool _openedChatOnce = false;
+  Timer? _liveTicker;
 
   @override
   void initState() {
     super.initState();
     _loadAll();
+    _liveTicker = Timer.periodic(const Duration(seconds: 30), (_) {
+      final st = ((_details?['order'] as Map?)?['status'] ?? '').toString();
+      if (mounted && !['delivered', 'cancelled', 'refunded'].contains(st)) {
+        _loadAll(silent: true);
+      }
+    });
   }
 
-  Future<void> _loadAll() async {
-    setState(() {
-      _loading = true;
-      _error = null;
-    });
+  @override
+  void dispose() {
+    _liveTicker?.cancel();
+    super.dispose();
+  }
+
+  Future<void> _loadAll({bool silent = false}) async {
+    if (!silent) {
+      setState(() {
+        _loading = true;
+        _error = null;
+      });
+    }
     try {
       final d = await widget.api.fetchOrderDetails(widget.orderId);
       List<Map<String, dynamic>> msgs = [];
@@ -87,6 +103,97 @@ class _OrderDetailScreenState extends State<OrderDetailScreen> {
       default:
         return 0;
     }
+  }
+
+  DateTime? _parseTs(dynamic raw) {
+    if (raw == null) return null;
+    final s = raw.toString().trim();
+    if (s.isEmpty) return null;
+    final normalized = s.contains('T') ? s : '${s.replaceFirst(' ', 'T')}Z';
+    return DateTime.tryParse(normalized)?.toLocal();
+  }
+
+  String _formatDurCompact(Duration d, {String prefix = ''}) {
+    final secs = d.inSeconds < 0 ? 0 : d.inSeconds;
+    String body;
+    if (secs < 60) {
+      body = '$secs ث';
+    } else {
+      final mins = secs ~/ 60;
+      if (mins < 60) {
+        body = '$mins د';
+      } else {
+        final hrs = mins ~/ 60;
+        final rem = mins % 60;
+        body = rem > 0 ? '$hrs س $rem د' : '$hrs س';
+      }
+    }
+    return prefix.isEmpty ? body : '$prefix $body';
+  }
+
+  ({List<String?> labels, List<bool> delayed, List<bool> ongoing}) _resolveStageMetrics(
+    Map<String, dynamic> order,
+    Map<String, dynamic>? metrics,
+  ) {
+    final rawStages = metrics?['stage_durations'];
+    if (rawStages is List && rawStages.length >= 4) {
+      final labels = <String?>[];
+      final delayed = <bool>[];
+      final ongoing = <bool>[];
+      for (var i = 0; i < 4; i++) {
+        final item = rawStages[i] is Map
+            ? Map<String, dynamic>.from(rawStages[i] as Map)
+            : <String, dynamic>{};
+        labels.add((item['duration_label_ar'] ?? '—').toString());
+        delayed.add(item['is_delayed'] == true);
+        ongoing.add(item['is_ongoing'] == true);
+      }
+      return (labels: labels, delayed: delayed, ongoing: ongoing);
+    }
+
+    // Fallback local computation from timestamps
+    final ts = (metrics?['timestamps'] as Map?)?.cast<String, dynamic>();
+    final st = (order['status'] ?? '').toString();
+    final isCancelled = st == 'cancelled' || st == 'refunded';
+    final isDelivered = st == 'delivered';
+    final stepIdx = _stepIndexForStatus(st);
+    final now = DateTime.now();
+
+    final tNew = _parseTs(ts?['created_at'] ?? order['created_at']);
+    final tPrep = _parseTs(ts?['preparing_at'] ?? order['preparing_at'] ?? ts?['ready_at'] ?? order['ready_at']);
+    final tCap = _parseTs(
+      ts?['captain_picked_up_at'] ??
+          ts?['picked_up_at'] ??
+          order['captain_picked_up_at'] ??
+          ts?['captain_assigned_at'],
+    );
+    final tDone = _parseTs(ts?['delivered_at'] ?? order['delivered_at']);
+
+    String durBetween(DateTime? start, DateTime? end, bool current, bool done) {
+      if (start == null) return '—';
+      if (done && end != null) return _formatDurCompact(end.difference(start));
+      if (current && !isCancelled && !isDelivered) {
+        return _formatDurCompact(now.difference(start), prefix: 'منذ');
+      }
+      return '—';
+    }
+
+    final labels = <String?>[
+      durBetween(tNew, tPrep, stepIdx == 0, stepIdx > 0),
+      durBetween(tPrep ?? tNew, tCap, stepIdx == 1, stepIdx > 1),
+      durBetween(tCap ?? tPrep, tDone, stepIdx == 2, stepIdx > 2),
+      isDelivered && tNew != null && tDone != null
+          ? _formatDurCompact(tDone.difference(tNew), prefix: 'إجمالي')
+          : (isCancelled ? 'ملغي' : '—'),
+    ];
+    final ongoing = <bool>[
+      !isCancelled && stepIdx == 0,
+      !isCancelled && stepIdx == 1,
+      !isCancelled && stepIdx == 2,
+      false,
+    ];
+    final delayed = <bool>[false, false, false, false];
+    return (labels: labels, delayed: delayed, ongoing: ongoing);
   }
 
   Future<void> _performAssign({
@@ -609,10 +716,16 @@ class _OrderDetailScreenState extends State<OrderDetailScreen> {
                                       ],
                                     ),
                                     const SizedBox(height: 14),
-                                    HorizontalOrderStepper(
-                                      activeIndex: _stepIndexForStatus(status),
-                                      isCancelled: status == 'cancelled' || status == 'refunded',
-                                    ),
+                                    () {
+                                      final stageInfo = _resolveStageMetrics(order, metrics);
+                                      return HorizontalOrderStepper(
+                                        activeIndex: _stepIndexForStatus(status),
+                                        isCancelled: status == 'cancelled' || status == 'refunded',
+                                        stepDurations: stageInfo.labels,
+                                        stepDelayed: stageInfo.delayed,
+                                        stepOngoing: stageInfo.ongoing,
+                                      );
+                                    }(),
                                   ],
                                 ),
                               ),
@@ -854,38 +967,58 @@ class _OrderDetailScreenState extends State<OrderDetailScreen> {
                                       ],
                                     ),
                                     const SizedBox(height: 12),
-                                    Row(
-                                      children: [
-                                        _TimelineNode(
-                                          icon: Icons.shopping_bag_rounded,
-                                          label: 'استلام الطلب',
-                                          time: formatShortTimestamp(timestamps?['created_at'] ?? order['created_at']),
-                                          active: true,
-                                          color: AdminPalette.purpleGlow,
-                                        ),
-                                        _TimelineNode(
-                                          icon: Icons.storefront_rounded,
-                                          label: 'جاهز للاستلام',
-                                          time: formatShortTimestamp(timestamps?['ready_at'] ?? order['ready_at']),
-                                          active: (timestamps?['ready_at'] ?? order['ready_at']) != null,
-                                          color: AdminPalette.orange,
-                                        ),
-                                        _TimelineNode(
-                                          icon: Icons.two_wheeler_rounded,
-                                          label: 'في الطريق',
-                                          time: formatShortTimestamp(timestamps?['picked_up_at'] ?? order['picked_up_at']),
-                                          active: (timestamps?['picked_up_at'] ?? order['picked_up_at']) != null,
-                                          color: AdminPalette.blueSky,
-                                        ),
-                                        _TimelineNode(
-                                          icon: Icons.check_circle_rounded,
-                                          label: 'مكتمل',
-                                          time: formatShortTimestamp(timestamps?['delivered_at'] ?? order['delivered_at']),
-                                          active: status == 'delivered',
-                                          color: AdminPalette.emerald,
-                                        ),
-                                      ],
-                                    ),
+                                    () {
+                                      final stageInfo = _resolveStageMetrics(order, metrics);
+                                      return Row(
+                                        children: [
+                                          _TimelineNode(
+                                            icon: Icons.shopping_bag_rounded,
+                                            label: 'جديد',
+                                            time: formatShortTimestamp(timestamps?['created_at'] ?? order['created_at']),
+                                            durationLabel: stageInfo.labels[0],
+                                            isDelayed: stageInfo.delayed[0],
+                                            active: true,
+                                            color: AdminPalette.purpleGlow,
+                                          ),
+                                          _TimelineNode(
+                                            icon: Icons.storefront_rounded,
+                                            label: 'التجهيز',
+                                            time: formatShortTimestamp(
+                                              timestamps?['preparing_at'] ??
+                                                  timestamps?['ready_at'] ??
+                                                  order['preparing_at'] ??
+                                                  order['ready_at'],
+                                            ),
+                                            durationLabel: stageInfo.labels[1],
+                                            isDelayed: stageInfo.delayed[1],
+                                            active: _stepIndexForStatus(status) >= 1 && status != 'cancelled',
+                                            color: AdminPalette.orange,
+                                          ),
+                                          _TimelineNode(
+                                            icon: Icons.two_wheeler_rounded,
+                                            label: 'مع الكابتن',
+                                            time: formatShortTimestamp(
+                                              timestamps?['captain_picked_up_at'] ??
+                                                  timestamps?['picked_up_at'] ??
+                                                  order['captain_picked_up_at'],
+                                            ),
+                                            durationLabel: stageInfo.labels[2],
+                                            isDelayed: stageInfo.delayed[2],
+                                            active: _stepIndexForStatus(status) >= 2 && status != 'cancelled',
+                                            color: AdminPalette.blueSky,
+                                          ),
+                                          _TimelineNode(
+                                            icon: Icons.check_circle_rounded,
+                                            label: 'مكتمل',
+                                            time: formatShortTimestamp(timestamps?['delivered_at'] ?? order['delivered_at']),
+                                            durationLabel: stageInfo.labels[3],
+                                            isDelayed: stageInfo.delayed[3],
+                                            active: status == 'delivered',
+                                            color: AdminPalette.emerald,
+                                          ),
+                                        ],
+                                      );
+                                    }(),
                                     if ((metrics?['stall_reason'] ?? '').toString().isNotEmpty) ...[
                                       const SizedBox(height: 10),
                                       Container(
@@ -1228,6 +1361,8 @@ class _TimelineNode extends StatelessWidget {
   final IconData icon;
   final String label;
   final String time;
+  final String? durationLabel;
+  final bool isDelayed;
   final bool active;
   final Color color;
 
@@ -1235,6 +1370,8 @@ class _TimelineNode extends StatelessWidget {
     required this.icon,
     required this.label,
     required this.time,
+    this.durationLabel,
+    this.isDelayed = false,
     required this.active,
     required this.color,
   });
@@ -1242,6 +1379,7 @@ class _TimelineNode extends StatelessWidget {
   @override
   Widget build(BuildContext context) {
     final p = AdminPalette.of(context);
+    final dur = (durationLabel ?? '').trim();
     return Expanded(
       child: Column(
         children: [
@@ -1274,6 +1412,20 @@ class _TimelineNode extends StatelessWidget {
             overflow: TextOverflow.ellipsis,
             style: TextStyle(color: p.muted, fontSize: 9.5),
           ),
+          if (dur.isNotEmpty && dur != '—') ...[
+            const SizedBox(height: 3),
+            Text(
+              dur,
+              textAlign: TextAlign.center,
+              maxLines: 1,
+              overflow: TextOverflow.ellipsis,
+              style: TextStyle(
+                color: isDelayed ? AdminPalette.danger : color,
+                fontSize: 9.5,
+                fontWeight: FontWeight.w900,
+              ),
+            ),
+          ],
         ],
       ),
     );

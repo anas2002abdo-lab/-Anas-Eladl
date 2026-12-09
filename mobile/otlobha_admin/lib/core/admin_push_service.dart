@@ -144,8 +144,10 @@ class AdminPushNotificationService {
   static const String _prefSoundKey = 'otlobha_admin_push_sound_v1';
   static const String _prefVibrationKey = 'otlobha_admin_push_vibration_v1';
   static const String _prefSubscribedTopicsKey = 'otlobha_admin_fcm_topics_v1';
+  static const String _prefNotifiedAlertsKey = 'otlobha_admin_notified_alerts_v1';
 
   final FlutterLocalNotificationsPlugin _local = FlutterLocalNotificationsPlugin();
+  final Set<String> _notifiedKeys = <String>{};
   bool _initialized = false;
   bool _firebaseReady = false;
   bool _soundEnabled = true;
@@ -181,6 +183,8 @@ class AdminPushNotificationService {
     final prefs = await SharedPreferences.getInstance();
     _soundEnabled = prefs.getBool(_prefSoundKey) ?? true;
     _vibrationEnabled = prefs.getBool(_prefVibrationKey) ?? true;
+    final savedNotified = prefs.getStringList(_prefNotifiedAlertsKey) ?? const [];
+    _notifiedKeys.addAll(savedNotified);
     var savedDevice = prefs.getString(_prefDeviceIdKey);
     if (savedDevice == null || savedDevice.isEmpty) {
       savedDevice = 'adm_${DateTime.now().millisecondsSinceEpoch}_${Random.secure().nextInt(99999)}';
@@ -309,7 +313,84 @@ class AdminPushNotificationService {
     }
   }
 
+  Future<void> _markNotified(String key) async {
+    if (key.isEmpty) return;
+    _notifiedKeys.add(key);
+    try {
+      final prefs = await SharedPreferences.getInstance();
+      final list = _notifiedKeys.toList();
+      final trimmed = list.length > 120 ? list.sublist(list.length - 120) : list;
+      _notifiedKeys
+        ..clear()
+        ..addAll(trimmed);
+      await prefs.setStringList(_prefNotifiedAlertsKey, trimmed);
+    } catch (_) {}
+  }
+
+  Future<bool> showSystemAlertNotification({
+    required String dedupeKey,
+    required String title,
+    required String body,
+    bool urgent = false,
+    Map<String, dynamic>? data,
+  }) async {
+    final cleanKey = dedupeKey.trim();
+    if (cleanKey.isNotEmpty && _notifiedKeys.contains(cleanKey)) {
+      return false;
+    }
+    if (cleanKey.isNotEmpty) {
+      await _markNotified(cleanKey);
+    }
+
+    final requestedChannel = urgent ? AdminPushChannels.dispatch : AdminPushChannels.admin;
+    final channelId =
+        (!_soundEnabled && !_vibrationEnabled) ? AdminPushChannels.silent : requestedChannel;
+    final payloadMap = Map<String, dynamic>.from(data ?? const <String, dynamic>{});
+    final notifId = (cleanKey.isNotEmpty
+            ? cleanKey.hashCode.abs()
+            : DateTime.now().millisecondsSinceEpoch)
+        .remainder(1000000);
+
+    try {
+      await _local.show(
+        notifId,
+        title.isEmpty ? 'تنبيه تأخر طلب – اطلبها' : title,
+        body,
+        NotificationDetails(
+          android: AndroidNotificationDetails(
+            channelId,
+            urgent ? 'تنبيهات تشغيلية عاجلة' : 'تنبيهات الإدارة والتصعيد',
+            importance: Importance.max,
+            priority: Priority.max,
+            playSound: _soundEnabled,
+            enableVibration: _vibrationEnabled,
+            icon: '@mipmap/ic_launcher',
+            styleInformation: BigTextStyleInformation(body),
+          ),
+          iOS: DarwinNotificationDetails(
+            presentAlert: true,
+            presentBadge: true,
+            presentSound: _soundEnabled,
+          ),
+        ),
+        payload: jsonEncode(payloadMap),
+      );
+      return true;
+    } catch (e) {
+      debugPrint('[AdminPush] Local alert display warning: $e');
+      return false;
+    }
+  }
+
   Future<void> _showLocalFromRemote(RemoteMessage msg) async {
+    final alertId = (msg.data['alert_id'] ?? '').toString().trim();
+    final escLevel = (msg.data['escalation_level'] ?? '0').toString().trim();
+    if (alertId.isNotEmpty) {
+      final key = 'alert:$alertId:$escLevel';
+      if (_notifiedKeys.contains(key)) return;
+      await _markNotified(key);
+    }
+
     final title = msg.notification?.title ??
         msg.data['title_ar']?.toString() ??
         'تنبيه إداري – اطلبها';

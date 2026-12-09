@@ -380,6 +380,80 @@ class _SystemAndPricingServicesScreenState extends State<SystemAndPricingService
     );
   }
 
+  Future<void> _openEditServiceDialog(Map<String, dynamic> s) async {
+    final nameCtrl = TextEditingController(text: (s['name_ar'] ?? '').toString());
+    final msgCtrl = TextEditingController(
+      text: ((s['maintenance_msg_ar'] ?? '').toString().trim().isNotEmpty)
+          ? s['maintenance_msg_ar'].toString()
+          : 'الخدمة متوقفة مؤقتاً، نأسف على إزعاجكم، سيتم الإصلاح في أقرب وقت',
+    );
+    bool enabled = s['is_enabled'] == true || s['is_enabled'] == 1;
+
+    final saved = await showDialog<bool>(
+      context: context,
+      builder: (ctx) => StatefulBuilder(
+        builder: (ctx, setDlg) => Directionality(
+          textDirection: TextDirection.rtl,
+          child: AlertDialog(
+            title: Text('تعديل الخدمة (${s['service_key'] ?? ''})', style: const TextStyle(fontWeight: FontWeight.w900, fontSize: 15)),
+            content: SingleChildScrollView(
+              child: Column(
+                mainAxisSize: MainAxisSize.min,
+                children: [
+                  TextField(
+                    controller: nameCtrl,
+                    decoration: const InputDecoration(labelText: 'اسم الخدمة الظاهر للعملاء'),
+                  ),
+                  const SizedBox(height: 10),
+                  SwitchListTile(
+                    contentPadding: EdgeInsets.zero,
+                    title: Text(enabled ? 'الخدمة تعمل الآن' : 'إيقاف مؤقت للخدمة'),
+                    value: enabled,
+                    activeColor: AdminPalette.emerald,
+                    onChanged: (v) => setDlg(() => enabled = v),
+                  ),
+                  const SizedBox(height: 8),
+                  TextField(
+                    controller: msgCtrl,
+                    maxLines: 3,
+                    decoration: const InputDecoration(labelText: 'رسالة الإيقاف المؤقت عند فتح الخدمة'),
+                  ),
+                ],
+              ),
+            ),
+            actions: [
+              TextButton(onPressed: () => Navigator.pop(ctx, false), child: const Text('إلغاء')),
+              FilledButton(
+                onPressed: () async {
+                  if (nameCtrl.text.trim().isEmpty) return;
+                  try {
+                    await widget.api.updateService(s['service_key'].toString(), {
+                      'name_ar': nameCtrl.text.trim(),
+                      'is_enabled': enabled,
+                      'maintenance_msg_ar': msgCtrl.text.trim().isNotEmpty
+                          ? msgCtrl.text.trim()
+                          : 'الخدمة متوقفة مؤقتاً، نأسف على إزعاجكم، سيتم الإصلاح في أقرب وقت',
+                    });
+                    if (ctx.mounted) Navigator.pop(ctx, true);
+                  } catch (e) {
+                    if (ctx.mounted) showAdminSnack(ctx, e.toString(), isError: true);
+                  }
+                },
+                child: const Text('حفظ التعديلات'),
+              ),
+            ],
+          ),
+        ),
+      ),
+    );
+    nameCtrl.dispose();
+    msgCtrl.dispose();
+    if (saved == true) {
+      if (mounted) showAdminSnack(context, 'تم تحديث إعدادات الخدمة بنجاح');
+      _load();
+    }
+  }
+
   Widget _buildServicesAndZones(AdminPalette p) {
     return RefreshIndicator(
       onRefresh: _load,
@@ -387,8 +461,8 @@ class _SystemAndPricingServicesScreenState extends State<SystemAndPricingService
         padding: const EdgeInsets.fromLTRB(14, 10, 14, 24),
         children: [
           SkylineSectionBanner(
-            title: 'الخدمات ومناطق المنزلة',
-            subtitle: 'تفعيل/إيقاف خدمات المنظومة وإدارة القرى والنطاقات الجغرافية',
+            title: 'إدارة جميع الخدمات ومناطق المنزلة',
+            subtitle: 'تشغيل وإيقاف مؤقت وتعديل أسماء جميع خدمات المنظومة في صفحة واحدة',
             icon: Icons.map_rounded,
             iconColor: AdminPalette.emerald,
             trailing: IconButton(
@@ -397,7 +471,7 @@ class _SystemAndPricingServicesScreenState extends State<SystemAndPricingService
             ),
           ),
           const SizedBox(height: 12),
-          Text('خدمات المنظومة (${_services.length})',
+          Text('جميع خدمات المنظومة (${_services.length})',
               style: TextStyle(color: p.ink, fontSize: 14.5, fontWeight: FontWeight.w900)),
           const SizedBox(height: 8),
           ..._services.map((s) {
@@ -406,7 +480,7 @@ class _SystemAndPricingServicesScreenState extends State<SystemAndPricingService
               padding: const EdgeInsets.only(bottom: 8),
               child: StatusAccentCard(
                 accentColor: enabled ? AdminPalette.emerald : AdminPalette.danger,
-                padding: const EdgeInsets.symmetric(horizontal: 12, vertical: 6),
+                padding: const EdgeInsets.symmetric(horizontal: 12, vertical: 8),
                 child: Row(
                   children: [
                     Expanded(
@@ -415,9 +489,21 @@ class _SystemAndPricingServicesScreenState extends State<SystemAndPricingService
                         children: [
                           Text((s['name_ar'] ?? s['service_key'] ?? '').toString(),
                               style: TextStyle(color: p.ink, fontWeight: FontWeight.w800)),
-                          Text((s['service_key'] ?? '').toString(), style: TextStyle(color: p.muted, fontSize: 11)),
+                          Text(
+                            enabled
+                                ? 'تعمل الآن • ${(s['service_key'] ?? '').toString()}'
+                                : 'متوقفة مؤقتاً • ${(s['maintenance_msg_ar'] ?? 'الخدمة متوقفة مؤقتاً، نأسف على إزعاجكم، سيتم الإصلاح في أقرب وقت').toString()}',
+                            style: TextStyle(color: enabled ? p.muted : AdminPalette.danger, fontSize: 11),
+                            maxLines: 2,
+                            overflow: TextOverflow.ellipsis,
+                          ),
                         ],
                       ),
+                    ),
+                    IconButton(
+                      onPressed: () => _openEditServiceDialog(s),
+                      icon: Icon(Icons.edit_rounded, size: 19, color: p.muted),
+                      tooltip: 'تعديل الاسم والرسالة',
                     ),
                     Switch(
                       value: enabled,

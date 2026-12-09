@@ -1781,15 +1781,21 @@ class _StylizedMapGridPainter extends CustomPainter {
       oldDelegate.isDark != isDark || oldDelegate.showRoute != showRoute;
 }
 
-/// Glowing 4-step horizontal order stepper matching Mockup 1.
+/// Glowing 4-step horizontal order stepper matching Mockup 1, with per-stage transition durations.
 class HorizontalOrderStepper extends StatelessWidget {
   final int activeIndex; // 0: جديد, 1: التجهيز, 2: مع الكابتن, 3: مكتمل
   final bool isCancelled;
+  final List<String?>? stepDurations;
+  final List<bool>? stepDelayed;
+  final List<bool>? stepOngoing;
 
   const HorizontalOrderStepper({
     super.key,
     required this.activeIndex,
     this.isCancelled = false,
+    this.stepDurations,
+    this.stepDelayed,
+    this.stepOngoing,
   });
 
   @override
@@ -1803,6 +1809,7 @@ class HorizontalOrderStepper extends StatelessWidget {
     ];
 
     return Row(
+      crossAxisAlignment: CrossAxisAlignment.start,
       children: List.generate(steps.length * 2 - 1, (idx) {
         if (idx.isOdd) {
           final stepLeft = idx ~/ 2;
@@ -1810,7 +1817,7 @@ class HorizontalOrderStepper extends StatelessWidget {
           return Expanded(
             child: Container(
               height: 3,
-              margin: const EdgeInsets.only(bottom: 18),
+              margin: const EdgeInsets.only(top: 16),
               decoration: BoxDecoration(
                 gradient: passed
                     ? const LinearGradient(colors: [AdminPalette.purpleGlow, AdminPalette.orange])
@@ -1825,55 +1832,128 @@ class HorizontalOrderStepper extends StatelessWidget {
         final item = steps[stepIdx];
         final isCurrent = !isCancelled && activeIndex == stepIdx;
         final isDone = !isCancelled && activeIndex > stepIdx;
+        final durText = (stepDurations != null && stepIdx < stepDurations!.length)
+            ? (stepDurations![stepIdx] ?? '').trim()
+            : '';
+        final isDelayed = (stepDelayed != null && stepIdx < stepDelayed!.length) && stepDelayed![stepIdx];
+        final isOngoing = (stepOngoing != null && stepIdx < stepOngoing!.length) && stepOngoing![stepIdx];
+
         final circleColor = isCancelled
             ? AdminPalette.danger.withValues(alpha: 0.25)
-            : isCurrent
-                ? AdminPalette.purpleBright
-                : isDone
+            : isDelayed && isCurrent
+                ? AdminPalette.danger
+                : isCurrent
+                    ? AdminPalette.purpleBright
+                    : isDone
+                        ? AdminPalette.emerald
+                        : p.surfaceAlt;
+
+        final badgeColor = isDelayed
+            ? AdminPalette.danger
+            : isOngoing
+                ? AdminPalette.orange
+                : isDone || (stepIdx == 3 && activeIndex == 3 && !isCancelled)
                     ? AdminPalette.emerald
-                    : p.surfaceAlt;
-        return Column(
-          mainAxisSize: MainAxisSize.min,
-          children: [
-            Container(
-              width: 34,
-              height: 34,
-              decoration: BoxDecoration(
-                color: circleColor,
-                shape: BoxShape.circle,
-                border: Border.all(
-                  color: isCurrent
-                      ? AdminPalette.purpleGlow
-                      : isDone
-                          ? AdminPalette.emerald
-                          : p.border,
-                  width: isCurrent ? 2 : 1,
+                    : p.muted;
+
+        return SizedBox(
+          width: 68,
+          child: Column(
+            mainAxisSize: MainAxisSize.min,
+            children: [
+              Container(
+                width: 34,
+                height: 34,
+                decoration: BoxDecoration(
+                  color: circleColor,
+                  shape: BoxShape.circle,
+                  border: Border.all(
+                    color: isDelayed && isCurrent
+                        ? AdminPalette.danger
+                        : isCurrent
+                            ? AdminPalette.purpleGlow
+                            : isDone
+                                ? AdminPalette.emerald
+                                : p.border,
+                    width: isCurrent ? 2 : 1,
+                  ),
+                  boxShadow: isCurrent
+                      ? [
+                          BoxShadow(
+                            color: (isDelayed ? AdminPalette.danger : AdminPalette.purpleBright)
+                                .withValues(alpha: 0.55),
+                            blurRadius: 10,
+                          ),
+                        ]
+                      : null,
                 ),
-                boxShadow: isCurrent
-                    ? [
-                        BoxShadow(
-                          color: AdminPalette.purpleBright.withValues(alpha: 0.55),
-                          blurRadius: 10,
+                child: Icon(
+                  item.$1,
+                  size: 16,
+                  color: (isCurrent || isDone) ? Colors.white : p.muted,
+                ),
+              ),
+              const SizedBox(height: 5),
+              Text(
+                item.$2,
+                textAlign: TextAlign.center,
+                maxLines: 1,
+                overflow: TextOverflow.ellipsis,
+                style: TextStyle(
+                  fontSize: 10,
+                  fontWeight: isCurrent ? FontWeight.w900 : FontWeight.w700,
+                  color: isCurrent ? p.ink : p.muted,
+                ),
+              ),
+              if (durText.isNotEmpty) ...[
+                const SizedBox(height: 4),
+                Container(
+                  padding: const EdgeInsets.symmetric(horizontal: 5, vertical: 2),
+                  decoration: BoxDecoration(
+                    color: durText == '—'
+                        ? p.surfaceAlt
+                        : badgeColor.withValues(alpha: p.isDark ? 0.2 : 0.13),
+                    borderRadius: BorderRadius.circular(8),
+                    border: Border.all(
+                      color: durText == '—'
+                          ? p.border
+                          : badgeColor.withValues(alpha: p.isDark ? 0.5 : 0.35),
+                      width: 0.8,
+                    ),
+                  ),
+                  child: Row(
+                    mainAxisSize: MainAxisSize.min,
+                    mainAxisAlignment: MainAxisAlignment.center,
+                    children: [
+                      if (durText != '—') ...[
+                        Icon(
+                          isDelayed ? Icons.warning_amber_rounded : Icons.schedule_rounded,
+                          size: 9.5,
+                          color: badgeColor,
                         ),
-                      ]
-                    : null,
-              ),
-              child: Icon(
-                item.$1,
-                size: 16,
-                color: (isCurrent || isDone) ? Colors.white : p.muted,
-              ),
-            ),
-            const SizedBox(height: 5),
-            Text(
-              item.$2,
-              style: TextStyle(
-                fontSize: 10,
-                fontWeight: isCurrent ? FontWeight.w900 : FontWeight.w700,
-                color: isCurrent ? p.ink : p.muted,
-              ),
-            ),
-          ],
+                        const SizedBox(width: 2),
+                      ],
+                      Flexible(
+                        child: Text(
+                          durText,
+                          textAlign: TextAlign.center,
+                          maxLines: 1,
+                          overflow: TextOverflow.ellipsis,
+                          style: TextStyle(
+                            fontSize: 9,
+                            fontWeight: FontWeight.w800,
+                            color: durText == '—'
+                                ? p.muted
+                                : (p.isDark ? Color.lerp(badgeColor, Colors.white, 0.35) : badgeColor),
+                          ),
+                        ),
+                      ),
+                    ],
+                  ),
+                ),
+              ],
+            ],
+          ),
         );
       }),
     );

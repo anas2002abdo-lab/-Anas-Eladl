@@ -80,6 +80,19 @@ import {
 } from './src/server/homeServicesSystem.ts';
 import { registerTravelRoutes } from './src/server/travelSystem.ts';
 import {
+  assertServiceEnabled,
+  DEFAULT_SERVICE_PAUSED_MSG_AR,
+  ensureAllPlatformServicesSeeded,
+  listAllServicesOrdered,
+} from './src/server/serviceControl.ts';
+import {
+  deductCaptainWalletForCompletedWork,
+  getCaptainWalletBalance,
+  initCaptainWalletTables,
+  isCaptainWalletEligibleForOrders,
+  registerCaptainWalletRoutes,
+} from './src/server/captainWalletSystem.ts';
+import {
   type ProductAddonOption,
   formatOrderItemSummaryLine,
   formatProductAddonsText,
@@ -168,6 +181,8 @@ import type { FinancialModelInput } from './src/shared/types.ts';
 
 validateAuthConfiguration();
 initDatabase();
+ensureAllPlatformServicesSeeded();
+initCaptainWalletTables();
 initAdminOpsSchema();
 ensureBootstrapSuperAdmin();
 if (!isCloudSqlConfigured()) {
@@ -1289,9 +1304,9 @@ function reconcileAndDispatchSingleOrder(orderId: string): {
 
   if (!allReady) {
     if (!['delivered', 'cancelled'].includes(String(order.status))) {
-      db.prepare("UPDATE orders SET status = 'preparing' WHERE id = ? AND status NOT IN ('delivered', 'cancelled')").run(
-        orderId
-      );
+      db.prepare(
+        "UPDATE orders SET status = 'preparing', preparing_at = COALESCE(preparing_at, datetime('now')) WHERE id = ? AND status NOT IN ('delivered', 'cancelled')"
+      ).run(orderId);
     }
     broadcastOrderChat(orderId, { type: 'order:status', order_id: orderId, status: 'preparing' });
     return { dispatched: false, waitingForStores: true };
@@ -1299,10 +1314,9 @@ function reconcileAndDispatchSingleOrder(orderId: string): {
 
   const nowIso = new Date().toISOString();
   if (['pending_merchant', 'awaiting_quote', 'preparing'].includes(String(order.status))) {
-    db.prepare("UPDATE orders SET status = 'ready_for_pickup', ready_at = COALESCE(ready_at, ?) WHERE id = ?").run(
-      nowIso,
-      orderId
-    );
+    db.prepare(
+      "UPDATE orders SET status = 'ready_for_pickup', preparing_at = COALESCE(preparing_at, ?), ready_at = COALESCE(ready_at, ?) WHERE id = ?"
+    ).run(nowIso, nowIso, orderId);
   }
 
   if (order.captain_id) {
@@ -1362,7 +1376,9 @@ function reconcileAndDispatchSingleOrder(orderId: string): {
     ) {
       const winner = dispatch.winner;
       const upd = db
-        .prepare('UPDATE orders SET captain_id = ?, captain_name = ? WHERE id = ? AND captain_id IS NULL')
+        .prepare(
+          "UPDATE orders SET captain_id = ?, captain_name = ?, captain_assigned_at = COALESCE(captain_assigned_at, datetime('now')) WHERE id = ? AND captain_id IS NULL"
+        )
         .run(winner.captain_id, winner.full_name, orderId);
 
       if (upd.changes > 0) {
@@ -2012,51 +2028,73 @@ app.get('/api/dashboard/overview', requireAuth, requireRole(...ALL_ADMIN_ROLES),
   });
 });
 
-// 2. Services Feature Flags
+// 2. Services Feature Flags (Unified All-Services Control Center)
 app.get('/api/services', (_req, res) => {
-  const rows = db.prepare('SELECT * FROM service_configs').all() as Array<Record<string, unknown>>;
-  res.json(
-    rows.map((r) => ({
-      ...r,
-      is_enabled: Boolean(r.is_enabled),
-      requires_license: Boolean(r.requires_license),
-      license_ready: Boolean(r.license_ready),
-    }))
-  );
+  res.json(listAllServicesOrdered());
 });
 
 app.patch('/api/services/:key', requireAuth, requirePermission('services.manage'), (req, res) => {
   const { key } = req.params;
-  const { is_enabled, license_ready, min_order_amount, maintenance_msg_ar, reason } = req.body;
+  const { name_ar, name_en, is_enabled, license_ready, min_order_amount, maintenance_msg_ar, reason } = req.body;
   const existing = db.prepare('SELECT * FROM service_configs WHERE service_key = ?').get(key) as Record<string, unknown> | undefined;
   if (!existing) return res.status(404).json({ error: 'الخدمة غير موجودة' });
 
-  const enforcedEnabled = key === 'rides' ? 1 : is_enabled !== undefined ? (is_enabled ? 1 : 0) : existing.is_enabled;
-  const enforcedLicenseReady = key === 'rides' ? 1 : license_ready !== undefined ? (license_ready ? 1 : 0) : existing.license_ready;
-  const enforcedMaint = key === 'rides' ? '' : maintenance_msg_ar !== undefined ? String(maintenance_msg_ar) : existing.maintenance_msg_ar;
+  const nextNameAr =
+    name_ar !== undefined && String(name_ar).trim().length >= 2
+      ? String(name_ar).trim().slice(0, 120)
+      : String(existing.name_ar);
+  const nextNameEn =
+    name_en !== undefined && String(name_en).trim().length >= 2
+      ? String(name_en).trim().slice(0, 120)
+      : String(existing.name_en);
+  const nextEnabled = is_enabled !== undefined ? (is_enabled ? 1 : 0) : Number(existing.is_enabled ? 1 : 0);
+  const nextLicenseReady =
+    license_ready !== undefined ? (license_ready ? 1 : 0) : Number(existing.license_ready ? 1 : 0);
+  const nextMinOrder =
+    min_order_amount !== undefined && Number.isFinite(Number(min_order_amount))
+      ? Math.max(0, Number(min_order_amount))
+      : Number(existing.min_order_amount || 0);
+
+  let nextMaint =
+    maintenance_msg_ar !== undefined
+      ? String(maintenance_msg_ar).trim().slice(0, 400)
+      : String(existing.maintenance_msg_ar || '').trim();
+  if (!nextEnabled && !nextMaint) {
+    nextMaint = DEFAULT_SERVICE_PAUSED_MSG_AR;
+  }
 
   db.prepare(`
     UPDATE service_configs
-    SET is_enabled = ?, requires_license = ?, license_ready = ?, min_order_amount = ?, maintenance_msg_ar = ?, updated_at = datetime('now')
+    SET name_ar = ?, name_en = ?, is_enabled = ?, license_ready = ?, min_order_amount = ?, maintenance_msg_ar = ?, updated_at = datetime('now')
     WHERE service_key = ?
-  `).run(
-    enforcedEnabled,
-    key === 'rides' ? 0 : existing.requires_license,
-    enforcedLicenseReady,
-    min_order_amount !== undefined ? Number(min_order_amount) : existing.min_order_amount,
-    enforcedMaint,
-    key
-  );
+  `).run(nextNameAr, nextNameEn, nextEnabled, nextLicenseReady, nextMinOrder, nextMaint, key);
+
+  invalidateStorefrontReadCache();
 
   recordAuditLog({
+    actor_name: req.auth?.fullName,
+    actor_role: req.auth?.role,
     action: 'SERVICE_CONFIG_UPDATED',
     entity_type: 'service_configs',
     entity_id: key,
-    reason: reason ?? 'تعديل إعدادات الخدمة من لوحة التحكم',
-    details: `تم تحديث الخدمة (${String(existing.name_ar)}): التفعيل = ${enforcedEnabled ? 'مفعل' : 'موقوف'}، الحد الأدنى = ${min_order_amount ?? existing.min_order_amount} ج.م`,
+    reason: reason ?? 'تعديل إعدادات الخدمة من صفحة التحكم الموحدة',
+    details: `تم تحديث الخدمة (${nextNameAr}): الحالة = ${nextEnabled ? 'مفعّلة' : 'متوقفة مؤقتاً'}، الحد الأدنى = ${nextMinOrder} ج.م`,
   });
 
-  res.json({ ok: true });
+  const updated = db.prepare('SELECT * FROM service_configs WHERE service_key = ?').get(key) as Record<string, unknown>;
+  const serialized = {
+    ...updated,
+    is_enabled: Boolean(updated.is_enabled),
+    requires_license: Boolean(updated.requires_license),
+    license_ready: Boolean(updated.license_ready),
+  };
+
+  broadcastToRooms(['admin:all'], {
+    type: 'services:updated',
+    service: serialized,
+  });
+
+  res.json({ ok: true, service: serialized });
 });
 
 // 3. El Manzala Zones
@@ -2276,8 +2314,11 @@ app.post('/api/dispatch/test', requireAuth, requirePermission('dispatch.manage')
 
 function sanitizeCaptain(c: Record<string, unknown>, docs?: Array<Record<string, unknown>>) {
   const { password_hash: _pw, ...rest } = c;
+  const walletBalance = getCaptainWalletBalance(String(c.id || ''));
   return {
     ...rest,
+    wallet_balance: walletBalance,
+    wallet_zero_blocked: walletBalance <= 0,
     total_penalties: Number(c.total_penalties ?? 0),
     is_eligible_for_rides: Boolean(c.is_eligible_for_rides),
     can_publish_private_travel: Boolean(Number(c.can_publish_private_travel || 0)),
@@ -4099,6 +4140,23 @@ app.post('/api/orders', allowAnyUserOrGuest, (req, res) => {
     return handleBundleOrder(req, res);
   }
 
+  // Guard paused service (pharmacy / free_order / stores)
+  const rawChannel = String(req.body?.order_channel || '').trim();
+  const reqMerchantId = req.body?.merchant_id ? String(req.body.merchant_id).trim() : '';
+  if (rawChannel === 'free_order') {
+    if (!assertServiceEnabled(res, 'free_order')) return;
+  } else if (rawChannel === 'prescription') {
+    if (!assertServiceEnabled(res, 'pharmacy')) return;
+  } else if (reqMerchantId) {
+    const merTypeRow = db.prepare('SELECT merchant_type FROM merchants WHERE id = ?').get(reqMerchantId) as
+      | { merchant_type?: string }
+      | undefined;
+    const svcKey = merTypeRow?.merchant_type === 'pharmacy' ? 'pharmacy' : 'stores';
+    if (!assertServiceEnabled(res, svcKey)) return;
+  } else {
+    if (!assertServiceEnabled(res, 'stores')) return;
+  }
+
   const idempotencyKey = extractIdempotencyKey(req);
   const idempotencyScope = 'POST:/api/orders';
   const idempotencyActor = req.auth?.id || '';
@@ -4626,6 +4684,7 @@ app.post('/api/orders', allowAnyUserOrGuest, (req, res) => {
 });
 
 function handleBundleOrder(req: express.Request, res: express.Response) {
+  if (!assertServiceEnabled(res, 'stores')) return;
   const bundleIdemKey = extractIdempotencyKey(req);
   const bundleIdemScope = 'POST:/api/orders/bundle';
   const bundleIdemActor = req.auth?.id || '';
@@ -5337,7 +5396,11 @@ app.patch(
     const orderTotal = Number(order.total_amount || 0);
     let transitionedToDelivered = false;
     db.transaction(() => {
-      const upd = db.prepare("UPDATE orders SET status = 'delivered' WHERE id = ? AND status != 'delivered'").run(id);
+      const upd = db
+        .prepare(
+          "UPDATE orders SET status = 'delivered', preparing_at = COALESCE(preparing_at, ready_at, datetime('now')), captain_picked_up_at = COALESCE(captain_picked_up_at, datetime('now')), delivered_at = COALESCE(delivered_at, datetime('now')) WHERE id = ? AND status != 'delivered'"
+        )
+        .run(id);
       if (upd.changes > 0) {
         transitionedToDelivered = true;
         if (sections.length > 0) {
@@ -5373,11 +5436,13 @@ app.patch(
     }
 
     const activeSections = sections.filter((s) => s.prep_status !== 'cancelled');
+    let totalOrderComm = 0;
     if (activeSections.length > 0) {
       for (const sec of activeSections) {
         if (sec.subtotal > 0) {
           const commAmt = Number(((sec.subtotal * sec.commission_rate) / 100).toFixed(2));
           if (commAmt > 0) {
+            totalOrderComm += commAmt;
             postDoubleEntryLedger({
               idempotency_base: `order_delivered_comm_${id}_${sec.merchant_id}`,
               reference_type: 'order',
@@ -5397,6 +5462,7 @@ app.patch(
       const commRate = Number(merchant?.commission_rate ?? 5);
       const commAmt = Number(((Number(order.subtotal || 0) * commRate) / 100).toFixed(2));
       if (commAmt > 0) {
+        totalOrderComm += commAmt;
         postDoubleEntryLedger({
           idempotency_base: `order_delivered_comm_${id}`,
           reference_type: 'order',
@@ -5407,6 +5473,21 @@ app.patch(
           credit_account_code: 'PLATFORM_REVENUE_STORES',
           credit_account_type: 'platform_revenue',
           amount: commAmt,
+        });
+      }
+    }
+    if (nextCaptainId) {
+      const fallbackFee = Number(((Number(order.delivery_fee || 0) * 15) / 100).toFixed(2));
+      const deductAmt = Number((totalOrderComm > 0 ? totalOrderComm : fallbackFee).toFixed(2));
+      if (deductAmt > 0) {
+        deductCaptainWalletForCompletedWork({
+          captainId: nextCaptainId,
+          amount: deductAmt,
+          txType: 'order_deduction',
+          referenceType: 'order',
+          referenceId: id,
+          referenceNumber: String(order.order_number || id),
+          noteAr: `خصم عمولة أوردر مكتمل #${String(order.order_number || id)}`,
         });
       }
     }
@@ -5867,7 +5948,10 @@ app.patch(
       UPDATE orders SET
         status = ?, subtotal = ?, total_amount = ?, pharmacist_notes = ?,
         substitution_note = ?, prescription_status = ?, captain_id = ?, captain_name = ?,
-        items_json = ?, rejection_reason = ?, ready_at = ?
+        items_json = ?, rejection_reason = ?, ready_at = ?,
+        preparing_at = CASE WHEN ? IN ('preparing', 'ready_for_pickup', 'on_the_way', 'delivered') THEN COALESCE(preparing_at, datetime('now')) ELSE preparing_at END,
+        captain_assigned_at = CASE WHEN ? IS NOT NULL AND ? != '' THEN COALESCE(captain_assigned_at, datetime('now')) ELSE captain_assigned_at END,
+        delivered_at = CASE WHEN ? = 'delivered' THEN COALESCE(delivered_at, datetime('now')) ELSE delivered_at END
       WHERE id = ?
     `).run(
       nextStatus,
@@ -5881,6 +5965,10 @@ app.patch(
       JSON.stringify(items),
       nextRejectReason,
       nextReadyAt,
+      nextStatus,
+      captainId,
+      captainId || '',
+      nextStatus,
       id
     );
   })();
@@ -6071,9 +6159,32 @@ app.patch(
     db.prepare(`
       UPDATE orders
       SET status = ?, subtotal = ?, total_amount = ?, address_landmark = ?, captain_id = ?, captain_name = ?,
-          ready_at = CASE WHEN ? = 'ready_for_pickup' THEN COALESCE(ready_at, ?) ELSE ready_at END
+          preparing_at = CASE WHEN ? IN ('preparing', 'ready_for_pickup', 'pickup_store', 'on_the_way', 'delivered') THEN COALESCE(preparing_at, ?) ELSE preparing_at END,
+          ready_at = CASE WHEN ? IN ('ready_for_pickup', 'pickup_store', 'on_the_way', 'delivered') THEN COALESCE(ready_at, ?) ELSE ready_at END,
+          captain_assigned_at = CASE WHEN ? IS NOT NULL AND ? != '' THEN COALESCE(captain_assigned_at, ?) ELSE captain_assigned_at END,
+          captain_picked_up_at = CASE WHEN ? IN ('on_the_way', 'delivered') THEN COALESCE(captain_picked_up_at, ?) ELSE captain_picked_up_at END,
+          delivered_at = CASE WHEN ? = 'delivered' THEN COALESCE(delivered_at, ?) ELSE delivered_at END
       WHERE id = ?
-    `).run(nextStatus, nextSubtotal, nextTotal, nextAddress, nextCaptainId, nextCaptainName, nextStatus, nowIso, id);
+    `).run(
+      nextStatus,
+      nextSubtotal,
+      nextTotal,
+      nextAddress,
+      nextCaptainId,
+      nextCaptainName,
+      nextStatus,
+      nowIso,
+      nextStatus,
+      nowIso,
+      nextCaptainId,
+      nextCaptainId || '',
+      nowIso,
+      nextStatus,
+      nowIso,
+      nextStatus,
+      nowIso,
+      id
+    );
   })();
 
   if (nextCaptainId && nextCaptainName) {
@@ -6120,11 +6231,13 @@ app.patch(
       });
     }
     const activeSecs = getOrderStoreSections(id).filter((s) => s.prep_status !== 'cancelled');
+    let totalAdminOrderComm = 0;
     if (activeSecs.length > 0) {
       for (const sec of activeSecs) {
         if (sec.subtotal > 0) {
           const commAmt = Number(((sec.subtotal * sec.commission_rate) / 100).toFixed(2));
           if (commAmt > 0) {
+            totalAdminOrderComm += commAmt;
             postDoubleEntryLedger({
               idempotency_base: `order_delivered_comm_${id}_${sec.merchant_id}`,
               reference_type: 'order',
@@ -6144,6 +6257,7 @@ app.patch(
       const commRate = Number(merchant?.commission_rate ?? 10);
       const commAmt = Number(((nextSubtotal * commRate) / 100).toFixed(2));
       if (commAmt > 0) {
+        totalAdminOrderComm += commAmt;
         postDoubleEntryLedger({
           idempotency_base: `order_delivered_comm_${id}`,
           reference_type: 'order',
@@ -6154,6 +6268,21 @@ app.patch(
           credit_account_code: 'PLATFORM_REVENUE_STORES',
           credit_account_type: 'platform_revenue',
           amount: commAmt,
+        });
+      }
+    }
+    if (nextCaptainId) {
+      const fallbackFee = Number(((Number(order.delivery_fee || 0) * 15) / 100).toFixed(2));
+      const deductAmt = Number((totalAdminOrderComm > 0 ? totalAdminOrderComm : fallbackFee).toFixed(2));
+      if (deductAmt > 0) {
+        deductCaptainWalletForCompletedWork({
+          captainId: nextCaptainId,
+          amount: deductAmt,
+          txType: 'order_deduction',
+          referenceType: 'order',
+          referenceId: id,
+          referenceNumber: String(order.order_number || id),
+          noteAr: `خصم عمولة أوردر مكتمل #${String(order.order_number || id)}`,
         });
       }
     }
@@ -7993,6 +8122,7 @@ app.get('/api/market', (req, res) => {
 });
 
 app.post('/api/market', requireAuth, (req, res) => {
+  if (!assertServiceEnabled(res, 'market')) return;
   const auth = req.auth!;
   const { seller_phone, category_ar, title, description, image_url, condition, price, quantity, zone_name, is_negotiable } = req.body;
   const numPrice = Number(price);
@@ -8975,7 +9105,7 @@ app.put('/api/payment-settings', requireAuth, requireRole(...ALL_ADMIN_ROLES), (
 
 // 11. Mobile Customer & Captain Endpoints (Flutter + Live Preview)
 function buildBootstrapStaticCatalogSnapshot() {
-  const services = db.prepare('SELECT * FROM service_configs').all() as Array<Record<string, unknown>>;
+  const services = listAllServicesOrdered();
   const zones = db.prepare('SELECT * FROM service_zones WHERE is_active = 1').all() as Array<Record<string, unknown>>;
   const merchants = db.prepare("SELECT * FROM merchants WHERE verification_status = 'approved'").all() as Array<Record<string, unknown>>;
   const categories = db
@@ -10763,10 +10893,11 @@ app.get('/api/mobile/captains/nearby', requireAuth, requireRole('customer', ...A
     .prepare("SELECT * FROM captains WHERE verification_status = 'approved' AND availability_status = 'available'")
     .all() as Array<Record<string, unknown>>;
 
-  const effectiveRows =
+  const effectiveRows = (
     vehicleType && vehicleType !== 'all'
       ? rows.filter((c) => String(c.vehicle_type) === vehicleType)
-      : rows;
+      : rows
+  ).filter((c) => getCaptainWalletBalance(String(c.id)) > 0);
 
   const enriched = effectiveRows
     .map((c) => {
@@ -10795,16 +10926,11 @@ app.get('/api/mobile/captains/nearby', requireAuth, requireRole('customer', ...A
 });
 
 app.post('/api/mobile/rides', requireAuth, requireRole('customer', ...ALL_ADMIN_ROLES), (req, res) => {
+  if (!assertServiceEnabled(res, 'rides')) return;
   const auth = req.auth!;
   const idempotencyKey = extractIdempotencyKey(req);
   const idempotencyScope = 'POST:/api/mobile/rides';
   if (sendIdempotentReplayIfExists(req, res, idempotencyScope, auth.id)) return;
-  // Always keep rides service open & enabled
-  db.prepare(`
-    UPDATE service_configs
-    SET is_enabled = 1, requires_license = 0, license_ready = 1, maintenance_msg_ar = ''
-    WHERE service_key = 'rides'
-  `).run();
 
   const {
     customer_name,
@@ -11604,6 +11730,7 @@ app.post('/api/rides/:id/chat', allowAnyUserOrGuest, (req, res) => {
 });
 
 app.post('/api/mobile/parcels', requireAuth, requireRole('customer', ...ALL_ADMIN_ROLES), (req, res) => {
+  if (!assertServiceEnabled(res, 'parcels')) return;
   const auth = req.auth!;
   const idempotencyKey = extractIdempotencyKey(req);
   const idempotencyScope = 'POST:/api/mobile/parcels';
@@ -14441,6 +14568,16 @@ app.patch(
     if (cap.verification_status !== 'approved' && normalizedAvail === 'available') {
       return res.status(403).json({ error: 'لا يمكنك استقبال الطلبات قبل اعتماد حسابك ومستنداتك من الإدارة' });
     }
+    if (normalizedAvail === 'available') {
+      const walletEligibility = isCaptainWalletEligibleForOrders(id);
+      if (!walletEligibility.ok) {
+        return res.status(403).json({
+          error: walletEligibility.reason_ar,
+          wallet_zero_blocked: true,
+          wallet_balance: walletEligibility.balance,
+        });
+      }
+    }
     const lat = req.body?.lat !== undefined ? Number(req.body.lat) : NaN;
     const lng = req.body?.lng !== undefined ? Number(req.body.lng) : NaN;
     if (isValidGpsCoord(lat, lng)) {
@@ -14527,6 +14664,15 @@ app.post(
       credit_account_code: 'PLATFORM_REVENUE_PARCELS',
       credit_account_type: 'platform_revenue',
       amount: comm,
+    });
+    deductCaptainWalletForCompletedWork({
+      captainId: id,
+      amount: comm,
+      txType: 'parcel_deduction',
+      referenceType: 'delivery',
+      referenceId: delivery_id,
+      referenceNumber: String(del.delivery_number || delivery_id),
+      noteAr: `خصم عمولة توصيل طرد #${String(del.delivery_number || delivery_id)}`,
     });
   }
   const ratingPrompt = createPendingCaptainRating({
@@ -14775,9 +14921,9 @@ app.patch(
     }
     const info = db
       .prepare(
-        "UPDATE orders SET status = ?, captain_id = ?, captain_name = ?, captain_picked_up_at = CASE WHEN ? IN ('on_the_way', 'delivered') THEN COALESCE(captain_picked_up_at, datetime('now')) ELSE captain_picked_up_at END WHERE id = ? AND status NOT IN ('delivered', 'cancelled')"
+        "UPDATE orders SET status = ?, captain_id = ?, captain_name = ?, captain_assigned_at = COALESCE(captain_assigned_at, datetime('now')), captain_picked_up_at = CASE WHEN ? IN ('on_the_way', 'delivered') THEN COALESCE(captain_picked_up_at, datetime('now')) ELSE captain_picked_up_at END, delivered_at = CASE WHEN ? = 'delivered' THEN COALESCE(delivered_at, datetime('now')) ELSE delivered_at END WHERE id = ? AND status NOT IN ('delivered', 'cancelled')"
       )
-      .run(effectiveStatus, id, String(cap.full_name), effectiveStatus, order_id);
+      .run(effectiveStatus, id, String(cap.full_name), effectiveStatus, effectiveStatus, order_id);
     if (info.changes !== 1) return;
     updatedOrderRow = true;
 
@@ -14854,11 +15000,13 @@ app.patch(
       final_amount: Number(order.total_amount || 0),
     });
 
+    let totalCapOrderComm = 0;
     if (activeSections.length > 0) {
       for (const sec of activeSections) {
         if (sec.subtotal > 0) {
           const commAmt = Number(((sec.subtotal * sec.commission_rate) / 100).toFixed(2));
           if (commAmt > 0) {
+            totalCapOrderComm += commAmt;
             postDoubleEntryLedger({
               idempotency_base: `order_delivered_comm_${order_id}_${sec.merchant_id}`,
               reference_type: 'order',
@@ -14880,6 +15028,7 @@ app.patch(
         const commRate = Number(merchant?.commission_rate ?? 10);
         const commAmt = Number(((subtotal * commRate) / 100).toFixed(2));
         if (commAmt > 0) {
+          totalCapOrderComm += commAmt;
           postDoubleEntryLedger({
             idempotency_base: `order_delivered_comm_${order_id}`,
             reference_type: 'order',
@@ -14893,6 +15042,19 @@ app.patch(
           });
         }
       }
+    }
+    const fallbackFee = Number(((Number(order.delivery_fee || 0) * 15) / 100).toFixed(2));
+    const deductAmt = Number((totalCapOrderComm > 0 ? totalCapOrderComm : fallbackFee).toFixed(2));
+    if (deductAmt > 0) {
+      deductCaptainWalletForCompletedWork({
+        captainId: id,
+        amount: deductAmt,
+        txType: 'order_deduction',
+        referenceType: 'order',
+        referenceId: order_id,
+        referenceNumber: String(order.order_number || order_id),
+        noteAr: `خصم عمولة أوردر مكتمل #${String(order.order_number || order_id)}`,
+      });
     }
   }
 
@@ -16193,6 +16355,15 @@ registerHomeServicesRoutes(app, {
 
 // Register Otlobha Intercity Travel Bookings System («حجز للسفر» - Private & Public)
 registerTravelRoutes(app);
+
+// Register Captain-Only Prepaid Wallet & Vodafone Cash / InstaPay Top-Up Chat System
+registerCaptainWalletRoutes(app, {
+  postDoubleEntryLedger,
+  recordAuditLog,
+  broadcastToRooms,
+  enqueueSystemPushNotification,
+  getPaymentSettingsRow,
+});
 
 // Register Otlobha Admin Central Operations, Smart Alerts & Escalation, Excel Export & RBAC APIs
 registerAdminOpsRoutes(app, {

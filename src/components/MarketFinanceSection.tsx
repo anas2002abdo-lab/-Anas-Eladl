@@ -2,6 +2,7 @@ import React, { useEffect, useState } from 'react';
 import { Camera, ImagePlus, Trash2 } from 'lucide-react';
 import { api } from '../lib/api.ts';
 import type { CategoryRecord, CouponRecord, Language, MarketListingRecord } from '../shared/types.ts';
+import { CaptainWalletsAdminPanel } from './CaptainWalletsAdminPanel.tsx';
 
 interface Props {
   lang: Language;
@@ -30,6 +31,7 @@ export const MarketFinanceSection: React.FC<Props> = ({ lang, mode, onNotify, on
   });
 
   const [financeData, setFinanceData] = useState<any>(null);
+  const [financeSubTab, setFinanceSubTab] = useState<'captain_wallets' | 'ledger'>('captain_wallets');
   const [coupons, setCoupons] = useState<CouponRecord[]>([]);
 
   const [adjustForm, setAdjustForm] = useState({
@@ -427,7 +429,40 @@ export const MarketFinanceSection: React.FC<Props> = ({ lang, mode, onNotify, on
 
   return (
     <div className="space-y-6">
-      {financeData && (
+      <div className="flex flex-wrap items-center gap-2 bg-white border border-slate-200 rounded-xl p-1.5 w-fit">
+        <button
+          type="button"
+          onClick={() => setFinanceSubTab('captain_wallets')}
+          className={`px-4 py-2 rounded-lg text-xs font-extrabold transition-colors cursor-pointer ${
+            financeSubTab === 'captain_wallets'
+              ? 'bg-orange-600 text-white'
+              : 'text-slate-600 hover:bg-slate-100'
+          }`}
+        >
+          {isAr ? 'محافظ الطيارين وشات الشحن (فودافون كاش / إنستاباي)' : 'Captain Wallets & Top-Up Chat'}
+        </button>
+        <button
+          type="button"
+          onClick={() => setFinanceSubTab('ledger')}
+          className={`px-4 py-2 rounded-lg text-xs font-extrabold transition-colors cursor-pointer ${
+            financeSubTab === 'ledger'
+              ? 'bg-slate-900 text-white'
+              : 'text-slate-600 hover:bg-slate-100'
+          }`}
+        >
+          {isAr ? 'الدفتر المالي والتسويات والكوبونات' : 'Ledger, Settlements & Coupons'}
+        </button>
+      </div>
+
+      {financeSubTab === 'captain_wallets' && (
+        <CaptainWalletsAdminPanel
+          lang={lang}
+          onNotify={onNotify}
+          onRefreshOverview={onRefreshOverview}
+        />
+      )}
+
+      {financeSubTab === 'ledger' && financeData && (
         <>
           <div className="bg-white border border-slate-200 rounded-lg p-5 flex flex-wrap items-center justify-between gap-4">
             <div>

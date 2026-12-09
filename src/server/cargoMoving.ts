@@ -2,6 +2,8 @@ import crypto from 'crypto';
 import type { Express, Request, Response } from 'express';
 import { GoogleGenAI, ThinkingLevel, Type } from '@google/genai';
 import { db, uid } from './db.ts';
+import { assertServiceEnabled } from './serviceControl.ts';
+import { deductCaptainWalletForCompletedWork } from './captainWalletSystem.ts';
 import { ALL_ADMIN_ROLES, isOrderDispatchAdmin, requireAuth, requireRole } from './auth.ts';
 import { isCaptainCompatibleWithService } from './vehicleCompatibility.ts';
 import { isValidGpsCoord, recordCaptainLocationInMemory } from './engines.ts';
@@ -688,6 +690,7 @@ export function registerCargoMovingRoutes(app: Express, deps: CargoMovingDeps = 
     requireAuth,
     requireRole('customer', ...ALL_ADMIN_ROLES),
     (req: Request, res: Response) => {
+      if (!assertServiceEnabled(res, 'parcels')) return;
       if (!checkLimit(req, res, 'cargo_create', 25, 10 * 60 * 1000)) return;
       const auth = req.auth!;
       const idempotencyKey = extractIdempotencyKey(req);
@@ -1179,6 +1182,25 @@ export function registerCargoMovingRoutes(app: Express, deps: CargoMovingDeps = 
       `).run(nextStatus, hasCoords ? capLat : null, hasCoords ? capLng : null, nextStatus, nextStatus, id);
 
       const updated = db.prepare('SELECT * FROM cargo_move_requests WHERE id = ?').get(id) as Record<string, unknown>;
+      if (nextStatus === 'delivered' && updated.captain_id) {
+        const cargoTotal = Number(updated.final_total ?? updated.estimated_total ?? 0);
+        const parcelsRule = db
+          .prepare("SELECT commission_rate FROM pricing_rules WHERE service_type = 'parcels' LIMIT 1")
+          .get() as { commission_rate?: number } | undefined;
+        const rate = Number(parcelsRule?.commission_rate ?? 15);
+        const cargoComm = Number(((cargoTotal * rate) / 100).toFixed(2));
+        if (cargoComm > 0) {
+          deductCaptainWalletForCompletedWork({
+            captainId: String(updated.captain_id),
+            amount: cargoComm,
+            txType: 'cargo_deduction',
+            referenceType: 'cargo_move',
+            referenceId: id,
+            referenceNumber: String(updated.request_number || id),
+            noteAr: `خصم عمولة طلب نقل أغراض #${String(updated.request_number || id)} (${rate}%)`,
+          });
+        }
+      }
       const serialized = serializeCargoMoveRow(updated, { includeOtp: auth.actorType === 'admin' });
 
       const rooms = ['admin'];

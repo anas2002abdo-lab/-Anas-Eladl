@@ -185,6 +185,8 @@ class _AdminShellState extends State<AdminShell> with WidgetsBindingObserver {
 
   WebSocketChannel? _wsChannel;
   StreamSubscription<dynamic>? _wsSub;
+  Timer? _alertPollTimer;
+  bool _alertPollBusy = false;
   final WsBackoffController _wsBackoff = WsBackoffController();
   bool _disposed = false;
 
@@ -195,12 +197,14 @@ class _AdminShellState extends State<AdminShell> with WidgetsBindingObserver {
     _initPushAndSync();
     _loadDashboard();
     _connectWebSocket();
+    _startAlertWatcher();
   }
 
   @override
   void dispose() {
     _disposed = true;
     WidgetsBinding.instance.removeObserver(this);
+    _alertPollTimer?.cancel();
     _wsBackoff.dispose();
     _wsSub?.cancel();
     _wsChannel?.sink.close();
@@ -212,6 +216,7 @@ class _AdminShellState extends State<AdminShell> with WidgetsBindingObserver {
     if (state == AppLifecycleState.resumed && mounted) {
       unawaited(AdminPushNotificationService.instance.syncTokenToBackend(widget.api));
       _loadDashboard();
+      unawaited(_pollActiveAlertsAndNotify());
       if (!_wsConnected) {
         _connectWebSocket();
       }
@@ -227,6 +232,60 @@ class _AdminShellState extends State<AdminShell> with WidgetsBindingObserver {
     );
     if (!mounted) return;
     await AdminPushNotificationService.instance.syncTokenToBackend(widget.api);
+    await _pollActiveAlertsAndNotify();
+  }
+
+  void _startAlertWatcher() {
+    _alertPollTimer?.cancel();
+    _alertPollTimer = Timer.periodic(const Duration(seconds: 30), (_) {
+      if (!_disposed && mounted && widget.api.isAuthenticated) {
+        unawaited(_pollActiveAlertsAndNotify());
+      }
+    });
+  }
+
+  Future<void> _pollActiveAlertsAndNotify() async {
+    if (_disposed || _alertPollBusy || !widget.api.isAuthenticated) return;
+    _alertPollBusy = true;
+    try {
+      final res = await widget.api.fetchAlerts(status: 'active', severity: 'all');
+      final list = (res['alerts'] as List?) ?? const [];
+      var triggeredAny = false;
+      for (final raw in list.take(8)) {
+        if (raw is! Map) continue;
+        final alert = Map<String, dynamic>.from(raw);
+        final st = (alert['status'] ?? '').toString();
+        if (st == 'resolved') continue;
+        final alertId = (alert['id'] ?? '').toString().trim();
+        if (alertId.isEmpty) continue;
+        final escLevel = '${alert['escalation_level'] ?? 0}';
+        final sev = (alert['severity'] ?? 'important').toString();
+        final orderId = (alert['order_id'] ?? '').toString().trim();
+        final title = (alert['title_ar'] ?? 'تنبيه تأخر طلب').toString();
+        final body = (alert['body_ar'] ?? '').toString();
+        final shown = await AdminPushNotificationService.instance.showSystemAlertNotification(
+          dedupeKey: 'alert:$alertId:$escLevel',
+          title: title,
+          body: body,
+          urgent: sev == 'urgent' || orderId.isNotEmpty,
+          data: {
+            'alert_id': alertId,
+            'escalation_level': escLevel,
+            'severity': sev,
+            if (orderId.isNotEmpty) 'order_id': orderId,
+            'deep_link': orderId.isNotEmpty ? 'order:$orderId' : 'alerts',
+          },
+        );
+        if (shown) triggeredAny = true;
+      }
+      if (triggeredAny && mounted) {
+        unawaited(_loadDashboard());
+      }
+    } catch (_) {
+      // Ignore transient poll errors; next tick will retry
+    } finally {
+      _alertPollBusy = false;
+    }
   }
 
   void _navigateToKey(String targetKey, {bool recordHistory = true}) {
@@ -383,17 +442,52 @@ class _AdminShellState extends State<AdminShell> with WidgetsBindingObserver {
     if (type == 'admin:alert') {
       final alert = msg['alert'];
       if (alert is Map) {
-        final sev = (alert['severity'] ?? '').toString();
-        final title = (alert['title_ar'] ?? 'تنبيه إداري جديد').toString();
+        final am = Map<String, dynamic>.from(alert);
+        final sev = (am['severity'] ?? 'important').toString();
+        final title = (am['title_ar'] ?? 'تنبيه إداري جديد').toString();
+        final body = (am['body_ar'] ?? '').toString();
+        final alertId = (am['id'] ?? '').toString().trim();
+        final escLevel = '${am['escalation_level'] ?? 0}';
+        final orderId = (am['order_id'] ?? '').toString().trim();
+        unawaited(
+          AdminPushNotificationService.instance.showSystemAlertNotification(
+            dedupeKey: alertId.isNotEmpty ? 'alert:$alertId:$escLevel' : '',
+            title: title,
+            body: body,
+            urgent: sev == 'urgent' || orderId.isNotEmpty,
+            data: {
+              if (alertId.isNotEmpty) 'alert_id': alertId,
+              'escalation_level': escLevel,
+              'severity': sev,
+              if (orderId.isNotEmpty) 'order_id': orderId,
+              'deep_link': orderId.isNotEmpty ? 'order:$orderId' : 'alerts',
+            },
+          ),
+        );
         showAdminSnack(context, title, isError: sev == 'urgent');
       }
       _loadDashboard();
     } else if (type == 'admin:task') {
       final task = msg['task'];
       if (task is Map) {
-        final assigneeId = (task['assigned_to_id'] ?? '').toString();
-        final title = (task['title_ar'] ?? 'تحديث مهمة').toString();
+        final tm = Map<String, dynamic>.from(task);
+        final assigneeId = (tm['assigned_to_id'] ?? '').toString();
+        final title = (tm['title_ar'] ?? 'تحديث مهمة').toString();
+        final desc = (tm['description_ar'] ?? '').toString();
+        final taskId = (tm['id'] ?? '').toString().trim();
         if (assigneeId == widget.user.id || widget.user.isSuperAdmin) {
+          unawaited(
+            AdminPushNotificationService.instance.showSystemAlertNotification(
+              dedupeKey: taskId.isNotEmpty ? 'task:$taskId:${tm['status'] ?? ''}' : '',
+              title: 'مهمة إدارية: $title',
+              body: desc,
+              urgent: (tm['priority'] ?? '').toString() == 'urgent',
+              data: {
+                if (taskId.isNotEmpty) 'task_id': taskId,
+                'deep_link': taskId.isNotEmpty ? 'task:$taskId' : 'tasks',
+              },
+            ),
+          );
           showAdminSnack(context, 'مهمة إدارية: $title');
         }
       }

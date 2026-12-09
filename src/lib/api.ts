@@ -2572,7 +2572,114 @@ export const api = {
       method: 'PATCH',
       body: JSON.stringify(body),
     }),
+  getAdminCaptainWallets: () =>
+    request<{
+      captains: Array<Record<string, any>>;
+      summary: {
+        total_captains: number;
+        zero_balance_count: number;
+        pending_topups_total: number;
+        total_wallet_balance: number;
+      };
+      payment_settings: Record<string, any>;
+    }>('/api/admin/captain-wallets', { cache: 'no-store' }),
+  getAdminCaptainWalletDetail: (captainId: string) =>
+    request<{
+      captain: Record<string, any>;
+      wallet: Record<string, any>;
+      balance: number;
+      is_blocked_zero_balance: boolean;
+      messages: Array<Record<string, any>>;
+      transactions: Array<Record<string, any>>;
+      payment_settings: Record<string, any>;
+    }>(`/api/admin/captain-wallets/${encodeURIComponent(captainId)}`, { cache: 'no-store' }),
+  sendAdminCaptainWalletChat: (captainId: string, message_text: string) =>
+    request<{ ok: boolean; message: Record<string, any> }>(
+      `/api/admin/captain-wallets/${encodeURIComponent(captainId)}/chat`,
+      {
+        method: 'POST',
+        body: JSON.stringify({ message_text }),
+      }
+    ),
+  creditAdminCaptainWallet: (
+    captainId: string,
+    body: {
+      amount: number;
+      direction?: 'credit' | 'debit';
+      payment_method?: 'vodafone_cash' | 'instapay' | 'admin';
+      note_ar?: string;
+      chat_message_id?: string | null;
+    }
+  ) =>
+    request<any>(`/api/admin/captain-wallets/${encodeURIComponent(captainId)}/credit`, {
+      method: 'POST',
+      body: JSON.stringify(body),
+    }),
+  rejectAdminCaptainWalletTopup: (captainId: string, msgId: string, reason: string) =>
+    request<any>(
+      `/api/admin/captain-wallets/${encodeURIComponent(captainId)}/chat/${encodeURIComponent(msgId)}/reject`,
+      {
+        method: 'POST',
+        body: JSON.stringify({ reason }),
+      }
+    ),
+  getCaptainWallet: (captainId: string) =>
+    request<{
+      captain_id: string;
+      captain_name: string;
+      availability_status: string;
+      wallet: Record<string, any>;
+      balance: number;
+      is_blocked_zero_balance: boolean;
+      zero_balance_message_ar: string;
+      payment_settings: {
+        vodafone_cash_enabled?: boolean;
+        vodafone_cash_number?: string;
+        vodafone_cash_instructions_ar?: string;
+        instapay_enabled?: boolean;
+        instapay_link?: string;
+        instapay_qr_image_url?: string;
+        instapay_instructions_ar?: string;
+      };
+      unread_chat_count: number;
+      pending_topups_count: number;
+      transactions: Array<Record<string, any>>;
+    }>(`/api/mobile/captain/${encodeURIComponent(captainId)}/wallet`, { cache: 'no-store' }),
+  getCaptainWalletChat: (captainId: string) =>
+    request<{
+      captain_id: string;
+      captain_name: string;
+      balance: number;
+      is_blocked_zero_balance: boolean;
+      payment_settings: {
+        vodafone_cash_enabled?: boolean;
+        vodafone_cash_number?: string;
+        vodafone_cash_instructions_ar?: string;
+        instapay_enabled?: boolean;
+        instapay_link?: string;
+        instapay_qr_image_url?: string;
+        instapay_instructions_ar?: string;
+      };
+      messages: Array<Record<string, any>>;
+    }>(`/api/mobile/captain/${encodeURIComponent(captainId)}/wallet/chat`, { cache: 'no-store' }),
+  sendCaptainWalletChat: (
+    captainId: string,
+    body: {
+      message_text?: string;
+      claimed_amount?: number;
+      payment_method?: 'vodafone_cash' | 'instapay' | '';
+      receipt_image_url?: string;
+    }
+  ) =>
+    request<{ ok: boolean; message: Record<string, any> }>(
+      `/api/mobile/captain/${encodeURIComponent(captainId)}/wallet/chat`,
+      {
+        method: 'POST',
+        body: JSON.stringify(body),
+      }
+    ),
 };
+
 
 
 

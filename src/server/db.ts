@@ -707,6 +707,15 @@ export function initDatabase(): void {
   if (!orderCols.some((c) => c.name === 'captain_picked_up_at')) {
     db.exec('ALTER TABLE orders ADD COLUMN captain_picked_up_at TEXT');
   }
+  if (!orderCols.some((c) => c.name === 'preparing_at')) {
+    db.exec('ALTER TABLE orders ADD COLUMN preparing_at TEXT');
+  }
+  if (!orderCols.some((c) => c.name === 'captain_assigned_at')) {
+    db.exec('ALTER TABLE orders ADD COLUMN captain_assigned_at TEXT');
+  }
+  if (!orderCols.some((c) => c.name === 'delivered_at')) {
+    db.exec('ALTER TABLE orders ADD COLUMN delivered_at TEXT');
+  }
   if (!orderCols.some((c) => c.name === 'payment_proof_image_url')) {
     db.exec('ALTER TABLE orders ADD COLUMN payment_proof_image_url TEXT');
   }
@@ -1014,12 +1023,7 @@ export function initDatabase(): void {
     upsertCanonicalRole.run(...r);
   }
 
-  // Always keep Otlobha Rides ("اطلبها مشوار") open & ready and enforce 10% platform commission
-  db.prepare(`
-    UPDATE service_configs
-    SET is_enabled = 1, requires_license = 0, license_ready = 1, maintenance_msg_ar = '', updated_at = datetime('now')
-    WHERE service_key = 'rides'
-  `).run();
+  // Keep rides default pricing commission rule synced (service enable/pause is now fully controlled by Admin)
   db.prepare("UPDATE pricing_rules SET commission_rate = 10 WHERE service_type = 'rides'").run();
 
   // Auto-reseeding of default categories is disabled so admin-managed / wiped categories persist across restarts.

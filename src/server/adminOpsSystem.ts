@@ -54,6 +54,7 @@ export interface AdminOpsDeps {
 
 let alertMonitorTimer: ReturnType<typeof setInterval> | null = null;
 let sweepInFlight = false;
+let lastSweepAtMs = 0;
 
 export function initAdminOpsSchema(): void {
   db.exec(`
@@ -242,11 +243,13 @@ function getAdminTokensForRoles(targetRoles: string[]): string[] {
     .prepare(
       `SELECT DISTINCT t.fcm_token
        FROM push_device_tokens t
-       JOIN admin_users a ON a.id = t.user_id
+       LEFT JOIN admin_users a ON a.id = t.user_id
        WHERE t.is_active = 1
          AND t.user_role = 'admin'
-         AND a.is_active = 1
-         AND a.role_code IN (${placeholders})`
+         AND (
+           a.id IS NULL
+           OR (a.is_active = 1 AND a.role_code IN (${placeholders}))
+         )`
     )
     .all(...roleList) as Array<{ fcm_token: string }>;
   return rows.map((r) => r.fcm_token);
@@ -260,14 +263,35 @@ function dispatchAdminAlertPushAndWs(
   const tokens = getAdminTokensForRoles([targetRole]);
   const orderId = alertRow.order_id ? String(alertRow.order_id) : null;
   const severity = String(alertRow.severity || 'important');
+  const titleAr = String(alertRow.title_ar || 'تنبيه إداري – اطلبها');
+  const bodyAr = String(alertRow.body_ar || '');
+  const deepLink = orderId ? `order:${orderId}` : 'alerts';
+
+  // Persist into notifications inbox so delayed-order and operational alerts also appear in Admin Inbox
+  try {
+    db.prepare(
+      `INSERT INTO notifications (id, target_app, target_zone, recipient_id, category, title_ar, body_ar, deep_link, fcm_topic, audience_count, is_read, sent_by)
+       VALUES (?, 'admin', 'all', NULL, 'alert', ?, ?, ?, ?, ?, 0, 'نظام المراقبة الذكي')`
+    ).run(
+      uid('ntf'),
+      titleAr,
+      bodyAr,
+      deepLink,
+      `otlobha_admin_role_${targetRole}`,
+      Math.max(tokens.length, 1)
+    );
+  } catch (err) {
+    console.warn('[AdminAlerts] Failed to persist inbox notification:', err instanceof Error ? err.message : err);
+  }
+
   const pushPayload = {
-    title: String(alertRow.title_ar || 'تنبيه إداري – اطلبها'),
-    body: String(alertRow.body_ar || ''),
+    title: titleAr,
+    body: bodyAr,
     channelId: (severity === 'urgent' ? 'otlobha_dispatch_channel' : 'otlobha_admin_channel') as
       | 'otlobha_dispatch_channel'
       | 'otlobha_admin_channel',
     category: 'alert',
-    deepLink: orderId ? `order:${orderId}` : 'alerts',
+    deepLink,
     notificationId: String(alertRow.id),
     orderId,
     targetApp: 'admin',
@@ -283,13 +307,20 @@ function dispatchAdminAlertPushAndWs(
   if (tokens.length > 0) {
     void sendPushToTokens(tokens, pushPayload).catch(() => undefined);
   }
-  const roleTopics = Array.from(new Set([`otlobha_admin_role_${targetRole}`, 'otlobha_admin_role_super_admin']));
+  const roleTopics = Array.from(
+    new Set([
+      `otlobha_admin_role_${targetRole}`,
+      'otlobha_admin_role_super_admin',
+      ...(severity === 'urgent' || Boolean(orderId) ? ['otlobha_admin_all'] : []),
+    ])
+  );
   for (const topic of roleTopics) {
     void sendPushToTopic(topic, pushPayload).catch(() => undefined);
   }
 
   deps?.broadcastAdminEvent({
     type: 'admin:alert',
+    target_role: targetRole,
     alert: alertRow,
   });
 }
@@ -534,9 +565,12 @@ export function runAdminOpsAlertSweep(
     const orderNum = String(order.order_number || orderId);
     const status = String(order.status || '');
     const createdMs = parseSqlDateMs(order.created_at) ?? nowMs;
+    const preparingMs = parseSqlDateMs(order.preparing_at);
     const readyMs = parseSqlDateMs(order.ready_at);
-    const pickedMs = parseSqlDateMs(order.picked_up_at);
+    const assignedMs = parseSqlDateMs(order.captain_assigned_at);
+    const pickedMs = parseSqlDateMs(order.captain_picked_up_at ?? order.picked_up_at);
     const waitingMin = Math.max(0, Math.floor((nowMs - createdMs) / 60000));
+    const prepStageMin = Math.max(0, Math.floor((nowMs - (preparingMs ?? createdMs)) / 60000));
 
     const attemptsCount = (
       db.prepare('SELECT COUNT(*) as c FROM order_dispatch_attempts WHERE order_id = ?').get(orderId) as { c: number }
@@ -624,7 +658,11 @@ export function runAdminOpsAlertSweep(
       );
       if (res.created) created++;
       if (res.escalated) escalated++;
-    } else if (status === 'preparing' && waitingMin >= settings.merchant_prep_delay_min) {
+    } else if (
+      status === 'preparing' &&
+      (prepStageMin >= settings.merchant_prep_delay_min || waitingMin >= settings.merchant_prep_delay_min)
+    ) {
+      const delayMins = Math.max(prepStageMin, waitingMin);
       const res = createOrUpdateAdminAlert(
         {
           alertType: 'merchant_prep_delay',
@@ -634,11 +672,11 @@ export function runAdminOpsAlertSweep(
           entityId: orderId,
           orderId,
           titleAr: `تأخر تجهيز الطلب #${orderNum}`,
-          bodyAr: `متجر "${String(order.merchant_name || '')}" لا يزال يجهز الطلب #${orderNum} منذ ${waitingMin} دقيقة.`,
+          bodyAr: `متجر "${String(order.merchant_name || '')}" لا يزال يجهز الطلب #${orderNum} منذ ${delayMins} دقيقة.`,
           dedupeKey: `merchant_prep_delay:${orderId}`,
-          occurredAt: String(order.created_at || new Date(nowMs).toISOString()),
+          occurredAt: String(order.preparing_at || order.created_at || new Date(nowMs).toISOString()),
           escalationIntervalMin: settings.escalation_interval_min,
-          metadata: { waiting_min: waitingMin, merchant_id: order.merchant_id },
+          metadata: { waiting_min: delayMins, merchant_id: order.merchant_id },
           nowMs,
         },
         deps
@@ -647,26 +685,37 @@ export function runAdminOpsAlertSweep(
       if (res.escalated) escalated++;
     }
 
-    // Captain stalled after assignment / pickup
+    // Captain stalled after assignment / ready / pickup
     if (order.captain_id && (status === 'ready_for_pickup' || status === 'on_the_way' || status === 'pickup_store')) {
       const refMs =
         status === 'on_the_way'
-          ? pickedMs ?? readyMs ?? createdMs
-          : readyMs ?? createdMs;
+          ? pickedMs ?? assignedMs ?? readyMs ?? createdMs
+          : readyMs ?? assignedMs ?? createdMs;
       const stageWaitMin = Math.max(0, Math.floor((nowMs - refMs) / 60000));
       const locMs = parseSqlDateMs(order.captain_location_updated_at);
       const locStaleMin = locMs ? Math.floor((nowMs - locMs) / 60000) : stageWaitMin;
-      if (stageWaitMin >= settings.captain_stalled_min && locStaleMin >= settings.captain_stalled_min) {
+      const readyPickupDelayed = status === 'ready_for_pickup' && stageWaitMin >= settings.captain_stalled_min;
+      const onWayDelayed =
+        (status === 'on_the_way' || status === 'pickup_store') &&
+        stageWaitMin >= settings.captain_stalled_min &&
+        (locStaleMin >= settings.captain_stalled_min || stageWaitMin >= Math.max(15, settings.captain_stalled_min * 2));
+      if (readyPickupDelayed || onWayDelayed) {
         const res = createOrUpdateAdminAlert(
           {
             alertType: 'captain_stalled',
-            severity: 'important',
+            severity: stageWaitMin >= settings.captain_stalled_min * 2 ? 'urgent' : 'important',
             targetRole: 'operations_manager',
             entityType: 'orders',
             entityId: orderId,
             orderId,
-            titleAr: `توقف أو تعثر الكابتن في الطلب #${orderNum}`,
-            bodyAr: `الكابتن ${String(order.captain_name || '')} لم يتحرك أو يحدث مرحلته في الطلب #${orderNum} منذ ${stageWaitMin} دقيقة.`,
+            titleAr:
+              status === 'ready_for_pickup'
+                ? `تأخر الكابتن في استلام الطلب #${orderNum}`
+                : `تأخر أو توقف الكابتن في الطلب #${orderNum}`,
+            bodyAr:
+              status === 'ready_for_pickup'
+                ? `الطلب #${orderNum} جاهز منذ ${stageWaitMin} دقيقة ولم يستلمه الكابتن ${String(order.captain_name || '')} بعد.`
+                : `الكابتن ${String(order.captain_name || '')} لا يزال في مرحلة التوصيل للطلب #${orderNum} منذ ${stageWaitMin} دقيقة.`,
             dedupeKey: `captain_stalled:${orderId}:${status}`,
             occurredAt: new Date(refMs).toISOString(),
             escalationIntervalMin: settings.escalation_interval_min,
@@ -817,11 +866,29 @@ export function runAdminOpsAlertSweep(
   return { created, escalated, auto_resolved: autoResolved };
 }
 
+export function runAdminOpsAlertSweepIfStale(
+  deps?: Pick<AdminOpsDeps, 'broadcastAdminEvent'>,
+  minIntervalMs = 20_000
+): void {
+  const now = Date.now();
+  if (sweepInFlight || now - lastSweepAtMs < minIntervalMs) return;
+  sweepInFlight = true;
+  lastSweepAtMs = now;
+  try {
+    runAdminOpsAlertSweep({ nowMs: now }, deps);
+  } catch (err) {
+    console.warn('[AdminAlertMonitor] On-demand sweep warning:', err instanceof Error ? err.message : err);
+  } finally {
+    sweepInFlight = false;
+  }
+}
+
 export function startAdminAlertMonitor(deps: Pick<AdminOpsDeps, 'broadcastAdminEvent'>): void {
   if (alertMonitorTimer) return;
   const runSafe = () => {
     if (sweepInFlight) return;
     sweepInFlight = true;
+    lastSweepAtMs = Date.now();
     try {
       runAdminOpsAlertSweep(undefined, deps);
     } catch (err) {
@@ -830,7 +897,7 @@ export function startAdminAlertMonitor(deps: Pick<AdminOpsDeps, 'broadcastAdminE
       sweepInFlight = false;
     }
   };
-  const warmup = setTimeout(runSafe, 15_000);
+  const warmup = setTimeout(runSafe, 10_000);
   warmup.unref?.();
   alertMonitorTimer = setInterval(runSafe, 30_000);
   alertMonitorTimer.unref?.();
@@ -843,16 +910,295 @@ export function stopAdminAlertMonitor(): void {
   }
 }
 
-function buildOrderOperationalMetrics(order: Record<string, unknown>, nowMs = Date.now()) {
-  const createdMs = parseSqlDateMs(order.created_at) ?? nowMs;
-  const readyMs = parseSqlDateMs(order.ready_at);
-  const pickedMs = parseSqlDateMs(order.picked_up_at);
-  const deliveredMs = parseSqlDateMs(order.delivered_at);
-  const endMs = deliveredMs ?? nowMs;
-  const waitingMin = Math.max(0, Math.floor((endMs - createdMs) / 60000));
-  const settings = getAdminAlertSettings();
+function formatStageDurationAr(totalSeconds: number, prefix = ''): string {
+  const secs = Math.max(0, Math.round(totalSeconds));
+  let body: string;
+  if (secs < 60) {
+    body = `${secs} ث`;
+  } else {
+    const totalMin = Math.floor(secs / 60);
+    if (totalMin < 60) {
+      body = `${totalMin} د`;
+    } else {
+      const hrs = Math.floor(totalMin / 60);
+      const remMin = totalMin % 60;
+      body = remMin > 0 ? `${hrs} س ${remMin} د` : `${hrs} س`;
+    }
+  }
+  return prefix ? `${prefix} ${body}` : body;
+}
+
+function findEarliestAuditMs(
+  auditRows: Array<Record<string, unknown>>,
+  matcher: (action: string, details: string) => boolean
+): number | null {
+  let earliest: number | null = null;
+  for (const row of auditRows) {
+    const action = String(row.action || '');
+    const details = String(row.details || '');
+    if (!matcher(action, details)) continue;
+    const ms = parseSqlDateMs(row.created_at);
+    if (ms !== null && (earliest === null || ms < earliest)) {
+      earliest = ms;
+    }
+  }
+  return earliest;
+}
+
+function buildOrderOperationalMetrics(
+  order: Record<string, unknown>,
+  options?: {
+    auditHistory?: Array<Record<string, unknown>>;
+    attempts?: Array<Record<string, unknown>>;
+    sections?: Array<Record<string, unknown>>;
+    nowMs?: number;
+  }
+) {
+  const nowMs = options?.nowMs ?? Date.now();
+  const auditHistory = options?.auditHistory ?? [];
+  const attempts = options?.attempts ?? [];
+  const sections = options?.sections ?? [];
   const status = String(order.status || '');
-  const isFinished = ['delivered', 'cancelled', 'refunded'].includes(status);
+  const isCancelled = status === 'cancelled' || status === 'refunded';
+  const isDelivered = status === 'delivered';
+  const isFinished = isDelivered || isCancelled;
+
+  const createdMs = parseSqlDateMs(order.created_at) ?? nowMs;
+
+  // Resolve preparing_at (transition from جديد -> التجهيز)
+  const auditPreparingMs = findEarliestAuditMs(
+    auditHistory,
+    (action, details) =>
+      details.includes('preparing') ||
+      details.includes('ready_for_pickup') ||
+      (action === 'ORDER_MERCHANT_UPDATED' && !details.includes('cancelled'))
+  );
+  let readyMs = parseSqlDateMs(order.ready_at);
+  if (!readyMs && sections.length > 0) {
+    const secReady = sections
+      .map((s) => parseSqlDateMs(s.ready_at))
+      .filter((v): v is number => v !== null)
+      .sort((a, b) => a - b);
+    if (secReady.length > 0) readyMs = secReady[0];
+  }
+  const preparingMs =
+    parseSqlDateMs(order.preparing_at) ??
+    auditPreparingMs ??
+    (readyMs && readyMs >= createdMs ? readyMs : null);
+
+  // Resolve captain_picked_up_at / captain_assigned_at (transition from التجهيز -> مع الكابتن)
+  let pickedMs = parseSqlDateMs(order.captain_picked_up_at ?? order.picked_up_at);
+  if (!pickedMs && sections.length > 0) {
+    const secPicked = sections
+      .map((s) => parseSqlDateMs(s.captain_picked_up_at))
+      .filter((v): v is number => v !== null)
+      .sort((a, b) => a - b);
+    if (secPicked.length > 0) pickedMs = secPicked[0];
+  }
+  const auditPickedMs = findEarliestAuditMs(
+    auditHistory,
+    (action, details) =>
+      action === 'CAPTAIN_ALL_STORES_PICKED_UP' ||
+      action === 'CAPTAIN_STORE_PICKED_UP' ||
+      details.includes('on_the_way') ||
+      details.includes('pickup_store')
+  );
+  if (!pickedMs) pickedMs = auditPickedMs;
+
+  const acceptedAttemptMs = attempts
+    .filter((a) => ['accepted', 'assigned'].includes(String(a.status || '')))
+    .map((a) => parseSqlDateMs(a.responded_at ?? a.created_at))
+    .filter((v): v is number => v !== null)
+    .sort((a, b) => a - b)[0] ?? null;
+
+  const assignedMs =
+    parseSqlDateMs(order.captain_assigned_at) ??
+    acceptedAttemptMs ??
+    findEarliestAuditMs(
+      auditHistory,
+      (action) => action === 'ADMIN_ORDER_ASSIGNED' || action === 'ORDER_AUTO_DISPATCHED'
+    );
+
+  // Resolve delivered_at (transition from مع الكابتن -> مكتمل)
+  const auditDeliveredMs = findEarliestAuditMs(
+    auditHistory,
+    (_action, details) => details.includes('delivered') || details.includes('مكتمل')
+  );
+  const deliveredMs = parseSqlDateMs(order.delivered_at) ?? (isDelivered ? auditDeliveredMs : null);
+
+  const stageIdx =
+    status === 'pending_merchant' || status === 'awaiting_quote'
+      ? 0
+      : status === 'preparing' || status === 'ready_for_pickup'
+      ? 1
+      : status === 'pickup_store' || status === 'on_the_way'
+      ? 2
+      : isDelivered
+      ? 3
+      : 0;
+
+  // Effective milestone boundaries (monotonically clamped >= createdMs)
+  const clampMs = (v: number | null, floor: number) => (v !== null ? Math.max(floor, v) : null);
+  const effectivePrepMs = clampMs(
+    preparingMs ?? (stageIdx >= 1 ? readyMs ?? pickedMs ?? assignedMs ?? deliveredMs : null),
+    createdMs
+  );
+  const effectiveCaptainMs = clampMs(
+    pickedMs ?? (stageIdx >= 2 ? assignedMs ?? readyMs ?? deliveredMs : null),
+    effectivePrepMs ?? createdMs
+  );
+  const effectiveDeliveredMs = clampMs(
+    deliveredMs ?? (isDelivered ? nowMs : null),
+    effectiveCaptainMs ?? effectivePrepMs ?? createdMs
+  );
+
+  const settings = getAdminAlertSettings();
+  const endMs = effectiveDeliveredMs ?? nowMs;
+  const waitingMin = Math.max(0, Math.floor((endMs - createdMs) / 60000));
+
+  const buildStageEntry = (cfg: {
+    key: string;
+    labelAr: string;
+    startMs: number | null;
+    nextMs: number | null;
+    isCurrent: boolean;
+    isCompleted: boolean;
+    delayThresholdMin: number;
+    isTotalNode?: boolean;
+  }) => {
+    if (cfg.isTotalNode) {
+      if (isDelivered && effectiveDeliveredMs !== null) {
+        const secs = Math.max(0, Math.round((effectiveDeliveredMs - createdMs) / 1000));
+        const mins = Math.floor(secs / 60);
+        return {
+          key: cfg.key,
+          label_ar: cfg.labelAr,
+          started_at: new Date(effectiveDeliveredMs).toISOString(),
+          ended_at: new Date(effectiveDeliveredMs).toISOString(),
+          duration_seconds: secs,
+          duration_minutes: mins,
+          duration_label_ar: formatStageDurationAr(secs, 'إجمالي'),
+          is_ongoing: false,
+          is_completed: true,
+          is_delayed: mins >= settings.delivery_delay_min,
+        };
+      }
+      return {
+        key: cfg.key,
+        label_ar: cfg.labelAr,
+        started_at: null,
+        ended_at: null,
+        duration_seconds: null,
+        duration_minutes: null,
+        duration_label_ar: isCancelled ? 'ملغي' : '—',
+        is_ongoing: false,
+        is_completed: false,
+        is_delayed: false,
+      };
+    }
+
+    if (cfg.startMs === null) {
+      return {
+        key: cfg.key,
+        label_ar: cfg.labelAr,
+        started_at: null,
+        ended_at: null,
+        duration_seconds: null,
+        duration_minutes: null,
+        duration_label_ar: '—',
+        is_ongoing: false,
+        is_completed: false,
+        is_delayed: false,
+      };
+    }
+
+    if (cfg.nextMs !== null && cfg.isCompleted) {
+      const secs = Math.max(0, Math.round((cfg.nextMs - cfg.startMs) / 1000));
+      const mins = Math.floor(secs / 60);
+      return {
+        key: cfg.key,
+        label_ar: cfg.labelAr,
+        started_at: new Date(cfg.startMs).toISOString(),
+        ended_at: new Date(cfg.nextMs).toISOString(),
+        duration_seconds: secs,
+        duration_minutes: mins,
+        duration_label_ar: formatStageDurationAr(secs),
+        is_ongoing: false,
+        is_completed: true,
+        is_delayed: mins >= cfg.delayThresholdMin,
+      };
+    }
+
+    if (cfg.isCurrent && !isFinished) {
+      const secs = Math.max(0, Math.round((nowMs - cfg.startMs) / 1000));
+      const mins = Math.floor(secs / 60);
+      return {
+        key: cfg.key,
+        label_ar: cfg.labelAr,
+        started_at: new Date(cfg.startMs).toISOString(),
+        ended_at: null,
+        duration_seconds: secs,
+        duration_minutes: mins,
+        duration_label_ar: formatStageDurationAr(secs, 'منذ'),
+        is_ongoing: true,
+        is_completed: false,
+        is_delayed: mins >= cfg.delayThresholdMin,
+      };
+    }
+
+    return {
+      key: cfg.key,
+      label_ar: cfg.labelAr,
+      started_at: new Date(cfg.startMs).toISOString(),
+      ended_at: cfg.nextMs ? new Date(cfg.nextMs).toISOString() : null,
+      duration_seconds: null,
+      duration_minutes: null,
+      duration_label_ar: '—',
+      is_ongoing: false,
+      is_completed: cfg.isCompleted,
+      is_delayed: false,
+    };
+  };
+
+  const stageDurations = [
+    buildStageEntry({
+      key: 'new',
+      labelAr: 'جديد',
+      startMs: createdMs,
+      nextMs: effectivePrepMs,
+      isCurrent: !isCancelled && stageIdx === 0,
+      isCompleted: !isCancelled && stageIdx > 0,
+      delayThresholdMin: settings.merchant_accept_delay_min,
+    }),
+    buildStageEntry({
+      key: 'preparing',
+      labelAr: 'التجهيز',
+      startMs: effectivePrepMs,
+      nextMs: effectiveCaptainMs,
+      isCurrent: !isCancelled && stageIdx === 1,
+      isCompleted: !isCancelled && stageIdx > 1,
+      delayThresholdMin: settings.merchant_prep_delay_min,
+    }),
+    buildStageEntry({
+      key: 'with_captain',
+      labelAr: 'مع الكابتن',
+      startMs: effectiveCaptainMs,
+      nextMs: effectiveDeliveredMs,
+      isCurrent: !isCancelled && stageIdx === 2,
+      isCompleted: !isCancelled && stageIdx > 2,
+      delayThresholdMin: Math.max(15, settings.captain_stalled_min * 2),
+    }),
+    buildStageEntry({
+      key: 'completed',
+      labelAr: 'مكتمل',
+      startMs: effectiveDeliveredMs,
+      nextMs: effectiveDeliveredMs,
+      isCurrent: isDelivered,
+      isCompleted: isDelivered,
+      delayThresholdMin: settings.delivery_delay_min,
+      isTotalNode: true,
+    }),
+  ];
 
   let stallReason: string | null = null;
   let requiredAction: string | null = null;
@@ -877,11 +1223,15 @@ function buildOrderOperationalMetrics(order: Record<string, unknown>, nowMs = Da
     delay_minutes: Math.max(0, waitingMin - settings.unassigned_alert_min),
     stall_reason: stallReason,
     required_action: requiredAction,
+    stage_durations: stageDurations,
     timestamps: {
       created_at: order.created_at || null,
+      preparing_at: effectivePrepMs ? new Date(effectivePrepMs).toISOString() : null,
       ready_at: readyMs ? new Date(readyMs).toISOString() : null,
-      picked_up_at: pickedMs ? new Date(pickedMs).toISOString() : null,
-      delivered_at: deliveredMs ? new Date(deliveredMs).toISOString() : null,
+      captain_assigned_at: assignedMs ? new Date(assignedMs).toISOString() : null,
+      captain_picked_up_at: effectiveCaptainMs ? new Date(effectiveCaptainMs).toISOString() : null,
+      picked_up_at: effectiveCaptainMs ? new Date(effectiveCaptainMs).toISOString() : null,
+      delivered_at: effectiveDeliveredMs ? new Date(effectiveDeliveredMs).toISOString() : null,
     },
   };
 }
@@ -909,6 +1259,7 @@ export function registerAdminOpsRoutes(app: Express, deps: AdminOpsDeps): void {
 
   // 2. Role-scoped Dashboard Overview
   app.get('/api/admin/dashboard', requireAuth, requireRole(...ALL_ADMIN_ROLES), (req, res) => {
+    runAdminOpsAlertSweepIfStale(deps);
     const auth = req.auth!;
     const canOps = hasAuthPermission(auth, 'orders.view', 'captains.monitor', 'merchants.verify');
     const canSupport = hasAuthPermission(auth, 'complaints.resolve', 'support.manage', 'chat.view');
@@ -1146,17 +1497,22 @@ export function registerAdminOpsRoutes(app: Express, deps: AdminOpsDeps): void {
       if (!order) {
         return res.status(404).json({ error: 'الطلب غير موجود' });
       }
+      runAdminOpsAlertSweepIfStale(deps);
       const sections = deps.getOrderStoreSections(id);
       const attempts = db
         .prepare('SELECT * FROM order_dispatch_attempts WHERE order_id = ? ORDER BY attempt_number ASC, created_at ASC')
-        .all(id);
+        .all(id) as Array<Record<string, unknown>>;
       const auditHistory = db
         .prepare("SELECT * FROM audit_logs WHERE entity_type = 'orders' AND entity_id = ? ORDER BY created_at DESC LIMIT 40")
-        .all(id);
+        .all(id) as Array<Record<string, unknown>>;
       const alerts = db
         .prepare('SELECT * FROM admin_alerts WHERE order_id = ? ORDER BY created_at DESC LIMIT 20')
         .all(id);
-      const metrics = buildOrderOperationalMetrics(order);
+      const metrics = buildOrderOperationalMetrics(order, {
+        auditHistory,
+        attempts,
+        sections: sections as Array<Record<string, unknown>>,
+      });
 
       res.json({
         ok: true,
@@ -1236,7 +1592,11 @@ export function registerAdminOpsRoutes(app: Express, deps: AdminOpsDeps): void {
         const args = expected_captain_id !== undefined
           ? [targetCapId, capName, id, String(expected_captain_id || '')]
           : [targetCapId, capName, id];
-        const info = db.prepare(`UPDATE orders SET captain_id = ?, captain_name = ? ${whereOld}`).run(...args);
+        const info = db
+          .prepare(
+            `UPDATE orders SET captain_id = ?, captain_name = ?, captain_assigned_at = COALESCE(captain_assigned_at, datetime('now')) ${whereOld}`
+          )
+          .run(...args);
         if (info.changes === 0) return false;
 
         recordOrderDispatchAttempt({
@@ -1307,6 +1667,7 @@ export function registerAdminOpsRoutes(app: Express, deps: AdminOpsDeps): void {
 
   // 5. Alerts Center & Escalation Workflow
   app.get('/api/admin/alerts', requireAuth, requirePermission('alerts.view', 'orders.view', 'complaints.resolve', 'ledger.view'), (req, res) => {
+    runAdminOpsAlertSweepIfStale(deps);
     const auth = req.auth!;
     const statusFilter = String(req.query.status || '').trim();
     const severityFilter = String(req.query.severity || '').trim();
@@ -1328,7 +1689,9 @@ export function registerAdminOpsRoutes(app: Express, deps: AdminOpsDeps): void {
       }
     }
 
-    if (statusFilter && statusFilter !== 'all') {
+    if (statusFilter === 'active') {
+      clauses.push("status IN ('open', 'acknowledged', 'escalated')");
+    } else if (statusFilter && statusFilter !== 'all') {
       clauses.push('status = ?');
       params.push(statusFilter);
     }

@@ -48,6 +48,7 @@ import { GpsMapPicker } from './GpsMapPicker.tsx';
 import { CaptainPosSection } from './CaptainPosSection.tsx';
 import { CaptainRidesPanel } from './rides/CaptainRidesPanel.tsx';
 import { CaptainTravelPanel } from './rides/CaptainTravelPanel.tsx';
+import { CaptainWalletArcadePage } from './CaptainWalletArcadePage.tsx';
 import type {
   CaptainRecord,
   Language,
@@ -68,7 +69,7 @@ interface Props {
   onNotify: (msg: string) => void;
 }
 
-type CaptainTab = 'home' | 'orders' | 'pos' | 'settlement' | 'profile' | 'travel';
+type CaptainTab = 'home' | 'orders' | 'pos' | 'wallet' | 'settlement' | 'profile' | 'travel';
 type OrderSubFilter = 'all_today' | 'open' | 'completed';
 
 const CAPTAIN_SESSION_KEY = 'otlobha_captain_session_id';
@@ -76,6 +77,7 @@ const CAPTAIN_SESSION_KEY = 'otlobha_captain_session_id';
 export const CaptainMobilePreview: React.FC<Props> = ({ lang, captains, orders, zones, onRefreshCore, onNotify }) => {
   const isAr = lang === 'ar';
   const [tab, setTab] = useState<CaptainTab>('home');
+  const [liveWalletBalance, setLiveWalletBalance] = useState<number | null>(null);
   const [orderFilter, setOrderFilter] = useState<OrderSubFilter>('all_today');
   const [loggedCaptainId, setLoggedCaptainId] = useState<string>(() => {
     try {
@@ -729,8 +731,8 @@ export const CaptainMobilePreview: React.FC<Props> = ({ lang, captains, orders, 
   }> = [
     { id: 'home', label: isAr ? 'الرئيسية' : 'Home', icon: Home, badge: openOrders.length },
     { id: 'orders', label: isAr ? 'أوردرات اليوم' : 'Today Orders', icon: ClipboardList, badge: todayDisplayedCompleted.length },
+    { id: 'wallet', label: isAr ? 'المحفظة' : 'Wallet', icon: Wallet },
     { id: 'pos', label: isAr ? 'الفواتير POS' : 'Receipts', icon: Receipt },
-    { id: 'settlement', label: isAr ? 'التسوية' : 'Settlement', icon: Wallet },
     { id: 'profile', label: isAr ? 'الملف الشخصي' : 'Profile', icon: User },
     ...(canPublishTravel
       ? [{ id: 'travel' as CaptainTab, label: isAr ? 'السفر' : 'Travel', icon: Car }]
@@ -1656,6 +1658,7 @@ export const CaptainMobilePreview: React.FC<Props> = ({ lang, captains, orders, 
               <h2 className="text-sm sm:text-base font-bold truncate leading-tight">
                 {tab === 'home' && (isAr ? 'الرئيسية — الطلبات المفتوحة والعمل' : 'Home & Active Orders')}
                 {tab === 'orders' && (isAr ? 'أوردرات اليوم (المفتوحة والتي تمت)' : 'Today Orders')}
+                {tab === 'wallet' && (isAr ? 'محفظة الطيار — الرصيد والعمولات وشات الشحن' : 'Captain Wallet')}
                 {tab === 'pos' && (isAr ? 'فواتير العملاء والطباعة بالبلوتوث' : 'Customer Invoices & Printer')}
                 {tab === 'settlement' && (isAr ? 'التسوية وحساب الكاش والأرباح' : 'Settlement & Earnings')}
                 {tab === 'profile' && (isAr ? 'الملف الشخصي والمركبة والمستندات' : 'Profile & KYC')}
@@ -1665,6 +1668,25 @@ export const CaptainMobilePreview: React.FC<Props> = ({ lang, captains, orders, 
           </div>
 
           <div className="flex items-center gap-2 shrink-0">
+            <button
+              type="button"
+              onClick={() => {
+                setTab('wallet');
+                setShowInbox(false);
+                setShowSettings(false);
+              }}
+              className={`flex items-center gap-1.5 px-3 py-2 rounded-xl text-xs font-extrabold min-h-[42px] whitespace-nowrap transition-colors border tabular-nums ${
+                tab === 'wallet'
+                  ? 'bg-emerald-400 text-slate-950 border-emerald-300'
+                  : 'bg-slate-950/75 hover:bg-slate-900 text-emerald-300 border-emerald-400/40'
+              }`}
+            >
+              <Wallet className="w-4 h-4 shrink-0" />
+              <span>
+                {(liveWalletBalance ?? Number((activeCaptain as any).wallet_balance ?? 0)).toFixed(0)} ج.م
+              </span>
+            </button>
+
             <button
               type="button"
               onClick={() => {
@@ -1942,12 +1964,42 @@ export const CaptainMobilePreview: React.FC<Props> = ({ lang, captains, orders, 
                 </button>
                 <button
                   type="button"
-                  onClick={() => setTab('settlement')}
-                  className="bg-white border border-slate-200 hover:border-slate-400 rounded-2xl p-4 text-start flex flex-col justify-between"
+                  onClick={() => setTab('wallet')}
+                  className={`border rounded-2xl p-4 text-start flex flex-col justify-between transition-colors ${
+                    (liveWalletBalance ?? Number((activeCaptain as any).wallet_balance ?? 0)) <= 0
+                      ? 'bg-rose-50 border-rose-300 hover:border-rose-500'
+                      : 'bg-slate-950 border-slate-800 hover:border-emerald-400 text-white'
+                  }`}
                 >
-                  <span className="text-xs text-slate-500">{isAr ? 'الكاش بيدك' : 'Cash On Hand'}</span>
-                  <span className="text-2xl font-bold text-slate-900 tabular-nums mt-2">{activeCaptain.cash_on_hand}</span>
-                  <span className="text-[11px] text-slate-500 mt-1 tabular-nums">من {activeCaptain.cash_limit} ج.م</span>
+                  <span
+                    className={`text-xs font-bold ${
+                      (liveWalletBalance ?? Number((activeCaptain as any).wallet_balance ?? 0)) <= 0
+                        ? 'text-rose-700'
+                        : 'text-slate-300'
+                    }`}
+                  >
+                    {isAr ? 'محفظة الطيار' : 'Captain Wallet'}
+                  </span>
+                  <span
+                    className={`text-2xl font-black tabular-nums mt-2 ${
+                      (liveWalletBalance ?? Number((activeCaptain as any).wallet_balance ?? 0)) <= 0
+                        ? 'text-rose-600'
+                        : 'text-emerald-400'
+                    }`}
+                  >
+                    {(liveWalletBalance ?? Number((activeCaptain as any).wallet_balance ?? 0)).toFixed(2)}
+                  </span>
+                  <span
+                    className={`text-[11px] font-semibold mt-1 ${
+                      (liveWalletBalance ?? Number((activeCaptain as any).wallet_balance ?? 0)) <= 0
+                        ? 'text-rose-600'
+                        : 'text-amber-300'
+                    }`}
+                  >
+                    {(liveWalletBalance ?? Number((activeCaptain as any).wallet_balance ?? 0)) <= 0
+                      ? 'متوقف · اضغط للشحن'
+                      : 'افتح المحفظة والشات'}
+                  </span>
                 </button>
               </div>
             </div>
@@ -2198,6 +2250,17 @@ export const CaptainMobilePreview: React.FC<Props> = ({ lang, captains, orders, 
             prefillReceipt={prefillReceipt}
             onClearPrefill={() => setPrefillReceipt(null)}
             onNotify={onNotify}
+          />
+        )}
+
+        {/* TAB: STANDALONE GAME-STYLE CAPTAIN WALLET (المحفظة المستقلة وشات الشحن) */}
+        {tab === 'wallet' && activeCaptain && (
+          <CaptainWalletArcadePage
+            captainId={activeCaptain.id}
+            captainName={activeCaptain.full_name}
+            lang={lang}
+            onNotify={onNotify}
+            onBalanceChange={(bal) => setLiveWalletBalance(bal)}
           />
         )}
 

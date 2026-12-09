@@ -24,6 +24,7 @@ class CaptainHomeScreen extends StatefulWidget {
   final void Function(String filter) onOpenOrdersTab;
   final VoidCallback onOpenSettlementTab;
   final VoidCallback? onOpenTravelTab;
+  final VoidCallback? onOpenWalletChat;
 
   const CaptainHomeScreen({
     super.key,
@@ -36,6 +37,7 @@ class CaptainHomeScreen extends StatefulWidget {
     required this.onOpenOrdersTab,
     required this.onOpenSettlementTab,
     this.onOpenTravelTab,
+    this.onOpenWalletChat,
   });
 
   @override
@@ -647,6 +649,35 @@ class _CaptainHomeScreenState extends State<CaptainHomeScreen> {
                     style: const TextStyle(fontSize: 11.5, fontWeight: FontWeight.bold, color: Color(0xFF92400E)),
                   ),
                 )
+              else if (((cap['wallet_balance'] as num?)?.toDouble() ?? 0.0) <= 0 || cap['wallet_zero_blocked'] == true)
+                Column(
+                  crossAxisAlignment: CrossAxisAlignment.stretch,
+                  children: [
+                    Container(
+                      padding: const EdgeInsets.all(10),
+                      decoration: BoxDecoration(
+                        color: const Color(0xFFFEF2F2),
+                        borderRadius: BorderRadius.circular(10),
+                        border: Border.all(color: const Color(0xFFFCA5A5)),
+                      ),
+                      child: const Text(
+                        'رصيد محفظتك وصل إلى 0 ج.م — تم إيقاف استقبال الطلبات تلقائياً. اشحن محفظتك عبر فودافون كاش أو إنستاباي من شات الشحن.',
+                        style: TextStyle(fontSize: 11.5, fontWeight: FontWeight.bold, color: Color(0xFF991B1B)),
+                      ),
+                    ),
+                    const SizedBox(height: 8),
+                    ElevatedButton.icon(
+                      style: ElevatedButton.styleFrom(
+                        backgroundColor: const Color(0xFFF5A623),
+                        foregroundColor: Colors.black,
+                        minimumSize: const Size.fromHeight(44),
+                      ),
+                      onPressed: widget.onOpenWalletChat,
+                      icon: const Icon(Icons.account_balance_wallet_rounded, size: 18),
+                      label: const Text('فتح شات شحن المحفظة الآن', style: TextStyle(fontWeight: FontWeight.w900)),
+                    ),
+                  ],
+                )
               else
                 Row(
                   children: [
@@ -688,6 +719,56 @@ class _CaptainHomeScreenState extends State<CaptainHomeScreen> {
           ),
         ),
         const SizedBox(height: 10),
+
+        // Captain Prepaid Wallet Card + Top-Up Chat Shortcut
+        if (widget.onOpenWalletChat != null) ...[
+          InkWell(
+            onTap: widget.onOpenWalletChat,
+            borderRadius: BorderRadius.circular(14),
+            child: Container(
+              padding: const EdgeInsets.symmetric(horizontal: 14, vertical: 12),
+              decoration: BoxDecoration(
+                color: (((cap['wallet_balance'] as num?)?.toDouble() ?? 0.0) <= 0)
+                    ? const Color(0xFFFEF2F2)
+                    : const Color(0xFFECFDF5),
+                borderRadius: BorderRadius.circular(14),
+                border: Border.all(
+                  color: (((cap['wallet_balance'] as num?)?.toDouble() ?? 0.0) <= 0)
+                      ? const Color(0xFFFCA5A5)
+                      : const Color(0xFF6EE7B7),
+                ),
+              ),
+              child: Row(
+                children: [
+                  CircleAvatar(
+                    backgroundColor: (((cap['wallet_balance'] as num?)?.toDouble() ?? 0.0) <= 0)
+                        ? const Color(0xFFDC2626)
+                        : const Color(0xFF059669),
+                    child: const Icon(Icons.account_balance_wallet_rounded, color: Colors.white, size: 20),
+                  ),
+                  const SizedBox(width: 10),
+                  Expanded(
+                    child: Column(
+                      crossAxisAlignment: CrossAxisAlignment.start,
+                      children: [
+                        Text(
+                          'محفظة الطيار: ${(((cap['wallet_balance'] as num?)?.toDouble() ?? 0.0)).toStringAsFixed(2)} ج.م',
+                          style: const TextStyle(fontWeight: FontWeight.w900, fontSize: 13.5, color: Color(0xFF0F172A)),
+                        ),
+                        const Text(
+                          'شات شحن فودافون كاش / إنستاباي + كشف خصومات الأوردرات',
+                          style: TextStyle(fontSize: 11, color: Color(0xFF475569)),
+                        ),
+                      ],
+                    ),
+                  ),
+                  const Icon(Icons.chat_bubble_outline_rounded, color: Color(0xFF0F172A), size: 20),
+                ],
+              ),
+            ),
+          ),
+          const SizedBox(height: 10),
+        ],
 
         // Live OpenStreetMap for Captain
         ClipRRect(

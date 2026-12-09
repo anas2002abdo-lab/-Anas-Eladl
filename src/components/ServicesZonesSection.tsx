@@ -1,6 +1,25 @@
 import React, { useState } from 'react';
+import {
+  Car,
+  ChefHat,
+  Edit3,
+  FileText,
+  Package,
+  PauseCircle,
+  Pill,
+  Plane,
+  PlayCircle,
+  Save,
+  ShoppingBag,
+  Store,
+  Wrench,
+  X,
+} from 'lucide-react';
 import { api } from '../lib/api.ts';
 import type { Language, ServiceConfig, ServiceZone } from '../shared/types.ts';
+
+const DEFAULT_PAUSED_MESSAGE_AR =
+  'الخدمة متوقفة مؤقتاً، نأسف على إزعاجكم، سيتم الإصلاح في أقرب وقت';
 
 interface Props {
   lang: Language;
@@ -10,7 +29,64 @@ interface Props {
   onNotify: (msg: string) => void;
 }
 
-export const ServicesZonesSection: React.FC<Props> = ({ lang, services, zones, onRefresh, onNotify }) => {
+const SERVICE_META: Record<
+  string,
+  { icon: React.FC<{ className?: string }>; badgeBg: string; descAr: string }
+> = {
+  stores: {
+    icon: Store,
+    badgeBg: 'bg-orange-600 text-white',
+    descAr: 'المتاجر والمطاعم والسوبر ماركت والطلبات اليومية',
+  },
+  pharmacy: {
+    icon: Pill,
+    badgeBg: 'bg-teal-600 text-white',
+    descAr: 'اطلبها صيدلية — صرف الأدوية والروشتات عبر الصيدليات المرخصة',
+  },
+  rides: {
+    icon: Car,
+    badgeBg: 'bg-amber-600 text-white',
+    descAr: 'المشاوير والتنقل الذكي (سيارة / موتوسيكل / توك توك)',
+  },
+  parcels: {
+    icon: Package,
+    badgeBg: 'bg-slate-900 text-white',
+    descAr: 'اطلبها طرود (أي حاجة) + خدمة انقل أشيائك',
+  },
+  home_services: {
+    icon: Wrench,
+    badgeBg: 'bg-emerald-700 text-white',
+    descAr: 'اطلبها خدمات والصنايعية والفنيون (سباكة، كهرباء، تكييف، نجارة...)',
+  },
+  market: {
+    icon: ShoppingBag,
+    badgeBg: 'bg-indigo-600 text-white',
+    descAr: 'السوق المفتوح (بيع وشراء محلي بين المستخدمين)',
+  },
+  travel: {
+    icon: Plane,
+    badgeBg: 'bg-violet-600 text-white',
+    descAr: 'حجز السفر والرحلات بين المحافظات (عام وخاص)',
+  },
+  recipes: {
+    icon: ChefHat,
+    badgeBg: 'bg-[#A92224] text-white',
+    descAr: 'الوصفات الذكية وطلب المكونات بضغطة واحدة',
+  },
+  free_order: {
+    icon: FileText,
+    badgeBg: 'bg-rose-600 text-white',
+    descAr: 'الطلب النصي الحر لأي محل أو مشوار خاص',
+  },
+};
+
+export const ServicesZonesSection: React.FC<Props> = ({
+  lang,
+  services,
+  zones,
+  onRefresh,
+  onNotify,
+}) => {
   const isAr = lang === 'ar';
   const [newZone, setNewZone] = useState({
     name_ar: '',
@@ -20,32 +96,99 @@ export const ServicesZonesSection: React.FC<Props> = ({ lang, services, zones, o
   });
   const [editingMin, setEditingMin] = useState<Record<string, number>>({});
   const [editingZoneFee, setEditingZoneFee] = useState<Record<string, number>>({});
+  const [busyKey, setBusyKey] = useState<string | null>(null);
 
-  const handleToggleService = async (s: ServiceConfig) => {
-    if (s.service_key === 'rides') {
-      onNotify(isAr ? 'خدمة اطلبها مشوار مفتوحة دائمًا ولا يمكن إغلاقها' : 'Rides service stays always open');
+  // Inline Edit Name & Maintenance Message state per service
+  const [editingServiceKey, setEditingServiceKey] = useState<string | null>(null);
+  const [editNameAr, setEditNameAr] = useState('');
+  const [editNameEn, setEditNameEn] = useState('');
+  const [editMaintMsg, setEditMaintMsg] = useState('');
+
+  const activeCount = services.filter((s) => s.is_enabled).length;
+  const pausedCount = services.length - activeCount;
+
+  const openEditService = (s: ServiceConfig) => {
+    setEditingServiceKey(s.service_key);
+    setEditNameAr(s.name_ar);
+    setEditNameEn(s.name_en);
+    setEditMaintMsg(s.maintenance_msg_ar || DEFAULT_PAUSED_MESSAGE_AR);
+  };
+
+  const cancelEditService = () => {
+    setEditingServiceKey(null);
+    setEditNameAr('');
+    setEditNameEn('');
+    setEditMaintMsg('');
+  };
+
+  const handleSaveServiceIdentity = async (s: ServiceConfig) => {
+    const trimmedAr = editNameAr.trim();
+    if (trimmedAr.length < 2) {
+      onNotify(isAr ? 'يرجى كتابة اسم صالح للخدمة' : 'Please enter a valid service name');
       return;
     }
-    if (!s.is_enabled && s.requires_license && !s.license_ready) {
-      const confirmed = confirm(
-        isAr
-          ? `تنبيه قانوني: خدمة "${s.name_ar}" تتطلب استيفاء التراخيص أولًا. هل تم استيفاء الترخيص وتريد تفعيلها؟`
-          : `Legal Warning: "${s.name_en}" requires regulatory licensing. Confirm license readiness and enable?`
-      );
-      if (!confirmed) return;
-      await api.updateService(s.service_key, { is_enabled: true, license_ready: true, reason: 'تفعيل الخدمة بعد تأكيد الجاهزية' });
-    } else {
-      await api.updateService(s.service_key, { is_enabled: !s.is_enabled, reason: 'تغيير حالة الخدمة من لوحة التحكم' });
+    setBusyKey(s.service_key);
+    try {
+      await api.updateService(s.service_key, {
+        name_ar: trimmedAr,
+        name_en: editNameEn.trim() || s.name_en,
+        maintenance_msg_ar: editMaintMsg.trim() || DEFAULT_PAUSED_MESSAGE_AR,
+        reason: `تعديل اسم الخدمة وإعداداتها (${trimmedAr})`,
+      });
+      cancelEditService();
+      await onRefresh();
+      onNotify(isAr ? `تم حفظ اسم الخدمة «${trimmedAr}» بنجاح` : 'Service name saved');
+    } catch (err) {
+      onNotify((err as Error).message);
+    } finally {
+      setBusyKey(null);
     }
-    await onRefresh();
-    onNotify(isAr ? 'تم تحديث حالة الخدمة وتسجيلها في سجل التدقيق' : 'Service status updated & audited');
+  };
+
+  const handleToggleService = async (s: ServiceConfig) => {
+    const nextEnabled = !s.is_enabled;
+    setBusyKey(s.service_key);
+    try {
+      const payload: Record<string, unknown> = {
+        is_enabled: nextEnabled,
+        reason: nextEnabled ? 'إعادة تشغيل الخدمة من لوحة التحكم' : 'إيقاف مؤقت للخدمة من لوحة التحكم',
+      };
+      if (!nextEnabled) {
+        payload.maintenance_msg_ar =
+          s.maintenance_msg_ar?.trim() || DEFAULT_PAUSED_MESSAGE_AR;
+      } else if (s.requires_license && !s.license_ready) {
+        payload.license_ready = true;
+      }
+      await api.updateService(s.service_key, payload);
+      await onRefresh();
+      onNotify(
+        nextEnabled
+          ? isAr
+            ? `تم تشغيل خدمة «${s.name_ar}» بنجاح`
+            : `${s.name_en} is now active`
+          : isAr
+          ? `تم الإيقاف المؤقت لخدمة «${s.name_ar}» — ستظهر رسالة الاعتذار للمستخدمين فورًا`
+          : `${s.name_en} temporarily paused`
+      );
+    } catch (err) {
+      onNotify((err as Error).message);
+    } finally {
+      setBusyKey(null);
+    }
   };
 
   const handleSaveMinOrder = async (s: ServiceConfig) => {
     const val = editingMin[s.service_key] ?? s.min_order_amount;
-    await api.updateService(s.service_key, { min_order_amount: val, reason: 'تعديل الحد الأدنى للطلب' });
-    await onRefresh();
-    onNotify(isAr ? 'تم حفظ الحد الأدنى للطلب' : 'Minimum order updated');
+    setBusyKey(s.service_key);
+    try {
+      await api.updateService(s.service_key, { min_order_amount: val, reason: 'تعديل الحد الأدنى للطلب' });
+      await onRefresh();
+      onNotify(isAr ? 'تم حفظ الحد الأدنى للطلب' : 'Minimum order updated');
+    } catch (err) {
+      onNotify((err as Error).message);
+    } finally {
+      setBusyKey(null);
+    }
   };
 
   const handleCreateZone = async (e: React.FormEvent) => {
@@ -72,90 +215,227 @@ export const ServicesZonesSection: React.FC<Props> = ({ lang, services, zones, o
 
   return (
     <div className="space-y-6">
-      <div className="bg-white border border-slate-200 rounded-lg p-5">
-        <h3 className="text-base font-bold text-slate-900 mb-1">
-          {isAr ? 'التحكم في خدمات التطبيق (Super Admin Feature Flags)' : 'Application Service Toggles'}
-        </h3>
-        <p className="text-xs text-slate-500 mb-4">
-          {isAr
-            ? 'تحكم في إظهار أو إيقاف أي خدمة أو قسم لحظيًا دون التأثير على باقي المنظومة، مع تنبيه إلزامي للخدمات التي تتطلب تراخيص.'
-            : 'Enable or pause individual services instantaneously while safeguarding regulated verticals.'}
-        </p>
-        <div className="overflow-x-auto">
-          <table className="w-full text-sm">
-            <thead>
-              <tr className="border-b border-slate-200 text-xs text-slate-500">
-                <th className="py-2.5 text-start font-medium">{isAr ? 'الخدمة' : 'Service'}</th>
-                <th className="py-2.5 text-start font-medium">{isAr ? 'الوضع القانوني' : 'Compliance'}</th>
-                <th className="py-2.5 text-start font-medium">{isAr ? 'الحد الأدنى (ج.م)' : 'Min Order (EGP)'}</th>
-                <th className="py-2.5 text-start font-medium">{isAr ? 'الحالة' : 'Status'}</th>
-                <th className="py-2.5 text-end font-medium">{isAr ? 'تحكم' : 'Action'}</th>
-              </tr>
-            </thead>
-            <tbody className="divide-y divide-slate-100">
-              {services.map((s) => (
-                <tr key={s.service_key} className="hover:bg-slate-50">
-                  <td className="py-3 font-medium text-slate-900">{isAr ? s.name_ar : s.name_en}</td>
-                  <td className="py-3 text-xs text-slate-600">
-                    {s.requires_license
-                      ? s.license_ready
-                        ? isAr
-                          ? 'مرخص / متعاقد'
-                          : 'Licensed'
-                        : isAr
-                        ? 'موقوف لعدم استيفاء الترخيص'
-                        : 'Requires License'
-                      : isAr
-                      ? 'لا يتطلب ترخيصًا خاصًا'
-                      : 'Standard'}
-                  </td>
-                  <td className="py-3">
-                    <div className="flex items-center gap-2">
+      {/* Unified All-Services Control Center */}
+      <div className="bg-white border border-slate-200 rounded-2xl p-5 space-y-5">
+        <div className="flex flex-wrap items-center justify-between gap-4 border-b border-slate-100 pb-4">
+          <div>
+            <h3 className="text-lg font-extrabold text-slate-900">
+              {isAr
+                ? 'مركز التحكم الموحد في جميع خدمات المنظومة'
+                : 'Unified Platform Services Control Center'}
+            </h3>
+            <p className="text-xs text-slate-500 mt-1">
+              {isAr
+                ? 'تحكم في تشغيل أو إيقاف وتعديل اسم أي خدمة في اطلبها من صفحة واحدة. عند الإيقاف المؤقت تظهر للمستخدم رسالة الاعتذار تلقائياً فور فتح الخدمة.'
+                : 'Enable, pause, or rename any platform service from one unified page.'}
+            </p>
+          </div>
+          <div className="flex items-center gap-3 text-xs font-bold tabular-nums">
+            <span className="px-3 py-1.5 rounded-xl bg-emerald-50 text-emerald-700 border border-emerald-200">
+              {isAr ? `مفعّلة: ${activeCount}` : `Active: ${activeCount}`}
+            </span>
+            <span className="px-3 py-1.5 rounded-xl bg-rose-50 text-rose-700 border border-rose-200">
+              {isAr ? `متوقفة مؤقتاً: ${pausedCount}` : `Paused: ${pausedCount}`}
+            </span>
+            <span className="px-3 py-1.5 rounded-xl bg-slate-100 text-slate-700">
+              {isAr ? `الإجمالي: ${services.length}` : `Total: ${services.length}`}
+            </span>
+          </div>
+        </div>
+
+        <div className="grid grid-cols-1 xl:grid-cols-2 gap-4">
+          {services.map((s) => {
+            const meta = SERVICE_META[s.service_key] || {
+              icon: Store,
+              badgeBg: 'bg-slate-700 text-white',
+              descAr: s.name_en,
+            };
+            const Icon = meta.icon;
+            const isEditing = editingServiceKey === s.service_key;
+            const isBusy = busyKey === s.service_key;
+
+            return (
+              <div
+                key={s.service_key}
+                className={`rounded-2xl border p-4 transition-all ${
+                  s.is_enabled
+                    ? 'border-slate-200 bg-white hover:border-slate-300'
+                    : 'border-rose-200 bg-rose-50/40'
+                }`}
+              >
+                <div className="flex items-start justify-between gap-3">
+                  <div className="flex items-start gap-3 min-w-0">
+                    <div
+                      className={`w-11 h-11 rounded-xl flex items-center justify-center shrink-0 ${
+                        s.is_enabled ? meta.badgeBg : 'bg-slate-400 text-white'
+                      }`}
+                    >
+                      <Icon className="w-5 h-5" />
+                    </div>
+                    <div className="min-w-0">
+                      <div className="flex flex-wrap items-center gap-2">
+                        <h4 className="text-sm font-extrabold text-slate-900 truncate">
+                          {isAr ? s.name_ar : s.name_en}
+                        </h4>
+                        <span
+                          className={`px-2 py-0.5 rounded-lg text-[11px] font-bold ${
+                            s.is_enabled
+                              ? 'bg-emerald-100 text-emerald-800'
+                              : 'bg-rose-100 text-rose-800'
+                          }`}
+                        >
+                          {s.is_enabled
+                            ? isAr
+                              ? 'تعمل الآن'
+                              : 'Active'
+                            : isAr
+                            ? 'متوقفة مؤقتاً'
+                            : 'Paused'}
+                        </span>
+                      </div>
+                      <p className="text-xs text-slate-500 mt-0.5">{meta.descAr}</p>
+                      <span className="inline-block text-[10px] font-mono text-slate-400 mt-0.5">
+                        key: {s.service_key}
+                      </span>
+                    </div>
+                  </div>
+
+                  {/* Quick Actions: Edit Name + Toggle Pause/Run */}
+                  <div className="flex items-center gap-2 shrink-0">
+                    <button
+                      type="button"
+                      disabled={isBusy}
+                      onClick={() => (isEditing ? cancelEditService() : openEditService(s))}
+                      className="inline-flex items-center gap-1.5 px-2.5 py-1.5 rounded-xl border border-slate-200 bg-white hover:bg-slate-50 text-slate-700 text-xs font-semibold cursor-pointer"
+                      title={isAr ? 'تعديل اسم الخدمة ورسالة الإيقاف' : 'Edit name'}
+                    >
+                      {isEditing ? <X className="w-3.5 h-3.5" /> : <Edit3 className="w-3.5 h-3.5" />}
+                      <span>{isEditing ? (isAr ? 'إلغاء' : 'Cancel') : isAr ? 'تعديل الاسم' : 'Rename'}</span>
+                    </button>
+
+                    <button
+                      type="button"
+                      disabled={isBusy}
+                      onClick={() => handleToggleService(s)}
+                      className={`inline-flex items-center gap-1.5 px-3 py-1.5 rounded-xl text-xs font-bold whitespace-nowrap cursor-pointer transition-colors ${
+                        s.is_enabled
+                          ? 'bg-rose-600 hover:bg-rose-700 text-white'
+                          : 'bg-emerald-600 hover:bg-emerald-700 text-white'
+                      }`}
+                    >
+                      {s.is_enabled ? (
+                        <>
+                          <PauseCircle className="w-3.5 h-3.5" />
+                          <span>{isAr ? 'إيقاف مؤقت' : 'Pause'}</span>
+                        </>
+                      ) : (
+                        <>
+                          <PlayCircle className="w-3.5 h-3.5" />
+                          <span>{isAr ? 'تشغيل الخدمة' : 'Activate'}</span>
+                        </>
+                      )}
+                    </button>
+                  </div>
+                </div>
+
+                {/* Inline Rename + Custom Pause Message Editor */}
+                {isEditing && (
+                  <div className="mt-3 pt-3 border-t border-slate-200 space-y-2.5 bg-slate-50 rounded-xl p-3">
+                    <div className="grid grid-cols-1 sm:grid-cols-2 gap-2.5">
+                      <div>
+                        <label className="block text-[11px] font-bold text-slate-600 mb-1">
+                          {isAr ? 'اسم الخدمة بالعربية' : 'Arabic Name'}
+                        </label>
+                        <input
+                          type="text"
+                          value={editNameAr}
+                          onChange={(e) => setEditNameAr(e.target.value)}
+                          className="w-full px-3 py-1.5 border border-slate-300 rounded-lg text-xs bg-white"
+                        />
+                      </div>
+                      <div>
+                        <label className="block text-[11px] font-bold text-slate-600 mb-1">
+                          {isAr ? 'الاسم بالإنجليزية (اختياري)' : 'English Name'}
+                        </label>
+                        <input
+                          type="text"
+                          value={editNameEn}
+                          onChange={(e) => setEditNameEn(e.target.value)}
+                          className="w-full px-3 py-1.5 border border-slate-300 rounded-lg text-xs bg-white"
+                        />
+                      </div>
+                    </div>
+                    <div>
+                      <label className="block text-[11px] font-bold text-slate-600 mb-1">
+                        {isAr ? 'رسالة الإيقاف المؤقت للعملاء' : 'Temporary Pause Message'}
+                      </label>
                       <input
-                        type="number"
-                        value={editingMin[s.service_key] ?? s.min_order_amount}
-                        onChange={(e) => setEditingMin({ ...editingMin, [s.service_key]: Number(e.target.value) })}
-                        className="w-24 px-2 py-1 border border-slate-200 rounded text-xs tabular-nums"
+                        type="text"
+                        value={editMaintMsg}
+                        onChange={(e) => setEditMaintMsg(e.target.value)}
+                        placeholder={DEFAULT_PAUSED_MESSAGE_AR}
+                        className="w-full px-3 py-1.5 border border-slate-300 rounded-lg text-xs bg-white"
                       />
+                    </div>
+                    <div className="flex justify-end gap-2">
                       <button
-                        onClick={() => handleSaveMinOrder(s)}
-                        className="px-2.5 py-1 bg-slate-900 text-white text-xs rounded hover:bg-slate-800 whitespace-nowrap"
+                        type="button"
+                        onClick={cancelEditService}
+                        className="px-3 py-1.5 border border-slate-200 bg-white text-slate-700 rounded-lg text-xs font-semibold"
                       >
-                        {isAr ? 'حفظ' : 'Save'}
+                        {isAr ? 'إلغاء' : 'Cancel'}
+                      </button>
+                      <button
+                        type="button"
+                        disabled={isBusy}
+                        onClick={() => handleSaveServiceIdentity(s)}
+                        className="inline-flex items-center gap-1.5 px-3.5 py-1.5 bg-slate-900 hover:bg-slate-800 text-white rounded-lg text-xs font-bold"
+                      >
+                        <Save className="w-3.5 h-3.5" />
+                        <span>{isAr ? 'حفظ التعديلات' : 'Save Changes'}</span>
                       </button>
                     </div>
-                  </td>
-                  <td className="py-3 text-xs font-medium">
-                    <span className={s.is_enabled ? 'text-teal-700' : 'text-slate-500'}>
-                      {s.is_enabled ? (isAr ? 'مفعّل' : 'Active') : isAr ? 'مخفي / متوقف' : 'Paused'}
+                  </div>
+                )}
+
+                {/* Paused message preview + Min Order row */}
+                <div className="mt-3 pt-3 border-t border-slate-100 flex flex-wrap items-center justify-between gap-2">
+                  <div className="flex items-center gap-2">
+                    <span className="text-[11px] text-slate-500">
+                      {isAr ? 'الحد الأدنى (ج.م):' : 'Min Order:'}
                     </span>
-                  </td>
-                  <td className="py-3 text-end">
-                    {s.service_key === 'rides' ? (
-                      <span className="inline-block px-3 py-1.5 rounded-lg text-xs font-semibold bg-teal-50 text-teal-800 border border-teal-200 whitespace-nowrap">
-                        {isAr ? 'مفتوحة دائمًا' : 'Always Open'}
-                      </span>
-                    ) : (
-                      <button
-                        onClick={() => handleToggleService(s)}
-                        className={`px-3 py-1.5 rounded-lg text-xs font-medium whitespace-nowrap ${
-                          s.is_enabled
-                            ? 'bg-slate-100 text-slate-800 hover:bg-slate-200'
-                            : 'bg-orange-600 text-white hover:bg-orange-700'
-                        }`}
-                      >
-                        {s.is_enabled ? (isAr ? 'إيقاف مؤقت' : 'Disable') : isAr ? 'تفعيل الآن' : 'Enable'}
-                      </button>
-                    )}
-                  </td>
-                </tr>
-              ))}
-            </tbody>
-          </table>
+                    <input
+                      type="number"
+                      min={0}
+                      value={editingMin[s.service_key] ?? s.min_order_amount}
+                      onChange={(e) =>
+                        setEditingMin({ ...editingMin, [s.service_key]: Number(e.target.value) })
+                      }
+                      className="w-20 px-2 py-1 border border-slate-200 rounded-lg text-xs tabular-nums bg-white"
+                    />
+                    <button
+                      type="button"
+                      disabled={isBusy}
+                      onClick={() => handleSaveMinOrder(s)}
+                      className="px-2.5 py-1 bg-slate-900 text-white text-[11px] font-semibold rounded-lg hover:bg-slate-800"
+                    >
+                      {isAr ? 'حفظ' : 'Save'}
+                    </button>
+                  </div>
+                  {!s.is_enabled && (
+                    <p className="text-[11px] font-semibold text-rose-700 bg-rose-100/80 px-2.5 py-1 rounded-lg">
+                      {s.maintenance_msg_ar || DEFAULT_PAUSED_MESSAGE_AR}
+                    </p>
+                  )}
+                </div>
+              </div>
+            );
+          })}
         </div>
       </div>
 
-      <div className="bg-white border border-slate-200 rounded-lg p-5">
+      {/* El Manzala Geographic Zones */}
+      <div className="bg-white border border-slate-200 rounded-2xl p-5">
         <h3 className="text-base font-bold text-slate-900 mb-1">
           {isAr ? 'المناطق الجغرافية — مركز ومدينة المنزلة والقرى' : 'Operating Zones — El Manzala & Villages'}
         </h3>

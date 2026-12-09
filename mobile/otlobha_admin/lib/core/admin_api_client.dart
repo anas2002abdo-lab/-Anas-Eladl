@@ -862,6 +862,10 @@ class OtlobhaAdminApi {
     });
   }
 
+  Future<void> updateService(String serviceKey, Map<String, dynamic> payload) async {
+    await _request('PATCH', '/api/services/${Uri.encodeComponent(serviceKey)}', body: payload);
+  }
+
   Future<List<Map<String, dynamic>>> fetchZones() async {
     final res = await _request('GET', '/api/zones');
     if (res is List) return res.map((e) => Map<String, dynamic>.from(e as Map)).toList();
@@ -1186,5 +1190,64 @@ class OtlobhaAdminApi {
 
   Future<void> createCoupon(Map<String, dynamic> payload) async {
     await _request('POST', '/api/coupons', body: payload);
+  }
+
+  // ---- Captain Prepaid Wallets & Top-Up Chat (Vodafone Cash / InstaPay) ----
+  Future<Map<String, dynamic>> fetchCaptainWallets() async {
+    final res = await _request('GET', '/api/admin/captain-wallets');
+    if (res is Map) return Map<String, dynamic>.from(res);
+    return {'captains': [], 'payment_settings': {}};
+  }
+
+  Future<Map<String, dynamic>> fetchCaptainWalletDetail(String captainId) async {
+    final res = await _request('GET', '/api/admin/captain-wallets/${Uri.encodeComponent(captainId)}');
+    if (res is Map) return Map<String, dynamic>.from(res);
+    return {};
+  }
+
+  Future<Map<String, dynamic>> sendCaptainWalletChat(String captainId, String messageText) async {
+    final res = await _request(
+      'POST',
+      '/api/admin/captain-wallets/${Uri.encodeComponent(captainId)}/chat',
+      body: {'message_text': messageText.trim()},
+    );
+    return res is Map ? Map<String, dynamic>.from(res) : {};
+  }
+
+  Future<Map<String, dynamic>> creditCaptainWallet(
+    String captainId, {
+    required double amount,
+    String direction = 'credit',
+    String paymentMethod = 'vodafone_cash',
+    String? reason,
+    String? chatMessageId,
+  }) async {
+    final res = await _request(
+      'POST',
+      '/api/admin/captain-wallets/${Uri.encodeComponent(captainId)}/credit',
+      body: {
+        'amount': amount,
+        'direction': direction,
+        'payment_method': paymentMethod,
+        if (reason != null && reason.trim().isNotEmpty) 'reason': reason.trim(),
+        if (chatMessageId != null && chatMessageId.trim().isNotEmpty) 'chat_message_id': chatMessageId.trim(),
+      },
+    );
+    return res is Map ? Map<String, dynamic>.from(res) : {};
+  }
+
+  Future<Map<String, dynamic>> rejectCaptainWalletTopup(
+    String captainId,
+    String msgId, {
+    String? reason,
+  }) async {
+    final res = await _request(
+      'POST',
+      '/api/admin/captain-wallets/${Uri.encodeComponent(captainId)}/chat/${Uri.encodeComponent(msgId)}/reject',
+      body: {
+        if (reason != null && reason.trim().isNotEmpty) 'reason': reason.trim(),
+      },
+    );
+    return res is Map ? Map<String, dynamic>.from(res) : {};
   }
 }

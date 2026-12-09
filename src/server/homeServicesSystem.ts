@@ -1,6 +1,7 @@
 import crypto from 'crypto';
 import type { Express, Request, Response } from 'express';
 import { db, hashPassword, uid } from './db.ts';
+import { assertServiceEnabled } from './serviceControl.ts';
 import { ALL_ADMIN_ROLES, isAdminAuth, requireAuth, requireRole } from './auth.ts';
 import { isObjectStoragePublicUrl } from './objectStorage.ts';
 import {
@@ -746,6 +747,7 @@ export function registerHomeServicesRoutes(app: Express, deps: HomeServicesDeps 
   // 8. Customer creates a Home Service Request («اطلبها خدمات»)
   app.post('/api/home-services/requests', requireAuth, requireRole('customer', ...ALL_ADMIN_ROLES), (req: Request, res: Response) => {
     try {
+      if (!assertServiceEnabled(res, 'home_services')) return;
       const auth = req.auth!;
       const idempotencyKey = extractIdempotencyKey(req);
       const idempotencyScope = 'POST:/api/home-services/requests';

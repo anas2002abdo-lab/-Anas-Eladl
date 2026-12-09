@@ -1,6 +1,12 @@
 import crypto from 'crypto';
 import type { Express, Request, Response } from 'express';
 import { db, uid } from './db.ts';
+import { assertServiceEnabled } from './serviceControl.ts';
+import {
+  deductCaptainWalletForCompletedWork,
+  getCaptainWalletBalance,
+  isCaptainWalletEligibleForOrders,
+} from './captainWalletSystem.ts';
 import {
   ALL_ADMIN_ROLES,
   hasAuthPermission,
@@ -821,6 +827,8 @@ export function registerRidesRoutes(app: Express, deps: RidesSystemDeps) {
     }> = [];
 
     for (const c of rows) {
+      // Enforce Captain prepaid wallet balance > 0
+      if (getCaptainWalletBalance(String(c.id)) <= 0) continue;
       // Enforce BOTH vehicle-type compatibility from Admin matrix AND captain allowed_services
       const compat = isCaptainCompatibleWithService(c, 'rides');
       if (!compat.compatible) continue;
@@ -1403,6 +1411,7 @@ export function registerRidesRoutes(app: Express, deps: RidesSystemDeps) {
   // =========================================================================
   app.post('/api/rides/request', requireAuth, requireRole('customer', ...ALL_ADMIN_ROLES), async (req: Request, res: Response) => {
     try {
+      if (!assertServiceEnabled(res, 'rides')) return;
       const auth = req.auth!;
       const idempotencyKey = extractIdempotencyKey(req);
       const idempotencyScope = 'POST:/api/rides/request';
@@ -1866,6 +1875,10 @@ export function registerRidesRoutes(app: Express, deps: RidesSystemDeps) {
     if (cap.availability_status !== 'available') {
       return res.status(409).json({ error: 'يجب أن تكون متصلاً ومتاحاً لاستقبال الرحلات' });
     }
+    const walletCheck = isCaptainWalletEligibleForOrders(auth.id);
+    if (!walletCheck.ok) {
+      return res.status(403).json({ error: walletCheck.reason_ar, wallet_zero_blocked: true, wallet_balance: walletCheck.balance });
+    }
 
     const trip = db.prepare('SELECT * FROM trips WHERE id = ?').get(offer.trip_id) as Record<string, any> | undefined;
     if (!trip) return res.status(404).json({ error: 'الرحلة غير موجودة' });
@@ -2064,6 +2077,10 @@ export function registerRidesRoutes(app: Express, deps: RidesSystemDeps) {
     }
     if (cap.availability_status !== 'available') {
       return res.status(409).json({ error: 'يجب أن تكون متصلاً ومتاحاً لاستقبال الرحلات' });
+    }
+    const walletCheckDirect = isCaptainWalletEligibleForOrders(auth.id);
+    if (!walletCheckDirect.ok) {
+      return res.status(403).json({ error: walletCheckDirect.reason_ar, wallet_zero_blocked: true, wallet_balance: walletCheckDirect.balance });
     }
 
     const trip = db.prepare('SELECT * FROM trips WHERE id = ?').get(tripId) as Record<string, any> | undefined;
@@ -2499,6 +2516,18 @@ export function registerRidesRoutes(app: Express, deps: RidesSystemDeps) {
     tx.immediate();
     if (!completed) {
       return res.status(409).json({ error: 'تم إنهاء الرحلة بالفعل أو تغيرت حالتها' });
+    }
+
+    if (commissionAmount > 0) {
+      deductCaptainWalletForCompletedWork({
+        captainId: capId,
+        amount: commissionAmount,
+        txType: 'ride_deduction',
+        referenceType: 'trip',
+        referenceId: tripId,
+        referenceNumber: String(trip.trip_number || tripId),
+        noteAr: `خصم عمولة مشوار #${String(trip.trip_number || tripId)} (${commRate}%)`,
+      });
     }
 
     const hydrated = hydrateTripRow(tripId, auth.role, auth.id);

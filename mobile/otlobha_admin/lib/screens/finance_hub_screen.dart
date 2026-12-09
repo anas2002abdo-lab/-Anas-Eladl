@@ -4,6 +4,7 @@ import 'package:path_provider/path_provider.dart';
 import '../core/admin_api_client.dart';
 import '../core/admin_theme.dart';
 import '../widgets/admin_ui.dart';
+import 'captain_wallets_admin_screen.dart';
 
 class FinanceHubScreen extends StatefulWidget {
   final OtlobhaAdminApi api;
@@ -27,7 +28,7 @@ class _FinanceHubScreenState extends State<FinanceHubScreen>
   @override
   void initState() {
     super.initState();
-    _tabCtrl = TabController(length: 4, vsync: this);
+    _tabCtrl = TabController(length: 5, vsync: this);
     _load();
   }
 
@@ -173,6 +174,7 @@ class _FinanceHubScreenState extends State<FinanceHubScreen>
             unselectedLabelColor: p.muted,
             labelStyle: const TextStyle(fontWeight: FontWeight.w800, fontSize: 12),
             tabs: [
+              const Tab(text: 'محافظ الطيارين وشات الشحن'),
               Tab(text: 'التسويات (${settlements.length})'),
               Tab(text: 'الدفتر (${entries.length})'),
               Tab(text: 'المحافظ (${wallets.length})'),
@@ -186,6 +188,7 @@ class _FinanceHubScreenState extends State<FinanceHubScreen>
               : TabBarView(
                   controller: _tabCtrl,
                   children: [
+                    CaptainWalletsAdminTab(api: widget.api, user: widget.user),
                     _buildSettlementsTab(p, settlements),
                     _buildLedgerTab(p, entries, recon),
                     _buildWalletsTab(p, wallets),

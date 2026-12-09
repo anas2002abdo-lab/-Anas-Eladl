@@ -1,6 +1,7 @@
 import { db } from './db.ts';
 import type { CaptainRecord, DispatchConfig, FinancialModelInput, PricingRule, ServiceZone } from '../shared/types.ts';
 import { isCaptainCompatibleWithService } from './vehicleCompatibility.ts';
+import { getCaptainWalletBalance } from './captainWalletSystem.ts';
 
 function toRad(deg: number): number {
   return (deg * Math.PI) / 180;
@@ -473,6 +474,10 @@ export function runSmartDispatch(params: {
     }
     if (c.cash_on_hand >= c.cash_limit) {
       excluded.push({ captain_name: c.full_name, reason: 'تجاوز السقف النقدي المسموح (Cash Cap)' });
+      continue;
+    }
+    if (getCaptainWalletBalance(String(c.id)) <= 0) {
+      excluded.push({ captain_name: c.full_name, reason: 'رصيد المحفظة 0 ج.م — متوقف عن استقبال الطلبات لحين الشحن' });
       continue;
     }
 

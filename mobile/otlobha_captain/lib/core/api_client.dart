@@ -1301,6 +1301,49 @@ class OtlobhaCaptainApi {
     );
     return _decode(res, endpointHint: '/api/captain/travel-trips/$tripId/bookings/$bookingId/remove');
   }
+
+  // ---- Captain Prepaid Wallet & Top-Up Chat (Vodafone Cash / InstaPay) ----
+  Future<Map<String, dynamic>> getCaptainWallet(String captainId) async {
+    final encId = Uri.encodeComponent(captainId);
+    final res = await _sendWithAuth(
+      (h) => http.get(_apiUri('/api/mobile/captain/$encId/wallet'), headers: h),
+    );
+    return _decode(res, endpointHint: '/api/mobile/captain/$captainId/wallet');
+  }
+
+  Future<Map<String, dynamic>> getCaptainWalletChat(String captainId) async {
+    final encId = Uri.encodeComponent(captainId);
+    final res = await _sendWithAuth(
+      (h) => http.get(_apiUri('/api/mobile/captain/$encId/wallet/chat'), headers: h),
+    );
+    return _decode(res, endpointHint: '/api/mobile/captain/$captainId/wallet/chat');
+  }
+
+  Future<Map<String, dynamic>> sendCaptainWalletChat(
+    String captainId, {
+    String? messageText,
+    double? claimedAmount,
+    String? paymentMethod,
+    String? receiptImageUrl,
+  }) async {
+    final encId = Uri.encodeComponent(captainId);
+    final res = await _sendWithAuth(
+      (h) => http.post(
+        _apiUri('/api/mobile/captain/$encId/wallet/chat'),
+        headers: h,
+        body: jsonEncode({
+          if (messageText != null && messageText.trim().isNotEmpty) 'message_text': messageText.trim(),
+          if (claimedAmount != null && claimedAmount > 0) 'claimed_amount': claimedAmount,
+          if (paymentMethod != null && paymentMethod.trim().isNotEmpty) 'payment_method': paymentMethod.trim(),
+          if (receiptImageUrl != null && receiptImageUrl.trim().isNotEmpty) 'receipt_image_url': receiptImageUrl.trim(),
+        }),
+      ),
+      json: true,
+      timeout: _uploadTimeout,
+    );
+    return _decode(res, endpointHint: '/api/mobile/captain/$captainId/wallet/chat');
+  }
 }
+
 
 

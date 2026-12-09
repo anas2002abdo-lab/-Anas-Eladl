@@ -1,5 +1,6 @@
 import React, { useEffect, useRef, useState } from 'react';
 import {
+  AlertTriangle,
   Banknote,
   Bell,
   Camera,
@@ -903,6 +904,21 @@ export const CustomerMobilePreview: React.FC<Props> = ({ lang, onNotify, onRefre
   }, [orders, trackedOrderId, customerSession?.id, customerName]);
 
   const serviceMap = Object.fromEntries(services.map((s) => [s.service_key, s]));
+  const [pausedServiceModal, setPausedServiceModal] = useState<{ title: string; message: string } | null>(null);
+  const DEFAULT_PAUSED_SERVICE_MSG_AR =
+    'الخدمة متوقفة مؤقتاً، نأسف على إزعاجكم، سيتم الإصلاح في أقرب وقت';
+
+  const checkServiceAvailableOrShowPause = (serviceKey: string, fallbackTitle?: string): boolean => {
+    const cfg = serviceMap[serviceKey];
+    if (cfg && !cfg.is_enabled) {
+      setPausedServiceModal({
+        title: cfg.name_ar || fallbackTitle || 'الخدمة متوقفة مؤقتاً',
+        message: cfg.maintenance_msg_ar?.trim() || DEFAULT_PAUSED_SERVICE_MSG_AR,
+      });
+      return false;
+    }
+    return true;
+  };
   const unreadCount = notifications.filter((n) => !n.is_read).length;
 
   const merchantProducts = products.filter((p) => p.merchant_id === selectedMerchantId);
@@ -1288,6 +1304,7 @@ export const CustomerMobilePreview: React.FC<Props> = ({ lang, onNotify, onRefre
       | 'hub'
   ) => {
     if (srv === 'free_order') {
+      if (!checkServiceAvailableOrShowPause('free_order', 'الطلب النصي الحر')) return;
       setOrderChannel('free_text');
       setTab('cart');
       return;
@@ -1304,13 +1321,28 @@ export const CustomerMobilePreview: React.FC<Props> = ({ lang, onNotify, onRefre
       setShowSupportModal(true);
       return;
     }
-    if (srv === 'rides' || srv === 'parcels' || srv === 'cargo_move' || srv === 'travel') {
+    if (srv === 'rides') {
+      if (!checkServiceAvailableOrShowPause('rides', 'اطلبها مشوار')) return;
+      openServiceView('rides_parcels');
+      return;
+    }
+    if (srv === 'parcels' || srv === 'cargo_move') {
+      if (!checkServiceAvailableOrShowPause('parcels', 'اطلبها طرود وانقل أشيائك')) return;
+      openServiceView('rides_parcels');
+      return;
+    }
+    if (srv === 'travel') {
+      if (!checkServiceAvailableOrShowPause('travel', 'حجز السفر والرحلات')) return;
       openServiceView('rides_parcels');
       return;
     }
     if (srv === 'home_services') {
+      if (!checkServiceAvailableOrShowPause('home_services', 'اطلبها خدمات والصنايعية')) return;
       openServiceView('hub');
       return;
+    }
+    if (srv === 'pharmacy' || srv === 'market' || srv === 'stores' || srv === 'recipes') {
+      if (!checkServiceAvailableOrShowPause(srv)) return;
     }
     openServiceView(srv);
   };
@@ -2018,65 +2050,104 @@ export const CustomerMobilePreview: React.FC<Props> = ({ lang, onNotify, onRefre
   const quickServiceTiles = [
     {
       key: 'stores',
-      title: isAr ? 'المتاجر والمطاعم' : 'Stores',
+      title: isAr ? (serviceMap.stores?.name_ar || 'المتاجر والمطاعم') : (serviceMap.stores?.name_en || 'Stores'),
       sub: isAr ? 'بقالة وأسماك ومطاعم' : 'Groceries & Food',
       icon: Store,
       boxClass: 'bg-orange-600 text-white',
       onClick: () => {
+        if (!checkServiceAvailableOrShowPause('stores', 'المتاجر والمطاعم')) return;
         setOrderChannel('catalog');
         openServiceView('stores');
       },
     },
     {
       key: 'pharmacy',
-      title: isAr ? 'الصيدلية والروشتة' : 'Pharmacy',
+      title: isAr ? (serviceMap.pharmacy?.name_ar || 'الصيدلية والروشتة') : (serviceMap.pharmacy?.name_en || 'Pharmacy'),
       sub: isAr ? 'صرف ومراجعة صيدلي' : 'Rx & Care',
       icon: Pill,
       boxClass: 'bg-teal-600 text-white',
-      onClick: () => openServiceView('pharmacy'),
+      onClick: () => {
+        if (!checkServiceAvailableOrShowPause('pharmacy', 'الصيدلية والروشتة')) return;
+        openServiceView('pharmacy');
+      },
     },
     {
       key: 'parcels',
-      title: isAr ? 'اطلبها أي حاجة' : 'Parcels',
-      sub: isAr ? 'توصيل طرد بـ OTP' : 'OTP Delivery',
+      title: isAr ? (serviceMap.parcels?.name_ar || 'اطلبها طرود وانقل أشيائك') : (serviceMap.parcels?.name_en || 'Parcels'),
+      sub: isAr ? 'توصيل طرد بـ OTP ونقل أغراض' : 'OTP Delivery',
       icon: Package,
       boxClass: 'bg-slate-900 text-white',
-      onClick: () => openServiceView('rides_parcels'),
+      onClick: () => {
+        if (!checkServiceAvailableOrShowPause('parcels', 'اطلبها طرود')) return;
+        openServiceView('rides_parcels');
+      },
     },
     {
       key: 'rides',
-      title: isAr ? 'اطلبها مشوار' : 'Rides',
-      sub: isAr ? 'موتوسيكل / توك توك' : 'City Rides',
+      title: isAr ? (serviceMap.rides?.name_ar || 'اطلبها مشوار') : (serviceMap.rides?.name_en || 'Rides'),
+      sub: isAr ? 'موتوسيكل / توك توك / سيارة' : 'City Rides',
       icon: Car,
       boxClass: 'bg-amber-600 text-white',
-      onClick: () => openServiceView('rides_parcels'),
+      onClick: () => {
+        if (!checkServiceAvailableOrShowPause('rides', 'اطلبها مشوار')) return;
+        openServiceView('rides_parcels');
+      },
+    },
+    {
+      key: 'home_services',
+      title: isAr ? (serviceMap.home_services?.name_ar || 'اطلبها خدمات والصنايعية') : (serviceMap.home_services?.name_en || 'Home Services'),
+      sub: isAr ? 'سباكة، كهرباء، تكييف وصيانة' : 'Craftsmen & Maintenance',
+      icon: Sparkles,
+      boxClass: 'bg-emerald-700 text-white',
+      onClick: () => {
+        if (!checkServiceAvailableOrShowPause('home_services', 'اطلبها خدمات')) return;
+        openServiceView('hub');
+      },
+    },
+    {
+      key: 'travel',
+      title: isAr ? (serviceMap.travel?.name_ar || 'حجز السفر والرحلات') : (serviceMap.travel?.name_en || 'Travel'),
+      sub: isAr ? 'رحلات خاصة وعامة بين المحافظات' : 'Intercity Travel',
+      icon: Car,
+      boxClass: 'bg-violet-600 text-white',
+      onClick: () => {
+        if (!checkServiceAvailableOrShowPause('travel', 'حجز السفر')) return;
+        openServiceView('rides_parcels');
+      },
     },
     {
       key: 'market',
-      title: isAr ? 'سوق اطلبها' : 'Market',
+      title: isAr ? (serviceMap.market?.name_ar || 'سوق اطلبها') : (serviceMap.market?.name_en || 'Market'),
       sub: isAr ? 'بيع وشراء محلي' : 'Local C2C',
       icon: ShoppingBag,
       boxClass: 'bg-indigo-600 text-white',
-      onClick: () => openServiceView('market'),
+      onClick: () => {
+        if (!checkServiceAvailableOrShowPause('market', 'سوق اطلبها')) return;
+        openServiceView('market');
+      },
     },
     {
       key: 'free_order',
-      title: isAr ? 'طلب نصي حر' : 'Free Order',
+      title: isAr ? (serviceMap.free_order?.name_ar || 'طلب نصي حر') : (serviceMap.free_order?.name_en || 'Free Order'),
       sub: isAr ? 'اكتب أو صوّر طلبك' : 'Text / Voice',
       icon: FileText,
       boxClass: 'bg-rose-600 text-white',
       onClick: () => {
+        if (!checkServiceAvailableOrShowPause('free_order', 'الطلب النصي الحر')) return;
         setOrderChannel('free_text');
         setTab('cart');
       },
     },
     {
       key: 'recipes',
-      title: isAr ? 'الوصفات الذكية' : 'Smart Recipes',
+      title: isAr ? (serviceMap.recipes?.name_ar || 'الوصفات الذكية') : (serviceMap.recipes?.name_en || 'Smart Recipes'),
       sub: isAr ? 'تسوّق المكونات واطبخ خطوة بخطوة' : 'Shop ingredients & cook',
       icon: ChefHat,
       boxClass: 'bg-[#A92224] text-white',
-      onClick: () => openServiceView('recipes'),
+      onClick: () => {
+        if (!checkServiceAvailableOrShowPause('recipes', 'الوصفات الذكية')) return;
+        openServiceView('recipes');
+      },
     },
   ];
 
@@ -5414,19 +5485,15 @@ export const CustomerMobilePreview: React.FC<Props> = ({ lang, onNotify, onRefre
                 }}
               />
 
-              {/* Wallet Card */}
+              {/* Offers Shortcut Card (Wallet is Captain-only) */}
               <div className="bg-white border border-slate-200 rounded-2xl p-5 space-y-3">
                 <div className="flex items-center justify-between">
-                  <h3 className="text-sm font-bold text-slate-900">محفظة اطلبها</h3>
+                  <h3 className="text-sm font-bold text-slate-900">العروض وكوبونات الخصم</h3>
                   <Wallet className="w-4 h-4 text-teal-600" />
                 </div>
-                {!serviceMap.wallet?.is_enabled ? (
-                  <p className="text-xs text-amber-800 bg-amber-50 border border-amber-200 rounded-xl p-3">
-                    {serviceMap.wallet?.maintenance_msg_ar || 'المحفظة قيد التجهيز مع مزود الدفع المرخص — الدفع كاش عند الاستلام متاح.'}
-                  </p>
-                ) : (
-                  <p className="text-2xl font-bold text-slate-900 tabular-nums">{walletBalance.toFixed(2)} ج.م</p>
-                )}
+                <p className="text-xs text-slate-600">
+                  الدفع متاح كاش عند الاستلام أو عبر طرق الدفع المعتمدة، واستفد من العروض اليومية وكوبونات الخصم.
+                </p>
                 <button
                   type="button"
                   onClick={() => setTab('offers')}
@@ -6107,6 +6174,34 @@ export const CustomerMobilePreview: React.FC<Props> = ({ lang, onNotify, onRefre
             void loadBootstrap(Boolean(customerSession)).catch(() => {});
           }}
         />
+      )}
+
+      {/* Temporarily Paused Service Notice Modal */}
+      {pausedServiceModal && (
+        <div
+          className="fixed inset-0 z-50 bg-slate-950/60 backdrop-blur-sm flex items-center justify-center p-4"
+          onClick={() => setPausedServiceModal(null)}
+        >
+          <div
+            className="bg-white rounded-3xl border border-rose-200 max-w-md w-full p-6 text-center space-y-4 shadow-2xl"
+            onClick={(e) => e.stopPropagation()}
+          >
+            <div className="w-14 h-14 mx-auto rounded-2xl bg-rose-100 text-rose-700 flex items-center justify-center">
+              <AlertTriangle className="w-7 h-7" />
+            </div>
+            <h3 className="text-base font-extrabold text-slate-900">{pausedServiceModal.title}</h3>
+            <p className="text-sm font-semibold text-rose-700 leading-relaxed bg-rose-50 border border-rose-100 rounded-2xl p-4">
+              {pausedServiceModal.message}
+            </p>
+            <button
+              type="button"
+              onClick={() => setPausedServiceModal(null)}
+              className="w-full py-3 bg-slate-900 hover:bg-slate-800 text-white rounded-xl text-sm font-bold cursor-pointer"
+            >
+              حسناً
+            </button>
+          </div>
+        </div>
       )}
 
       {/* FLOATING 89% WIDTH BOTTOM NAVIGATION DOCK: الرئيسية | الأقسام | [المساعد الذكي المركزي] | السلة | حسابي */}

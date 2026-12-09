@@ -183,7 +183,76 @@ class _CustomerShellState extends State<CustomerShell> with WidgetsBindingObserv
     } catch (_) {}
   }
 
+  static const String _defaultPausedServiceMsgAr =
+      'الخدمة متوقفة مؤقتاً، نأسف على إزعاجكم، سيتم الإصلاح في أقرب وقت';
+
+  String _serviceKeyForSubView(String sub) {
+    switch (sub) {
+      case 'rides':
+      case 'rides_parcels':
+        return 'rides';
+      case 'parcels':
+      case 'cargo_move':
+        return 'parcels';
+      case 'free':
+        return 'free_order';
+      default:
+        return sub;
+    }
+  }
+
+  bool _checkServiceEnabledOrAlert(String rawKey) {
+    final key = _serviceKeyForSubView(rawKey);
+    final services = (_bootstrap['services'] as List?) ?? [];
+    Map<String, dynamic>? cfg;
+    for (final s in services) {
+      if (s is Map && s['service_key']?.toString() == key) {
+        cfg = Map<String, dynamic>.from(s);
+        break;
+      }
+    }
+    if (cfg == null) return true;
+    final enabled = cfg['is_enabled'] == true || cfg['is_enabled'] == 1;
+    if (enabled) return true;
+    final title = ((cfg['name_ar'] ?? '').toString().trim().isNotEmpty)
+        ? cfg['name_ar'].toString().trim()
+        : key;
+    final msg = ((cfg['maintenance_msg_ar'] ?? '').toString().trim().isNotEmpty)
+        ? cfg['maintenance_msg_ar'].toString().trim()
+        : _defaultPausedServiceMsgAr;
+    if (mounted) {
+      showDialog<void>(
+        context: context,
+        builder: (ctx) => Directionality(
+          textDirection: TextDirection.rtl,
+          child: AlertDialog(
+            shape: RoundedRectangleBorder(borderRadius: BorderRadius.circular(18)),
+            title: Row(
+              children: [
+                const Icon(Icons.warning_amber_rounded, color: Color(0xFFD97706)),
+                const SizedBox(width: 8),
+                Expanded(child: Text(title, style: const TextStyle(fontWeight: FontWeight.w900, fontSize: 15))),
+              ],
+            ),
+            content: Text(msg, style: const TextStyle(fontSize: 13.5, height: 1.5, color: Color(0xFF334155))),
+            actions: [
+              FilledButton(
+                style: FilledButton.styleFrom(backgroundColor: const Color(0xFFA92224)),
+                onPressed: () => Navigator.pop(ctx),
+                child: const Text('حسناً'),
+              ),
+            ],
+          ),
+        ),
+      );
+    }
+    return false;
+  }
+
   void _switchTab(int nextIndex, {String? serviceSubView, bool recordHistory = true}) {
+    if (serviceSubView != null && serviceSubView != 'hub') {
+      if (!_checkServiceEnabledOrAlert(serviceSubView)) return;
+    }
     final prevIndex = _index;
     setState(() {
       if (recordHistory && prevIndex != nextIndex) {
@@ -1560,6 +1629,7 @@ class _CustomerShellState extends State<CustomerShell> with WidgetsBindingObserv
   }
 
   void _openRecipes() {
+    if (!_checkServiceEnabledOrAlert('recipes')) return;
     Navigator.of(context).push(
       MaterialPageRoute(
         builder: (_) => RecipesHubScreen(
@@ -2778,6 +2848,7 @@ class _CustomerShellState extends State<CustomerShell> with WidgetsBindingObserv
         onAddProduct: _onQuickAdd,
         onOpenCart: () => _switchTab(3),
         onOpenFreeOrderCart: () {
+          if (!_checkServiceEnabledOrAlert('free_order')) return;
           _orderChannel = 'free_text';
           _switchTab(3);
         },
@@ -2831,6 +2902,7 @@ class _CustomerShellState extends State<CustomerShell> with WidgetsBindingObserv
           _persistNavState(subView: sub);
         },
         onOpenFreeOrderCart: () {
+          if (!_checkServiceEnabledOrAlert('free_order')) return;
           _orderChannel = 'free_text';
           _switchTab(3);
         },

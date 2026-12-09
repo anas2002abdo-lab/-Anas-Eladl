@@ -22,6 +22,7 @@ import 'screens/captain_settlement_screen.dart';
 import 'screens/captain_profile_screen.dart';
 import 'screens/captain_travel_screen.dart';
 import 'screens/captain_trip_chat_screen.dart';
+import 'screens/captain_wallet_chat_screen.dart';
 import 'screens/register_kyc_screen.dart';
 
 class _OtlobhaHttpOverrides extends HttpOverrides {
@@ -455,7 +456,11 @@ class _CaptainShellState extends State<CaptainShell> with WidgetsBindingObserver
       _switchTab(2);
       return;
     }
-    if (deepLink == 'wallet' || deepLink == 'settlement') {
+    if (deepLink == 'wallet_chat' || deepLink == 'wallet') {
+      _openWalletChat();
+      return;
+    }
+    if (deepLink == 'settlement') {
       _switchTab(3);
       _loadAll();
       return;
@@ -476,6 +481,22 @@ class _CaptainShellState extends State<CaptainShell> with WidgetsBindingObserver
       }
     }
     _showNotificationsSheet();
+  }
+
+  void _openWalletChat() {
+    final capId = _activeCaptainId ?? _captain?['id']?.toString() ?? '';
+    if (capId.isEmpty || !mounted) return;
+    final capName = (_captain?['full_name'] ?? 'الكابتن').toString();
+    Navigator.push(
+      context,
+      MaterialPageRoute(
+        builder: (_) => CaptainWalletChatScreen(
+          api: api,
+          captainId: capId,
+          captainName: capName,
+        ),
+      ),
+    ).then((_) => _loadAll());
   }
 
   @override
@@ -514,6 +535,10 @@ class _CaptainShellState extends State<CaptainShell> with WidgetsBindingObserver
             final type = payload['type']?.toString();
             if (type == 'captain:location_refresh_requested') {
               unawaited(_pushCaptainGps(force: true));
+              return;
+            }
+            if (type == 'captain:wallet_updated' || type == 'captain:wallet_chat_message') {
+              _silentSync();
               return;
             }
             if (type == 'notification:new' && payload['notification'] is Map) {
@@ -1238,6 +1263,12 @@ class _CaptainShellState extends State<CaptainShell> with WidgetsBindingObserver
             ],
           ),
           actions: [
+            if (cap != null)
+              IconButton(
+                onPressed: _openWalletChat,
+                tooltip: 'محفظة الطيار وشات الشحن',
+                icon: const Icon(Icons.account_balance_wallet_rounded),
+              ),
             IconButton(
               onPressed: _showNotificationsSheet,
               tooltip: 'الإشعارات',
@@ -1318,6 +1349,7 @@ class _CaptainShellState extends State<CaptainShell> with WidgetsBindingObserver
                         onOpenOrdersTab: (filter) => _switchTab(1, ordersFilter: filter),
                         onOpenSettlementTab: () => _switchTab(3),
                         onOpenTravelTab: canPublishTravel ? () => _switchTab(5) : null,
+                        onOpenWalletChat: _openWalletChat,
                       ),
                       CaptainOrdersScreen(
                         api: api,
@@ -1333,12 +1365,11 @@ class _CaptainShellState extends State<CaptainShell> with WidgetsBindingObserver
                         trips: _trips,
                         parcels: _parcels,
                       ),
-                      CaptainSettlementScreen(
+                      CaptainWalletChatScreen(
                         api: api,
-                        captain: cap,
-                        orders: _orders,
-                        settlements: _settlements,
-                        onRefresh: _loadAll,
+                        captainId: cap['id'].toString(),
+                        captainName: (cap['full_name'] ?? 'الكابتن').toString(),
+                        embedded: true,
                       ),
                       CaptainProfileScreen(
                         api: api,
@@ -1389,7 +1420,7 @@ class _CaptainShellState extends State<CaptainShell> with WidgetsBindingObserver
             const NavigationDestination(
               icon: Icon(Icons.account_balance_wallet_outlined),
               selectedIcon: Icon(Icons.account_balance_wallet),
-              label: 'التسوية',
+              label: 'المحفظة',
             ),
             const NavigationDestination(
               icon: Icon(Icons.person_outline),

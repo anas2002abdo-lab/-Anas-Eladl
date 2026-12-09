@@ -1,6 +1,7 @@
 import crypto from 'crypto';
 import type { Request, Response, Express } from 'express';
 import { db, uid, recordAuditLog, postDoubleEntryLedger } from './db.ts';
+import { assertServiceEnabled } from './serviceControl.ts';
 import { requireAuth, optionalAuth, requireRole, ALL_ADMIN_ROLES, validateAuthConfiguration } from './auth.ts';
 import {
   extractIdempotencyKey,
@@ -874,6 +875,7 @@ export function registerTravelRoutes(app: Express): void {
   // 5. Customer books seats on a travel trip (max 3 seats per customer per trip) with payment methods (cash, instapay, vodafone_cash)
   app.post('/api/travel-trips/:id/book', requireAuth, requireRole('customer', ...ALL_ADMIN_ROLES), (req: Request, res: Response) => {
     try {
+      if (!assertServiceEnabled(res, 'travel')) return;
       expireElapsedTravelTrips();
       const customerId = req.auth!.id;
       const tripId = req.params.id;
