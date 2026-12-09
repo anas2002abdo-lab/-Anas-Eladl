@@ -198,7 +198,7 @@ class _CaptainWalletChatScreenState extends State<CaptainWalletChatScreen> {
         ? _transactions
         : _transactions.where((t) => _filter == 'credit' ? t['direction'] == 'credit' : t['direction'] != 'credit').toList();
 
-    final energyPct = (_balance / 200.0).clamp(0.0, 1.0);
+    final double energyPct = (_balance / 200.0).clamp(0.0, 1.0).toDouble();
 
     final content = Container(
       color: _bgDark,
@@ -306,7 +306,7 @@ class _CaptainWalletChatScreenState extends State<CaptainWalletChatScreen> {
                         ClipRRect(
                           borderRadius: BorderRadius.circular(999),
                           child: LinearProgressIndicator(
-                            value: _balance > 0 ? energyPct.clamp(0.06, 1.0) : 0.0,
+                            value: _balance > 0 ? energyPct.clamp(0.06, 1.0).toDouble() : 0.0,
                             minHeight: 10,
                             backgroundColor: _bgDark,
                             color: _zeroBlocked ? _rose : (energyPct < 0.25 ? _amber : _emerald),

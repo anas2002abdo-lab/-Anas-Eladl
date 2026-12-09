@@ -18,7 +18,6 @@ import 'screens/captain_login_screen.dart';
 import 'screens/captain_orders_screen.dart';
 import 'screens/captain_order_chat_screen.dart';
 import 'screens/captain_pos_screen.dart';
-import 'screens/captain_settlement_screen.dart';
 import 'screens/captain_profile_screen.dart';
 import 'screens/captain_travel_screen.dart';
 import 'screens/captain_trip_chat_screen.dart';
@@ -484,9 +483,9 @@ class _CaptainShellState extends State<CaptainShell> with WidgetsBindingObserver
   }
 
   void _openWalletChat() {
-    final capId = _activeCaptainId ?? _captain?['id']?.toString() ?? '';
+    final capId = _activeCaptainId ?? _activeCaptain?['id']?.toString() ?? '';
     if (capId.isEmpty || !mounted) return;
-    final capName = (_captain?['full_name'] ?? 'الكابتن').toString();
+    final capName = (_activeCaptain?['full_name'] ?? 'الكابتن').toString();
     Navigator.push(
       context,
       MaterialPageRoute(
