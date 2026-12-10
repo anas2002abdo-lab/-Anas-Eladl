@@ -3,8 +3,14 @@ import 'package:flutter/material.dart';
 class OrdersTrackingScreen extends StatelessWidget {
   final Map<String, dynamic> bootstrap;
   final void Function(String orderId)? onOpenOrderChat;
+  final void Function(Map<String, dynamic> order)? onOpenOrderDetails;
 
-  const OrdersTrackingScreen({super.key, required this.bootstrap, this.onOpenOrderChat});
+  const OrdersTrackingScreen({
+    super.key,
+    required this.bootstrap,
+    this.onOpenOrderChat,
+    this.onOpenOrderDetails,
+  });
 
   String _statusLabel(dynamic s) {
     switch (s?.toString()) {
@@ -104,14 +110,17 @@ class OrdersTrackingScreen extends StatelessWidget {
 
             return Card(
               elevation: 0,
+              clipBehavior: Clip.antiAlias,
               shape: RoundedRectangleBorder(
                 borderRadius: BorderRadius.circular(16),
                 side: const BorderSide(color: Color(0xFFE2E8F0)),
               ),
               margin: const EdgeInsets.only(bottom: 12),
-              child: Padding(
-                padding: const EdgeInsets.all(14),
-                child: Column(
+              child: InkWell(
+                onTap: onOpenOrderDetails != null ? () => onOpenOrderDetails!(o) : null,
+                child: Padding(
+                  padding: const EdgeInsets.all(14),
+                  child: Column(
                   crossAxisAlignment: CrossAxisAlignment.start,
                   children: [
                     // Header: Order Number + Multi-store badge + Amount
@@ -249,6 +258,7 @@ class OrdersTrackingScreen extends StatelessWidget {
                     ],
                   ],
                 ),
+              ),
               ),
             );
           }),

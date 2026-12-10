@@ -1022,22 +1022,16 @@ export const OverviewSection: React.FC<Props> = ({
                     </span>
                   </div>
                 </div>
-                {s.service_key === 'rides' ? (
-                  <span className="px-3 py-1.5 rounded-lg text-xs font-medium bg-teal-600 text-white whitespace-nowrap shrink-0">
-                    {isAr ? 'مفتوحة دائمًا' : 'Always Open'}
-                  </span>
-                ) : (
-                  <button
-                    onClick={() => onToggleService(s.service_key, !s.is_enabled)}
-                    className={`px-3 py-1.5 rounded-lg text-xs font-medium transition-colors whitespace-nowrap shrink-0 ${
-                      s.is_enabled
-                        ? 'bg-teal-600 text-white hover:bg-teal-700'
-                        : 'bg-slate-200 text-slate-700 hover:bg-slate-300'
-                    }`}
-                  >
-                    {s.is_enabled ? (isAr ? 'مفعّل' : 'Active') : isAr ? 'موقوف مؤقتًا' : 'Disabled'}
-                  </button>
-                )}
+                <button
+                  onClick={() => onToggleService(s.service_key, !s.is_enabled)}
+                  className={`px-3 py-1.5 rounded-lg text-xs font-medium transition-colors whitespace-nowrap shrink-0 ${
+                    s.is_enabled
+                      ? 'bg-teal-600 text-white hover:bg-teal-700'
+                      : 'bg-slate-200 text-slate-700 hover:bg-slate-300'
+                  }`}
+                >
+                  {s.is_enabled ? (isAr ? 'مفعّل' : 'Active') : isAr ? 'موقوف مؤقتًا' : 'Disabled'}
+                </button>
               </div>
             ))}
           </div>

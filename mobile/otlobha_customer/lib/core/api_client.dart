@@ -37,6 +37,7 @@ class OtlobhaCustomerApi {
   String? _accessToken;
   String? _refreshToken;
   bool _canAdminEditProducts = false;
+  String _authenticatedEmail = '';
   Future<bool>? _refreshFuture;
   DateTime? _refreshStartedAt;
 
@@ -76,7 +77,8 @@ class OtlobhaCustomerApi {
   }
 
   bool get hasTokens => (_accessToken ?? '').isNotEmpty || (_refreshToken ?? '').isNotEmpty;
-  bool get canAdminEditProducts => _canAdminEditProducts && hasTokens;
+  bool get canAdminEditProducts =>
+      _canAdminEditProducts && hasTokens && _authenticatedEmail == 'anas2002abdo@gmail.com';
 
   Map<String, String> get wsHeaders =>
       (_accessToken != null && _accessToken!.isNotEmpty)
@@ -185,6 +187,8 @@ class OtlobhaCustomerApi {
   static const String _prefUserJson = 'otlobha_cust_user_json';
 
   void setTokens({String? accessToken, String? refreshToken}) {
+    _canAdminEditProducts = false;
+    _authenticatedEmail = '';
     if (accessToken != null && accessToken.isNotEmpty) {
       _accessToken = accessToken;
     }
@@ -198,6 +202,7 @@ class OtlobhaCustomerApi {
     _accessToken = null;
     _refreshToken = null;
     _canAdminEditProducts = false;
+    _authenticatedEmail = '';
     _clearPersistedTokensAsync();
   }
 
@@ -443,12 +448,17 @@ class OtlobhaCustomerApi {
     );
     final res = await _sendWithAuth((h) => http.get(uri, headers: h));
     final data = _decode(res, endpointHint: '/api/mobile/customer/bootstrap');
-    _canAdminEditProducts = data['can_admin_edit_products'] == true;
+    final cust = data['customer'];
+    final email = cust is Map ? (cust['email'] ?? '').toString().trim().toLowerCase() : '';
+    _authenticatedEmail = email;
+    _canAdminEditProducts =
+        data['can_admin_edit_products'] == true && email == 'anas2002abdo@gmail.com';
     return data;
   }
 
   Future<Map<String, dynamic>> guestBootstrap() async {
     _canAdminEditProducts = false;
+    _authenticatedEmail = '';
     final res = await _execute(
       () => http.get(
         _apiUri('/api/mobile/customer/guest-bootstrap'),

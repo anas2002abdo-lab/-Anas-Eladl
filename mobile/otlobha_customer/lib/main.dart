@@ -25,6 +25,7 @@ import 'screens/cart_screen.dart';
 import 'screens/profile_screen.dart';
 import 'screens/notifications_screen.dart';
 import 'screens/order_chat_screen.dart';
+import 'screens/customer_order_details_screen.dart';
 import 'screens/trip_chat_screen.dart';
 import 'screens/customer_otp_login_screen.dart';
 import 'screens/complete_profile_screen.dart';
@@ -1952,6 +1953,36 @@ class _CustomerShellState extends State<CustomerShell> with WidgetsBindingObserv
     _loadData();
   }
 
+  Future<void> _openOrderDetails(Map<String, dynamic> order) async {
+    final orderId = (order['id'] ?? '').toString();
+    if (orderId.isEmpty) return;
+    final ratings = (_bootstrap['ratings'] as List?) ?? [];
+    Map<String, dynamic>? existingRating;
+    for (final raw in ratings) {
+      if (raw is Map &&
+          raw['ref_type']?.toString() == 'order' &&
+          raw['ref_id']?.toString() == orderId &&
+          raw['status']?.toString() == 'submitted') {
+        existingRating = Map<String, dynamic>.from(raw);
+        break;
+      }
+    }
+    await Navigator.push(
+      context,
+      MaterialPageRoute(
+        builder: (_) => CustomerOrderDetailsScreen(
+          api: api,
+          orderId: orderId,
+          initialOrder: order,
+          existingRating: existingRating,
+          onOpenOrderChat: _openOrderChat,
+          onRateCaptain: _showCaptainRatingDialog,
+        ),
+      ),
+    );
+    _loadData();
+  }
+
   Future<void> _openTripChat(String tripId) async {
     await Navigator.push(
       context,
@@ -2391,6 +2422,10 @@ class _CustomerShellState extends State<CustomerShell> with WidgetsBindingObserv
                 ...activeOrders.map((o) => Card(
                       margin: const EdgeInsets.only(bottom: 8),
                       child: ListTile(
+                        onTap: () {
+                          Navigator.pop(ctx);
+                          _openOrderDetails(Map<String, dynamic>.from(o as Map));
+                        },
                         leading: const CircleAvatar(
                           backgroundColor: Color(0xFFFFF7ED),
                           child: Icon(Icons.delivery_dining, color: Color(0xFFEA580C)),
@@ -2995,6 +3030,7 @@ class _CustomerShellState extends State<CustomerShell> with WidgetsBindingObserv
         onOpenOffers: () => _switchTab(5),
         onOpenFollowedStores: _openFollowedStores,
         onOpenOrderChat: _openOrderChat,
+        onOpenOrderDetails: _openOrderDetails,
         onOpenTripChat: _openTripChat,
         onRateCaptain: _showCaptainRatingDialog,
         onLogout: _logout,

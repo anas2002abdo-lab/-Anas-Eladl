@@ -62,6 +62,7 @@ import {
 } from '../lib/orderBundles.ts';
 import { parseLocalizedNumber, sanitizeDecimalInput } from '../lib/num.ts';
 import { OrderChatPage } from './OrderChatPage.tsx';
+import { CustomerOrderDetailsPage } from './CustomerOrderDetailsPage.tsx';
 import { TripChatPage } from './TripChatPage.tsx';
 import { GpsMapPicker } from './GpsMapPicker.tsx';
 import { CustomerAuthPortal } from './CustomerAuthPortal.tsx';
@@ -170,6 +171,7 @@ export const CustomerMobilePreview: React.FC<Props> = ({ lang, onNotify, onRefre
   const sectionsDragRef = React.useRef({ isDown: false, startX: 0, scrollLeft: 0, moved: false });
   const storeHeaderRef = React.useRef<HTMLDivElement | null>(null);
   const [activeChatOrderId, setActiveChatOrderId] = useState<string | null>(null);
+  const [selectedOrderDetailsId, setSelectedOrderDetailsId] = useState<string | null>(null);
   const [activeChatTripId, setActiveChatTripId] = useState<string | null>(null);
 
   const [services, setServices] = useState<ServiceConfig[]>([]);
@@ -201,7 +203,9 @@ export const CustomerMobilePreview: React.FC<Props> = ({ lang, onNotify, onRefre
       phone: user.phone ? String(user.phone) : '',
       full_name: String(user.full_name || 'عميل اطلبها'),
     };
+    const isOwnerEmail = sess.email.trim().toLowerCase() === 'anas2002abdo@gmail.com';
     setCustomerSession(sess);
+    setCanAdminEditProducts(Boolean(isOwnerEmail && user.can_admin_edit_products === true));
     setIsGuest(false);
     setShowAuthScreen(false);
     setCustomerName(sess.full_name);
@@ -216,6 +220,9 @@ export const CustomerMobilePreview: React.FC<Props> = ({ lang, onNotify, onRefre
   };
 
   const handleContinueAsGuest = () => {
+    setCustomerSession(null);
+    setCanAdminEditProducts(false);
+    setAdminMainCategoriesModalOpen(false);
     setIsGuest(true);
     setShowAuthScreen(false);
     if (!customerName) setCustomerName(isAr ? 'زائر اطلبها' : 'Guest');
@@ -536,8 +543,13 @@ export const CustomerMobilePreview: React.FC<Props> = ({ lang, onNotify, onRefre
     if (boot.wallet && typeof boot.wallet.available_balance === 'number') {
       setWalletBalance(boot.wallet.available_balance);
     }
-    if (isAuthed) {
-      setCanAdminEditProducts(Boolean(boot.can_admin_edit_products));
+    if (isAuthed && boot.customer) {
+      const bootEmail = String(boot.customer.email || '').trim().toLowerCase();
+      setCanAdminEditProducts(
+        Boolean(boot.can_admin_edit_products) && bootEmail === 'anas2002abdo@gmail.com'
+      );
+    } else {
+      setCanAdminEditProducts(false);
     }
     if (boot.customer) {
       if (boot.customer.full_name && !customerName) setCustomerName(String(boot.customer.full_name));
@@ -695,11 +707,19 @@ export const CustomerMobilePreview: React.FC<Props> = ({ lang, onNotify, onRefre
       .getMe()
       .then((res) => {
         if (cancelled) return;
-        setCanAdminEditProducts(Boolean(res.can_admin_edit_products));
+        const userEmail = String(res.user?.email || '').trim().toLowerCase();
         if (res.authenticated && res.user?.actorType === 'customer') {
-          handleCustomerVerified(res.user);
+          setCanAdminEditProducts(
+            Boolean(res.can_admin_edit_products) && userEmail === 'anas2002abdo@gmail.com'
+          );
+          handleCustomerVerified({
+            ...res.user,
+            can_admin_edit_products:
+              Boolean(res.can_admin_edit_products) && userEmail === 'anas2002abdo@gmail.com',
+          });
           loadBootstrap(true).catch(() => {});
         } else {
+          setCanAdminEditProducts(false);
           setCustomerSession(null);
           try {
             localStorage.removeItem(CUSTOMER_SESSION_KEY);
@@ -2217,6 +2237,40 @@ export const CustomerMobilePreview: React.FC<Props> = ({ lang, onNotify, onRefre
     );
   }
 
+  if (selectedOrderDetailsId) {
+    const initialDetailsOrder = orders.find((o) => o.id === selectedOrderDetailsId) || null;
+    const detailsRating = ratings.find(
+      (r) => r.ref_type === 'order' && r.ref_id === selectedOrderDetailsId
+    );
+    return (
+      <CustomerOrderDetailsPage
+        orderId={selectedOrderDetailsId}
+        initialOrder={initialDetailsOrder}
+        isRated={detailsRating?.status === 'submitted'}
+        ratingValue={detailsRating?.rating ?? null}
+        onBack={() => setSelectedOrderDetailsId(null)}
+        onOpenChat={(id) => {
+          setActiveChatOrderId(id);
+        }}
+        onRateCaptain={(ord) => {
+          if (!ord.captain_id) return;
+          setSelectedOrderDetailsId(null);
+          setRatingTarget({
+            rating_id: detailsRating?.id,
+            captain_id: ord.captain_id,
+            captain_name: ord.captain_name || 'الطيار',
+            ref_type: 'order',
+            ref_id: ord.id,
+            ref_number: ord.order_number,
+            final_amount: ord.total_amount,
+          });
+          setRatingStars(5);
+          setRatingComment('');
+        }}
+      />
+    );
+  }
+
   if (activeChatTripId) {
     return (
       <TripChatPage
@@ -2609,7 +2663,11 @@ export const CustomerMobilePreview: React.FC<Props> = ({ lang, onNotify, onRefre
                 {activeCaptainOrders.map((o) => (
                   <div
                     key={o.id}
-                    className="bg-white border border-orange-200 rounded-xl p-3 flex flex-wrap items-center justify-between gap-2"
+                    onClick={() => {
+                      setShowLiveTracking(false);
+                      setSelectedOrderDetailsId(o.id);
+                    }}
+                    className="bg-white border border-orange-200 hover:border-[#A92224] rounded-xl p-3 flex flex-wrap items-center justify-between gap-2 cursor-pointer transition-colors"
                   >
                     <div className="space-y-0.5 text-xs">
                       <p className="font-bold text-slate-900">
@@ -2620,19 +2678,34 @@ export const CustomerMobilePreview: React.FC<Props> = ({ lang, onNotify, onRefre
                         <span className="text-teal-700 font-semibold">{o.status}</span>
                       </p>
                     </div>
-                    <button
-                      type="button"
-                      onClick={() => {
-                        setShowLiveTracking(false);
-                        setActiveChatOrderId(o.id);
-                      }}
-                      className="flex items-center gap-1.5 px-3.5 py-2 bg-orange-600 hover:bg-orange-700 text-white rounded-xl text-xs font-bold min-h-[40px] whitespace-nowrap"
-                    >
-                      <MessageSquare className="w-4 h-4" />
-                      <span>
-                        {isAr ? 'الشات وتتبع GPS' : 'Chat & GPS'} ({o.chat_count ?? 0})
-                      </span>
-                    </button>
+                    <div className="flex items-center gap-2">
+                      <button
+                        type="button"
+                        onClick={(e) => {
+                          e.stopPropagation();
+                          setShowLiveTracking(false);
+                          setSelectedOrderDetailsId(o.id);
+                        }}
+                        className="flex items-center gap-1.5 px-3 py-2 bg-[#FEF2F2] hover:bg-[#FEE2E2] text-[#A92224] border border-[#FECACA] rounded-xl text-xs font-bold min-h-[40px] whitespace-nowrap"
+                      >
+                        <FileText className="w-3.5 h-3.5" />
+                        <span>{isAr ? 'تفاصيل الطلب' : 'Details'}</span>
+                      </button>
+                      <button
+                        type="button"
+                        onClick={(e) => {
+                          e.stopPropagation();
+                          setShowLiveTracking(false);
+                          setActiveChatOrderId(o.id);
+                        }}
+                        className="flex items-center gap-1.5 px-3.5 py-2 bg-orange-600 hover:bg-orange-700 text-white rounded-xl text-xs font-bold min-h-[40px] whitespace-nowrap"
+                      >
+                        <MessageSquare className="w-4 h-4" />
+                        <span>
+                          {isAr ? 'الشات' : 'Chat'} ({o.chat_count ?? 0})
+                        </span>
+                      </button>
+                    </div>
                   </div>
                 ))}
                 {activeTrips.map((t) => (
@@ -3332,9 +3405,21 @@ export const CustomerMobilePreview: React.FC<Props> = ({ lang, onNotify, onRefre
               onOpenService={handleOpenOtlobhaService}
               onAddProduct={handleAddStorefrontCard}
               onDecrementProduct={handleDecrementStorefrontProduct}
-              canAdminManageMainCategories={canAdminEditProducts}
+              canAdminManageMainCategories={
+                canAdminEditProducts &&
+                Boolean(customerSession) &&
+                !isGuest &&
+                customerSession?.email?.trim().toLowerCase() === 'anas2002abdo@gmail.com'
+              }
               onOpenManageMainCategories={() => {
-                if (canAdminEditProducts) setAdminMainCategoriesModalOpen(true);
+                if (
+                  canAdminEditProducts &&
+                  Boolean(customerSession) &&
+                  !isGuest &&
+                  customerSession?.email?.trim().toLowerCase() === 'anas2002abdo@gmail.com'
+                ) {
+                  setAdminMainCategoriesModalOpen(true);
+                }
               }}
             />
           </div>
@@ -3366,9 +3451,21 @@ export const CustomerMobilePreview: React.FC<Props> = ({ lang, onNotify, onRefre
               else setStorefrontFilter('for_you');
               setTab('home');
             }}
-            canAdminManageMainCategories={canAdminEditProducts}
+            canAdminManageMainCategories={
+              canAdminEditProducts &&
+              Boolean(customerSession) &&
+              !isGuest &&
+              customerSession?.email?.trim().toLowerCase() === 'anas2002abdo@gmail.com'
+            }
             onOpenManageMainCategories={() => {
-              if (canAdminEditProducts) setAdminMainCategoriesModalOpen(true);
+              if (
+                canAdminEditProducts &&
+                Boolean(customerSession) &&
+                !isGuest &&
+                customerSession?.email?.trim().toLowerCase() === 'anas2002abdo@gmail.com'
+              ) {
+                setAdminMainCategoriesModalOpen(true);
+              }
             }}
             refreshKey={mainCategoriesRefreshKey}
           />
@@ -5560,7 +5657,7 @@ export const CustomerMobilePreview: React.FC<Props> = ({ lang, onNotify, onRefre
                   <h3 className="text-base font-bold text-slate-900">طلباتي والروشتات</h3>
                 </div>
                 <div className="divide-y divide-slate-100">
-                  {orders.slice(0, 8).map((o) => {
+                  {orders.slice(0, 20).map((o) => {
                     const stats = computeOrderStoreStats(o);
                     const orderRating = ratings.find((r) => r.ref_type === 'order' && r.ref_id === o.id);
                     const isSubmitted = orderRating?.status === 'submitted';
@@ -5579,7 +5676,19 @@ export const CustomerMobilePreview: React.FC<Props> = ({ lang, onNotify, onRefre
                           : null;
 
                       return (
-                        <div key={o.id} className="py-3.5 space-y-2.5 text-xs">
+                        <div
+                          key={o.id}
+                          onClick={() => setSelectedOrderDetailsId(o.id)}
+                          role="button"
+                          tabIndex={0}
+                          onKeyDown={(e) => {
+                            if (e.key === 'Enter' || e.key === ' ') {
+                              e.preventDefault();
+                              setSelectedOrderDetailsId(o.id);
+                            }
+                          }}
+                          className="py-3.5 px-2 -mx-2 rounded-xl hover:bg-slate-50/90 transition-colors cursor-pointer space-y-2.5 text-xs"
+                        >
                           <div className="flex flex-wrap items-center justify-between gap-2">
                             <div className="flex flex-wrap items-center gap-2">
                               <span className="px-2 py-0.5 rounded bg-orange-600 text-white text-[11px] font-bold">
@@ -5727,6 +5836,17 @@ export const CustomerMobilePreview: React.FC<Props> = ({ lang, onNotify, onRefre
                               )}
                             </div>
                             <div className="flex flex-wrap items-center gap-2">
+                              <button
+                                type="button"
+                                onClick={(e) => {
+                                  e.stopPropagation();
+                                  setSelectedOrderDetailsId(o.id);
+                                }}
+                                className="inline-flex items-center gap-1.5 px-3 py-1.5 bg-[#FEF2F2] hover:bg-[#FEE2E2] text-[#A92224] border border-[#FECACA] rounded-lg text-xs font-bold whitespace-nowrap min-h-[36px]"
+                              >
+                                <FileText className="w-3.5 h-3.5" />
+                                <span>{isAr ? 'تفاصيل الطلب' : 'Order Details'}</span>
+                              </button>
                               {isDelivered && o.captain_id && (
                                 isSubmitted ? (
                                   <span className="inline-flex items-center gap-1 px-2.5 py-1 bg-amber-50 border border-amber-200 rounded-lg text-amber-700 font-bold">
@@ -5736,7 +5856,8 @@ export const CustomerMobilePreview: React.FC<Props> = ({ lang, onNotify, onRefre
                                 ) : (
                                   <button
                                     type="button"
-                                    onClick={() => {
+                                    onClick={(e) => {
+                                      e.stopPropagation();
                                       setRatingTarget({
                                         rating_id: orderRating?.id,
                                         captain_id: o.captain_id!,
@@ -5759,7 +5880,10 @@ export const CustomerMobilePreview: React.FC<Props> = ({ lang, onNotify, onRefre
                               {(o.captain_id || (o.chat_count ?? 0) > 0 || isInTransit) && (
                                 <button
                                   type="button"
-                                  onClick={() => setActiveChatOrderId(o.id)}
+                                  onClick={(e) => {
+                                    e.stopPropagation();
+                                    setActiveChatOrderId(o.id);
+                                  }}
                                   className="inline-flex items-center gap-1.5 px-3 py-1.5 bg-orange-600 hover:bg-orange-700 text-white rounded-lg text-xs font-bold whitespace-nowrap min-h-[36px]"
                                 >
                                   <MessageSquare className="w-3.5 h-3.5" />
@@ -5778,7 +5902,19 @@ export const CustomerMobilePreview: React.FC<Props> = ({ lang, onNotify, onRefre
                         ? computeLiveEta(o.captain_lat, o.captain_lng, o.customer_lat, o.customer_lng)
                         : null;
                     return (
-                      <div key={o.id} className="py-3 space-y-2 text-xs">
+                      <div
+                        key={o.id}
+                        onClick={() => setSelectedOrderDetailsId(o.id)}
+                        role="button"
+                        tabIndex={0}
+                        onKeyDown={(e) => {
+                          if (e.key === 'Enter' || e.key === ' ') {
+                            e.preventDefault();
+                            setSelectedOrderDetailsId(o.id);
+                          }
+                        }}
+                        className="py-3 px-2 -mx-2 rounded-xl hover:bg-slate-50/90 transition-colors cursor-pointer space-y-2 text-xs"
+                      >
                         <div className="flex flex-wrap items-center justify-between gap-2">
                           <div className="flex items-start gap-2.5 flex-1 min-w-[200px]">
                             {o.prescription_image_url && (
@@ -5836,6 +5972,17 @@ export const CustomerMobilePreview: React.FC<Props> = ({ lang, onNotify, onRefre
                             </div>
                           </div>
                           <div className="flex flex-wrap items-center gap-2">
+                            <button
+                              type="button"
+                              onClick={(e) => {
+                                e.stopPropagation();
+                                setSelectedOrderDetailsId(o.id);
+                              }}
+                              className="inline-flex items-center gap-1.5 px-3 py-1.5 bg-[#FEF2F2] hover:bg-[#FEE2E2] text-[#A92224] border border-[#FECACA] rounded-lg text-xs font-bold whitespace-nowrap min-h-[36px]"
+                            >
+                              <FileText className="w-3.5 h-3.5" />
+                              <span>{isAr ? 'تفاصيل الطلب' : 'Details'}</span>
+                            </button>
                             {o.status === 'delivered' && o.captain_id && (
                               isSubmitted ? (
                                 <span className="inline-flex items-center gap-1 px-2.5 py-1 bg-amber-50 border border-amber-200 rounded-lg text-amber-700 font-bold">
@@ -5845,7 +5992,8 @@ export const CustomerMobilePreview: React.FC<Props> = ({ lang, onNotify, onRefre
                               ) : (
                                 <button
                                   type="button"
-                                  onClick={() => {
+                                  onClick={(e) => {
+                                    e.stopPropagation();
                                     setRatingTarget({
                                       rating_id: orderRating?.id,
                                       captain_id: o.captain_id!,
@@ -5868,7 +6016,10 @@ export const CustomerMobilePreview: React.FC<Props> = ({ lang, onNotify, onRefre
                             {(o.captain_id || (o.chat_count ?? 0) > 0 || o.status === 'on_the_way') && (
                               <button
                                 type="button"
-                                onClick={() => setActiveChatOrderId(o.id)}
+                                onClick={(e) => {
+                                  e.stopPropagation();
+                                  setActiveChatOrderId(o.id);
+                                }}
                                 className="inline-flex items-center gap-1.5 px-3 py-1.5 bg-orange-600 hover:bg-orange-700 text-white rounded-lg text-xs font-bold whitespace-nowrap min-h-[36px]"
                               >
                                 <MessageSquare className="w-3.5 h-3.5" />
@@ -6143,7 +6294,12 @@ export const CustomerMobilePreview: React.FC<Props> = ({ lang, onNotify, onRefre
           }));
         }}
         onNotify={onNotify}
-        canAdminEdit={canAdminEditProducts}
+        canAdminEdit={
+          canAdminEditProducts &&
+          Boolean(customerSession) &&
+          !isGuest &&
+          customerSession?.email?.trim().toLowerCase() === 'anas2002abdo@gmail.com'
+        }
         onProductUpdated={() => {
           void loadStorefrontData({ page: 1, append: false });
           void loadBootstrap(Boolean(customerSession)).catch(() => {});
@@ -6163,7 +6319,10 @@ export const CustomerMobilePreview: React.FC<Props> = ({ lang, onNotify, onRefre
         onOpenService={handleOpenOtlobhaService}
       />
 
-      {canAdminEditProducts && (
+      {canAdminEditProducts &&
+        Boolean(customerSession) &&
+        !isGuest &&
+        customerSession?.email?.trim().toLowerCase() === 'anas2002abdo@gmail.com' && (
         <CustomerAdminMainCategoriesModal
           open={adminMainCategoriesModalOpen}
           onClose={() => setAdminMainCategoriesModalOpen(false)}

@@ -2,6 +2,7 @@ import 'package:flutter/material.dart';
 import '../core/admin_api_client.dart';
 import '../core/admin_theme.dart';
 import '../widgets/admin_ui.dart';
+import 'rapid_pricing_screen.dart';
 
 /// Handles Group 1 (رئيسية وربط المتاجر):
 /// - central_catalog: الكتالوج المركزي والمقارنة
@@ -362,6 +363,35 @@ class _CatalogAndStoresServicesScreenState extends State<CatalogAndStoresService
             subtitle: '${_products.length} منتج • ${_categories.length} قسم مسجل',
             icon: Icons.inventory_rounded,
             iconColor: AdminPalette.emerald,
+          ),
+          const SizedBox(height: 10),
+          ElevatedButton.icon(
+            onPressed: () {
+              Navigator.of(context)
+                  .push(
+                    MaterialPageRoute<void>(
+                      builder: (_) => RapidPricingScreen(
+                        api: widget.api,
+                        user: widget.user,
+                        standalone: true,
+                      ),
+                    ),
+                  )
+                  .then((_) {
+                    if (mounted) _load();
+                  });
+            },
+            icon: const Icon(Icons.bolt_rounded, size: 19),
+            label: const Text(
+              'فتح مركز التسعير السريع (Enter / جماعي / Excel)',
+              style: TextStyle(fontWeight: FontWeight.w800, fontSize: 13),
+            ),
+            style: ElevatedButton.styleFrom(
+              backgroundColor: AdminPalette.purple,
+              foregroundColor: Colors.white,
+              minimumSize: const Size.fromHeight(44),
+              shape: RoundedRectangleBorder(borderRadius: BorderRadius.circular(12)),
+            ),
           ),
           const SizedBox(height: 10),
           TextField(

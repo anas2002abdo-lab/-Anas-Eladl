@@ -59,6 +59,15 @@ import {
   notifyStoreFollowers,
 } from './src/server/storesReviewsSystem.ts';
 import {
+  buildOfficialThermalInvoiceHtml,
+  buildOrderInvoiceData,
+  createSignedInvoicePrintToken,
+  loadInvoiceDesignConfig,
+  recordMerchantInvoiceIssuance,
+  saveInvoiceDesignConfig,
+  verifySignedInvoicePrintToken,
+} from './src/server/invoiceSystem.ts';
+import {
   normalizeAndPersistBrandingImage,
   registerMerchantOnboardingRoutes,
 } from './src/server/merchantOnboarding.ts';
@@ -93,6 +102,7 @@ import {
   isCaptainWalletEligibleForOrders,
   registerCaptainWalletRoutes,
 } from './src/server/captainWalletSystem.ts';
+import { registerRapidPricingRoutes } from './src/server/rapidPricingSystem.ts';
 import {
   type ProductAddonOption,
   formatOrderItemSummaryLine,
@@ -210,6 +220,8 @@ const READ_ONLY_POST_PATHS = new Set([
   '/merchant/master-catalog/match',
   '/merchant/master-catalog/excel-preview',
   '/pricing/simulate',
+  '/admin/rapid-pricing/bulk-preview',
+  '/admin/rapid-pricing/excel-preview',
 ]);
 
 const HIGH_FREQ_GPS_PATH_RE = /^\/(?:mobile\/captain\/[^/]+\/location|rides\/[^/]+\/location)$/;
@@ -260,9 +272,10 @@ app.use('/api', async (req, res, next) => {
       if (!postHydrationReconciled) {
         postHydrationReconciled = true;
         try {
+          const seededServices = ensureAllPlatformServicesSeeded();
           const bootRes = ensureBootstrapSuperAdmin();
           const recon = reconcileAllExistingProductsToMasterCatalog();
-          if (bootRes.created || recon.reconciled > 0 || recon.new_masters > 0) {
+          if (seededServices.changed || bootRes.created || recon.reconciled > 0 || recon.new_masters > 0) {
             await syncChangesToCloudSql(db, 'startup:post_hydration_init', rebuildProductsFtsIndex);
           }
         } catch (reconErr) {
@@ -2031,12 +2044,17 @@ app.get('/api/dashboard/overview', requireAuth, requireRole(...ALL_ADMIN_ROLES),
 
 // 2. Services Feature Flags (Unified All-Services Control Center)
 app.get('/api/services', (_req, res) => {
+  const seeded = ensureAllPlatformServicesSeeded();
+  if (seeded.changed && isCloudSqlConfigured()) {
+    void syncChangesToCloudSql(db, 'services:seed_missing_canonical', rebuildProductsFtsIndex).catch(() => undefined);
+  }
   res.json(listAllServicesOrdered());
 });
 
 app.patch('/api/services/:key', requireAuth, requirePermission('services.manage'), (req, res) => {
   const { key } = req.params;
   const { name_ar, name_en, is_enabled, license_ready, min_order_amount, maintenance_msg_ar, reason } = req.body;
+  ensureAllPlatformServicesSeeded();
   const existing = db.prepare('SELECT * FROM service_configs WHERE service_key = ?').get(key) as Record<string, unknown> | undefined;
   if (!existing) return res.status(404).json({ error: 'الخدمة غير موجودة' });
 
@@ -3614,12 +3632,20 @@ app.get('/api/orders/:id/tracking', allowAnyUserOrGuest, (req, res) => {
               c.lat as captain_lat,
               c.lng as captain_lng,
               c.location_updated_at as captain_location_updated_at,
+              c.vehicle_type as captain_vehicle_type,
               c.vehicle_model as captain_vehicle_model,
               c.plate_number as captain_plate_number,
               c.phone as captain_phone,
+              c.rating_avg as captain_rating_avg,
               c.availability_status as captain_availability,
               m.lat as merchant_lat,
-              m.lng as merchant_lng
+              m.lng as merchant_lng,
+              m.business_name_ar as merchant_business_name_ar,
+              m.branch_name as merchant_branch_name,
+              m.zone_name as merchant_zone_name,
+              m.address_detail as merchant_address_detail,
+              m.phone as merchant_phone,
+              m.image_url as merchant_image_url
        FROM orders o
        LEFT JOIN captains c ON c.id = o.captain_id
        LEFT JOIN merchants m ON m.id = o.merchant_id
@@ -3696,11 +3722,39 @@ app.get('/api/orders/:id/tracking', allowAnyUserOrGuest, (req, res) => {
         id: captainId,
         full_name: row.captain_name ?? null,
         phone: row.captain_phone ?? null,
+        rating_avg: row.captain_rating_avg !== null && row.captain_rating_avg !== undefined ? Number(row.captain_rating_avg) : null,
+        vehicle_type: row.captain_vehicle_type ?? null,
         vehicle_model: row.captain_vehicle_model ?? null,
         plate_number: row.captain_plate_number ?? null,
         availability_status: row.captain_availability ?? null,
       }
     : null;
+
+  const merchantAddressParts = [
+    String(row.merchant_address_detail || '').trim(),
+    String(row.merchant_branch_name || '').trim(),
+    String(row.merchant_zone_name || '').trim(),
+  ].filter((part, idx, arr) => Boolean(part) && arr.indexOf(part) === idx);
+  const merchantInfo = {
+    id: row.merchant_id ? String(row.merchant_id) : null,
+    name: String(row.merchant_business_name_ar || row.merchant_name || '').trim() || null,
+    branch_name: String(row.merchant_branch_name || '').trim() || null,
+    zone_name: String(row.merchant_zone_name || '').trim() || null,
+    address_detail: String(row.merchant_address_detail || '').trim() || null,
+    full_address: merchantAddressParts.join(' - ') || null,
+    phone: String(row.merchant_phone || '').trim() || null,
+    image_url: String(row.merchant_image_url || '').trim() || null,
+  };
+
+  let supportPhone = '01012345678';
+  try {
+    const designCfg = loadInvoiceDesignConfig(db);
+    if (designCfg?.support_phone) {
+      supportPhone = String(designCfg.support_phone).trim();
+    }
+  } catch {
+    // fallback to default support phone
+  }
 
   res.json({
     order: mapOrderRowWithSections(row, sections, req.auth),
@@ -3708,6 +3762,8 @@ app.get('/api/orders/:id/tracking', allowAnyUserOrGuest, (req, res) => {
     tracking_mode: 'eta_only',
     captain_assigned: Boolean(captainId),
     captain_info: captainInfo,
+    merchant_info: merchantInfo,
+    support_phone: supportPhone,
     eta_summary: {
       ...etaSummary,
       eta_arrival_time: etaArrivalTime,
@@ -9250,6 +9306,7 @@ app.get('/api/mobile/customer/guest-bootstrap', (req, res) => {
   if (isLite) {
     return res.json({
       is_guest: true,
+      can_admin_edit_products: false,
       lite: true,
       customer: null,
       merchant_open_states: getMerchantOpenStatesSnapshot(),
@@ -9265,6 +9322,7 @@ app.get('/api/mobile/customer/guest-bootstrap', (req, res) => {
   const catalog = buildBootstrapStaticCatalogSnapshot();
   res.json({
     is_guest: true,
+    can_admin_edit_products: false,
     customer: null,
     ...catalog,
     orders: [],
@@ -15323,100 +15381,181 @@ app.post(
   }
 );
 
-// 14B. Admin Customer Invoice Design Settings
-const DEFAULT_INVOICE_DESIGN = {
-  header_title: 'اطلبها – Otlobha المنزلة',
-  header_subtitle: 'فاتورة توصيل ومشوار معتمدة للعميل',
-  logo_url: '/assets/aistudio/Picsart_25-11-19_14-05-26-471_82d5a262.jpg',
-  show_logo: true,
-  support_phone: '01000000000',
-  show_support_phone: true,
-  show_captain_info: true,
-  show_item_codes: true,
-  show_qr_badge: true,
-  footer_message: 'شكرًا لاستخدامكم تطبيق اطلبها – المنزلة',
-  footer_note: 'خدمة سريعة تغطي المدينة والقرى',
-  default_paper_width: '58mm',
-  accent_color: '#A92224',
-  font_scale: 'normal',
-};
-
+// 14B. Official 85mm Thermal Invoice Template Settings (Super Admin Controlled)
 app.get('/api/invoice-design', (_req, res) => {
-  const row = db.prepare('SELECT config_json FROM invoice_design_settings WHERE id = ?').get('default') as
-    | { config_json: string }
-    | undefined;
-  if (!row) {
-    return res.json(DEFAULT_INVOICE_DESIGN);
-  }
-  try {
-    return res.json({ ...DEFAULT_INVOICE_DESIGN, ...JSON.parse(row.config_json) });
-  } catch {
-    return res.json(DEFAULT_INVOICE_DESIGN);
-  }
+  return res.json(loadInvoiceDesignConfig(db));
 });
 
-app.put('/api/invoice-design', requireAuth, requireRole('super_admin', 'general_manager', 'operations_manager'), (req, res) => {
-  const incoming = (req.body || {}) as Record<string, unknown>;
-  const row = db.prepare('SELECT config_json FROM invoice_design_settings WHERE id = ?').get('default') as
-    | { config_json: string }
-    | undefined;
-  let current = { ...DEFAULT_INVOICE_DESIGN };
-  if (row) {
-    try {
-      current = { ...current, ...JSON.parse(row.config_json) };
-    } catch {
-      // keep default
-    }
+app.put('/api/invoice-design', requireAuth, (req, res) => {
+  const auth = req.auth!;
+  if (auth.role !== 'super_admin') {
+    return res.status(403).json({
+      error: 'تعديل إعدادات قالب الفاتورة الرسمية مقتصر على السوبر أدمن فقط.',
+    });
   }
-  const merged = {
-    ...current,
-    header_title: incoming.header_title !== undefined ? String(incoming.header_title).trim() || current.header_title : current.header_title,
-    header_subtitle: incoming.header_subtitle !== undefined ? String(incoming.header_subtitle).trim() : current.header_subtitle,
-    logo_url: incoming.logo_url !== undefined ? String(incoming.logo_url).trim() || DEFAULT_INVOICE_DESIGN.logo_url : current.logo_url,
-    show_logo: incoming.show_logo !== undefined ? Boolean(incoming.show_logo) : current.show_logo,
-    support_phone: incoming.support_phone !== undefined ? String(incoming.support_phone).trim() : current.support_phone,
-    show_support_phone: incoming.show_support_phone !== undefined ? Boolean(incoming.show_support_phone) : current.show_support_phone,
-    show_captain_info: incoming.show_captain_info !== undefined ? Boolean(incoming.show_captain_info) : current.show_captain_info,
-    show_item_codes: incoming.show_item_codes !== undefined ? Boolean(incoming.show_item_codes) : current.show_item_codes,
-    show_qr_badge: incoming.show_qr_badge !== undefined ? Boolean(incoming.show_qr_badge) : current.show_qr_badge,
-    footer_message: incoming.footer_message !== undefined ? String(incoming.footer_message).trim() : current.footer_message,
-    footer_note: incoming.footer_note !== undefined ? String(incoming.footer_note).trim() : current.footer_note,
-    default_paper_width:
-      incoming.default_paper_width === '80mm' || incoming.default_paper_width === '58mm'
-        ? incoming.default_paper_width
-        : current.default_paper_width,
-    accent_color: incoming.accent_color !== undefined ? String(incoming.accent_color).trim() || current.accent_color : current.accent_color,
-    font_scale:
-      incoming.font_scale === 'compact' || incoming.font_scale === 'normal' || incoming.font_scale === 'large'
-        ? incoming.font_scale
-        : current.font_scale,
-  };
-
-  db.prepare(
-    "INSERT INTO invoice_design_settings (id, config_json, updated_at) VALUES ('default', ?, datetime('now')) ON CONFLICT(id) DO UPDATE SET config_json = excluded.config_json, updated_at = datetime('now')"
-  ).run(JSON.stringify(merged));
+  const incoming = (req.body || {}) as Record<string, unknown>;
+  const saved = saveInvoiceDesignConfig(db, incoming);
 
   recordAuditLog({
+    actor_name: auth.fullName,
+    actor_role: auth.role,
     action: 'INVOICE_DESIGN_UPDATED',
     entity_type: 'invoice_design_settings',
     entity_id: 'default',
-    details: `تحديث تصميم فاتورة العميل (${merged.header_title} · ورق ${merged.default_paper_width})`,
+    details: `تحديث إعدادات قالب الفاتورة الحرارية الرسمية (${saved.paper_width_mm}mm · حجم اللوجو ${saved.logo_size_px}px · خط ${saved.font_size_base}px)`,
   });
 
-  res.json({ ok: true, config: merged });
+  res.json({ ok: true, config: saved });
 });
 
-// 15. Captain POS Invoices & Bluetooth Thermal Printing Logs
-app.get('/api/pos/invoices', requireAuth, requireRole('captain', ...ALL_ADMIN_ROLES), (req, res) => {
+// 14C. Official Merchant-Only Order Invoice View, Preview & Thermal Print Issuance
+app.get('/api/merchant/orders/:orderId/invoice', requireAuth, (req, res) => {
   const auth = req.auth!;
-  const isAdmin = isAdminAuth(auth);
-  const queryCapId = req.query.captain_id ? String(req.query.captain_id).trim() : '';
-  if (!isAdmin && queryCapId && queryCapId !== auth.id) {
-    return res.status(403).json({ error: 'غير مصرح لك بعرض فواتير كابتن آخر' });
+  if (auth.role === 'captain') {
+    return res.status(403).json({
+      error: 'إصدار وطباعة الفواتير مخصص لتطبيق التاجر فقط ولا يملك الطيار هذه الصلاحية.',
+    });
   }
-  const captainId = isAdmin ? (queryCapId || undefined) : auth.id;
+  if (auth.role !== 'merchant' && auth.role !== 'super_admin') {
+    return res.status(403).json({
+      error: 'غير مصرح لك بعرض أو إصدار الفاتورة لهذا الطلب.',
+    });
+  }
+
+  const orderId = String(req.params.orderId || '').trim();
+  if (!orderId) {
+    return res.status(400).json({ error: 'معرف الطلب مطلوب.' });
+  }
+
+  const merchantScope = auth.role === 'merchant' ? auth.id : (req.query.merchant_id ? String(req.query.merchant_id).trim() : null);
+  const result = buildOrderInvoiceData(db, orderId, merchantScope);
+  if (!result.found) {
+    return res.status(404).json({ error: 'الطلب غير موجود.' });
+  }
+  if (!result.owned) {
+    return res.status(403).json({
+      error: 'غير مصرح لك بعرض أو إصدار فاتورة لطلب غير تابع لمتجرك.',
+    });
+  }
+
+  const design = loadInvoiceDesignConfig(db);
+  return res.json({
+    ok: true,
+    invoice: result.invoice,
+    design,
+  });
+});
+
+app.post('/api/merchant/orders/:orderId/invoice/issue', requireAuth, (req, res) => {
+  const auth = req.auth!;
+  if (auth.role === 'captain') {
+    return res.status(403).json({
+      error: 'إصدار وطباعة الفواتير مخصص لتطبيق التاجر فقط ولا يملك الطيار هذه الصلاحية.',
+    });
+  }
+  if (auth.role !== 'merchant' && auth.role !== 'super_admin') {
+    return res.status(403).json({
+      error: 'غير مصرح لك بإصدار أو طباعة فاتورة لهذا الطلب.',
+    });
+  }
+
+  const orderId = String(req.params.orderId || '').trim();
+  if (!orderId) {
+    return res.status(400).json({ error: 'معرف الطلب مطلوب.' });
+  }
+
+  const body = (req.body || {}) as { printed_via?: string; merchant_id?: string };
+  const printedVia = ['thermal_85mm', 'bluetooth', 'thermal_iframe', 'mobile_print', 'preview'].includes(
+    String(body.printed_via || '')
+  )
+    ? String(body.printed_via)
+    : 'thermal_85mm';
+
+  const merchantScope = auth.role === 'merchant' ? auth.id : (body.merchant_id ? String(body.merchant_id).trim() : null);
+  const result = buildOrderInvoiceData(db, orderId, merchantScope);
+  if (!result.found) {
+    return res.status(404).json({ error: 'الطلب غير موجود.' });
+  }
+  if (!result.owned) {
+    return res.status(403).json({
+      error: 'ممنوع إصدار أو طباعة فاتورة لطلب غير تابع لمتجرك.',
+    });
+  }
+
+  const issuedRecordId = recordMerchantInvoiceIssuance(db, result.invoice, printedVia);
+  const printToken = createSignedInvoicePrintToken({
+    order_id: result.invoice.order_id,
+    merchant_id: result.invoice.merchant_id || auth.id,
+  });
+  const design = loadInvoiceDesignConfig(db);
+
+  recordAuditLog({
+    actor_name: auth.fullName,
+    actor_role: auth.role,
+    action: 'MERCHANT_INVOICE_ISSUED',
+    entity_type: 'orders',
+    entity_id: result.invoice.order_id,
+    details: `إصدار فاتورة التاجر للطلب #${result.invoice.order_number} (${result.invoice.items.length} أصناف · الإجمالي ${result.invoice.total_amount} ج.م · ${printedVia})`,
+  });
+
+  return res.status(201).json({
+    ok: true,
+    invoice: result.invoice,
+    design,
+    issued_record_id: issuedRecordId,
+    print_token: printToken,
+    print_url: `/api/invoices/print/${encodeURIComponent(printToken)}?autoprint=1`,
+  });
+});
+
+// 14D. Signed Printable 85mm Thermal Receipt HTML (used by Merchant Mobile App & Web Print)
+app.get('/api/invoices/print/:token', (req, res) => {
+  const token = String(req.params.token || '').trim();
+  const verified = verifySignedInvoicePrintToken(token);
+  if (!verified.valid) {
+    return res
+      .status(403)
+      .type('text/html; charset=utf-8')
+      .send('<!doctype html><html lang="ar" dir="rtl"><body style="font-family:sans-serif;padding:24px;text-align:center;"><h3>رابط طباعة الفاتورة غير صالح أو منتهي الصلاحية</h3><p>يرجى إعادة فتح الطباعة من تطبيق التاجر.</p></body></html>');
+  }
+
+  const result = buildOrderInvoiceData(db, verified.order_id, verified.merchant_id);
+  if (!result.found || !result.owned) {
+    return res
+      .status(403)
+      .type('text/html; charset=utf-8')
+      .send('<!doctype html><html lang="ar" dir="rtl"><body style="font-family:sans-serif;padding:24px;text-align:center;"><h3>غير مصرح بعرض هذه الفاتورة</h3></body></html>');
+  }
+
+  const design = loadInvoiceDesignConfig(db);
+  const autoPrint = String(req.query.autoprint || '') === '1';
+  const includeToolbar = String(req.query.toolbar || '1') !== '0';
+  const html = buildOfficialThermalInvoiceHtml(result.invoice, design, {
+    autoPrint,
+    includeToolbar,
+  });
+
+  res.setHeader('Cache-Control', 'no-store, no-cache, must-revalidate');
+  res.setHeader('X-Robots-Tag', 'noindex, nofollow');
+  return res.status(200).type('text/html; charset=utf-8').send(html);
+});
+
+// 15. Invoice Issuance History & Strict Merchant-Only Legacy POS Guard
+app.get('/api/pos/invoices', requireAuth, (req, res) => {
+  const auth = req.auth!;
+  if (auth.role === 'captain') {
+    return res.status(403).json({
+      error: 'إصدار وعرض الفواتير متاح للتاجر فقط ولا يملك الطيار صلاحية الفواتير.',
+    });
+  }
+  const isAdmin = isAdminAuth(auth);
+  if (!isAdmin && auth.role !== 'merchant') {
+    return res.status(403).json({ error: 'غير مصرح لك بعرض سجل الفواتير' });
+  }
+
+  const merchantKey = auth.role === 'merchant' ? `merchant:${auth.id}` : undefined;
   const rows = (
-    captainId
+    merchantKey
       ? db
           .prepare(
             `SELECT p.*, o.order_number
@@ -15426,7 +15565,7 @@ app.get('/api/pos/invoices', requireAuth, requireRole('captain', ...ALL_ADMIN_RO
              ORDER BY p.created_at DESC
              LIMIT 100`
           )
-          .all(captainId)
+          .all(merchantKey)
       : db
           .prepare(
             `SELECT p.*, o.order_number
@@ -15452,132 +15591,40 @@ app.get('/api/pos/invoices', requireAuth, requireRole('captain', ...ALL_ADMIN_RO
   );
 });
 
-app.post('/api/pos/invoices', requireAuth, requireRole('captain', ...ALL_ADMIN_ROLES), (req, res) => {
+app.post('/api/pos/invoices', requireAuth, (req, res) => {
   const auth = req.auth!;
-  const isAdmin = isAdminAuth(auth);
-  const {
-    captain_id,
-    order_id,
-    customer_name,
-    customer_phone,
-    items,
-    delivery_fee,
-    discount_amount,
-    payment_method,
-    printed_via,
-  } = req.body as {
-    captain_id?: string;
-    order_id?: string | null;
-    customer_name?: string;
-    customer_phone?: string;
-    items?: Array<{
-      product_id?: string;
-      product_code?: string;
-      name_ar?: string;
-      category_name?: string;
-      unit_price?: number;
-      qty?: number;
-    }>;
-    delivery_fee?: number;
-    discount_amount?: number;
-    payment_method?: string;
-    printed_via?: string;
-  };
-
-  if (!isAdmin && captain_id && String(captain_id).trim() !== auth.id) {
-    return res.status(403).json({ error: 'غير مصرح لك بإصدار فاتورة باسم كابتن آخر' });
+  if (auth.role === 'captain') {
+    return res.status(403).json({
+      error: 'إصدار وطباعة الفواتير مخصص لتطبيق التاجر فقط ولا يملك الطيار هذه الصلاحية.',
+    });
   }
-  const effectiveCaptainId = isAdmin ? String(captain_id || '').trim() : auth.id;
-  if (!effectiveCaptainId) {
-    return res.status(400).json({ error: 'معرف الطيار مطلوب لإصدار الفاتورة' });
-  }
-  const cap = db.prepare('SELECT * FROM captains WHERE id = ?').get(effectiveCaptainId) as Record<string, unknown> | undefined;
-  if (!cap) {
-    return res.status(404).json({ error: 'الطيار غير موجود' });
-  }
-  if (!Array.isArray(items) || items.length === 0) {
-    return res.status(400).json({ error: 'أضف منتجًا واحدًا على الأقل للفاتورة' });
+  if (auth.role !== 'merchant' && auth.role !== 'super_admin') {
+    return res.status(403).json({
+      error: 'إصدار الفواتير متاح للتاجر فقط من داخل تفاصيل الطلب.',
+    });
   }
 
-  const normalizedItems = items
-    .map((it) => {
-      const qty = Math.max(1, Number(it.qty || 1));
-      const unitPrice = Math.max(0, Number(it.unit_price || 0));
-      return {
-        product_id: it.product_id || undefined,
-        product_code: String(it.product_code || 'POS-ITEM').trim(),
-        name_ar: String(it.name_ar || 'صنف').trim(),
-        category_name: it.category_name ? String(it.category_name).trim() : undefined,
-        unit_price: Number(unitPrice.toFixed(2)),
-        qty,
-        line_total: Number((qty * unitPrice).toFixed(2)),
-      };
-    })
-    .filter((it) => it.name_ar.length > 0);
-
-  if (normalizedItems.length === 0) {
-    return res.status(400).json({ error: 'أدخل بيانات أصناف صحيحة للفاتورة' });
+  const { order_id, printed_via } = (req.body || {}) as { order_id?: string; printed_via?: string };
+  if (!order_id || !String(order_id).trim()) {
+    return res.status(400).json({
+      error: 'يجب إصدار الفاتورة تلقائيًا من داخل تفاصيل الطلب فقط دون إدخال يدوي.',
+    });
   }
 
-  const subtotal = Number(normalizedItems.reduce((acc, it) => acc + it.line_total, 0).toFixed(2));
-  const delFee = Math.max(0, Number(delivery_fee || 0));
-  const discAmt = Math.max(0, Number(discount_amount || 0));
-  const totalAmount = Number(Math.max(0, subtotal + delFee - discAmt).toFixed(2));
-
-  const countInv = (db.prepare('SELECT COUNT(*) as c FROM pos_invoices').get() as { c: number }).c;
-  let seq = 1001 + countInv;
-  while (db.prepare('SELECT 1 FROM pos_invoices WHERE invoice_number = ?').get(`INV-${seq}`)) {
-    seq += 1;
+  const merchantScope = auth.role === 'merchant' ? auth.id : null;
+  const result = buildOrderInvoiceData(db, String(order_id).trim(), merchantScope);
+  if (!result.found) {
+    return res.status(404).json({ error: 'الطلب غير موجود' });
   }
-  const invoiceNumber = `INV-${seq}`;
-  const invId = uid('inv');
+  if (!result.owned) {
+    return res.status(403).json({ error: 'ممنوع إصدار فاتورة لطلب غير تابع لمتجرك.' });
+  }
 
-  db.prepare(`
-    INSERT INTO pos_invoices (
-      id, invoice_number, captain_id, captain_name, order_id, customer_name, customer_phone,
-      items_json, subtotal, delivery_fee, discount_amount, total_amount, payment_method, printed_via
-    ) VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?)
-  `).run(
-    invId,
-    invoiceNumber,
-    effectiveCaptainId,
-    String(cap.full_name),
-    order_id || null,
-    String(customer_name || 'عميل مباشر').trim() || 'عميل مباشر',
-    String(customer_phone || '').trim(),
-    JSON.stringify(normalizedItems),
-    subtotal,
-    delFee,
-    discAmt,
-    totalAmount,
-    String(payment_method || 'cash'),
-    String(printed_via || 'bluetooth')
-  );
-
-  recordAuditLog({
-    actor_name: auth.fullName,
-    actor_role: auth.role,
-    action: 'POS_INVOICE_CREATED',
-    entity_type: 'pos_invoices',
-    entity_id: invId,
-    details: `إصدار فاتورة POS رقم ${invoiceNumber} بمبلغ ${totalAmount} ج.م (${normalizedItems.length} أصناف) — ${printed_via || 'bluetooth'}`,
-  });
-
-  const saved = db
-    .prepare(
-      `SELECT p.*, o.order_number
-       FROM pos_invoices p
-       LEFT JOIN orders o ON o.id = p.order_id
-       WHERE p.id = ?`
-    )
-    .get(invId) as Record<string, unknown>;
-
-  res.status(201).json({
+  const issuedId = recordMerchantInvoiceIssuance(db, result.invoice, String(printed_via || 'thermal_85mm'));
+  return res.status(201).json({
     ok: true,
-    invoice: {
-      ...saved,
-      items: normalizedItems,
-    },
+    issued_record_id: issuedId,
+    invoice: result.invoice,
   });
 });
 
@@ -16387,6 +16434,13 @@ registerCaptainWalletRoutes(app, {
   getPaymentSettingsRow,
 });
 
+// Register Admin Rapid Pricing Center (Inline Grid + Bulk Adjust + Barcode Rapid Entry + Excel Diff Sync)
+registerRapidPricingRoutes(app, {
+  invalidateStorefrontReadCache,
+  recordAuditLog,
+  broadcastToRooms,
+});
+
 // Register Otlobha Admin Central Operations, Smart Alerts & Escalation, Excel Export & RBAC APIs
 registerAdminOpsRoutes(app, {
   broadcastAdminEvent: (payload) => {
@@ -16693,21 +16747,10 @@ async function startServer() {
       );
   });
 
-  // Hard security barrier: customer portal / auth URLs must NEVER fall through to the Admin Dashboard SPA
-  app.use(['/portal', '/auth', '/verify-email', '/forgot-password'], (_req, res) => {
-    res.setHeader('X-Frame-Options', 'DENY');
-    res.setHeader('Referrer-Policy', 'no-referrer');
-    res.setHeader('X-Robots-Tag', 'noindex, nofollow, noarchive');
+  // Redirect tampered/legacy portal or auth paths directly back to the isolated Customer Storefront ('/')
+  app.use(['/portal', '/auth', '/verify-email', '/forgot-password', '/admin', '/dashboard'], (_req, res) => {
     res.setHeader('Cache-Control', 'no-store, no-cache, must-revalidate');
-    return res.status(404).type('html').send(`<!doctype html>
-<html lang="ar" dir="rtl"><head><meta charset="utf-8" /><meta name="viewport" content="width=device-width,initial-scale=1" /><title>الرابط غير موجود – اطلبها</title></head>
-<body style="margin:0;min-height:100vh;display:flex;align-items:center;justify-content:center;background:#F8FAFC;font-family:Tahoma,Arial,sans-serif;padding:20px;color:#0F172A;">
-  <div style="max-width:400px;width:100%;background:#fff;border:1px solid #E2E8F0;border-radius:18px;padding:24px;text-align:center;">
-    <h1 style="margin:0 0 8px;font-size:19px;">الرابط المطلوب غير متوفر</h1>
-    <p style="margin:0 0 16px;font-size:13.5px;color:#475569;">يرجى العودة إلى تطبيق اطلبها والمحاولة مرة أخرى.</p>
-    <a href="otlobha://home" style="display:inline-block;padding:12px 22px;border-radius:12px;background:#A92224;color:#fff;text-decoration:none;font-weight:700;">العودة إلى تطبيق اطلبها</a>
-  </div>
-</body></html>`);
+    return res.redirect(302, '/');
   });
 
   app.get('*', (req, res, next) => {
@@ -16828,9 +16871,10 @@ export class ErrorOverlay extends HTMLElement {}
         .then(async () => {
           if (!postHydrationReconciled) {
             postHydrationReconciled = true;
+            const seededServices = ensureAllPlatformServicesSeeded();
             const bootRes = ensureBootstrapSuperAdmin();
             const recon = reconcileAllExistingProductsToMasterCatalog();
-            if (bootRes.created || recon.reconciled > 0 || recon.new_masters > 0) {
+            if (seededServices.changed || bootRes.created || recon.reconciled > 0 || recon.new_masters > 0) {
               await syncChangesToCloudSql(db, 'startup:post_hydration_init', rebuildProductsFtsIndex);
             }
           }

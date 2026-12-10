@@ -1,4 +1,12 @@
-import type { InvoiceDesignConfig } from '../shared/types.ts';
+import type { InvoiceDesignConfig, OfficialOrderInvoiceData } from '../shared/types.ts';
+import {
+  DEFAULT_INVOICE_DESIGN,
+  buildOfficialThermalInvoiceHtml,
+  mapPaymentMethodLabelAr,
+  normalizeInvoiceDesignConfig,
+} from '../shared/invoiceTemplate.ts';
+
+export { DEFAULT_INVOICE_DESIGN };
 
 export interface PrintableInvoiceLine {
   product_code: string;
@@ -15,33 +23,19 @@ export interface PrintablePosInvoice {
   captain_phone?: string;
   customer_name: string;
   customer_phone?: string;
+  delivery_address?: string;
+  merchant_name?: string;
   order_number?: string | null;
   items: PrintableInvoiceLine[];
   subtotal: number;
   delivery_fee: number;
   discount_amount: number;
+  extra_fees?: number;
   total_amount: number;
   payment_method: string;
 }
 
-export type ThermalPaperWidth = '58mm' | '80mm';
-
-export const DEFAULT_INVOICE_DESIGN: InvoiceDesignConfig = {
-  header_title: 'اطلبها – Otlobha المنزلة',
-  header_subtitle: 'فاتورة توصيل ومشوار معتمدة للعميل',
-  logo_url: '/assets/aistudio/Picsart_25-11-19_14-05-26-471_82d5a262.jpg',
-  show_logo: true,
-  support_phone: '01000000000',
-  show_support_phone: true,
-  show_captain_info: true,
-  show_item_codes: true,
-  show_qr_badge: true,
-  footer_message: 'شكرًا لاستخدامكم تطبيق اطلبها – المنزلة',
-  footer_note: 'خدمة سريعة تغطي المدينة والقرى',
-  default_paper_width: '58mm',
-  accent_color: '#A92224',
-  font_scale: 'normal',
-};
+export type ThermalPaperWidth = '58mm' | '80mm' | '85mm';
 
 const THERMAL_PRINTER_SERVICES = [
   '000018f0-0000-1000-8000-00805f9b34fb',
@@ -197,11 +191,11 @@ export async function buildReceiptCanvas(
       ? { ...DEFAULT_INVOICE_DESIGN, logo_url: designInput }
       : { ...DEFAULT_INVOICE_DESIGN, ...(designInput || {}) };
 
-  const paperWidth: ThermalPaperWidth = paperWidthOverride || design.default_paper_width || '58mm';
-  const widthPx = paperWidth === '80mm' ? 576 : 384;
+  const paperWidth: ThermalPaperWidth = paperWidthOverride || design.default_paper_width || '85mm';
+  const widthPx = paperWidth === '85mm' ? 640 : paperWidth === '80mm' ? 576 : 384;
   const pad = 16;
   const contentWidth = widthPx - pad * 2;
-  const isWide = paperWidth === '80mm';
+  const isWide = paperWidth === '85mm' || paperWidth === '80mm';
   const scaleMult = design.font_scale === 'compact' ? 0.9 : design.font_scale === 'large' ? 1.12 : 1;
 
   const sz = (base: number) => Math.round(base * scaleMult);
@@ -513,17 +507,11 @@ export async function printBluetoothTestPage(
   await printInvoiceViaBluetooth(testInvoice, designOrLogo, paperWidth);
 }
 
-export function printInvoiceViaHiddenIframe(
-  invoice: PrintablePosInvoice,
-  designInput?: Partial<InvoiceDesignConfig> | string,
-  paperWidthOverride?: ThermalPaperWidth
+export function printOfficialInvoiceViaHiddenIframe(
+  invoice: OfficialOrderInvoiceData,
+  designInput?: Partial<InvoiceDesignConfig>
 ): void {
-  const design: InvoiceDesignConfig =
-    typeof designInput === 'string'
-      ? { ...DEFAULT_INVOICE_DESIGN, logo_url: designInput }
-      : { ...DEFAULT_INVOICE_DESIGN, ...(designInput || {}) };
-
-  const paperWidth: ThermalPaperWidth = paperWidthOverride || design.default_paper_width || '58mm';
+  const design = normalizeInvoiceDesignConfig(designInput);
   const existing = document.getElementById('otlobha-pos-print-frame');
   if (existing) existing.remove();
 
@@ -540,85 +528,13 @@ export function printInvoiceViaHiddenIframe(
   const doc = iframe.contentDocument || iframe.contentWindow?.document;
   if (!doc) return;
 
-  const esc = (v: unknown) =>
-    String(v ?? '')
-      .replace(/&/g, '&amp;')
-      .replace(/</g, '&lt;')
-      .replace(/>/g, '&gt;');
-
-  const accent = /^#[0-9a-fA-F]{3,8}$/.test(design.accent_color || '') ? design.accent_color : '#A92224';
-  const fontMult = design.font_scale === 'compact' ? 0.92 : design.font_scale === 'large' ? 1.12 : 1;
-
-  const rowsHtml = invoice.items
-    .map(
-      (item) => `
-      <tr>
-        <td style="padding:4px 0; border-bottom:1px dashed #cbd5e1;">
-          <div style="font-weight:700; font-size:${Math.round(12 * fontMult)}px;">${esc(item.name_ar)}</div>
-          <div style="font-size:${Math.round(10 * fontMult)}px; color:#475569;">
-            ${design.show_item_codes ? `المرجع: ${esc(item.product_code || '-')} · ` : ''}${item.qty} × ${Number(item.unit_price).toFixed(2)}
-          </div>
-        </td>
-        <td style="padding:4px 0; text-align:left; font-weight:700; font-size:${Math.round(12 * fontMult)}px; border-bottom:1px dashed #cbd5e1; white-space:nowrap;">
-          ${Number(item.line_total).toFixed(2)} ج.م
-        </td>
-      </tr>
-    `
-    )
-    .join('');
+  const html = buildOfficialThermalInvoiceHtml(invoice, design, {
+    autoPrint: false,
+    includeToolbar: false,
+  });
 
   doc.open();
-  doc.write(`<!DOCTYPE html>
-  <html lang="ar" dir="rtl">
-  <head>
-    <meta charset="utf-8" />
-    <title>فاتورة ${esc(invoice.invoice_number)}</title>
-    <style>
-      @page { size: ${paperWidth} auto; margin: 4mm; }
-      body { font-family: "Cairo", "Segoe UI", Tahoma, sans-serif; width: ${paperWidth === '80mm' ? '72mm' : '50mm'}; margin: 0 auto; color: #0f172a; direction: rtl; }
-      .center { text-align: center; }
-      .logo { width: 58px; height: 58px; object-fit: contain; margin: 0 auto 6px; display: block; border-radius: 8px; }
-      .meta { font-size: ${Math.round(11 * fontMult)}px; line-height: 1.5; border-top: 2px solid ${accent}; border-bottom: 1px dashed #64748b; padding: 6px 0; margin: 6px 0; }
-      .row { display: flex; justify-content: space-between; gap: 6px; }
-      table { width: 100%; border-collapse: collapse; }
-      .totals { border-top: 1px solid #0f172a; padding-top: 6px; margin-top: 6px; font-size: ${Math.round(12 * fontMult)}px; }
-      .grand { font-size: ${Math.round(15 * fontMult)}px; font-weight: 800; color: ${accent}; border-top: 1px dashed #0f172a; padding-top: 5px; margin-top: 5px; }
-      .badge { margin-top: 8px; border: 1.5px solid #0f172a; padding: 4px 6px; text-align: center; font-family: monospace; font-size: 10px; font-weight: 700; }
-    </style>
-  </head>
-  <body>
-    <div class="center">
-      ${design.show_logo && design.logo_url ? `<img src="${esc(design.logo_url)}" class="logo" alt="Logo" />` : ''}
-      <div style="font-weight:800; font-size:${Math.round(15 * fontMult)}px; color:${accent};">${esc(design.header_title)}</div>
-      ${design.header_subtitle ? `<div style="font-size:${Math.round(10 * fontMult)}px; color:#475569;">${esc(design.header_subtitle)}</div>` : ''}
-      ${design.show_support_phone && design.support_phone ? `<div style="font-size:${Math.round(10 * fontMult)}px; color:#0f172a; margin-top:2px;">خدمة العملاء: ${esc(design.support_phone)}</div>` : ''}
-    </div>
-    <div class="meta">
-      <div class="row"><span>رقم الفاتورة:</span><strong>${esc(invoice.invoice_number)}</strong></div>
-      <div class="row"><span>التاريخ:</span><span>${esc(String(invoice.created_at).slice(0, 16).replace('T', ' '))}</span></div>
-      ${design.show_captain_info ? `<div class="row"><span>الطيار:</span><span>${esc(invoice.captain_name)}</span></div>` : ''}
-      ${design.show_captain_info && invoice.captain_phone ? `<div class="row"><span>هاتف الطيار:</span><span>${esc(invoice.captain_phone)}</span></div>` : ''}
-      <div class="row"><span>العميل:</span><span>${esc(invoice.customer_name || 'عميل مباشر')}</span></div>
-      ${invoice.customer_phone ? `<div class="row"><span>الهاتف:</span><span>${esc(invoice.customer_phone)}</span></div>` : ''}
-      ${invoice.order_number ? `<div class="row"><span>مرجع الطلب:</span><span>${esc(invoice.order_number)}</span></div>` : ''}
-    </div>
-    <table>
-      <tbody>${rowsHtml}</tbody>
-    </table>
-    <div class="totals">
-      <div class="row"><span>المبلغ الأساسي:</span><span>${Number(invoice.subtotal).toFixed(2)} ج.م</span></div>
-      ${invoice.delivery_fee > 0 ? `<div class="row"><span>رسوم التوصيل:</span><span>${Number(invoice.delivery_fee).toFixed(2)} ج.م</span></div>` : ''}
-      ${invoice.discount_amount > 0 ? `<div class="row"><span>الخصم:</span><span>-${Number(invoice.discount_amount).toFixed(2)} ج.م</span></div>` : ''}
-      <div class="row grand"><span>الصافي المستحق:</span><span>${Number(invoice.total_amount).toFixed(2)} ج.م</span></div>
-      <div class="row" style="margin-top:4px; font-size:11px;"><span>طريقة الدفع:</span><span>${invoice.payment_method === 'cash' ? 'نقدي عند التسليم' : esc(invoice.payment_method)}</span></div>
-    </div>
-    ${design.show_qr_badge ? `<div class="badge">OTLOBHA VERIFIED · ${esc(invoice.invoice_number)}</div>` : ''}
-    <div class="center" style="margin-top:10px; font-size:${Math.round(10 * fontMult)}px; border-top:1px dashed #64748b; padding-top:6px;">
-      <div>${esc(design.footer_message)}</div>
-      ${design.footer_note ? `<div style="color:#64748b; margin-top:2px;">${esc(design.footer_note)}</div>` : ''}
-    </div>
-  </body>
-  </html>`);
+  doc.write(html);
   doc.close();
 
   setTimeout(() => {
@@ -626,7 +542,62 @@ export function printInvoiceViaHiddenIframe(
       iframe.contentWindow?.focus();
       iframe.contentWindow?.print();
     } finally {
-      setTimeout(() => iframe.remove(), 3000);
+      setTimeout(() => iframe.remove(), 4000);
     }
-  }, 250);
+  }, 300);
+}
+
+export function printInvoiceViaHiddenIframe(
+  invoice: PrintablePosInvoice,
+  designInput?: Partial<InvoiceDesignConfig> | string,
+  paperWidthOverride?: ThermalPaperWidth
+): void {
+  const baseDesign: Partial<InvoiceDesignConfig> =
+    typeof designInput === 'string'
+      ? { logo_url: designInput }
+      : (designInput || {});
+  const paperWidthMm =
+    paperWidthOverride === '58mm'
+      ? 58
+      : paperWidthOverride === '80mm'
+        ? 80
+        : baseDesign.paper_width_mm || 85;
+
+  const officialInvoice: OfficialOrderInvoiceData = {
+    order_id: invoice.order_number || invoice.invoice_number,
+    invoice_number: invoice.invoice_number,
+    order_number: invoice.order_number || invoice.invoice_number,
+    created_at: invoice.created_at,
+    status: 'ready_for_pickup',
+    merchant_id: '',
+    merchant_name: invoice.merchant_name || '',
+    customer_name: invoice.customer_name || '',
+    customer_phone: invoice.customer_phone || '',
+    zone_name: '',
+    address_landmark: '',
+    delivery_address: invoice.delivery_address || '',
+    captain_id: null,
+    captain_name: invoice.captain_name || null,
+    payment_method: invoice.payment_method || 'cash',
+    payment_method_label_ar: mapPaymentMethodLabelAr(invoice.payment_method),
+    items: (invoice.items || []).map((it, i) => ({
+      id: `line_${i + 1}`,
+      product_code: it.product_code,
+      name_ar: it.name_ar,
+      qty: it.qty,
+      unit_price: it.unit_price,
+      line_total: it.line_total,
+    })),
+    items_subtotal: invoice.subtotal,
+    delivery_fee: invoice.delivery_fee,
+    discount_amount: invoice.discount_amount,
+    extra_fees: invoice.extra_fees || 0,
+    total_amount: invoice.total_amount,
+    is_multi_store: false,
+  };
+
+  printOfficialInvoiceViaHiddenIframe(officialInvoice, {
+    ...baseDesign,
+    paper_width_mm: paperWidthMm,
+  });
 }

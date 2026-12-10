@@ -12,6 +12,7 @@ import '../core/config.dart';
 import '../core/push_notification_service.dart';
 import '../core/ws_backoff.dart';
 import '../widgets/merchant_terms_dialog.dart';
+import 'merchant_invoice_screen.dart';
 import 'merchant_product_tools.dart';
 
 class MerchantHomeScreen extends StatefulWidget {
@@ -1106,6 +1107,126 @@ class _MerchantHomeScreenState extends State<MerchantHomeScreen> with WidgetsBin
                 ),
               ),
             ],
+            const SizedBox(height: 10),
+            Container(
+              padding: const EdgeInsets.symmetric(horizontal: 10, vertical: 8),
+              decoration: BoxDecoration(
+                color: const Color(0xFFF8FAFC),
+                borderRadius: BorderRadius.circular(12),
+                border: Border.all(color: const Color(0xFFE2E8F0)),
+              ),
+              child: Column(
+                crossAxisAlignment: CrossAxisAlignment.stretch,
+                children: [
+                  const Row(
+                    children: [
+                      Icon(Icons.receipt_long, size: 15, color: Colors.black87),
+                      SizedBox(width: 6),
+                      Text(
+                        'فاتورة الطلب الرسمية (85mm حرارية)',
+                        style: TextStyle(
+                          fontSize: 11.5,
+                          fontWeight: FontWeight.w800,
+                          color: Colors.black87,
+                        ),
+                      ),
+                    ],
+                  ),
+                  const SizedBox(height: 8),
+                  Row(
+                    children: [
+                      Expanded(
+                        child: OutlinedButton.icon(
+                          style: OutlinedButton.styleFrom(
+                            foregroundColor: Colors.black,
+                            side: const BorderSide(color: Color(0xFFCBD5E1)),
+                            padding: const EdgeInsets.symmetric(horizontal: 6, vertical: 8),
+                            shape: RoundedRectangleBorder(borderRadius: BorderRadius.circular(10)),
+                          ),
+                          onPressed: () {
+                            Navigator.of(context).push(
+                              MaterialPageRoute(
+                                builder: (_) => MerchantInvoiceScreen(
+                                  api: widget.api,
+                                  orderId: orderId,
+                                  orderNumber: orderNum,
+                                  initialPreviewMode: false,
+                                ),
+                              ),
+                            );
+                          },
+                          icon: const Icon(Icons.receipt_outlined, size: 15),
+                          label: const Text(
+                            'عرض الفاتورة',
+                            style: TextStyle(fontSize: 11, fontWeight: FontWeight.w800),
+                            overflow: TextOverflow.ellipsis,
+                          ),
+                        ),
+                      ),
+                      const SizedBox(width: 6),
+                      Expanded(
+                        child: OutlinedButton.icon(
+                          style: OutlinedButton.styleFrom(
+                            foregroundColor: Colors.black,
+                            side: const BorderSide(color: Color(0xFFCBD5E1)),
+                            padding: const EdgeInsets.symmetric(horizontal: 6, vertical: 8),
+                            shape: RoundedRectangleBorder(borderRadius: BorderRadius.circular(10)),
+                          ),
+                          onPressed: () {
+                            Navigator.of(context).push(
+                              MaterialPageRoute(
+                                builder: (_) => MerchantInvoiceScreen(
+                                  api: widget.api,
+                                  orderId: orderId,
+                                  orderNumber: orderNum,
+                                  initialPreviewMode: true,
+                                ),
+                              ),
+                            );
+                          },
+                          icon: const Icon(Icons.visibility_outlined, size: 15),
+                          label: const Text(
+                            'معاينة',
+                            style: TextStyle(fontSize: 11, fontWeight: FontWeight.w800),
+                            overflow: TextOverflow.ellipsis,
+                          ),
+                        ),
+                      ),
+                      const SizedBox(width: 6),
+                      Expanded(
+                        child: FilledButton.icon(
+                          style: FilledButton.styleFrom(
+                            backgroundColor: Colors.black,
+                            foregroundColor: Colors.white,
+                            padding: const EdgeInsets.symmetric(horizontal: 6, vertical: 8),
+                            shape: RoundedRectangleBorder(borderRadius: BorderRadius.circular(10)),
+                          ),
+                          onPressed: () {
+                            Navigator.of(context).push(
+                              MaterialPageRoute(
+                                builder: (_) => MerchantInvoiceScreen(
+                                  api: widget.api,
+                                  orderId: orderId,
+                                  orderNumber: orderNum,
+                                  initialPreviewMode: true,
+                                  autoTriggerPrint: true,
+                                ),
+                              ),
+                            );
+                          },
+                          icon: const Icon(Icons.print_outlined, size: 15),
+                          label: const Text(
+                            'طباعة',
+                            style: TextStyle(fontSize: 11, fontWeight: FontWeight.w800),
+                            overflow: TextOverflow.ellipsis,
+                          ),
+                        ),
+                      ),
+                    ],
+                  ),
+                ],
+              ),
+            ),
             if (!isClosed) ...[
               const SizedBox(height: 12),
               if (canAct)

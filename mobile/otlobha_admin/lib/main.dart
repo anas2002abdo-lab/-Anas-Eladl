@@ -21,6 +21,7 @@ import 'screens/notifications_campaigns_screen.dart';
 import 'screens/operations_services_screen.dart';
 import 'screens/order_detail_screen.dart';
 import 'screens/orders_monitor_screen.dart';
+import 'screens/rapid_pricing_screen.dart';
 import 'screens/role_dashboard_screen.dart';
 import 'screens/staff_and_governance_screen.dart';
 import 'screens/support_center_screen.dart';
@@ -630,6 +631,17 @@ class _AdminShellState extends State<AdminShell> with WidgetsBindingObserver {
             api: widget.api,
             user: u,
             serviceKey: 'merchant_products',
+          ),
+        ),
+      if (u.canAccessService('merchant_products') || u.canAccessService('pricing_finance'))
+        _NavItem(
+          keyId: 'rapid_pricing',
+          groupId: 'core_stores',
+          label: 'التسعير السريع للمنتجات',
+          icon: Icons.bolt_rounded,
+          builder: (_) => RapidPricingScreen(
+            api: widget.api,
+            user: u,
           ),
         ),
       if (u.canAccessService('smart_recipes'))

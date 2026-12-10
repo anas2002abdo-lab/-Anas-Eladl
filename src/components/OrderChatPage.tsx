@@ -893,50 +893,15 @@ export const OrderChatPage: React.FC<Props> = ({
         </div>
       )}
 
-      {/* Post-Delivery Invoice Printing Bar for Captain */}
+      {/* Delivered Confirmation Banner (Invoices are issued & printed exclusively from Merchant App) */}
       {senderRole === 'captain' && order && order.status === 'delivered' && (
-        <div className="px-4 sm:px-5 py-3 bg-teal-50/90 border-t border-teal-200 flex flex-wrap items-center justify-between gap-2.5">
-          <div className="flex items-center gap-2 text-xs font-bold text-teal-950">
-            <CheckCircle2 className="w-4 h-4 text-teal-700 shrink-0" />
-            <span>
-              {isAr
-                ? `تم تسليم الطلب #${order.order_number} — اطبع فاتورة العميل الآن`
-                : `Delivered #${order.order_number} — Print customer receipt`}
-            </span>
-          </div>
-          <div className="flex flex-wrap items-center gap-2">
-            <button
-              type="button"
-              disabled={printingReceipt}
-              onClick={() => handlePrintOrderReceipt('bluetooth')}
-              className="inline-flex items-center gap-1.5 px-3.5 py-2 bg-[#A92224] hover:bg-[#8E1B1D] disabled:opacity-50 text-white rounded-xl text-xs font-bold min-h-[40px]"
-            >
-              <Bluetooth className="w-3.5 h-3.5" />
-              <span>{printingReceipt ? 'جاري الطباعة...' : 'طباعة بالبلوتوث'}</span>
-            </button>
-            <button
-              type="button"
-              disabled={printingReceipt}
-              onClick={() => handlePrintOrderReceipt('thermal_iframe')}
-              className="inline-flex items-center gap-1.5 px-3.5 py-2 bg-slate-900 hover:bg-slate-800 disabled:opacity-50 text-white rounded-xl text-xs font-bold min-h-[40px]"
-            >
-              <Printer className="w-3.5 h-3.5 text-amber-400" />
-              <span>طباعة حرارية</span>
-            </button>
-            {onOpenPosForOrder && (
-              <button
-                type="button"
-                onClick={() => {
-                  const pre = buildOrderReceiptPrefill();
-                  if (pre) onOpenPosForOrder(pre);
-                }}
-                className="inline-flex items-center gap-1.5 px-3 py-2 bg-white border border-slate-300 hover:bg-slate-50 text-slate-800 rounded-xl text-xs font-bold min-h-[40px]"
-              >
-                <Receipt className="w-3.5 h-3.5 text-[#A92224]" />
-                <span>تعديل المبلغ في POS</span>
-              </button>
-            )}
-          </div>
+        <div className="px-4 sm:px-5 py-3 bg-teal-50/90 border-t border-teal-200 flex items-center gap-2 text-xs font-bold text-teal-950">
+          <CheckCircle2 className="w-4 h-4 text-teal-700 shrink-0" />
+          <span>
+            {isAr
+              ? `تم تسليم الطلب #${order.order_number} بنجاح ✓`
+              : `Order #${order.order_number} delivered successfully`}
+          </span>
         </div>
       )}
 

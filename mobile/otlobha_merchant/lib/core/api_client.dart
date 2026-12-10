@@ -1224,6 +1224,35 @@ class MerchantApiClient {
         .timeout(const Duration(seconds: 20)));
     return Map<String, dynamic>.from(_decode(res) as Map);
   }
+
+  Future<Map<String, dynamic>> fetchOrderInvoice(String orderId) async {
+    final uri = Uri.parse(
+      '${MerchantAppConfig.normalizedBaseUrl}/api/merchant/orders/${Uri.encodeComponent(orderId)}/invoice',
+    );
+    final res = await _authedRequest(
+      () => http.get(uri, headers: _headers()).timeout(const Duration(seconds: 20)),
+    );
+    return Map<String, dynamic>.from(_decode(res) as Map);
+  }
+
+  Future<Map<String, dynamic>> issueOrderInvoice(
+    String orderId, {
+    String printedVia = 'mobile_print',
+  }) async {
+    final uri = Uri.parse(
+      '${MerchantAppConfig.normalizedBaseUrl}/api/merchant/orders/${Uri.encodeComponent(orderId)}/invoice/issue',
+    );
+    final res = await _authedRequest(
+      () => http
+          .post(
+            uri,
+            headers: _headers(),
+            body: jsonEncode({'printed_via': printedVia}),
+          )
+          .timeout(const Duration(seconds: 20)),
+    );
+    return Map<String, dynamic>.from(_decode(res) as Map);
+  }
 }
 
 class MerchantProductsPageResult {

@@ -13,6 +13,7 @@ class ProfileScreen extends StatefulWidget {
   final VoidCallback onOpenNotifications;
   final VoidCallback onOpenOffers;
   final void Function(String orderId) onOpenOrderChat;
+  final void Function(Map<String, dynamic> order)? onOpenOrderDetails;
   final void Function(String tripId) onOpenTripChat;
   final Future<void> Function(Map<String, dynamic> target) onRateCaptain;
   final VoidCallback onLogout;
@@ -36,6 +37,7 @@ class ProfileScreen extends StatefulWidget {
     required this.onOpenNotifications,
     required this.onOpenOffers,
     required this.onOpenOrderChat,
+    this.onOpenOrderDetails,
     required this.onOpenTripChat,
     required this.onRateCaptain,
     required this.onLogout,
@@ -458,85 +460,106 @@ class _ProfileScreenState extends State<ProfileScreen> {
         const SizedBox(height: 14),
         const Text('طلباتي والروشتات', style: TextStyle(fontWeight: FontWeight.bold, fontSize: 15)),
         const SizedBox(height: 6),
-        ...orders.take(8).map((o) {
+        ...orders.take(20).map((oRaw) {
+              final o = Map<String, dynamic>.from(oRaw as Map);
               final hasChat = o['captain_id'] != null || ((o['chat_count'] ?? 0) as num) > 0 || o['status'] == 'on_the_way';
               final hasProof = o['delivery_proof_image_url'] != null && o['delivery_proof_image_url'].toString().isNotEmpty;
               final existingRating = findRating('order', o['id'].toString());
               final canRate = o['status'] == 'delivered' && o['captain_id'] != null && existingRating == null;
               return Card(
-                child: Padding(
-                  padding: const EdgeInsets.all(12),
-                  child: Column(
-                    crossAxisAlignment: CrossAxisAlignment.start,
-                    children: [
-                      Row(
-                        mainAxisAlignment: MainAxisAlignment.spaceBetween,
-                        children: [
-                          Expanded(
-                            child: Text(
-                              '${o['order_number']} · ${o['merchant_name']}',
-                              style: const TextStyle(fontWeight: FontWeight.bold, fontSize: 13),
+                clipBehavior: Clip.antiAlias,
+                child: InkWell(
+                  onTap: widget.onOpenOrderDetails != null
+                      ? () => widget.onOpenOrderDetails!(o)
+                      : null,
+                  child: Padding(
+                    padding: const EdgeInsets.all(12),
+                    child: Column(
+                      crossAxisAlignment: CrossAxisAlignment.start,
+                      children: [
+                        Row(
+                          mainAxisAlignment: MainAxisAlignment.spaceBetween,
+                          children: [
+                            Expanded(
+                              child: Text(
+                                '${o['order_number']} · ${o['merchant_name']}',
+                                style: const TextStyle(fontWeight: FontWeight.bold, fontSize: 13),
+                              ),
                             ),
-                          ),
-                          Text('${o['total_amount']} ج.م', style: const TextStyle(fontWeight: FontWeight.bold)),
-                        ],
-                      ),
-                      if ((o['free_order_text']?.toString() ?? '').isNotEmpty)
-                        Padding(
-                          padding: const EdgeInsets.only(top: 4),
-                          child: Text('${o['free_order_text']}', style: const TextStyle(fontSize: 12, color: Colors.black54)),
+                            Text('${o['total_amount']} ج.م', style: const TextStyle(fontWeight: FontWeight.bold)),
+                          ],
                         ),
-                      const SizedBox(height: 6),
-                      Row(
-                        mainAxisAlignment: MainAxisAlignment.spaceBetween,
-                        children: [
-                          Expanded(
-                            child: Text(
-                              'الحالة: ${o['status']}${o['captain_name'] != null ? ' · الطيار: ${o['captain_name']}' : ''}${hasProof ? ' · تم التصوير ✓' : ''}',
-                              style: const TextStyle(fontSize: 11, color: Color(0xFF0D9488), fontWeight: FontWeight.w600),
-                            ),
+                        if ((o['free_order_text']?.toString() ?? '').isNotEmpty)
+                          Padding(
+                            padding: const EdgeInsets.only(top: 4),
+                            child: Text('${o['free_order_text']}', style: const TextStyle(fontSize: 12, color: Colors.black54)),
                           ),
-                          if (existingRating != null)
-                            Container(
-                              padding: const EdgeInsets.symmetric(horizontal: 8, vertical: 4),
-                              decoration: BoxDecoration(color: const Color(0xFFFEF3C7), borderRadius: BorderRadius.circular(8)),
-                              child: Text('تم التقييم ★ ${existingRating['rating']}/5', style: const TextStyle(fontSize: 10.5, fontWeight: FontWeight.bold, color: Color(0xFFB45309))),
+                        const SizedBox(height: 6),
+                        Row(
+                          mainAxisAlignment: MainAxisAlignment.spaceBetween,
+                          children: [
+                            Expanded(
+                              child: Text(
+                                'الحالة: ${o['status']}${o['captain_name'] != null ? ' · الطيار: ${o['captain_name']}' : ''}${hasProof ? ' · تم التصوير ✓' : ''}',
+                                style: const TextStyle(fontSize: 11, color: Color(0xFF0D9488), fontWeight: FontWeight.w600),
+                              ),
                             ),
-                          if (canRate)
-                            Padding(
-                              padding: const EdgeInsets.only(left: 6),
-                              child: ElevatedButton.icon(
-                                style: ElevatedButton.styleFrom(
-                                  backgroundColor: const Color(0xFFD97706),
-                                  foregroundColor: Colors.white,
-                                  padding: const EdgeInsets.symmetric(horizontal: 9, vertical: 6),
+                            if (widget.onOpenOrderDetails != null)
+                              Container(
+                                padding: const EdgeInsets.symmetric(horizontal: 8, vertical: 4),
+                                margin: const EdgeInsets.only(left: 6),
+                                decoration: BoxDecoration(
+                                  color: const Color(0xFFFEF2F2),
+                                  borderRadius: BorderRadius.circular(8),
+                                  border: Border.all(color: const Color(0xFFFECACA)),
                                 ),
-                                onPressed: () => widget.onRateCaptain({
-                                  'captain_id': o['captain_id'],
-                                  'captain_name': o['captain_name'],
-                                  'ref_type': 'order',
-                                  'ref_id': o['id'],
-                                  'ref_number': o['order_number'],
-                                  'final_amount': o['total_amount'],
-                                }),
-                                icon: const Icon(Icons.star, size: 14),
-                                label: const Text('تقييم الطيار', style: TextStyle(fontSize: 10.5)),
+                                child: const Text(
+                                  'تفاصيل الطلب',
+                                  style: TextStyle(fontSize: 10.5, fontWeight: FontWeight.w800, color: Color(0xFFA92224)),
+                                ),
                               ),
-                            ),
-                          if (hasChat)
-                            ElevatedButton.icon(
-                              style: ElevatedButton.styleFrom(
-                                backgroundColor: const Color(0xFFEA580C),
-                                foregroundColor: Colors.white,
-                                padding: const EdgeInsets.symmetric(horizontal: 10, vertical: 6),
+                            if (existingRating != null)
+                              Container(
+                                padding: const EdgeInsets.symmetric(horizontal: 8, vertical: 4),
+                                decoration: BoxDecoration(color: const Color(0xFFFEF3C7), borderRadius: BorderRadius.circular(8)),
+                                child: Text('تم التقييم ★ ${existingRating['rating']}/5', style: const TextStyle(fontSize: 10.5, fontWeight: FontWeight.bold, color: Color(0xFFB45309))),
                               ),
-                              onPressed: () => widget.onOpenOrderChat(o['id'].toString()),
-                              icon: const Icon(Icons.chat_bubble_outline, size: 15),
-                              label: Text('الشات (${o['chat_count'] ?? 0})', style: const TextStyle(fontSize: 11)),
-                            ),
-                        ],
-                      ),
-                    ],
+                            if (canRate)
+                              Padding(
+                                padding: const EdgeInsets.only(left: 6),
+                                child: ElevatedButton.icon(
+                                  style: ElevatedButton.styleFrom(
+                                    backgroundColor: const Color(0xFFD97706),
+                                    foregroundColor: Colors.white,
+                                    padding: const EdgeInsets.symmetric(horizontal: 9, vertical: 6),
+                                  ),
+                                  onPressed: () => widget.onRateCaptain({
+                                    'captain_id': o['captain_id'],
+                                    'captain_name': o['captain_name'],
+                                    'ref_type': 'order',
+                                    'ref_id': o['id'],
+                                    'ref_number': o['order_number'],
+                                    'final_amount': o['total_amount'],
+                                  }),
+                                  icon: const Icon(Icons.star, size: 14),
+                                  label: const Text('تقييم الطيار', style: TextStyle(fontSize: 10.5)),
+                                ),
+                              ),
+                            if (hasChat)
+                              ElevatedButton.icon(
+                                style: ElevatedButton.styleFrom(
+                                  backgroundColor: const Color(0xFFEA580C),
+                                  foregroundColor: Colors.white,
+                                  padding: const EdgeInsets.symmetric(horizontal: 10, vertical: 6),
+                                ),
+                                onPressed: () => widget.onOpenOrderChat(o['id'].toString()),
+                                icon: const Icon(Icons.chat_bubble_outline, size: 15),
+                                label: Text('الشات (${o['chat_count'] ?? 0})', style: const TextStyle(fontSize: 11)),
+                              ),
+                          ],
+                        ),
+                      ],
+                    ),
                   ),
                 ),
               );

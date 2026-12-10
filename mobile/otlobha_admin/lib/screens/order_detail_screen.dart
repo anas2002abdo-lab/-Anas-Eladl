@@ -1,6 +1,7 @@
 import 'dart:async';
 import 'package:flutter/material.dart';
 import 'package:flutter/services.dart';
+import 'package:url_launcher/url_launcher.dart';
 import '../core/admin_api_client.dart';
 import '../core/admin_theme.dart';
 import '../widgets/admin_ui.dart';
@@ -129,6 +130,245 @@ class _OrderDetailScreenState extends State<OrderDetailScreen> {
       }
     }
     return prefix.isEmpty ? body : '$prefix $body';
+  }
+
+  String _formatEgyptWhatsappPhone(String raw) {
+    final digits = raw.replaceAll(RegExp(r'[^0-9]'), '');
+    if (digits.isEmpty) return '';
+    if (digits.startsWith('0020') && digits.length >= 14) {
+      return digits.substring(2);
+    }
+    if (digits.startsWith('20') && digits.length >= 12) {
+      return digits;
+    }
+    if (digits.startsWith('0') && digits.length == 11) {
+      return '2$digits';
+    }
+    if (digits.startsWith('1') && digits.length == 10) {
+      return '20$digits';
+    }
+    return digits;
+  }
+
+  int _resolveElapsedMinutes(
+    Map<String, dynamic> order,
+    Map<String, dynamic>? metrics,
+  ) {
+    final metricMin = int.tryParse('${metrics?['waiting_minutes'] ?? 0}') ?? 0;
+    final createdTs = _parseTs(
+      (metrics?['timestamps'] as Map?)?['created_at'] ?? order['created_at'],
+    );
+    final diffMin = createdTs != null
+        ? DateTime.now().difference(createdTs).inMinutes
+        : 0;
+    final best = diffMin > metricMin ? diffMin : metricMin;
+    return best < 0 ? 0 : best;
+  }
+
+  String _formatElapsedArabic(int totalMinutes) {
+    if (totalMinutes <= 0) return 'أقل من دقيقة';
+    if (totalMinutes == 1) return 'دقيقة واحدة';
+    if (totalMinutes == 2) return 'دقيقتين';
+    if (totalMinutes <= 10) return '$totalMinutes دقائق';
+    if (totalMinutes < 60) return '$totalMinutes دقيقة';
+    final hrs = totalMinutes ~/ 60;
+    final rem = totalMinutes % 60;
+    final hrText = hrs == 1
+        ? 'ساعة'
+        : hrs == 2
+            ? 'ساعتين'
+            : hrs <= 10
+                ? '$hrs ساعات'
+                : '$hrs ساعة';
+    if (rem == 0) return hrText;
+    final remText = rem == 1
+        ? 'دقيقة'
+        : rem == 2
+            ? 'دقيقتين'
+            : rem <= 10
+                ? '$rem دقائق'
+                : '$rem دقيقة';
+    return '$hrText و$remText';
+  }
+
+  String _buildMerchantWhatsappMessage({
+    required Map<String, dynamic> order,
+    required String merchantName,
+    required String prepStatus,
+    required int elapsedMin,
+  }) {
+    final orderNum = (order['order_number'] ?? widget.orderId)
+        .toString()
+        .replaceFirst('#', '');
+    final customerName = (order['customer_name'] ?? 'العميل').toString().trim();
+    final elapsedAr = _formatElapsedArabic(elapsedMin);
+    final isAlreadyReady =
+        prepStatus == 'ready_for_pickup' || prepStatus == 'on_the_way';
+
+    final statusLine = isAlreadyReady
+        ? 'الطلب مطلوب من بدري وبقاله $elapsedAr حتى الآن، برجاء التأكد من تسليم الطلب للطيار فورًا وموافاتنا بحالة التجهيز.'
+        : 'الطلب مطلوب من بدري وبقاله $elapsedAr حتى الآن ولسه متحضّرش.\nبرجاء سرعة تجهيز الطلب وتأكيد جاهزيته على التطبيق فورًا حتى لا يتأخر على العميل.';
+
+    return 'السلام عليكم ورحمة الله وبركاته 👋\n'
+        'مع حضرتك إدارة عمليات منصة اطلبها.\n\n'
+        'بخصوص الطلب رقم #$orderNum\n'
+        'المتجر: $merchantName\n'
+        'العميل: $customerName\n\n'
+        '$statusLine\n\n'
+        'شكرًا لتعاونكم المستمر مع منصة اطلبها 🙏';
+  }
+
+  String _buildCaptainWhatsappMessage({
+    required Map<String, dynamic> order,
+    required String captainName,
+    required int elapsedMin,
+  }) {
+    final orderNum = (order['order_number'] ?? widget.orderId)
+        .toString()
+        .replaceFirst('#', '');
+    final merchantName = (order['merchant_name'] ?? 'المتجر').toString().trim();
+    final customerName = (order['customer_name'] ?? 'العميل').toString().trim();
+    final zoneName = (order['zone_name'] ?? '').toString().trim();
+    final st = (order['status'] ?? '').toString();
+    final elapsedAr = _formatElapsedArabic(elapsedMin);
+    final greetingName = captainName.isNotEmpty ? ' يا كابتن $captainName' : ' يا كابتن';
+    final isOnWay = st == 'on_the_way' || st == 'picked_up';
+
+    final statusLine = isOnWay
+        ? 'الطلب مطلوب من بدري وبقاله $elapsedAr حتى الآن ولسه ما وصلش للعميل.\nبرجاء سرعة توصيل الطلب للعميل فورًا وموافاتنا بالوقت المتبقي للوصول الآن.'
+        : 'الطلب مطلوب من بدري وبقاله $elapsedAr حتى الآن ولسه ما تمش استلامه وتوصيله للعميل.\nبرجاء سرعة التوجه للمتجر واستلام الطلب وتوصيله للعميل فورًا وموافاتنا بحالة الطلب الآن.';
+
+    return 'السلام عليكم$greetingName 👋\n'
+        'معاك إدارة عمليات منصة اطلبها.\n\n'
+        'بخصوص الطلب رقم #$orderNum\n'
+        'المتجر: $merchantName\n'
+        'العميل: $customerName${zoneName.isNotEmpty ? ' ($zoneName)' : ''}\n\n'
+        '$statusLine\n\n'
+        'بالتوفيق وشكرًا لمجهودك 🙏';
+  }
+
+  Future<void> _launchWhatsappWithText({
+    required String rawPhone,
+    required String message,
+    required String targetLabel,
+  }) async {
+    final formatted = _formatEgyptWhatsappPhone(rawPhone);
+    if (formatted.isEmpty) {
+      if (mounted) {
+        showAdminSnack(
+          context,
+          'لا يوجد رقم واتساب أو هاتف مسجل لـ $targetLabel',
+          isError: true,
+        );
+      }
+      return;
+    }
+    final uri = Uri.parse(
+      'https://wa.me/$formatted?text=${Uri.encodeComponent(message)}',
+    );
+    try {
+      final opened = await launchUrl(uri, mode: LaunchMode.externalApplication);
+      if (!opened && mounted) {
+        showAdminSnack(
+          context,
+          'تعذر فتح تطبيق واتساب تلقائيًا — تأكد من تثبيت واتساب على الجهاز',
+          isError: true,
+        );
+      }
+    } catch (_) {
+      if (mounted) {
+        showAdminSnack(
+          context,
+          'تعذر فتح واتساب لـ $targetLabel',
+          isError: true,
+        );
+      }
+    }
+  }
+
+  Future<void> _handleMerchantWhatsappTap({
+    required Map<String, dynamic> order,
+    required List<Map<String, dynamic>> merchantContacts,
+    required int elapsedMin,
+  }) async {
+    if (merchantContacts.isEmpty) {
+      showAdminSnack(context, 'لا يوجد رقم واتساب مسجل للتاجر في هذا الطلب', isError: true);
+      return;
+    }
+    if (merchantContacts.length == 1) {
+      final m = merchantContacts.first;
+      final phone = (m['whatsapp_phone'] ?? m['phone'] ?? '').toString().trim();
+      final name = (m['merchant_name'] ?? order['merchant_name'] ?? 'التاجر').toString().trim();
+      final prepStatus = (m['prep_status'] ?? order['status'] ?? '').toString();
+      final msg = _buildMerchantWhatsappMessage(
+        order: order,
+        merchantName: name,
+        prepStatus: prepStatus,
+        elapsedMin: elapsedMin,
+      );
+      await _launchWhatsappWithText(
+        rawPhone: phone,
+        message: msg,
+        targetLabel: 'التاجر ($name)',
+      );
+      return;
+    }
+
+    await showModalBottomSheet<void>(
+      context: context,
+      builder: (ctx) {
+        final p = AdminPalette.of(ctx);
+        return Directionality(
+          textDirection: TextDirection.rtl,
+          child: Padding(
+            padding: const EdgeInsets.fromLTRB(16, 16, 16, 20),
+            child: Column(
+              mainAxisSize: MainAxisSize.min,
+              crossAxisAlignment: CrossAxisAlignment.stretch,
+              children: [
+                Text(
+                  'اختر التاجر لمراسلته على واتساب',
+                  style: TextStyle(color: p.ink, fontSize: 15.5, fontWeight: FontWeight.w900),
+                ),
+                const SizedBox(height: 10),
+                ...merchantContacts.map((m) {
+                  final name = (m['merchant_name'] ?? 'المتجر').toString().trim();
+                  final phone = (m['whatsapp_phone'] ?? m['phone'] ?? '').toString().trim();
+                  final prepStatus = (m['prep_status'] ?? order['status'] ?? '').toString();
+                  return ListTile(
+                    contentPadding: const EdgeInsets.symmetric(horizontal: 6),
+                    leading: CircleAvatar(
+                      backgroundColor: const Color(0xFF25D366).withValues(alpha: 0.16),
+                      child: const Icon(Icons.storefront_rounded, color: Color(0xFF128C7E)),
+                    ),
+                    title: Text(name, style: TextStyle(color: p.ink, fontWeight: FontWeight.w800)),
+                    subtitle: Text(
+                      '${orderStatusLabelAr(prepStatus)}${phone.isNotEmpty ? ' • $phone' : ' • بدون رقم'}',
+                      style: TextStyle(color: p.muted, fontSize: 12),
+                    ),
+                    trailing: const Icon(Icons.chat_rounded, color: Color(0xFF25D366)),
+                    onTap: () {
+                      Navigator.pop(ctx);
+                      final msg = _buildMerchantWhatsappMessage(
+                        order: order,
+                        merchantName: name,
+                        prepStatus: prepStatus,
+                        elapsedMin: elapsedMin,
+                      );
+                      _launchWhatsappWithText(
+                        rawPhone: phone,
+                        message: msg,
+                        targetLabel: 'التاجر ($name)',
+                      );
+                    },
+                  );
+                }),
+              ],
+            ),
+          ),
+        );
+      },
+    );
   }
 
   ({List<String?> labels, List<bool> delayed, List<bool> ongoing}) _resolveStageMetrics(
@@ -590,7 +830,32 @@ class _OrderDetailScreenState extends State<OrderDetailScreen> {
     final orderNum = (order?['order_number'] ?? widget.orderId).toString();
     final customerPhone = (order?['customer_phone'] ?? '').toString();
     final captainName = (order?['captain_name'] ?? '').toString();
-    final waitMin = int.tryParse('${metrics?['waiting_minutes'] ?? 0}') ?? 0;
+    final contactInfo = (_details?['contact_info'] as Map?)?.cast<String, dynamic>();
+    final rawMerchantContacts = (contactInfo?['merchants'] as List?) ?? [];
+    final merchantContacts = rawMerchantContacts
+        .whereType<Map>()
+        .map((e) => Map<String, dynamic>.from(e))
+        .toList();
+    if (merchantContacts.isEmpty && order != null) {
+      final fallbackWa = (order['merchant_whatsapp_phone'] ?? order['merchant_phone'] ?? '').toString().trim();
+      if (fallbackWa.isNotEmpty || (order['merchant_name'] ?? '').toString().isNotEmpty) {
+        merchantContacts.add({
+          'merchant_id': order['merchant_id'] ?? '',
+          'merchant_name': order['merchant_name'] ?? 'المتجر',
+          'prep_status': status,
+          'phone': order['merchant_phone'] ?? fallbackWa,
+          'whatsapp_phone': fallbackWa,
+        });
+      }
+    }
+    final captainContact = (contactInfo?['captain'] as Map?)?.cast<String, dynamic>();
+    final captainPhone = (captainContact?['phone'] ?? order?['captain_phone'] ?? '').toString().trim();
+    final primaryMerchantPhone = merchantContacts.isNotEmpty
+        ? (merchantContacts.first['whatsapp_phone'] ?? merchantContacts.first['phone'] ?? '').toString().trim()
+        : '';
+    final waitMin = order != null
+        ? _resolveElapsedMinutes(order, metrics)
+        : (int.tryParse('${metrics?['waiting_minutes'] ?? 0}') ?? 0);
 
     return Directionality(
       textDirection: TextDirection.rtl,
@@ -806,6 +1071,120 @@ class _OrderDetailScreenState extends State<OrderDetailScreen> {
                                           fontWeight: FontWeight.w800,
                                         ),
                                       ),
+                                    ),
+                                  ],
+                                ),
+                              ),
+                              const SizedBox(height: 10),
+
+                              // 2.5 Quick WhatsApp Follow-Up Card (Merchant + Captain)
+                              AdminSurfaceCard(
+                                padding: const EdgeInsets.all(13),
+                                borderColor: const Color(0xFF25D366).withValues(alpha: 0.45),
+                                child: Column(
+                                  crossAxisAlignment: CrossAxisAlignment.stretch,
+                                  children: [
+                                    Row(
+                                      children: [
+                                        Container(
+                                          padding: const EdgeInsets.all(7),
+                                          decoration: BoxDecoration(
+                                            color: const Color(0xFF25D366).withValues(alpha: 0.16),
+                                            borderRadius: BorderRadius.circular(10),
+                                          ),
+                                          child: const Icon(
+                                            Icons.chat_rounded,
+                                            color: Color(0xFF25D366),
+                                            size: 18,
+                                          ),
+                                        ),
+                                        const SizedBox(width: 8),
+                                        Expanded(
+                                          child: Column(
+                                            crossAxisAlignment: CrossAxisAlignment.start,
+                                            children: [
+                                              Text(
+                                                'متابعة فورية عبر واتساب',
+                                                style: TextStyle(
+                                                  color: p.ink,
+                                                  fontSize: 13.5,
+                                                  fontWeight: FontWeight.w900,
+                                                ),
+                                              ),
+                                              Text(
+                                                'رسالة جاهزة تلقائيًا برقم الطلب ومدة التأخير (${_formatElapsedArabic(waitMin)})',
+                                                style: TextStyle(
+                                                  color: p.muted,
+                                                  fontSize: 11,
+                                                  fontWeight: FontWeight.w600,
+                                                ),
+                                              ),
+                                            ],
+                                          ),
+                                        ),
+                                      ],
+                                    ),
+                                    const SizedBox(height: 10),
+                                    Row(
+                                      children: [
+                                        Expanded(
+                                          child: GlowingActionPillButton(
+                                            label: 'واتساب التاجر',
+                                            subtitle: merchantContacts.length > 1
+                                                ? '${merchantContacts.length} متاجر'
+                                                : (primaryMerchantPhone.isNotEmpty
+                                                    ? primaryMerchantPhone
+                                                    : 'بدون رقم'),
+                                            icon: Icons.storefront_rounded,
+                                            gradient: const [
+                                              Color(0xFF25D366),
+                                              Color(0xFF128C7E),
+                                            ],
+                                            onTap: primaryMerchantPhone.isEmpty &&
+                                                    merchantContacts.length <= 1
+                                                ? null
+                                                : () => _handleMerchantWhatsappTap(
+                                                      order: order,
+                                                      merchantContacts: merchantContacts,
+                                                      elapsedMin: waitMin,
+                                                    ),
+                                          ),
+                                        ),
+                                        const SizedBox(width: 8),
+                                        Expanded(
+                                          child: GlowingActionPillButton(
+                                            label: 'واتساب الطيار',
+                                            subtitle: captainPhone.isNotEmpty
+                                                ? (captainName.isNotEmpty
+                                                    ? captainName
+                                                    : captainPhone)
+                                                : (captainName.isEmpty
+                                                    ? 'لم يُسند طيار'
+                                                    : 'بدون رقم'),
+                                            icon: Icons.two_wheeler_rounded,
+                                            gradient: const [
+                                              Color(0xFF16A34A),
+                                              Color(0xFF065F46),
+                                            ],
+                                            onTap: captainPhone.isEmpty
+                                                ? null
+                                                : () {
+                                                    final msg = _buildCaptainWhatsappMessage(
+                                                      order: order,
+                                                      captainName: captainName,
+                                                      elapsedMin: waitMin,
+                                                    );
+                                                    _launchWhatsappWithText(
+                                                      rawPhone: captainPhone,
+                                                      message: msg,
+                                                      targetLabel: captainName.isNotEmpty
+                                                          ? 'الطيار ($captainName)'
+                                                          : 'الطيار',
+                                                    );
+                                                  },
+                                          ),
+                                        ),
+                                      ],
                                     ),
                                   ],
                                 ),

@@ -1,12 +1,13 @@
 import React, { useEffect, useRef, useState } from 'react';
 import * as XLSX from 'xlsx';
-import { Download, FileSpreadsheet, Upload, CheckCircle2, AlertCircle, ImagePlus, Trash2, Camera, Store, Tag, Percent, X, FolderTree, Plus, CornerDownLeft, Loader2 } from 'lucide-react';
+import { Download, FileSpreadsheet, Upload, CheckCircle2, AlertCircle, ImagePlus, Trash2, Camera, Store, Tag, Percent, X, FolderTree, Plus, CornerDownLeft, Loader2, Zap } from 'lucide-react';
 import { api } from '../lib/api.ts';
 import type { CategoryRecord, Language, MerchantRecord, ProductAddonOption, ProductRecord } from '../shared/types.ts';
 import { formatProductAddonsText, normalizeProductAddonsList } from '../shared/productAddons.ts';
 import { MerchantMasterLinkPanel } from './MerchantMasterLinkPanel.tsx';
 import { CategoryPathPicker } from './CategoryPathPicker.tsx';
 import { ProductAddonsBuilder } from './ProductAddonsBuilder.tsx';
+import { RapidPricingSection } from './RapidPricingSection.tsx';
 
 interface Props {
   lang: Language;
@@ -69,7 +70,7 @@ export const CatalogSection: React.FC<Props> = ({
   const isMerchantPortal = portalMode === 'merchant' && Boolean(merchantSession?.id);
   const lockedMerchantId = isMerchantPortal ? merchantSession!.id : '';
 
-  const [subTab, setSubTab] = useState<'products' | 'categories'>('products');
+  const [subTab, setSubTab] = useState<'products' | 'categories' | 'rapid_pricing'>('products');
   const [products, setProducts] = useState<ProductRecord[]>([]);
   const [categories, setCategories] = useState<CategoryRecord[]>([]);
   const [productPage, setProductPage] = useState<number>(1);
@@ -1164,8 +1165,32 @@ export const CatalogSection: React.FC<Props> = ({
               ? `أقسام المتجر والعروض (${visibleCategories.length})`
               : `Store Sections & Categories (${visibleCategories.length})`}
           </button>
+          {!isMerchantPortal && (
+            <button
+              onClick={() => setSubTab('rapid_pricing')}
+              className={`inline-flex items-center gap-1.5 px-4 py-1.5 text-xs font-bold rounded-md whitespace-nowrap ${
+                subTab === 'rapid_pricing' ? 'bg-slate-900 text-white shadow-sm' : 'text-slate-700 hover:text-slate-900'
+              }`}
+            >
+              <Zap className="w-3.5 h-3.5 text-amber-500" />
+              <span>{isAr ? 'التسعير السريع' : 'Rapid Pricing'}</span>
+            </button>
+          )}
         </div>
       </div>
+
+      {subTab === 'rapid_pricing' && !isMerchantPortal && (
+        <RapidPricingSection
+          lang={lang}
+          merchants={merchants}
+          categories={categories}
+          onNotify={onNotify}
+          onPricesChanged={() => {
+            void loadCatalog({ page: productPage });
+            void onRefreshCore?.();
+          }}
+        />
+      )}
 
       {subTab === 'products' && (
         <div className="space-y-6">

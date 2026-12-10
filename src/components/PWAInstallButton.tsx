@@ -24,9 +24,8 @@ export const PWAInstallButton: React.FC<Props> = ({ lang, onNotify }) => {
   const [copiedKey, setCopiedKey] = useState<string | null>(null);
 
   const origin = typeof window !== 'undefined' ? window.location.origin : '';
-  const customerAppUrl = `${origin}/?portal=customer&standalone=1`;
-  const captainAppUrl = `${origin}/?portal=captain&standalone=1`;
-  const merchantAppUrl = `${origin}/?portal=merchant&standalone=1`;
+  const customerAppUrl = `${origin}/`;
+  const adminAppUrl = `${origin}/otlobha-ops-9482`;
 
   const copyText = async (text: string, key: string, label: string) => {
     try {
@@ -130,20 +129,14 @@ export const PWAInstallButton: React.FC<Props> = ({ lang, onNotify }) => {
                 {[
                   {
                     key: 'cust',
-                    title: isAr ? '1. رابط تطبيق العميل المستقل (Otlobha Customer):' : '1. Customer App Standalone URL:',
+                    title: isAr ? '1. رابط متجر وتطبيق العميل (Otlobha Customer):' : '1. Customer Storefront URL:',
                     url: customerAppUrl,
                     icon: Smartphone,
                   },
                   {
-                    key: 'cap',
-                    title: isAr ? '2. رابط تطبيق الطيارين المستقل (Otlobha Captain):' : '2. Captain App Standalone URL:',
-                    url: captainAppUrl,
-                    icon: Truck,
-                  },
-                  {
-                    key: 'mer',
-                    title: isAr ? '3. رابط تطبيق التاجر والصيدلي المستقل (Otlobha Merchant):' : '3. Merchant App Standalone URL:',
-                    url: merchantAppUrl,
+                    key: 'admin',
+                    title: isAr ? '2. الرابط السري للوحة الإدارة (سري للإدارة فقط):' : '2. Secret Admin Dashboard URL:',
+                    url: adminAppUrl,
                     icon: ExternalLink,
                   },
                 ].map((item) => {

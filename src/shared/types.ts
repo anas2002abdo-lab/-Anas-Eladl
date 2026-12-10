@@ -961,21 +961,101 @@ export interface PosInvoiceRecord {
   created_at: string;
 }
 
+export type InvoiceMetadataFieldKey =
+  | 'order_number'
+  | 'customer_name'
+  | 'customer_phone'
+  | 'delivery_address'
+  | 'captain_name'
+  | 'merchant_name';
+
+export type InvoiceSpacingMode = 'compact' | 'normal' | 'relaxed';
+export type InvoiceTableBorderStyle = 'solid' | 'dashed' | 'minimal';
+
 export interface InvoiceDesignConfig {
+  template_version?: number;
+  paper_width_mm: number;
+  default_paper_width: '58mm' | '80mm' | '85mm';
+  logo_url: string;
+  logo_size_px: number;
+  show_logo: boolean;
+  show_order_number: boolean;
+  show_customer_name: boolean;
+  show_customer_phone: boolean;
+  show_delivery_address: boolean;
+  show_captain_info: boolean;
+  show_merchant_name: boolean;
+  show_items_table: boolean;
+  show_delivery_fee: boolean;
+  show_discount: boolean;
+  show_extra_fees: boolean;
+  show_payment_method: boolean;
+  show_support_phone: boolean;
+  show_footer_message: boolean;
+  field_order: InvoiceMetadataFieldKey[];
+  font_size_base: number;
+  font_size_header: number;
+  font_size_total: number;
+  spacing_mode: InvoiceSpacingMode;
+  table_border_style: InvoiceTableBorderStyle;
+  support_phone: string;
+  footer_message: string;
+  // Backward-compatible optional fields
   header_title: string;
   header_subtitle: string;
-  logo_url: string;
-  show_logo: boolean;
-  support_phone: string;
-  show_support_phone: boolean;
-  show_captain_info: boolean;
-  show_item_codes: boolean;
-  show_qr_badge: boolean;
-  footer_message: string;
   footer_note: string;
-  default_paper_width: '58mm' | '80mm';
   accent_color: string;
   font_scale: 'compact' | 'normal' | 'large';
+  show_item_codes: boolean;
+  show_qr_badge: boolean;
+}
+
+export interface OfficialInvoiceItem {
+  id: string;
+  product_id?: string | null;
+  product_code?: string;
+  name_ar: string;
+  qty: number;
+  unit_price: number;
+  line_total: number;
+  addons?: ProductAddonOption[];
+}
+
+export interface OfficialOrderInvoiceData {
+  order_id: string;
+  invoice_number: string;
+  order_number: string;
+  created_at: string;
+  status: string;
+  merchant_id: string;
+  merchant_name: string;
+  customer_name: string;
+  customer_phone: string;
+  zone_name: string;
+  address_landmark: string;
+  delivery_address: string;
+  captain_id: string | null;
+  captain_name: string | null;
+  payment_method: string;
+  payment_method_label_ar: string;
+  items: OfficialInvoiceItem[];
+  items_subtotal: number;
+  delivery_fee: number;
+  discount_amount: number;
+  extra_fees: number;
+  extra_fees_label_ar?: string;
+  total_amount: number;
+  is_multi_store: boolean;
+  free_order_text?: string | null;
+}
+
+export interface MerchantOrderInvoiceResponse {
+  ok: boolean;
+  invoice: OfficialOrderInvoiceData;
+  design: InvoiceDesignConfig;
+  print_token?: string;
+  print_url?: string;
+  issued_record_id?: string;
 }
 
 export interface PosPrefillReceipt {

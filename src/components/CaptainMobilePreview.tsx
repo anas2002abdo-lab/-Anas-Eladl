@@ -742,7 +742,6 @@ export const CaptainMobilePreview: React.FC<Props> = ({ lang, captains, orders, 
     { id: 'home', label: isAr ? 'الرئيسية' : 'Home', icon: Home, badge: openOrders.length },
     { id: 'orders', label: isAr ? 'أوردرات اليوم' : 'Today Orders', icon: ClipboardList, badge: todayDisplayedCompleted.length },
     { id: 'wallet', label: isAr ? 'المحفظة' : 'Wallet', icon: Wallet },
-    { id: 'pos', label: isAr ? 'الفواتير POS' : 'Receipts', icon: Receipt },
     { id: 'profile', label: isAr ? 'الملف الشخصي' : 'Profile', icon: User },
     ...(canPublishTravel
       ? [{ id: 'travel' as CaptainTab, label: isAr ? 'السفر' : 'Travel', icon: Car }]
@@ -1058,14 +1057,6 @@ export const CaptainMobilePreview: React.FC<Props> = ({ lang, captains, orders, 
                   {isAr ? 'الشات والتصوير' : 'Chat & Photo'} ({o.chat_count ?? 0})
                 </span>
               </button>
-              <button
-                type="button"
-                onClick={() => openPosWithOrder(o)}
-                className="inline-flex items-center gap-1 px-2.5 py-1.5 border border-red-200 bg-red-50 hover:bg-red-100 text-[#A92224] rounded text-xs font-semibold whitespace-nowrap"
-              >
-                <Receipt className="w-3.5 h-3.5" />
-                <span>{isAr ? 'فاتورة العميل' : 'Invoice'}</span>
-              </button>
               {!isDelivered && (
                 <button
                   type="button"
@@ -1261,14 +1252,6 @@ export const CaptainMobilePreview: React.FC<Props> = ({ lang, captains, orders, 
               <span>
                 {isAr ? 'الشات والتصوير' : 'Chat & Photo'} ({o.chat_count ?? 0})
               </span>
-            </button>
-            <button
-              type="button"
-              onClick={() => openPosWithOrder(o)}
-              className="inline-flex items-center gap-1 px-2.5 py-1.5 border border-red-200 bg-red-50 hover:bg-red-100 text-[#A92224] rounded text-xs font-semibold whitespace-nowrap min-h-[38px]"
-            >
-              <Receipt className="w-3.5 h-3.5" />
-              <span>{isAr ? 'فاتورة العميل' : 'Invoice'}</span>
             </button>
             {o.status !== 'delivered' && (
               <>

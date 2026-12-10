@@ -23,6 +23,12 @@ import {
 } from 'lucide-react';
 import { api } from '../lib/api.ts';
 import {
+  buildCaptainWhatsappUrl,
+  buildMerchantWhatsappUrl,
+  computeOrderElapsedMinutes,
+  formatElapsedArabic,
+} from '../lib/adminWhatsapp.ts';
+import {
   computeOrderStoreStats,
   getSectionItemCount,
   isSectionPickedUpByCaptain,
@@ -772,6 +778,70 @@ export const MerchantsOrdersSection: React.FC<Props> = ({
                     </div>
                   )}
 
+                  {portalMode === 'admin' && (() => {
+                    const primaryMerchant = merchants.find((m) => m.id === o.merchant_id) || merchants.find((m) => stats.sections.some((s) => s.merchant_id === m.id));
+                    const assignedCap = o.captain_id ? captains.find((c) => c.id === o.captain_id) : undefined;
+                    const merchantWaUrl = buildMerchantWhatsappUrl({
+                      phone: primaryMerchant?.whatsapp_phone || primaryMerchant?.phone,
+                      orderNumber: o.order_number,
+                      merchantName: primaryMerchant?.business_name_ar || o.merchant_name,
+                      customerName: o.customer_name,
+                      prepStatus: o.status,
+                      createdAt: o.created_at,
+                    });
+                    const captainWaUrl = buildCaptainWhatsappUrl({
+                      phone: assignedCap?.phone,
+                      orderNumber: o.order_number,
+                      captainName: assignedCap?.full_name || o.captain_name,
+                      merchantName: o.merchant_name,
+                      customerName: o.customer_name,
+                      zoneName: o.zone_name,
+                      status: o.status,
+                      createdAt: o.created_at,
+                    });
+                    const elapsedLabel = formatElapsedArabic(computeOrderElapsedMinutes(o.created_at));
+                    return (
+                      <div className="flex flex-wrap items-center gap-2 bg-emerald-50/70 border border-emerald-200 rounded-lg px-3 py-2 text-xs">
+                        <span className="inline-flex items-center gap-1.5 font-bold text-emerald-900">
+                          <MessageSquare className="w-3.5 h-3.5 text-emerald-600" />
+                          <span>متابعة واتساب ({elapsedLabel}):</span>
+                        </span>
+                        {merchantWaUrl ? (
+                          <a
+                            href={merchantWaUrl}
+                            target="_blank"
+                            rel="noopener noreferrer"
+                            className="inline-flex items-center gap-1.5 px-3 py-1.5 bg-[#25D366] hover:bg-[#1ebe5d] text-white rounded-lg font-bold whitespace-nowrap transition-colors"
+                          >
+                            <Store className="w-3.5 h-3.5" />
+                            <span>واتساب التاجر</span>
+                          </a>
+                        ) : (
+                          <span className="inline-flex items-center gap-1.5 px-3 py-1.5 bg-slate-100 text-slate-400 rounded-lg font-bold">
+                            <Store className="w-3.5 h-3.5" />
+                            <span>واتساب التاجر (بدون رقم)</span>
+                          </span>
+                        )}
+                        {captainWaUrl ? (
+                          <a
+                            href={captainWaUrl}
+                            target="_blank"
+                            rel="noopener noreferrer"
+                            className="inline-flex items-center gap-1.5 px-3 py-1.5 bg-[#128C7E] hover:bg-[#0e7569] text-white rounded-lg font-bold whitespace-nowrap transition-colors"
+                          >
+                            <Bike className="w-3.5 h-3.5" />
+                            <span>واتساب الطيار</span>
+                          </a>
+                        ) : (
+                          <span className="inline-flex items-center gap-1.5 px-3 py-1.5 bg-slate-100 text-slate-400 rounded-lg font-bold">
+                            <Bike className="w-3.5 h-3.5" />
+                            <span>واتساب الطيار ({o.captain_id ? 'بدون رقم' : 'غير مسند'})</span>
+                          </span>
+                        )}
+                      </div>
+                    );
+                  })()}
+
                   {o.payment_proof_image_url && (
                     <button
                       type="button"
@@ -1172,6 +1242,69 @@ export const MerchantsOrdersSection: React.FC<Props> = ({
                       </span>
                     </div>
                   )}
+                  {portalMode === 'admin' && (() => {
+                    const primaryMerchant = merchants.find((m) => m.id === o.merchant_id);
+                    const assignedCap = o.captain_id ? captains.find((c) => c.id === o.captain_id) : undefined;
+                    const merchantWaUrl = buildMerchantWhatsappUrl({
+                      phone: primaryMerchant?.whatsapp_phone || primaryMerchant?.phone,
+                      orderNumber: o.order_number,
+                      merchantName: primaryMerchant?.business_name_ar || o.merchant_name,
+                      customerName: o.customer_name,
+                      prepStatus: o.status,
+                      createdAt: o.created_at,
+                    });
+                    const captainWaUrl = buildCaptainWhatsappUrl({
+                      phone: assignedCap?.phone,
+                      orderNumber: o.order_number,
+                      captainName: assignedCap?.full_name || o.captain_name,
+                      merchantName: o.merchant_name,
+                      customerName: o.customer_name,
+                      zoneName: o.zone_name,
+                      status: o.status,
+                      createdAt: o.created_at,
+                    });
+                    const elapsedLabel = formatElapsedArabic(computeOrderElapsedMinutes(o.created_at));
+                    return (
+                      <div className="flex flex-wrap items-center gap-2 bg-emerald-50/70 border border-emerald-200 rounded-lg px-3 py-2 text-xs">
+                        <span className="inline-flex items-center gap-1.5 font-bold text-emerald-900">
+                          <MessageSquare className="w-3.5 h-3.5 text-emerald-600" />
+                          <span>متابعة واتساب ({elapsedLabel}):</span>
+                        </span>
+                        {merchantWaUrl ? (
+                          <a
+                            href={merchantWaUrl}
+                            target="_blank"
+                            rel="noopener noreferrer"
+                            className="inline-flex items-center gap-1.5 px-3 py-1.5 bg-[#25D366] hover:bg-[#1ebe5d] text-white rounded-lg font-bold whitespace-nowrap transition-colors"
+                          >
+                            <Store className="w-3.5 h-3.5" />
+                            <span>واتساب التاجر</span>
+                          </a>
+                        ) : (
+                          <span className="inline-flex items-center gap-1.5 px-3 py-1.5 bg-slate-100 text-slate-400 rounded-lg font-bold">
+                            <Store className="w-3.5 h-3.5" />
+                            <span>واتساب التاجر (بدون رقم)</span>
+                          </span>
+                        )}
+                        {captainWaUrl ? (
+                          <a
+                            href={captainWaUrl}
+                            target="_blank"
+                            rel="noopener noreferrer"
+                            className="inline-flex items-center gap-1.5 px-3 py-1.5 bg-[#128C7E] hover:bg-[#0e7569] text-white rounded-lg font-bold whitespace-nowrap transition-colors"
+                          >
+                            <Bike className="w-3.5 h-3.5" />
+                            <span>واتساب الطيار</span>
+                          </a>
+                        ) : (
+                          <span className="inline-flex items-center gap-1.5 px-3 py-1.5 bg-slate-100 text-slate-400 rounded-lg font-bold">
+                            <Bike className="w-3.5 h-3.5" />
+                            <span>واتساب الطيار ({o.captain_id ? 'بدون رقم' : 'غير مسند'})</span>
+                          </span>
+                        )}
+                      </div>
+                    );
+                  })()}
                 </div>
               )}
             </div>

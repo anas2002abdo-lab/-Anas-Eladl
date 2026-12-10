@@ -28,6 +28,7 @@ import {
   readIdempotentReplay,
   saveIdempotentResponse,
 } from './idempotency.ts';
+import { listAllServicesOrdered } from './serviceControl.ts';
 
 export type AlertSeverity = 'normal' | 'important' | 'urgent';
 export type AlertStatus = 'open' | 'acknowledged' | 'escalated' | 'resolved';
@@ -1487,10 +1488,19 @@ export function registerAdminOpsRoutes(app: Express, deps: AdminOpsDeps): void {
       const { id } = req.params;
       const order = db
         .prepare(
-          `SELECT o.*, c.phone as captain_phone, c.lat as captain_lat, c.lng as captain_lng,
-                  c.location_updated_at as captain_location_updated_at, c.availability_status as captain_availability
+          `SELECT o.*,
+                  c.phone as captain_phone,
+                  c.full_name as captain_full_name,
+                  c.lat as captain_lat,
+                  c.lng as captain_lng,
+                  c.location_updated_at as captain_location_updated_at,
+                  c.availability_status as captain_availability,
+                  m.phone as merchant_phone,
+                  m.whatsapp_phone as merchant_whatsapp_phone,
+                  m.business_name_ar as merchant_business_name_ar
            FROM orders o
            LEFT JOIN captains c ON c.id = o.captain_id
+           LEFT JOIN merchants m ON m.id = o.merchant_id
            WHERE o.id = ?`
         )
         .get(id) as Record<string, unknown> | undefined;
@@ -1514,9 +1524,77 @@ export function registerAdminOpsRoutes(app: Express, deps: AdminOpsDeps): void {
         sections: sections as Array<Record<string, unknown>>,
       });
 
+      const primaryMerchantPhone = String(order.merchant_phone || '').trim();
+      const primaryMerchantWhatsapp = String(order.merchant_whatsapp_phone || primaryMerchantPhone).trim();
+      const primaryCaptainPhone = String(order.captain_phone || '').trim();
+
+      const merchantContactsMap = new Map<
+        string,
+        { merchant_id: string; merchant_name: string; prep_status: string; phone: string; whatsapp_phone: string }
+      >();
+
+      const sectionList = Array.isArray(sections) ? (sections as Array<Record<string, unknown>>) : [];
+      if (sectionList.length > 0) {
+        const lookupMerchantStmt = db.prepare(
+          'SELECT id, business_name_ar, phone, whatsapp_phone FROM merchants WHERE id = ?'
+        );
+        for (const sec of sectionList) {
+          const mid = String(sec.merchant_id || '').trim();
+          if (!mid || merchantContactsMap.has(mid)) continue;
+          const mRow = lookupMerchantStmt.get(mid) as Record<string, unknown> | undefined;
+          const mPhone = String(mRow?.phone || '').trim();
+          const mWa = String(mRow?.whatsapp_phone || mPhone).trim();
+          merchantContactsMap.set(mid, {
+            merchant_id: mid,
+            merchant_name: String(sec.merchant_name || mRow?.business_name_ar || order.merchant_name || 'المتجر').trim(),
+            prep_status: String(sec.prep_status || order.status || ''),
+            phone: mPhone,
+            whatsapp_phone: mWa,
+          });
+        }
+      }
+
+      if (merchantContactsMap.size === 0 && (order.merchant_id || order.merchant_name)) {
+        const mid = String(order.merchant_id || 'primary');
+        merchantContactsMap.set(mid, {
+          merchant_id: mid,
+          merchant_name: String(order.merchant_business_name_ar || order.merchant_name || 'المتجر').trim(),
+          prep_status: String(order.status || ''),
+          phone: primaryMerchantPhone,
+          whatsapp_phone: primaryMerchantWhatsapp,
+        });
+      }
+
+      const merchantContacts = Array.from(merchantContactsMap.values());
+      const mappedOrder = deps.mapOrderRowWithSections(order, sections, req.auth) as Record<string, unknown>;
+      mappedOrder.captain_phone = primaryCaptainPhone || null;
+      mappedOrder.merchant_phone = primaryMerchantPhone || merchantContacts[0]?.phone || null;
+      mappedOrder.merchant_whatsapp_phone =
+        primaryMerchantWhatsapp || merchantContacts[0]?.whatsapp_phone || null;
+
+      const contactInfo = {
+        merchant: merchantContacts[0]
+          ? {
+              id: merchantContacts[0].merchant_id,
+              name: merchantContacts[0].merchant_name,
+              phone: merchantContacts[0].phone || null,
+              whatsapp_phone: merchantContacts[0].whatsapp_phone || null,
+            }
+          : null,
+        merchants: merchantContacts,
+        captain: order.captain_id
+          ? {
+              id: String(order.captain_id),
+              name: String(order.captain_full_name || order.captain_name || '').trim() || null,
+              phone: primaryCaptainPhone || null,
+            }
+          : null,
+      };
+
       res.json({
         ok: true,
-        order: deps.mapOrderRowWithSections(order, sections, req.auth),
+        order: mappedOrder,
+        contact_info: contactInfo,
         operational_metrics: metrics,
         dispatch_attempts: attempts,
         audit_history: auditHistory,
@@ -2184,7 +2262,7 @@ export function registerAdminOpsRoutes(app: Express, deps: AdminOpsDeps): void {
   });
 
   app.get('/api/admin/system/settings', requireAuth, requireRole('super_admin'), (_req, res) => {
-    const services = db.prepare('SELECT * FROM service_configs').all();
+    const services = listAllServicesOrdered();
     const dispatchConfig = db.prepare("SELECT * FROM dispatch_config WHERE id = 'default'").get();
     const alertSettings = getAdminAlertSettings();
     res.json({ ok: true, services, dispatch_config: dispatchConfig, alert_settings: alertSettings });

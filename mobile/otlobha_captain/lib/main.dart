@@ -17,7 +17,6 @@ import 'screens/captain_home_screen.dart';
 import 'screens/captain_login_screen.dart';
 import 'screens/captain_orders_screen.dart';
 import 'screens/captain_order_chat_screen.dart';
-import 'screens/captain_pos_screen.dart';
 import 'screens/captain_profile_screen.dart';
 import 'screens/captain_travel_screen.dart';
 import 'screens/captain_trip_chat_screen.dart';
@@ -451,21 +450,17 @@ class _CaptainShellState extends State<CaptainShell> with WidgetsBindingObserver
       _loadAll();
       return;
     }
-    if (deepLink == 'pos') {
-      _switchTab(2);
-      return;
-    }
     if (deepLink == 'wallet_chat' || deepLink == 'wallet') {
       _openWalletChat();
       return;
     }
     if (deepLink == 'settlement') {
-      _switchTab(3);
+      _switchTab(2);
       _loadAll();
       return;
     }
     if (deepLink == 'profile' || deepLink == 'kyc_upload') {
-      _switchTab(4);
+      _switchTab(3);
       _loadAll();
       return;
     }
@@ -1183,7 +1178,7 @@ class _CaptainShellState extends State<CaptainShell> with WidgetsBindingObserver
                       title: const Text('نشر وإدارة إعلانات السفر', style: TextStyle(fontWeight: FontWeight.bold)),
                       onTap: () {
                         Navigator.pop(ctx);
-                        _switchTab(5);
+                        _switchTab(4);
                       },
                     ),
                   ListTile(
@@ -1191,7 +1186,7 @@ class _CaptainShellState extends State<CaptainShell> with WidgetsBindingObserver
                     title: const Text('الملف الشخصي والمركبة والمستندات'),
                     onTap: () {
                       Navigator.pop(ctx);
-                      setState(() => _index = 4);
+                      setState(() => _index = 3);
                     },
                   ),
                   ListTile(
@@ -1236,7 +1231,7 @@ class _CaptainShellState extends State<CaptainShell> with WidgetsBindingObserver
 
     final Map<String, dynamic>? cap = _activeCaptain;
     final bool canPublishTravel = _canPublishTravel(cap);
-    final int maxTabIndex = canPublishTravel ? 5 : 4;
+    final int maxTabIndex = canPublishTravel ? 4 : 3;
     final int safeIndex = _index.clamp(0, maxTabIndex);
     final unread = _notifications.where((n) => n['is_read'] != true).length;
 
@@ -1377,8 +1372,8 @@ class _CaptainShellState extends State<CaptainShell> with WidgetsBindingObserver
                         trips: _trips,
                         onRefresh: _loadAll,
                         onOpenOrdersTab: (filter) => _switchTab(1, ordersFilter: filter),
-                        onOpenSettlementTab: () => _switchTab(3),
-                        onOpenTravelTab: canPublishTravel ? () => _switchTab(5) : null,
+                        onOpenSettlementTab: () => _switchTab(2),
+                        onOpenTravelTab: canPublishTravel ? () => _switchTab(4) : null,
                         onOpenWalletChat: _openWalletChat,
                       ),
                       CaptainOrdersScreen(
@@ -1387,13 +1382,6 @@ class _CaptainShellState extends State<CaptainShell> with WidgetsBindingObserver
                         orders: _orders,
                         onRefresh: _loadAll,
                         initialFilter: _ordersInitialFilter,
-                      ),
-                      CaptainPosScreen(
-                        api: api,
-                        captain: cap,
-                        orders: _orders,
-                        trips: _trips,
-                        parcels: _parcels,
                       ),
                       CaptainWalletChatScreen(
                         api: api,
@@ -1441,11 +1429,6 @@ class _CaptainShellState extends State<CaptainShell> with WidgetsBindingObserver
               icon: Icon(Icons.list_alt_outlined),
               selectedIcon: Icon(Icons.list_alt),
               label: 'الأوردرات',
-            ),
-            const NavigationDestination(
-              icon: Icon(Icons.receipt_long_outlined),
-              selectedIcon: Icon(Icons.receipt_long),
-              label: 'الفواتير',
             ),
             const NavigationDestination(
               icon: Icon(Icons.account_balance_wallet_outlined),

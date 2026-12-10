@@ -15,13 +15,25 @@ import {
   Package,
   PackageCheck,
   Phone,
+  Printer,
+  Receipt,
   ShieldAlert,
   ShieldCheck,
   Store,
   X,
 } from 'lucide-react';
 import { api } from '../lib/api.ts';
-import type { CategoryRecord, Language, MerchantRecord, OrderItemRecord, OrderRecord } from '../shared/types.ts';
+import type {
+  CategoryRecord,
+  InvoiceDesignConfig,
+  Language,
+  MerchantRecord,
+  OfficialOrderInvoiceData,
+  OrderItemRecord,
+  OrderRecord,
+} from '../shared/types.ts';
+import { printOfficialInvoiceViaHiddenIframe } from '../lib/bluetoothPrinter.ts';
+import { ThermalInvoicePreview } from './ThermalInvoicePreview.tsx';
 import { CatalogSection } from './CatalogSection.tsx';
 import { MerchantMasterLinkPanel } from './MerchantMasterLinkPanel.tsx';
 
@@ -76,6 +88,12 @@ export const MerchantStoreOrdersView: React.FC<Props> = ({
     totalAmount: number;
     storeSubtotal: number;
   } | null>(null);
+  const [invoiceModal, setInvoiceModal] = useState<{
+    invoice: OfficialOrderInvoiceData;
+    design: InvoiceDesignConfig;
+    mode: 'view' | 'preview';
+  } | null>(null);
+  const [invoiceBusyId, setInvoiceBusyId] = useState<string | null>(null);
 
   // Live in-app + OS/Browser notification state for incoming merchant orders
   const [incomingAlert, setIncomingAlert] = useState<{ title: string; body: string } | null>(null);
@@ -460,6 +478,51 @@ export const MerchantStoreOrdersView: React.FC<Props> = ({
       onNotify((err as Error).message);
     } finally {
       setBusyOrderId(null);
+    }
+  };
+
+  const handleOpenMerchantInvoice = async (order: OrderRecord, mode: 'view' | 'preview') => {
+    setInvoiceBusyId(order.id);
+    try {
+      const res = await api.getMerchantOrderInvoice(order.id, merchant.id);
+      if (!res?.invoice) {
+        throw new Error(isAr ? 'تعذر تحميل بيانات الفاتورة لهذا الطلب' : 'Unable to load invoice');
+      }
+      setInvoiceModal({
+        invoice: res.invoice as OfficialOrderInvoiceData,
+        design: res.design as InvoiceDesignConfig,
+        mode,
+      });
+    } catch (err) {
+      onNotify((err as Error).message);
+    } finally {
+      setInvoiceBusyId(null);
+    }
+  };
+
+  const handlePrintMerchantInvoice = async (orderId: string, orderNumber?: string) => {
+    setInvoiceBusyId(orderId);
+    try {
+      const res = await api.issueMerchantOrderInvoice(orderId, {
+        printed_via: 'thermal_85mm',
+        merchant_id: merchant.id,
+      });
+      if (!res?.invoice) {
+        throw new Error(isAr ? 'تعذر إصدار الفاتورة للطباعة' : 'Unable to issue invoice');
+      }
+      printOfficialInvoiceViaHiddenIframe(
+        res.invoice as OfficialOrderInvoiceData,
+        res.design as InvoiceDesignConfig
+      );
+      onNotify(
+        isAr
+          ? `تم إصدار وفتح الطباعة الحرارية (85mm) للطلب #${orderNumber || res.invoice.order_number}`
+          : '85mm thermal print dialog opened'
+      );
+    } catch (err) {
+      onNotify((err as Error).message);
+    } finally {
+      setInvoiceBusyId(null);
     }
   };
 
@@ -1064,6 +1127,43 @@ export const MerchantStoreOrdersView: React.FC<Props> = ({
                   </div>
                 )}
 
+                {/* Merchant-Only Official 85mm Invoice Controls */}
+                <div className="flex flex-wrap items-center justify-between gap-2 pt-2 border-t border-slate-100">
+                  <span className="text-[11px] font-bold text-slate-600 inline-flex items-center gap-1.5">
+                    <Receipt className="w-3.5 h-3.5 text-slate-800" />
+                    <span>فاتورة الطلب الرسمية (85mm حرارية)</span>
+                  </span>
+                  <div className="flex flex-wrap items-center gap-2">
+                    <button
+                      type="button"
+                      disabled={invoiceBusyId === order.id}
+                      onClick={() => handleOpenMerchantInvoice(order, 'view')}
+                      className="px-3 py-1.5 bg-white hover:bg-slate-50 border border-slate-300 text-slate-900 rounded-xl text-xs font-bold inline-flex items-center gap-1.5 disabled:opacity-50"
+                    >
+                      <Receipt className="w-3.5 h-3.5" />
+                      <span>عرض الفاتورة</span>
+                    </button>
+                    <button
+                      type="button"
+                      disabled={invoiceBusyId === order.id}
+                      onClick={() => handleOpenMerchantInvoice(order, 'preview')}
+                      className="px-3 py-1.5 bg-slate-100 hover:bg-slate-200 border border-slate-300 text-slate-900 rounded-xl text-xs font-bold inline-flex items-center gap-1.5 disabled:opacity-50"
+                    >
+                      <Eye className="w-3.5 h-3.5" />
+                      <span>معاينة</span>
+                    </button>
+                    <button
+                      type="button"
+                      disabled={invoiceBusyId === order.id}
+                      onClick={() => handlePrintMerchantInvoice(order.id, order.order_number)}
+                      className="px-3.5 py-1.5 bg-slate-900 hover:bg-slate-800 text-white rounded-xl text-xs font-bold inline-flex items-center gap-1.5 disabled:opacity-50"
+                    >
+                      <Printer className="w-3.5 h-3.5" />
+                      <span>{invoiceBusyId === order.id ? 'جاري التجهيز...' : 'طباعة'}</span>
+                    </button>
+                  </div>
+                </div>
+
                 {/* Action Bar: "الطلب جاهز" & "رفض الفاتورة بالكامل" */}
                 {!isSectionClosed && (
                   <div className="flex flex-wrap items-center justify-between gap-3 pt-2 border-t border-slate-100">
@@ -1224,6 +1324,101 @@ export const MerchantStoreOrdersView: React.FC<Props> = ({
                 className="px-4 py-2 bg-slate-900 hover:bg-slate-800 text-white rounded-xl text-xs font-bold shrink-0"
               >
                 إغلاق
+              </button>
+            </div>
+          </div>
+        </div>
+      )}
+      {/* Official 85mm Monochrome Thermal Invoice Modal (View & Preview) */}
+      {invoiceModal && (
+        <div
+          className="fixed inset-0 z-50 flex items-center justify-center p-4 bg-slate-950/75"
+          onClick={() => setInvoiceModal(null)}
+        >
+          <div
+            className="bg-white rounded-2xl max-w-lg w-full overflow-hidden shadow-2xl flex flex-col max-h-[92vh]"
+            onClick={(e) => e.stopPropagation()}
+          >
+            <div className="bg-slate-900 text-white px-5 py-3.5 flex items-center justify-between gap-2 shrink-0">
+              <div className="min-w-0">
+                <h3 className="text-sm font-bold truncate">
+                  {invoiceModal.mode === 'preview'
+                    ? `معاينة الطباعة الحرارية (85mm) — طلب #${invoiceModal.invoice.order_number}`
+                    : `فاتورة الطلب الرسمية — #${invoiceModal.invoice.order_number}`}
+                </h3>
+                <p className="text-[11px] text-slate-300">
+                  {invoiceModal.invoice.merchant_name} · {invoiceModal.invoice.items.length} صنف · الإجمالي{' '}
+                  {invoiceModal.invoice.total_amount.toFixed(2)} ج.م
+                </p>
+              </div>
+              <button
+                type="button"
+                onClick={() => setInvoiceModal(null)}
+                className="p-1.5 rounded-lg bg-white/15 hover:bg-white/25 shrink-0"
+              >
+                <X className="w-4 h-4" />
+              </button>
+            </div>
+
+            <div className="px-4 py-2.5 bg-slate-50 border-b border-slate-200 flex items-center justify-between gap-2 shrink-0">
+              <div className="flex items-center gap-1.5">
+                <button
+                  type="button"
+                  onClick={() => setInvoiceModal({ ...invoiceModal, mode: 'view' })}
+                  className={`px-3 py-1 rounded-lg text-xs font-bold border ${
+                    invoiceModal.mode === 'view'
+                      ? 'bg-slate-900 text-white border-slate-900'
+                      : 'bg-white text-slate-700 border-slate-200'
+                  }`}
+                >
+                  عرض الفاتورة
+                </button>
+                <button
+                  type="button"
+                  onClick={() => setInvoiceModal({ ...invoiceModal, mode: 'preview' })}
+                  className={`px-3 py-1 rounded-lg text-xs font-bold border ${
+                    invoiceModal.mode === 'preview'
+                      ? 'bg-slate-900 text-white border-slate-900'
+                      : 'bg-white text-slate-700 border-slate-200'
+                  }`}
+                >
+                  معاينة 85mm
+                </button>
+              </div>
+              <span className="text-[11px] font-bold text-slate-500 tabular-nums">
+                عرض {invoiceModal.design.paper_width_mm || 85}mm · أبيض وأسود
+              </span>
+            </div>
+
+            <div className="p-4 bg-slate-100 overflow-auto flex-1">
+              <ThermalInvoicePreview invoice={invoiceModal.invoice} design={invoiceModal.design} />
+            </div>
+
+            <div className="p-3.5 bg-white border-t border-slate-200 flex items-center justify-between gap-2 shrink-0">
+              <button
+                type="button"
+                onClick={() => setInvoiceModal(null)}
+                className="px-4 py-2 border border-slate-300 rounded-xl text-xs font-bold text-slate-700"
+              >
+                إغلاق
+              </button>
+              <button
+                type="button"
+                disabled={invoiceBusyId === invoiceModal.invoice.order_id}
+                onClick={() =>
+                  handlePrintMerchantInvoice(
+                    invoiceModal.invoice.order_id,
+                    invoiceModal.invoice.order_number
+                  )
+                }
+                className="px-4 py-2 bg-slate-900 hover:bg-slate-800 disabled:bg-slate-400 text-white rounded-xl text-xs font-bold inline-flex items-center gap-1.5"
+              >
+                <Printer className="w-4 h-4" />
+                <span>
+                  {invoiceBusyId === invoiceModal.invoice.order_id
+                    ? 'جاري تجهيز الطباعة...'
+                    : 'طباعة الفاتورة (85mm)'}
+                </span>
               </button>
             </div>
           </div>

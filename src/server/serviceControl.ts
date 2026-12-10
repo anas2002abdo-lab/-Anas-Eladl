@@ -89,7 +89,7 @@ export const CANONICAL_PLATFORM_SERVICES: CanonicalServiceDefinition[] = [
   },
   {
     service_key: 'travel',
-    name_ar: 'حجز السفر والرحلات',
+    name_ar: 'اطلبها سفر (حجز السفر والرحلات)',
     name_en: 'Otlobha Travel Booking',
     is_enabled: 1,
     requires_license: 0,
@@ -130,14 +130,15 @@ const ORDER_MAP = new Map(CANONICAL_PLATFORM_SERVICES.map((s) => [s.service_key,
  * Also keeps the legacy customer 'wallet' flag disabled because wallet is
  * active exclusively for captains.
  */
-export function ensureAllPlatformServicesSeeded(): void {
+export function ensureAllPlatformServicesSeeded(): { inserted: number; changed: boolean } {
   const insertIgnore = db.prepare(`
     INSERT OR IGNORE INTO service_configs
       (service_key, name_ar, name_en, is_enabled, requires_license, license_ready, min_order_amount, maintenance_msg_ar)
     VALUES (?, ?, ?, ?, ?, ?, ?, ?)
   `);
+  let inserted = 0;
   for (const s of CANONICAL_PLATFORM_SERVICES) {
-    insertIgnore.run(
+    const res = insertIgnore.run(
       s.service_key,
       s.name_ar,
       s.name_en,
@@ -147,20 +148,29 @@ export function ensureAllPlatformServicesSeeded(): void {
       s.min_order_amount,
       s.maintenance_msg_ar
     );
+    inserted += Number(res.changes || 0);
   }
   // Ensure customer-facing open wallet remains disabled (wallet is Captain-only)
-  db.prepare(`
+  const walletUpdate = db.prepare(`
     UPDATE service_configs
     SET is_enabled = 0,
         name_ar = 'محفظة الطيارين (خاصة بالكباتن فقط)',
         maintenance_msg_ar = 'المحفظة مفعّلة للطيارين فقط لشحن الرصيد وخصم عمولات الطلبات',
         updated_at = datetime('now')
-    WHERE service_key = 'wallet'
+    WHERE service_key = 'wallet' AND is_enabled != 0
   `).run();
+  const changed = inserted > 0 || Number(walletUpdate.changes || 0) > 0;
+  return { inserted, changed };
 }
 
 export function listAllServicesOrdered(): Array<Record<string, unknown>> {
-  const rows = db.prepare('SELECT * FROM service_configs').all() as Array<Record<string, unknown>>;
+  let rows = db.prepare('SELECT * FROM service_configs').all() as Array<Record<string, unknown>>;
+  const existingKeys = new Set(rows.map((r) => String(r.service_key || '')));
+  const hasMissingCanonical = CANONICAL_PLATFORM_SERVICES.some((s) => !existingKeys.has(s.service_key));
+  if (hasMissingCanonical) {
+    ensureAllPlatformServicesSeeded();
+    rows = db.prepare('SELECT * FROM service_configs').all() as Array<Record<string, unknown>>;
+  }
   return rows
     .filter((r) => String(r.service_key) !== 'wallet')
     .map((r) => ({
@@ -187,11 +197,19 @@ export function getServicePauseState(serviceKey: string): {
   name_ar: string;
   message: string;
 } {
-  const row = db
+  let row = db
     .prepare('SELECT service_key, name_ar, is_enabled, maintenance_msg_ar FROM service_configs WHERE service_key = ?')
     .get(serviceKey) as
     | { service_key: string; name_ar: string; is_enabled: number; maintenance_msg_ar?: string }
     | undefined;
+  if (!row && ORDER_MAP.has(serviceKey)) {
+    ensureAllPlatformServicesSeeded();
+    row = db
+      .prepare('SELECT service_key, name_ar, is_enabled, maintenance_msg_ar FROM service_configs WHERE service_key = ?')
+      .get(serviceKey) as
+      | { service_key: string; name_ar: string; is_enabled: number; maintenance_msg_ar?: string }
+      | undefined;
+  }
   if (!row) {
     return {
       paused: false,

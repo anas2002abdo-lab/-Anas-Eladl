@@ -1250,4 +1250,202 @@ class OtlobhaAdminApi {
     );
     return res is Map ? Map<String, dynamic>.from(res) : {};
   }
+
+  // ---- Rapid Product Pricing Center (مركز التسعير السريع) ----
+  Future<Map<String, dynamic>> fetchRapidPricingProducts({
+    String? merchantId,
+    String? categoryId,
+    String? q,
+    String? filter,
+    int page = 1,
+    int limit = 50,
+  }) async {
+    final qp = <String, String>{
+      'page': '$page',
+      'limit': '$limit',
+    };
+    if (merchantId != null && merchantId.isNotEmpty && merchantId != 'all') {
+      qp['merchant_id'] = merchantId;
+    }
+    if (categoryId != null && categoryId.isNotEmpty && categoryId != 'all') {
+      qp['category_id'] = categoryId;
+    }
+    if (q != null && q.trim().isNotEmpty) {
+      qp['q'] = q.trim();
+    }
+    if (filter != null && filter.isNotEmpty && filter != 'all') {
+      qp['filter'] = filter;
+    }
+    final query = Uri(queryParameters: qp).query;
+    final res = await _request('GET', '/api/admin/rapid-pricing/products?$query');
+    if (res is Map) return Map<String, dynamic>.from(res);
+    return {'items': const [], 'total': 0, 'page': page, 'total_pages': 1, 'summary': {}};
+  }
+
+  Future<Map<String, dynamic>> rapidUpdateProductPrice(
+    String productId, {
+    double? basePrice,
+    double? salePrice,
+    bool clearSalePrice = false,
+    bool? isAvailable,
+    bool? isOffer,
+    String? reason,
+  }) async {
+    final body = <String, dynamic>{};
+    if (basePrice != null) body['base_price'] = basePrice;
+    if (clearSalePrice) {
+      body['sale_price'] = null;
+    } else if (salePrice != null) {
+      body['sale_price'] = salePrice;
+    }
+    if (isAvailable != null) body['is_available'] = isAvailable;
+    if (isOffer != null) body['is_offer'] = isOffer;
+    if (reason != null && reason.trim().isNotEmpty) body['reason'] = reason.trim();
+
+    final res = await _request(
+      'PATCH',
+      '/api/admin/rapid-pricing/${Uri.encodeComponent(productId)}',
+      body: body,
+    );
+    return res is Map ? Map<String, dynamic>.from(res) : {};
+  }
+
+  Future<Map<String, dynamic>> previewRapidBulkPricing({
+    String? merchantId,
+    String? categoryId,
+    String? q,
+    String? filter,
+    List<String>? productIds,
+    required String mode,
+    required double value,
+    String rounding = '0.5',
+  }) async {
+    final res = await _request(
+      'POST',
+      '/api/admin/rapid-pricing/bulk-preview',
+      body: {
+        if (merchantId != null && merchantId.isNotEmpty && merchantId != 'all') 'merchant_id': merchantId,
+        if (categoryId != null && categoryId.isNotEmpty && categoryId != 'all') 'category_id': categoryId,
+        if (q != null && q.trim().isNotEmpty) 'q': q.trim(),
+        if (filter != null && filter.isNotEmpty && filter != 'all') 'filter': filter,
+        if (productIds != null && productIds.isNotEmpty) 'product_ids': productIds,
+        'mode': mode,
+        'value': value,
+        'rounding': rounding,
+      },
+    );
+    return res is Map ? Map<String, dynamic>.from(res) : {};
+  }
+
+  Future<Map<String, dynamic>> applyRapidBulkPricing({
+    String? merchantId,
+    String? categoryId,
+    String? q,
+    String? filter,
+    List<String>? productIds,
+    required String mode,
+    required double value,
+    String rounding = '0.5',
+    String? reason,
+  }) async {
+    final res = await _request(
+      'POST',
+      '/api/admin/rapid-pricing/bulk-apply',
+      body: {
+        if (merchantId != null && merchantId.isNotEmpty && merchantId != 'all') 'merchant_id': merchantId,
+        if (categoryId != null && categoryId.isNotEmpty && categoryId != 'all') 'category_id': categoryId,
+        if (q != null && q.trim().isNotEmpty) 'q': q.trim(),
+        if (filter != null && filter.isNotEmpty && filter != 'all') 'filter': filter,
+        if (productIds != null && productIds.isNotEmpty) 'product_ids': productIds,
+        'mode': mode,
+        'value': value,
+        'rounding': rounding,
+        if (reason != null && reason.trim().isNotEmpty) 'reason': reason.trim(),
+      },
+    );
+    return res is Map ? Map<String, dynamic>.from(res) : {};
+  }
+
+  Future<Uint8List> downloadRapidPricingExcelBytes({
+    String? merchantId,
+    String? categoryId,
+    String? q,
+    String? filter,
+  }) async {
+    final qp = <String, String>{};
+    if (merchantId != null && merchantId.isNotEmpty && merchantId != 'all') {
+      qp['merchant_id'] = merchantId;
+    }
+    if (categoryId != null && categoryId.isNotEmpty && categoryId != 'all') {
+      qp['category_id'] = categoryId;
+    }
+    if (q != null && q.trim().isNotEmpty) {
+      qp['q'] = q.trim();
+    }
+    if (filter != null && filter.isNotEmpty && filter != 'all') {
+      qp['filter'] = filter;
+    }
+    final query = qp.isEmpty ? '' : '?${Uri(queryParameters: qp).query}';
+    final uri = Uri.parse('$baseUrl/api/admin/rapid-pricing/export.xlsx$query');
+
+    Future<http.Response> sendOnce() {
+      final headers = <String, String>{
+        if (_accessToken != null && _accessToken!.isNotEmpty) 'Authorization': 'Bearer $_accessToken',
+      };
+      return http.get(uri, headers: headers).timeout(const Duration(seconds: 25));
+    }
+
+    var res = await sendOnce();
+    if (res.statusCode == 401) {
+      final refreshed = await _tryRefreshToken();
+      if (refreshed) {
+        res = await sendOnce();
+      }
+    }
+    if (res.statusCode >= 200 && res.statusCode < 300) {
+      return res.bodyBytes;
+    }
+    throw AdminApiException('تعذر تصدير ملف Excel (${res.statusCode})', statusCode: res.statusCode);
+  }
+
+  Future<Map<String, dynamic>> previewRapidExcelPricing({
+    String? rawText,
+    List<Map<String, dynamic>>? rows,
+    String? merchantId,
+  }) async {
+    final res = await _request(
+      'POST',
+      '/api/admin/rapid-pricing/excel-preview',
+      body: {
+        if (rawText != null && rawText.trim().isNotEmpty) 'raw_text': rawText,
+        if (rows != null && rows.isNotEmpty) 'rows': rows,
+        if (merchantId != null && merchantId.isNotEmpty && merchantId != 'all') 'merchant_id': merchantId,
+      },
+    );
+    return res is Map ? Map<String, dynamic>.from(res) : {};
+  }
+
+  Future<Map<String, dynamic>> applyRapidExcelPricing({
+    required List<Map<String, dynamic>> changes,
+    String? reason,
+  }) async {
+    final res = await _request(
+      'POST',
+      '/api/admin/rapid-pricing/excel-apply',
+      body: {
+        'changes': changes,
+        if (reason != null && reason.trim().isNotEmpty) 'reason': reason.trim(),
+      },
+    );
+    return res is Map ? Map<String, dynamic>.from(res) : {};
+  }
+
+  Future<Map<String, dynamic>> undoRapidPricing(List<Map<String, dynamic>> items) async {
+    final res = await _request(
+      'POST',
+      '/api/admin/rapid-pricing/undo',
+      body: {'items': items},
+    );
+    return res is Map ? Map<String, dynamic>.from(res) : {};
+  }
 }

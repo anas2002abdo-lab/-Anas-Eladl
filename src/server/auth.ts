@@ -437,19 +437,26 @@ export function canAssignOrReassignOrders(auth?: AuthContext | null): boolean {
 
 export function isCustomerAppProductAdmin(auth?: AuthContext | null): boolean {
   if (!auth) return false;
+  // Strictly require a real authenticated customer session in the Customer App.
+  // Never grant Customer App storefront edit mode from an Admin Dashboard cookie
+  // (which could bleed into Guest Visitor mode in the same browser).
+  if (auth.actorType !== 'customer') return false;
   const normalizedEmail = String(auth.email || '').trim().toLowerCase();
   if (normalizedEmail !== CUSTOMER_APP_PRODUCT_ADMIN_EMAIL) return false;
-  if (auth.actorType === 'admin') {
-    return auth.profile?.is_active !== false;
-  }
-  if (auth.actorType === 'customer') {
-    if (!Boolean(auth.profile?.is_email_verified)) return false;
-    const activeAdmin = db
-      .prepare('SELECT id FROM admin_users WHERE LOWER(email) = ? AND is_active = 1 LIMIT 1')
-      .get(CUSTOMER_APP_PRODUCT_ADMIN_EMAIL) as { id?: string } | undefined;
-    return Boolean(activeAdmin?.id);
-  }
-  return false;
+  if (!Boolean(auth.profile?.is_email_verified)) return false;
+
+  const customerRow = db
+    .prepare('SELECT email, is_email_verified, status FROM customers WHERE id = ? LIMIT 1')
+    .get(auth.id) as { email?: string | null; is_email_verified?: number; status?: string | null } | undefined;
+  if (!customerRow) return false;
+  if (String(customerRow.email || '').trim().toLowerCase() !== CUSTOMER_APP_PRODUCT_ADMIN_EMAIL) return false;
+  if (!Boolean(customerRow.is_email_verified)) return false;
+  if (String(customerRow.status || 'active').toLowerCase() !== 'active') return false;
+
+  const activeAdmin = db
+    .prepare('SELECT id FROM admin_users WHERE LOWER(email) = ? AND is_active = 1 LIMIT 1')
+    .get(CUSTOMER_APP_PRODUCT_ADMIN_EMAIL) as { id?: string } | undefined;
+  return Boolean(activeAdmin?.id);
 }
 
 export type ActorType = 'admin' | 'merchant' | 'service_provider' | 'captain' | 'customer';

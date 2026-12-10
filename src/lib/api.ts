@@ -830,7 +830,20 @@ export const api = {
     request<{
       tracking_mode?: 'eta_only' | 'admin_live';
       order: any;
+      store_summary?: any;
+      captain_assigned?: boolean;
       captain_info?: any;
+      merchant_info?: {
+        id: string | null;
+        name: string | null;
+        branch_name: string | null;
+        zone_name: string | null;
+        address_detail: string | null;
+        full_address: string | null;
+        phone: string | null;
+        image_url: string | null;
+      };
+      support_phone?: string;
       eta_summary?: any;
       captain_gps?: any;
     }>('/api/orders/' + orderId + '/tracking'),
@@ -994,6 +1007,20 @@ export const api = {
     request<{ ok: boolean; config: any }>('/api/invoice-design', {
       method: 'PUT',
       body: JSON.stringify(body),
+    }),
+  getMerchantOrderInvoice: (orderId: string, merchantId?: string) =>
+    request<any>(
+      `/api/merchant/orders/${encodeURIComponent(orderId)}/invoice${
+        merchantId ? `?merchant_id=${encodeURIComponent(merchantId)}` : ''
+      }`
+    ),
+  issueMerchantOrderInvoice: (
+    orderId: string,
+    body?: { printed_via?: string; merchant_id?: string }
+  ) =>
+    request<any>(`/api/merchant/orders/${encodeURIComponent(orderId)}/invoice/issue`, {
+      method: 'POST',
+      body: JSON.stringify(body || { printed_via: 'thermal_85mm' }),
     }),
   getPosInvoices: (captainId?: string) =>
     request<any[]>(`/api/pos/invoices${captainId ? `?captain_id=${encodeURIComponent(captainId)}` : ''}`),
@@ -2678,6 +2705,234 @@ export const api = {
         body: JSON.stringify(body),
       }
     ),
+  getRapidPricingProducts: (params?: {
+    merchant_id?: string;
+    category_id?: string;
+    q?: string;
+    filter?: 'all' | 'on_sale' | 'zero_price' | 'unavailable';
+    page?: number;
+    limit?: number;
+  }) => {
+    const qs = new URLSearchParams();
+    if (params?.merchant_id && params.merchant_id !== 'all') qs.set('merchant_id', params.merchant_id);
+    if (params?.category_id && params.category_id !== 'all') qs.set('category_id', params.category_id);
+    if (params?.q) qs.set('q', params.q);
+    if (params?.filter && params.filter !== 'all') qs.set('filter', params.filter);
+    if (params?.page) qs.set('page', String(params.page));
+    if (params?.limit) qs.set('limit', String(params.limit));
+    const suffix = qs.toString() ? `?${qs.toString()}` : '';
+    return request<{
+      items: Array<{
+        id: string;
+        merchant_id: string;
+        merchant_name: string;
+        category_id: string;
+        category_name: string;
+        product_code: string;
+        barcode: string;
+        merchant_sku: string;
+        name_ar: string;
+        name_en: string;
+        base_price: number;
+        sale_price: number | null;
+        discount_pct: number;
+        is_offer: boolean;
+        is_available: boolean;
+        stock_quantity: number;
+        updated_at: string;
+      }>;
+      total: number;
+      page: number;
+      limit: number;
+      total_pages: number;
+      summary: {
+        total_products: number;
+        on_sale_count: number;
+        zero_price_count: number;
+        unavailable_count: number;
+      };
+    }>(`/api/admin/rapid-pricing/products${suffix}`, { cache: 'no-store' });
+  },
+  rapidUpdateProductPrice: (
+    productId: string,
+    body: { base_price?: number; sale_price?: number | null; is_available?: boolean; reason?: string }
+  ) =>
+    request<{
+      ok: boolean;
+      product: any;
+      undo_item: {
+        product_id: string;
+        name_ar: string;
+        prev_base_price: number;
+        prev_sale_price: number | null;
+        prev_is_available: boolean;
+        next_base_price: number;
+        next_sale_price: number | null;
+        next_is_available: boolean;
+      };
+    }>(`/api/admin/rapid-pricing/${encodeURIComponent(productId)}`, {
+      method: 'PATCH',
+      body: JSON.stringify(body),
+    }),
+  previewRapidBulkPricing: (body: {
+    scope: {
+      merchant_id?: string;
+      category_id?: string;
+      q?: string;
+      filter?: string;
+      product_ids?: string[];
+    };
+    mode:
+      | 'percent_increase'
+      | 'percent_decrease'
+      | 'fixed_increase'
+      | 'fixed_decrease'
+      | 'set_sale_percent'
+      | 'clear_sale';
+    value: number;
+    rounding: 'none' | '0.5' | '1' | '5';
+  }) =>
+    request<{
+      total_matched: number;
+      changed_count: number;
+      avg_diff_pct: number;
+      sample: Array<{
+        id: string;
+        name_ar: string;
+        merchant_name: string;
+        prev_base_price: number;
+        next_base_price: number;
+        prev_sale_price: number | null;
+        next_sale_price: number | null;
+        diff_amount: number;
+        diff_pct: number;
+      }>;
+    }>('/api/admin/rapid-pricing/bulk-preview', {
+      method: 'POST',
+      body: JSON.stringify(body),
+    }),
+  applyRapidBulkPricing: (body: {
+    scope: {
+      merchant_id?: string;
+      category_id?: string;
+      q?: string;
+      filter?: string;
+      product_ids?: string[];
+    };
+    mode:
+      | 'percent_increase'
+      | 'percent_decrease'
+      | 'fixed_increase'
+      | 'fixed_decrease'
+      | 'set_sale_percent'
+      | 'clear_sale';
+    value: number;
+    rounding: 'none' | '0.5' | '1' | '5';
+    reason?: string;
+  }) =>
+    request<{
+      ok: boolean;
+      batch_id: string;
+      updated_count: number;
+      undo_items: Array<{
+        product_id: string;
+        name_ar: string;
+        prev_base_price: number;
+        prev_sale_price: number | null;
+        prev_is_available: boolean;
+        next_base_price: number;
+        next_sale_price: number | null;
+        next_is_available: boolean;
+      }>;
+    }>('/api/admin/rapid-pricing/bulk-apply', {
+      method: 'POST',
+      body: JSON.stringify(body),
+    }),
+  getRapidPricingExportUrl: (params?: {
+    merchant_id?: string;
+    category_id?: string;
+    q?: string;
+    filter?: string;
+  }) => {
+    const qs = new URLSearchParams();
+    if (params?.merchant_id && params.merchant_id !== 'all') qs.set('merchant_id', params.merchant_id);
+    if (params?.category_id && params.category_id !== 'all') qs.set('category_id', params.category_id);
+    if (params?.q) qs.set('q', params.q);
+    if (params?.filter && params.filter !== 'all') qs.set('filter', params.filter);
+    const suffix = qs.toString() ? `?${qs.toString()}` : '';
+    return `/api/admin/rapid-pricing/export.xlsx${suffix}`;
+  },
+  previewRapidExcelPricing: (body: {
+    rows?: Array<Record<string, unknown>>;
+    raw_text?: string;
+    merchant_id?: string;
+  }) =>
+    request<{
+      total_rows: number;
+      changed_count: number;
+      unchanged_count: number;
+      not_found_count: number;
+      invalid_count: number;
+      changes: Array<{
+        product_id: string;
+        name_ar: string;
+        merchant_name: string;
+        product_code: string;
+        prev_base_price: number;
+        next_base_price: number;
+        prev_sale_price: number | null;
+        next_sale_price: number | null;
+        prev_is_available: boolean;
+        next_is_available: boolean;
+        diff_amount: number;
+        diff_pct: number;
+      }>;
+      not_found_rows: Array<{ row_index: number; identifier: string }>;
+      invalid_rows: Array<{ row_index: number; identifier: string; reason: string }>;
+    }>('/api/admin/rapid-pricing/excel-preview', {
+      method: 'POST',
+      body: JSON.stringify(body),
+    }),
+  applyRapidExcelPricing: (body: {
+    changes: Array<{
+      product_id: string;
+      next_base_price: number;
+      next_sale_price: number | null;
+      next_is_available?: boolean;
+    }>;
+    file_name?: string;
+  }) =>
+    request<{
+      ok: boolean;
+      batch_id: string;
+      updated_count: number;
+      undo_items: Array<{
+        product_id: string;
+        name_ar: string;
+        prev_base_price: number;
+        prev_sale_price: number | null;
+        prev_is_available: boolean;
+        next_base_price: number;
+        next_sale_price: number | null;
+        next_is_available: boolean;
+      }>;
+    }>('/api/admin/rapid-pricing/excel-apply', {
+      method: 'POST',
+      body: JSON.stringify(body),
+    }),
+  undoRapidPricing: (body: {
+    items: Array<{
+      product_id: string;
+      prev_base_price: number;
+      prev_sale_price: number | null;
+      prev_is_available?: boolean;
+    }>;
+    label?: string;
+  }) =>
+    request<{ ok: boolean; restored_count: number }>('/api/admin/rapid-pricing/undo', {
+      method: 'POST',
+      body: JSON.stringify(body),
+    }),
 };
 
 
