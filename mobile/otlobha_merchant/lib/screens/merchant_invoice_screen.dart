@@ -228,7 +228,7 @@ class _MerchantInvoiceScreenState extends State<MerchantInvoiceScreen> {
         builder: (context, constraints) {
           const dashWidth = 4.0;
           const dashSpace = 3.0;
-          final count = (constraints.maxWidth / (dashWidth + dashSpace)).floor().clamp(8, 120);
+          final count = (constraints.maxWidth / (dashWidth + dashSpace)).floor().clamp(8, 120).toInt();
           return Row(
             mainAxisAlignment: MainAxisAlignment.spaceBetween,
             children: List.generate(
@@ -447,7 +447,7 @@ class _MerchantInvoiceScreenState extends State<MerchantInvoiceScreen> {
                                         .join(' · '),
                                     style: TextStyle(
                                       color: Colors.black,
-                                      fontSize: (baseFont - 2).clamp(8.5, 14.0),
+                                      fontSize: (baseFont - 2).clamp(8.5, 14.0).toDouble(),
                                       fontWeight: FontWeight.w600,
                                     ),
                                   ),
@@ -456,10 +456,10 @@ class _MerchantInvoiceScreenState extends State<MerchantInvoiceScreen> {
                           ),
                         ),
                         _numCell(_formatQty(qty), baseFont, cellPadY, bold: true),
-                        _numCell(_formatMoney(unit), (baseFont - 0.8).clamp(9.0, 15.0), cellPadY),
+                        _numCell(_formatMoney(unit), (baseFont - 0.8).clamp(9.0, 15.0).toDouble(), cellPadY),
                         _numCell(
                           _formatMoney(lineTotal),
-                          (baseFont - 0.8).clamp(9.0, 15.0),
+                          (baseFont - 0.8).clamp(9.0, 15.0).toDouble(),
                           cellPadY,
                           bold: true,
                         ),
@@ -476,7 +476,7 @@ class _MerchantInvoiceScreenState extends State<MerchantInvoiceScreen> {
           // Totals Breakdown
           _summaryRow('مجموع الأصناف :', _formatMoney(itemsSubtotal), headerFont),
           if (_cfgBool('show_delivery_fee', true)) ...[
-            _buildDashedRule(verticalMargin: (rowGap + 1).clamp(3.0, 8.0)),
+            _buildDashedRule(verticalMargin: (rowGap + 1).clamp(3.0, 8.0).toDouble()),
             _summaryRow('رسوم التوصيل :', _formatMoney(deliveryFee), headerFont),
           ],
           if (_cfgBool('show_discount', true) && discountAmount > 0) ...[
@@ -546,7 +546,7 @@ class _MerchantInvoiceScreenState extends State<MerchantInvoiceScreen> {
                                   'طريقة الدفع :',
                                   style: TextStyle(
                                     color: Colors.black,
-                                    fontSize: (baseFont - 0.5).clamp(9.5, 14.0),
+                                    fontSize: (baseFont - 0.5).clamp(9.5, 14.0).toDouble(),
                                     fontWeight: FontWeight.w700,
                                   ),
                                 ),
@@ -585,7 +585,7 @@ class _MerchantInvoiceScreenState extends State<MerchantInvoiceScreen> {
                                   'خدمة العملاء',
                                   style: TextStyle(
                                     color: Colors.black,
-                                    fontSize: (baseFont - 0.5).clamp(9.5, 14.0),
+                                    fontSize: (baseFont - 0.5).clamp(9.5, 14.0).toDouble(),
                                     fontWeight: FontWeight.w700,
                                   ),
                                 ),
@@ -627,7 +627,7 @@ class _MerchantInvoiceScreenState extends State<MerchantInvoiceScreen> {
                     style: TextStyle(
                       color: Colors.black,
                       fontWeight: FontWeight.w900,
-                      fontSize: (headerFont - 0.5).clamp(10.5, 16.0),
+                      fontSize: (headerFont - 0.5).clamp(10.5, 16.0).toDouble(),
                     ),
                   ),
                 ),

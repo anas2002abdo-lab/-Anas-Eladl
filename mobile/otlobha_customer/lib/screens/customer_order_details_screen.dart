@@ -5,7 +5,7 @@ import '../core/api_client.dart';
 import '../core/cart_addons_helper.dart';
 
 class CustomerOrderDetailsScreen extends StatefulWidget {
-  final CustomerApiClient api;
+  final OtlobhaCustomerApi api;
   final String orderId;
   final Map<String, dynamic>? initialOrder;
   final void Function(String orderId) onOpenOrderChat;
@@ -234,7 +234,7 @@ class _CustomerOrderDetailsScreenState
         for (final rawIt in secItems) {
           if (rawIt is! Map) continue;
           final it = Map<String, dynamic>.from(rawIt);
-          final qty = _toNum(it['quantity'] ?? 1).round().clamp(1, 999);
+          final qty = _toNum(it['quantity'] ?? 1).round().clamp(1, 999).toInt();
           final unit = _toNum(it['unit_price']);
           final total = it['total_price'] != null ? _toNum(it['total_price']) : qty * unit;
           result.add(_OrderLineItem(
@@ -256,7 +256,7 @@ class _CustomerOrderDetailsScreenState
     for (final rawIt in items) {
       if (rawIt is! Map) continue;
       final it = Map<String, dynamic>.from(rawIt);
-      final qty = _toNum(it['quantity'] ?? 1).round().clamp(1, 999);
+      final qty = _toNum(it['quantity'] ?? 1).round().clamp(1, 999).toInt();
       final unit = _toNum(it['unit_price']);
       final total = it['total_price'] != null ? _toNum(it['total_price']) : qty * unit;
       result.add(_OrderLineItem(
@@ -464,7 +464,7 @@ class _CustomerOrderDetailsScreenState
 
     final etaRaw = etaSummary?['eta_min'];
     final int? etaMin =
-        etaRaw != null ? _toNum(etaRaw).round().clamp(1, 300) : null;
+        etaRaw != null ? _toNum(etaRaw).round().clamp(1, 300).toInt() : null;
 
     final items = _extractItems(order);
     final subtotal = _toNum(order['subtotal']);
@@ -1459,13 +1459,15 @@ class _CustomerOrderDetailsScreenState
     required Color activeColor,
     required Color activeRingColor,
   }) {
-    final progressRatio =
-        activeIndex <= 0 ? 0.0 : (activeIndex / (steps.length - 1)).clamp(0.0, 1.0);
+    final double progressRatio = activeIndex <= 0
+        ? 0.0
+        : (activeIndex / (steps.length - 1)).clamp(0.0, 1.0).toDouble();
     return LayoutBuilder(
       builder: (context, constraints) {
         final totalWidth = constraints.maxWidth;
         final edgeInset = totalWidth / (steps.length * 2);
-        final trackWidth = (totalWidth - edgeInset * 2).clamp(0.0, totalWidth);
+        final double trackWidth =
+            (totalWidth - edgeInset * 2).clamp(0.0, totalWidth).toDouble();
         return Stack(
           alignment: Alignment.topCenter,
           children: [
