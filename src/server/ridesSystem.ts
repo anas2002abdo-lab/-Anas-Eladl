@@ -2467,14 +2467,14 @@ export function registerRidesRoutes(app: Express, deps: RidesSystemDeps) {
         VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, 'unsettled')
       `).run(uid('del'), tripId, capId, finalFare, commRate, commissionAmount, taxAmount, driverNetEarnings, payMethod);
 
-      // Release driver back to available + update completed count + record customer cash collected
+      // Release driver back to available + increment completed count
+      // (Platform ride commission is deducted directly from the captain's prepaid wallet.)
       db.prepare(`
         UPDATE captains
         SET availability_status = 'available',
-            completed_count = completed_count + 1,
-            cash_on_hand = ROUND(cash_on_hand + ?, 2)
+            completed_count = completed_count + 1
         WHERE id = ?
-      `).run(payMethod === 'cash' ? finalFare : 0, capId);
+      `).run(capId);
 
       if (commissionAmount > 0) {
         deps.postDoubleEntryLedger({

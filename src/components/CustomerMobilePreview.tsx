@@ -865,7 +865,11 @@ export const CustomerMobilePreview: React.FC<Props> = ({ lang, onNotify, onRefre
           } else if (payload.type === 'trip:cancelled') {
             loadBootstrap(true).catch(() => {});
             onRefreshCore().catch(() => {});
-          } else if (payload.type === 'merchant:status_changed' || payload.type === 'merchant:updated') {
+          } else if (
+            payload.type === 'merchant:status_changed' ||
+            payload.type === 'merchant:updated' ||
+            payload.type === 'services:updated'
+          ) {
             loadBootstrap(true).catch(() => {});
             onRefreshCore().catch(() => {});
           }
@@ -924,9 +928,36 @@ export const CustomerMobilePreview: React.FC<Props> = ({ lang, onNotify, onRefre
   }, [orders, trackedOrderId, customerSession?.id, customerName]);
 
   const serviceMap = Object.fromEntries(services.map((s) => [s.service_key, s]));
+  const enabledServicesMap: Record<string, boolean> = Object.fromEntries(
+    services.map((s) => [s.service_key, Boolean(s.is_enabled)])
+  );
+  const isServiceEnabled = (serviceKey: string): boolean => {
+    const cfg = serviceMap[serviceKey];
+    return cfg ? Boolean(cfg.is_enabled) : true;
+  };
   const [pausedServiceModal, setPausedServiceModal] = useState<{ title: string; message: string } | null>(null);
   const DEFAULT_PAUSED_SERVICE_MSG_AR =
     'الخدمة متوقفة مؤقتاً، نأسف على إزعاجكم، سيتم الإصلاح في أقرب وقت';
+
+  useEffect(() => {
+    if (services.length === 0) return;
+    if (orderChannel === 'free_text' && !isServiceEnabled('free_order')) {
+      setOrderChannel('catalog');
+    }
+    if (tab !== 'services' || serviceView === 'hub') return;
+    const isCurrentViewDisabled =
+      (serviceView === 'stores' && !isServiceEnabled('stores')) ||
+      (serviceView === 'pharmacy' && !isServiceEnabled('pharmacy')) ||
+      (serviceView === 'market' && !isServiceEnabled('market')) ||
+      (serviceView === 'recipes' && !isServiceEnabled('recipes')) ||
+      (serviceView === 'rides_parcels' &&
+        !isServiceEnabled('rides') &&
+        !isServiceEnabled('parcels') &&
+        !isServiceEnabled('travel'));
+    if (isCurrentViewDisabled) {
+      setServiceView('hub');
+    }
+  }, [services, tab, serviceView, orderChannel]);
 
   const checkServiceAvailableOrShowPause = (serviceKey: string, fallbackTitle?: string): boolean => {
     const cfg = serviceMap[serviceKey];
@@ -2169,7 +2200,7 @@ export const CustomerMobilePreview: React.FC<Props> = ({ lang, onNotify, onRefre
         openServiceView('recipes');
       },
     },
-  ];
+  ].filter((tile) => isServiceEnabled(tile.key));
 
   const bottomNavItems: Array<{
     id: BottomTab | 'assistant';
@@ -3282,6 +3313,7 @@ export const CustomerMobilePreview: React.FC<Props> = ({ lang, onNotify, onRefre
             )}
 
             <OtlobhaStorefrontHome
+              enabledServices={enabledServicesMap}
               zones={zones}
               selectedZoneId={selectedZoneId}
               onChangeZone={setSelectedZoneId}
@@ -3475,32 +3507,37 @@ export const CustomerMobilePreview: React.FC<Props> = ({ lang, onNotify, onRefre
         {tab === 'services' && (
           <div className="space-y-5">
             {serviceView === 'hub' && (
-              <div className="grid grid-cols-1 sm:grid-cols-2 lg:grid-cols-3 gap-4">
-                {quickServiceTiles.map((tile) => {
-                  const Icon = tile.icon;
-                  const cfg = serviceMap[tile.key];
-                  const enabled = cfg ? cfg.is_enabled : true;
-                  return (
-                    <button
-                      key={tile.key}
-                      type="button"
-                      onClick={tile.onClick}
-                      className="bg-white border border-slate-200 hover:border-orange-500 rounded-2xl p-5 text-start flex items-start gap-4 transition-all"
-                    >
-                      <div className={`w-12 h-12 rounded-2xl flex items-center justify-center shrink-0 ${enabled ? tile.boxClass : 'bg-slate-400 text-white'}`}>
-                        <Icon className="w-6 h-6" />
-                      </div>
-                      <div className="flex-1 min-w-0">
-                        <div className="flex items-center justify-between gap-2">
-                          <h4 className="text-sm font-bold text-slate-900">{tile.title}</h4>
-                          {!enabled && <span className="text-[11px] font-bold text-rose-700">موقوفة</span>}
+              quickServiceTiles.length === 0 ? (
+                <div className="bg-white border border-slate-200 rounded-2xl p-8 text-center">
+                  <p className="text-sm font-bold text-slate-600">
+                    {isAr ? 'لا توجد خدمات مفعّلة حاليًا.' : 'No services are currently active.'}
+                  </p>
+                </div>
+              ) : (
+                <div className="grid grid-cols-1 sm:grid-cols-2 lg:grid-cols-3 gap-4">
+                  {quickServiceTiles.map((tile) => {
+                    const Icon = tile.icon;
+                    return (
+                      <button
+                        key={tile.key}
+                        type="button"
+                        onClick={tile.onClick}
+                        className="bg-white border border-slate-200 hover:border-orange-500 rounded-2xl p-5 text-start flex items-start gap-4 transition-all"
+                      >
+                        <div className={`w-12 h-12 rounded-2xl flex items-center justify-center shrink-0 ${tile.boxClass}`}>
+                          <Icon className="w-6 h-6" />
                         </div>
-                        <p className="text-xs text-slate-500 mt-1">{tile.sub}</p>
-                      </div>
-                    </button>
-                  );
-                })}
-              </div>
+                        <div className="flex-1 min-w-0">
+                          <div className="flex items-center justify-between gap-2">
+                            <h4 className="text-sm font-bold text-slate-900">{tile.title}</h4>
+                          </div>
+                          <p className="text-xs text-slate-500 mt-1">{tile.sub}</p>
+                        </div>
+                      </button>
+                    );
+                  })}
+                </div>
+              )
             )}
 
             {serviceView === 'recipes' && (
@@ -4046,14 +4083,17 @@ export const CustomerMobilePreview: React.FC<Props> = ({ lang, onNotify, onRefre
 
             {serviceView === 'rides_parcels' && (
               <div className="space-y-6">
-                <CustomerRidesView
-                  customerName={customerName || customerSession?.full_name || 'عميل اطلبها'}
-                  customerPhone={customerPhone || customerSession?.phone || ''}
-                  selectedZoneId={selectedZoneId}
-                  onOpenTripChat={(tripId) => setActiveChatTripId(tripId)}
-                  notify={onNotify}
-                />
+                {isServiceEnabled('rides') && (
+                  <CustomerRidesView
+                    customerName={customerName || customerSession?.full_name || 'عميل اطلبها'}
+                    customerPhone={customerPhone || customerSession?.phone || ''}
+                    selectedZoneId={selectedZoneId}
+                    onOpenTripChat={(tripId) => setActiveChatTripId(tripId)}
+                    notify={onNotify}
+                  />
+                )}
 
+                {isServiceEnabled('parcels') && (
                 <div className="bg-white border border-slate-200 rounded-2xl p-5 space-y-3 h-fit">
                   <div className="flex items-center gap-2">
                     <Package className="w-4 h-4 text-orange-600" />
@@ -4135,6 +4175,7 @@ export const CustomerMobilePreview: React.FC<Props> = ({ lang, onNotify, onRefre
                     </div>
                   )}
                 </div>
+                )}
               </div>
             )}
 
@@ -6310,6 +6351,7 @@ export const CustomerMobilePreview: React.FC<Props> = ({ lang, onNotify, onRefre
       <OtlobhaSmartAssistantModal
         open={assistantModalOpen}
         onClose={() => setAssistantModalOpen(false)}
+        enabledServices={enabledServicesMap}
         onOpenProduct={(pid, orderedList) => {
           setDetailFromStorefrontHome(false);
           setDetailProductList(orderedList && orderedList.length > 0 ? orderedList : storefrontProducts);

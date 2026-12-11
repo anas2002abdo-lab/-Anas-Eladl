@@ -616,7 +616,6 @@ export function downloadMasterProductsExcelTemplate(fileName = 'otlobha-merchant
       'الاسم الإنجليزي': 'Molto Butter Croissant 80g',
       'السعر': 15,
       'سعر العرض': '',
-      'المخزون': 50,
       'العلامة التجارية': 'مولتو',
       'الحجم أو الوزن': '80 جرام',
       'الباركود': '6221039000801',
@@ -629,7 +628,6 @@ export function downloadMasterProductsExcelTemplate(fileName = 'otlobha-merchant
       'الاسم الإنجليزي': 'Nescafe Classic 200g',
       'السعر': 185,
       'سعر العرض': 170,
-      'المخزون': 30,
       'العلامة التجارية': 'نسكافيه',
       'الحجم أو الوزن': '200 جرام',
       'الباركود': '7613035089123',
@@ -642,7 +640,6 @@ export function downloadMasterProductsExcelTemplate(fileName = 'otlobha-merchant
       'الاسم الإنجليزي': 'Juhayna Full Cream Milk 1L',
       'السعر': 44,
       'سعر العرض': '',
-      'المخزون': 40,
       'العلامة التجارية': 'جهينة',
       'الحجم أو الوزن': '1 لتر',
       'الباركود': '6221007011223',
@@ -652,7 +649,7 @@ export function downloadMasterProductsExcelTemplate(fileName = 'otlobha-merchant
     },
   ];
   const ws = XLSX.utils.json_to_sheet(sampleRows);
-  applyExcelColumnWidths(ws, [30, 26, 12, 12, 10, 18, 15, 18, 38, 28, 36]);
+  applyExcelColumnWidths(ws, [30, 26, 12, 12, 18, 15, 18, 38, 28, 36]);
   ws['!views'] = [{ rightToLeft: true }];
   const wb = XLSX.utils.book_new();
   XLSX.utils.book_append_sheet(wb, ws, 'نموذج منتجات المتجر');

@@ -5,6 +5,7 @@ import { normalizeArabicText } from './geoService.ts';
 
 export interface LivePlatformSnapshot {
   generatedAtIso: string;
+  enabledServiceKeys: string[];
   servicesSummary: string[];
   zonesSummary: string[];
   pricingRulesSummary: string[];
@@ -41,7 +42,7 @@ export interface AssistantEcosystemContext {
   customerContext?: CustomerPersonalContext;
 }
 
-const SNAPSHOT_TTL_MS = 30_000;
+const SNAPSHOT_TTL_MS = 60_000;
 let knowledgeVersion = 0;
 let cachedSnapshot: { version: number; expiresAt: number; data: LivePlatformSnapshot } | null = null;
 
@@ -131,20 +132,24 @@ export function getLivePlatformSnapshot(): LivePlatformSnapshot {
     return cachedSnapshot.data;
   }
 
-  // 1. Services & availability
+  // 1. Services & availability (ONLY expose currently active/enabled services; paused services are hidden completely)
   const serviceRows = safeAll<Record<string, any>>(
     `SELECT service_key, name_ar, is_enabled, min_order_amount, maintenance_msg_ar, updated_at
-     FROM service_configs ORDER BY rowid ASC`
+     FROM service_configs WHERE service_key != 'wallet' ORDER BY rowid ASC`
   );
-  const servicesSummary = serviceRows.map((s) => {
-    const status = Number(s.is_enabled) === 1 ? 'متاح' : 'متوقف حاليًا';
-    const minOrd = Number(s.min_order_amount || 0) > 0 ? `، حد أدنى ${Number(s.min_order_amount)} ج.م` : '';
-    const maint =
-      Number(s.is_enabled) !== 1 && s.maintenance_msg_ar
-        ? ` (${String(s.maintenance_msg_ar).trim()})`
-        : '';
-    return `${String(s.name_ar || SERVICE_CODE_TO_AR[s.service_key] || s.service_key)}: ${status}${minOrd}${maint}`;
-  });
+  const enabledServiceKeys = serviceRows
+    .filter((s) => Number(s.is_enabled) === 1)
+    .map((s) => String(s.service_key || '').trim())
+    .filter(Boolean);
+  const enabledSet = new Set(enabledServiceKeys);
+  const isSvcActive = (key: string) => (serviceRows.length === 0 ? true : enabledSet.has(key));
+
+  const servicesSummary = serviceRows
+    .filter((s) => Number(s.is_enabled) === 1)
+    .map((s) => {
+      const minOrd = Number(s.min_order_amount || 0) > 0 ? ` (حد أدنى ${Number(s.min_order_amount)} ج.م)` : '';
+      return `${String(s.name_ar || SERVICE_CODE_TO_AR[s.service_key] || s.service_key)}${minOrd}`;
+    });
 
   // 2. Service zones
   const zoneRows = safeAll<Record<string, any>>(
@@ -249,82 +254,100 @@ export function getLivePlatformSnapshot(): LivePlatformSnapshot {
     return `كود ${c.code}: خصم ${val}${maxDisc}${minAmt} (على: ${scope})`;
   });
 
-  // 7. Smart Recipes
-  const recipeCountRow = safeGet<{ cnt: number }>(
-    `SELECT COUNT(*) AS cnt FROM recipes WHERE COALESCE(is_active, 1) = 1`
-  );
+  // 7. Smart Recipes (only if recipes service is enabled)
+  const recipesEnabled = isSvcActive('recipes');
+  const recipeCountRow = recipesEnabled
+    ? safeGet<{ cnt: number }>(`SELECT COUNT(*) AS cnt FROM recipes WHERE COALESCE(is_active, 1) = 1`)
+    : undefined;
   const recipesTotalCount = Number(recipeCountRow?.cnt || 0);
-  const recipeRows = safeAll<Record<string, any>>(
-    `SELECT title_ar, category_ar, prep_time_minutes, servings, difficulty_ar
-     FROM recipes WHERE COALESCE(is_active, 1) = 1
-     ORDER BY sort_order ASC, updated_at DESC LIMIT 12`
-  );
+  const recipeRows = recipesEnabled
+    ? safeAll<Record<string, any>>(
+        `SELECT title_ar, category_ar, prep_time_minutes, servings, difficulty_ar
+         FROM recipes WHERE COALESCE(is_active, 1) = 1
+         ORDER BY sort_order ASC, updated_at DESC LIMIT 8`
+      )
+    : [];
   const recipesSummary = recipeRows.map(
     (r) => `${r.title_ar} (${r.category_ar} · ${r.prep_time_minutes} دقيقة · ${r.servings} أفراد)`
   );
 
-  // 8. Home Services & Providers
-  const homeCatRows = safeAll<Record<string, any>>(
-    `SELECT name_ar, description_ar FROM home_service_categories
-     WHERE COALESCE(is_active, 1) = 1 ORDER BY sort_order ASC LIMIT 16`
-  );
-  const homeProvidersStats = safeGet<{ cnt: number; min_fee: number; max_fee: number }>(
-    `SELECT COUNT(*) AS cnt, MIN(inspection_fee) AS min_fee, MAX(inspection_fee) AS max_fee
-     FROM service_providers WHERE approval_status = 'approved' AND COALESCE(is_available, 1) = 1`
-  );
+  // 8. Home Services & Providers (only if home_services is enabled)
+  const homeEnabled = isSvcActive('home_services');
+  const homeCatRows = homeEnabled
+    ? safeAll<Record<string, any>>(
+        `SELECT name_ar, description_ar FROM home_service_categories
+         WHERE COALESCE(is_active, 1) = 1 ORDER BY sort_order ASC LIMIT 12`
+      )
+    : [];
+  const homeProvidersStats = homeEnabled
+    ? safeGet<{ cnt: number; min_fee: number; max_fee: number }>(
+        `SELECT COUNT(*) AS cnt, MIN(inspection_fee) AS min_fee, MAX(inspection_fee) AS max_fee
+         FROM service_providers WHERE approval_status = 'approved' AND COALESCE(is_available, 1) = 1`
+      )
+    : undefined;
   const homeProvidersCount = Number(homeProvidersStats?.cnt || 0);
   const homeServicesSummary = homeCatRows.map((hc) => String(hc.name_ar || '').trim()).filter(Boolean);
-  if (homeProvidersCount > 0) {
+  if (homeEnabled && homeProvidersCount > 0) {
     homeServicesSummary.push(
       `عدد الفنيين والصنايعية المتاحين الآن: ${homeProvidersCount} (كشف ومعاينة تبدأ من ${Number(homeProvidersStats?.min_fee || 50)} ج.م)`
     );
   }
 
-  // 9. Rides (vehicle types & fares)
-  const rideRows = safeAll<Record<string, any>>(
-    `SELECT vt.name_ar, vt.max_passengers,
-            COALESCE(fs.base_fare, 10) AS base_fare,
-            COALESCE(fs.per_km_rate, 4) AS per_km_rate,
-            COALESCE(fs.min_fare, 15) AS min_fare,
-            COALESCE(fs.peak_multiplier, 1) AS peak_multiplier
-     FROM ride_vehicle_types vt
-     LEFT JOIN ride_fare_settings fs ON fs.vehicle_type = vt.code
-     WHERE COALESCE(vt.is_active, 1) = 1
-     ORDER BY vt.sort_order ASC LIMIT 10`
-  );
+  // 9. Rides (vehicle types & fares — only if rides is enabled)
+  const ridesEnabled = isSvcActive('rides');
+  const rideRows = ridesEnabled
+    ? safeAll<Record<string, any>>(
+        `SELECT vt.name_ar, vt.max_passengers,
+                COALESCE(fs.base_fare, 10) AS base_fare,
+                COALESCE(fs.per_km_rate, 4) AS per_km_rate,
+                COALESCE(fs.min_fare, 15) AS min_fare,
+                COALESCE(fs.peak_multiplier, 1) AS peak_multiplier
+         FROM ride_vehicle_types vt
+         LEFT JOIN ride_fare_settings fs ON fs.vehicle_type = vt.code
+         WHERE COALESCE(vt.is_active, 1) = 1
+         ORDER BY vt.sort_order ASC LIMIT 8`
+      )
+    : [];
   const ridesSummary = rideRows.map((rv) => {
     const peak = Number(rv.peak_multiplier || 1) > 1 ? ` · ذروة ×${rv.peak_multiplier}` : '';
     return `${rv.name_ar} (${rv.max_passengers} ركاب): فتح عداد ${rv.base_fare} ج.م + ${rv.per_km_rate} ج.م/كم (حد أدنى ${rv.min_fare} ج.م${peak})`;
   });
 
-  // 10. Cargo Moving (انقل أشيائك)
-  const cargoSummary = [
-    'تروسيكل (حتى 450 كجم — كراتين، غسالة، بوتاجاز، مكتب صغير): بداية 55 ج.م + 10 ج.م/كم (حد أدنى 70 ج.م، عامل تحميل اختياري +75 ج.م)',
-    'ربع نقل (حتى 1500 كجم — عفش كامل، غرف نوم، ثلاجة كبيرة): بداية 140 ج.م + 18 ج.م/كم (حد أدنى 170 ج.م، عامل تحميل اختياري +90 ج.م)',
-  ];
+  // 10. Cargo Moving (انقل أشيائك — only if parcels is enabled)
+  const cargoSummary = isSvcActive('parcels')
+    ? [
+        'تروسيكل (حتى 450 كجم — كراتين، غسالة، بوتاجاز، مكتب صغير): بداية 55 ج.م + 10 ج.م/كم (حد أدنى 70 ج.م، عامل تحميل اختياري +75 ج.م)',
+        'ربع نقل (حتى 1500 كجم — عفش كامل، غرف نوم، ثلاجة كبيرة): بداية 140 ج.م + 18 ج.م/كم (حد أدنى 170 ج.م، عامل تحميل اختياري +90 ج.م)',
+      ]
+    : [];
 
-  // 11. Intercity Travel
-  const travelRows = safeAll<Record<string, any>>(
-    `SELECT travel_type, from_city, to_city, departure_time, price, available_seats, car_model
-     FROM travel_trips
-     WHERE status = 'active' AND available_seats > 0
-     ORDER BY created_at DESC LIMIT 10`
-  );
+  // 11. Intercity Travel (only if travel is enabled)
+  const travelRows = isSvcActive('travel')
+    ? safeAll<Record<string, any>>(
+        `SELECT travel_type, from_city, to_city, departure_time, price, available_seats, car_model
+         FROM travel_trips
+         WHERE status = 'active' AND available_seats > 0
+         ORDER BY created_at DESC LIMIT 8`
+      )
+    : [];
   const travelSummary = travelRows.map((t) => {
     const kind = t.travel_type === 'private' ? 'رحلة خاصة' : 'سفر جماعي';
     return `${kind}: ${t.from_city} ← ${t.to_city} | الموعد: ${t.departure_time} | السعر: ${t.price} ج.م | مقاعد متاحة: ${t.available_seats}${t.car_model ? ` (${t.car_model})` : ''}`;
   });
 
-  // 12. Otlobha Market
-  const mktCountRow = safeGet<{ cnt: number }>(
-    `SELECT COUNT(*) AS cnt FROM market_listings WHERE moderation_status = 'approved'`
-  );
+  // 12. Otlobha Market (only if market is enabled)
+  const marketEnabled = isSvcActive('market');
+  const mktCountRow = marketEnabled
+    ? safeGet<{ cnt: number }>(`SELECT COUNT(*) AS cnt FROM market_listings WHERE moderation_status = 'approved'`)
+    : undefined;
   const marketTotalCount = Number(mktCountRow?.cnt || 0);
-  const marketRows = safeAll<Record<string, any>>(
-    `SELECT title, price, category_ar, zone_name, condition, is_negotiable
-     FROM market_listings WHERE moderation_status = 'approved'
-     ORDER BY created_at DESC LIMIT 8`
-  );
+  const marketRows = marketEnabled
+    ? safeAll<Record<string, any>>(
+        `SELECT title, price, category_ar, zone_name, condition, is_negotiable
+         FROM market_listings WHERE moderation_status = 'approved'
+         ORDER BY created_at DESC LIMIT 6`
+      )
+    : [];
   const marketSummary = marketRows.map(
     (m) =>
       `${m.title} — ${m.price} ج.م (${m.condition === 'new' ? 'جديد' : 'مستعمل'} · ${m.category_ar} · ${m.zone_name}${Number(m.is_negotiable) === 1 ? ' · قابل للتفاوض' : ''})`
@@ -404,18 +427,17 @@ export function getLivePlatformSnapshot(): LivePlatformSnapshot {
   }
 
   const recentServiceUpdates = safeAll<Record<string, any>>(
-    `SELECT name_ar, is_enabled FROM service_configs ORDER BY updated_at DESC LIMIT 4`
+    `SELECT name_ar FROM service_configs WHERE is_enabled = 1 AND service_key != 'wallet' ORDER BY updated_at DESC LIMIT 4`
   );
   if (recentServiceUpdates.length > 0) {
     recentUpdatesSummary.push(
-      `آخر حالة تحديث للخدمات: ${recentServiceUpdates
-        .map((s) => `${s.name_ar} (${Number(s.is_enabled) === 1 ? 'مفعلة' : 'موقوفة'})`)
-        .join('، ')}`
+      `خدمات مفعلة حديثًا: ${recentServiceUpdates.map((s) => String(s.name_ar || '')).join('، ')}`
     );
   }
 
   const snapshot: LivePlatformSnapshot = {
     generatedAtIso: new Date().toISOString(),
+    enabledServiceKeys,
     servicesSummary,
     zonesSummary,
     pricingRulesSummary,

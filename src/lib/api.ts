@@ -1239,15 +1239,21 @@ export const api = {
     const body = JSON.stringify({ message, history: history || [] });
     let lastErr: unknown = null;
     for (let attempt = 1; attempt <= 2; attempt++) {
+      const controller = new AbortController();
+      const timeoutId = setTimeout(() => controller.abort(), 25_000);
       try {
         return await request<AssistantResp>('/api/storefront/assistant', {
           method: 'POST',
           cache: 'no-store',
           body,
+          signal: controller.signal,
         });
       } catch (err: any) {
-        lastErr = err;
-        const msg = String(err?.message || '');
+        lastErr =
+          err?.name === 'AbortError'
+            ? new Error('استغرق المساعد الذكي وقتًا أطول من المعتاد. يرجى إعادة المحاولة.')
+            : err;
+        const msg = String((lastErr as Error)?.message || '');
         const isTransient =
           attempt === 1 &&
           (msg.includes('ضغط') ||
@@ -1255,8 +1261,10 @@ export const api = {
             msg.includes('مؤقت') ||
             msg.includes('وقتًا أطول') ||
             msg.includes('Failed to fetch'));
-        if (!isTransient) throw err;
-        await new Promise((r) => setTimeout(r, 900));
+        if (!isTransient) throw lastErr;
+        await new Promise((r) => setTimeout(r, 500));
+      } finally {
+        clearTimeout(timeoutId);
       }
     }
     throw lastErr instanceof Error ? lastErr : new Error('تعذر الاتصال بالمساعد الذكي حاليًا.');

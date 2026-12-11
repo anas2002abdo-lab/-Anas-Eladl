@@ -652,6 +652,22 @@ class _CaptainShellState extends State<CaptainShell> with WidgetsBindingObserver
         if (walletRes['availability_status'] != null) {
           nextCap['availability_status'] = walletRes['availability_status'].toString();
         }
+        if (walletRes['cash_due_to_platform'] is num) {
+          nextCap['cash_due_to_platform'] = (walletRes['cash_due_to_platform'] as num).toDouble();
+          nextCap['cash_on_hand'] = (walletRes['cash_due_to_platform'] as num).toDouble();
+        }
+        if (walletRes['today_orders_count'] is num) {
+          nextCap['today_orders_count'] = (walletRes['today_orders_count'] as num).toInt();
+        }
+        if (walletRes['today_earnings'] is num) {
+          nextCap['today_earnings'] = (walletRes['today_earnings'] as num).toDouble();
+        }
+        if (walletRes['open_orders_count'] is num) {
+          nextCap['open_orders_count'] = (walletRes['open_orders_count'] as num).toInt();
+        }
+        if (walletRes['rating_count'] is num) {
+          nextCap['rating_count'] = (walletRes['rating_count'] as num).toInt();
+        }
       }
       if (nextCap != null) {
         unawaited(api.persistCaptainSnapshot(Map<String, dynamic>.from(nextCap)));

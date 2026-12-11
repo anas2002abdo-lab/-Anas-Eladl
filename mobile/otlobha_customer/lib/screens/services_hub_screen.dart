@@ -326,77 +326,63 @@ class ServicesHubScreen extends StatelessWidget {
       },
     ];
 
+    final visibleCards = cards.where((c) => _isServiceEnabled(serviceMap, c['key'] as String)).toList();
+
     return ListView(
       padding: const EdgeInsets.all(14),
       children: [
         const Text('جميع خدمات اطلبها – المنزلة', style: TextStyle(fontSize: 16, fontWeight: FontWeight.bold)),
         const SizedBox(height: 10),
-        ...cards.map((c) {
-          final key = c['key'] as String;
-          final cfg = serviceMap[key];
-          final enabled = _isServiceEnabled(serviceMap, key);
-          final displayTitle = ((cfg?['name_ar'] ?? '').toString().trim().isNotEmpty)
-              ? cfg!['name_ar'].toString().trim()
-              : c['title'] as String;
-          final color = c['color'] as Color;
-          return Card(
-            margin: const EdgeInsets.only(bottom: 10),
-            child: ListTile(
-              contentPadding: const EdgeInsets.symmetric(horizontal: 14, vertical: 8),
-              leading: Container(
-                width: 46,
-                height: 46,
-                decoration: BoxDecoration(
-                  color: enabled ? color : Colors.grey.shade500,
-                  borderRadius: BorderRadius.circular(12),
-                ),
-                child: Icon(c['icon'] as IconData, color: Colors.white),
+        if (visibleCards.isEmpty)
+          const Padding(
+            padding: EdgeInsets.symmetric(vertical: 36),
+            child: Center(
+              child: Text(
+                'لا توجد خدمات مفعّلة حاليًا.',
+                style: TextStyle(fontSize: 14, fontWeight: FontWeight.w600, color: Color(0xFF64748B)),
               ),
-              title: Row(
-                children: [
-                  Expanded(
-                    child: Text(displayTitle, style: const TextStyle(fontWeight: FontWeight.bold, fontSize: 14)),
-                  ),
-                  if (!enabled)
-                    Container(
-                      padding: const EdgeInsets.symmetric(horizontal: 8, vertical: 3),
-                      decoration: BoxDecoration(
-                        color: const Color(0xFFFEF2F2),
-                        borderRadius: BorderRadius.circular(8),
-                        border: Border.all(color: const Color(0xFFFCA5A5)),
-                      ),
-                      child: const Text(
-                        'متوقفة مؤقتاً',
-                        style: TextStyle(color: Color(0xFFB91C1C), fontSize: 10.5, fontWeight: FontWeight.bold),
-                      ),
-                    ),
-                ],
-              ),
-              subtitle: Padding(
-                padding: const EdgeInsets.only(top: 4),
-                child: Text(
-                  enabled ? (c['desc'] as String) : _pausedMessageFor(serviceMap, key),
-                  style: TextStyle(
-                    fontSize: 12,
-                    color: enabled ? null : const Color(0xFFB45309),
-                  ),
-                ),
-              ),
-              trailing: const Icon(Icons.chevron_left),
-              onTap: () {
-                if (!enabled) {
-                  _showPausedDialog(context, displayTitle, _pausedMessageFor(serviceMap, key));
-                  return;
-                }
-                if (c['sub'] == 'free') {
-                  onOpenFreeOrderCart();
-                } else {
-                  onSelectSubView(c['sub'] as String);
-                }
-              },
             ),
-          );
-        }),
+          )
+        else
+          ...visibleCards.map((c) {
+            final key = c['key'] as String;
+            final cfg = serviceMap[key];
+            final displayTitle = ((cfg?['name_ar'] ?? '').toString().trim().isNotEmpty)
+                ? cfg!['name_ar'].toString().trim()
+                : c['title'] as String;
+            final color = c['color'] as Color;
+            return Card(
+              margin: const EdgeInsets.only(bottom: 10),
+              child: ListTile(
+                contentPadding: const EdgeInsets.symmetric(horizontal: 14, vertical: 8),
+                leading: Container(
+                  width: 46,
+                  height: 46,
+                  decoration: BoxDecoration(
+                    color: color,
+                    borderRadius: BorderRadius.circular(12),
+                  ),
+                  child: Icon(c['icon'] as IconData, color: Colors.white),
+                ),
+                title: Text(displayTitle, style: const TextStyle(fontWeight: FontWeight.bold, fontSize: 14)),
+                subtitle: Padding(
+                  padding: const EdgeInsets.only(top: 4),
+                  child: Text(
+                    c['desc'] as String,
+                    style: const TextStyle(fontSize: 12),
+                  ),
+                ),
+                trailing: const Icon(Icons.chevron_left),
+                onTap: () {
+                  if (c['sub'] == 'free') {
+                    onOpenFreeOrderCart();
+                  } else {
+                    onSelectSubView(c['sub'] as String);
+                  }
+                },
+              ),
+            );
+          }),
       ],
     );
   }

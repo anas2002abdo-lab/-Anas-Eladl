@@ -30,6 +30,7 @@ Future<void> showStorefrontAssistantSheet({
   required void Function(String serviceKey) onOpenService,
   required void Function(String brand) onSelectBrand,
   required void Function(String merchantId, String merchantName) onSelectStore,
+  Set<String>? enabledServiceKeys,
 }) async {
   await showModalBottomSheet<void>(
     context: context,
@@ -37,6 +38,7 @@ Future<void> showStorefrontAssistantSheet({
     backgroundColor: Colors.transparent,
     builder: (ctx) => _StorefrontAssistantSheetBody(
       api: api,
+      enabledServiceKeys: enabledServiceKeys,
       getCartCount: getCartCount,
       onAddProduct: onAddProduct,
       onOpenCart: () {
@@ -65,6 +67,7 @@ Future<void> showStorefrontAssistantSheet({
 
 class _StorefrontAssistantSheetBody extends StatefulWidget {
   final OtlobhaCustomerApi api;
+  final Set<String>? enabledServiceKeys;
   final int Function() getCartCount;
   final void Function(Map<String, dynamic> product, int delta) onAddProduct;
   final VoidCallback onOpenCart;
@@ -75,6 +78,7 @@ class _StorefrontAssistantSheetBody extends StatefulWidget {
 
   const _StorefrontAssistantSheetBody({
     required this.api,
+    this.enabledServiceKeys,
     required this.getCartCount,
     required this.onAddProduct,
     required this.onOpenCart,
@@ -92,14 +96,14 @@ class _StorefrontAssistantSheetBodyState extends State<_StorefrontAssistantSheet
   static final List<_AssistantChatMessage> _sessionMessages = [
     _AssistantChatMessage(
       isUser: false,
-      text: 'أهلًا بك في مساعد اطلبها الذكي! أنا على دراية كاملة بكل منظومة اطلبها وتحديثاتها الفورية: المتاجر والعروض والكوبونات، الوصفات الذكية، الصيدليات، المشاوير، الطرود، نقل الأثاث والأغراض، الصنايعية والخدمات المنزلية، السفر بين المحافظات، وسوق اطلبها. اسألني عن أي شيء!',
+      text: 'أهلًا بك في مساعد اطلبها الذكي! أنا مطّلع لحظيًا على كل خدمات وعروض وتحديثات المنصة المفعّلة الآن. اسألني عن أي منتج أو عرض أو خدمة متاحة وسأساعدك فورًا!',
     ),
   ];
   static List<String> _sessionQuickPrompts = [
     'إيه الجديد في المنصة النهاردة؟',
     'أرخص العروض والكوبونات',
-    'عايز صنايعي أو سباك',
-    'أسعار المشاوير والسفر ونقل العفش',
+    'عايز أطلب من أقرب متجر',
+    'رشحلي منتجات بأسعار حلوة',
   ];
 
   List<String> get _quickPrompts => _sessionQuickPrompts;
@@ -111,6 +115,15 @@ class _StorefrontAssistantSheetBodyState extends State<_StorefrontAssistantSheet
 
   bool _sending = false;
 
+  bool _isServiceVisible(String serviceKey) {
+    if (serviceKey == 'wallet') return false;
+    if (serviceKey == 'offers' || serviceKey == 'orders' || serviceKey == 'support') return true;
+    final enabled = widget.enabledServiceKeys;
+    if (enabled == null) return true;
+    final configKey = serviceKey == 'cargo_move' ? 'parcels' : serviceKey;
+    return enabled.contains(configKey);
+  }
+
   void _resetConversation() {
     if (_sending) return;
     setState(() {
@@ -118,13 +131,13 @@ class _StorefrontAssistantSheetBodyState extends State<_StorefrontAssistantSheet
         ..clear()
         ..add(_AssistantChatMessage(
           isUser: false,
-          text: 'أهلًا بك في مساعد اطلبها الذكي! أنا على دراية كاملة بكل منظومة اطلبها وتحديثاتها الفورية: المتاجر والعروض والكوبونات، الوصفات الذكية، الصيدليات، المشاوير، الطرود، نقل الأثاث والأغراض، الصنايعية والخدمات المنزلية، السفر بين المحافظات، وسوق اطلبها. اسألني عن أي شيء!',
+          text: 'أهلًا بك في مساعد اطلبها الذكي! أنا مطّلع لحظيًا على كل خدمات وعروض وتحديثات المنصة المفعّلة الآن. اسألني عن أي منتج أو عرض أو خدمة متاحة وسأساعدك فورًا!',
         ));
       _sessionQuickPrompts = [
         'إيه الجديد في المنصة النهاردة؟',
         'أرخص العروض والكوبونات',
-        'عايز صنايعي أو سباك',
-        'أسعار المشاوير والسفر ونقل العفش',
+        'عايز أطلب من أقرب متجر',
+        'رشحلي منتجات بأسعار حلوة',
       ];
     });
   }
@@ -231,6 +244,10 @@ class _StorefrontAssistantSheetBodyState extends State<_StorefrontAssistantSheet
         _sending = false;
       });
       _scrollToBottom();
+    } finally {
+      if (mounted && _sending) {
+        setState(() => _sending = false);
+      }
     }
   }
 
@@ -336,93 +353,102 @@ class _StorefrontAssistantSheetBodyState extends State<_StorefrontAssistantSheet
                 ),
               ),
 
-              // Quick Services Launcher Strip
-              Container(
-                color: Colors.white,
-                padding: const EdgeInsets.symmetric(horizontal: 12, vertical: 9),
-                child: SingleChildScrollView(
-                  scrollDirection: Axis.horizontal,
-                  child: Row(
-                    children: [
+              // Quick Services Launcher Strip (only active/enabled services)
+              Builder(
+                builder: (_) {
+                  final chips = <Widget>[
+                    if (_isServiceVisible('free_order'))
                       _serviceChip(
                         icon: Icons.edit_note_rounded,
                         label: 'طلب نصي حر',
                         color: const Color(0xFFA92224),
                         onTap: widget.onOpenFreeOrder,
                       ),
-                      const SizedBox(width: 8),
+                    if (_isServiceVisible('stores'))
                       _serviceChip(
                         icon: Icons.storefront_rounded,
                         label: 'المتاجر',
                         color: const Color(0xFFEA580C),
                         onTap: () => widget.onOpenService('stores'),
                       ),
-                      const SizedBox(width: 8),
+                    if (_isServiceVisible('recipes'))
                       _serviceChip(
                         icon: Icons.restaurant_menu_rounded,
                         label: 'الوصفات الذكية',
                         color: const Color(0xFFBE123C),
                         onTap: () => widget.onOpenService('recipes'),
                       ),
-                      const SizedBox(width: 8),
+                    if (_isServiceVisible('pharmacy'))
                       _serviceChip(
                         icon: Icons.medication_rounded,
                         label: 'الصيدليات',
                         color: const Color(0xFF0D9488),
                         onTap: () => widget.onOpenService('pharmacy'),
                       ),
-                      const SizedBox(width: 8),
+                    if (_isServiceVisible('rides'))
                       _serviceChip(
                         icon: Icons.directions_car_rounded,
                         label: 'مشوار',
                         color: const Color(0xFFD97706),
                         onTap: () => widget.onOpenService('rides'),
                       ),
-                      const SizedBox(width: 8),
+                    if (_isServiceVisible('parcels'))
                       _serviceChip(
                         icon: Icons.inventory_2_rounded,
                         label: 'اطلبها طرود',
                         color: const Color(0xFF0F172A),
                         onTap: () => widget.onOpenService('parcels'),
                       ),
-                      const SizedBox(width: 8),
+                    if (_isServiceVisible('cargo_move'))
                       _serviceChip(
                         icon: Icons.local_shipping_rounded,
                         label: 'انقل أشيائك',
                         color: const Color(0xFFB45309),
                         onTap: () => widget.onOpenService('cargo_move'),
                       ),
-                      const SizedBox(width: 8),
+                    if (_isServiceVisible('home_services'))
                       _serviceChip(
                         icon: Icons.handyman_rounded,
                         label: 'الصنايعية',
                         color: const Color(0xFF0F766E),
                         onTap: () => widget.onOpenService('home_services'),
                       ),
-                      const SizedBox(width: 8),
+                    if (_isServiceVisible('travel'))
                       _serviceChip(
                         icon: Icons.commute_rounded,
                         label: 'حجز السفر',
                         color: const Color(0xFF4338CA),
                         onTap: () => widget.onOpenService('travel'),
                       ),
-                      const SizedBox(width: 8),
+                    if (_isServiceVisible('market'))
                       _serviceChip(
                         icon: Icons.shopping_bag_rounded,
                         label: 'سوق اطلبها',
                         color: const Color(0xFF4F46E5),
                         onTap: () => widget.onOpenService('market'),
                       ),
-                      const SizedBox(width: 8),
-                      _serviceChip(
-                        icon: Icons.local_offer_rounded,
-                        label: 'العروض والكوبونات',
-                        color: const Color(0xFF15803D),
-                        onTap: () => widget.onOpenService('offers'),
-                      ),
-                    ],
-                  ),
-                ),
+                    _serviceChip(
+                      icon: Icons.local_offer_rounded,
+                      label: 'العروض والكوبونات',
+                      color: const Color(0xFF15803D),
+                      onTap: () => widget.onOpenService('offers'),
+                    ),
+                  ];
+                  if (chips.isEmpty) return const SizedBox.shrink();
+                  final spaced = <Widget>[];
+                  for (var i = 0; i < chips.length; i++) {
+                    if (i > 0) spaced.add(const SizedBox(width: 8));
+                    spaced.add(chips[i]);
+                  }
+                  return Container(
+                    color: Colors.white,
+                    padding: const EdgeInsets.symmetric(horizontal: 12, vertical: 9),
+                    child: SingleChildScrollView(
+                      scrollDirection: Axis.horizontal,
+                      child: Row(children: spaced),
+                    ),
+                  );
+                },
               ),
 
               // Chat Messages
@@ -644,6 +670,7 @@ class _StorefrontAssistantSheetBodyState extends State<_StorefrontAssistantSheet
   }
 
   Widget _buildSuggestedServiceAction(String serviceKey) {
+    if (!_isServiceVisible(serviceKey)) return const SizedBox.shrink();
     final (label, icon, onTap) = switch (serviceKey) {
       'free_order' => ('افتح الطلب النصي الحر', Icons.edit_note_rounded, widget.onOpenFreeOrder),
       'stores' => ('تصفّح المتاجر والمطاعم', Icons.storefront_rounded, () => widget.onOpenService('stores')),

@@ -46,6 +46,7 @@ interface Props {
   onOpenProduct: (productId: string, orderedList?: StorefrontProductCard[]) => void;
   onAddProduct: (product: StorefrontProductCard) => void;
   onOpenService: (service: AssistantServiceKey) => void;
+  enabledServices?: Record<string, boolean>;
 }
 
 interface AssistantMessage {
@@ -90,14 +91,24 @@ export const OtlobhaSmartAssistantModal: React.FC<Props> = ({
   onOpenProduct,
   onAddProduct,
   onOpenService,
+  enabledServices,
 }) => {
+  const isServiceVisible = (key: AssistantServiceKey): boolean => {
+    if (key === 'wallet') return false;
+    if (key === 'offers' || key === 'orders' || key === 'support') return true;
+    const configKey = key === 'cargo_move' ? 'parcels' : key;
+    return enabledServices?.[configKey] !== false;
+  };
+  const visibleBarServices = (Object.keys(SERVICE_META) as AssistantServiceKey[]).filter(
+    (key) => SERVICE_META[key].showInBar && isServiceVisible(key)
+  );
   const [input, setInput] = useState('');
   const [busy, setBusy] = useState(false);
   const [quickPrompts, setQuickPrompts] = useState<string[]>(DEFAULT_QUICK_PROMPTS);
   const [messages, setMessages] = useState<AssistantMessage[]>([
     {
       role: 'assistant',
-      text: 'أهلاً بك في مساعد اطلبها الذكي! أنا مطّلع لحظيًا على كل خدمات وتحديثات اطلبها: المتاجر والعروض والكوبونات، الوصفات الذكية، الصيدلية، المشاوير، الطرود، نقل الأثاث والأغراض، الصنايعية والخدمات المنزلية، السفر بين المحافظات، وسوق اطلبها. اسألني عن أي شيء!',
+      text: 'أهلاً بك في مساعد اطلبها الذكي! أنا مطّلع لحظيًا على كل خدمات وتحديثات وعروض المنصة المفعّلة الآن. اسألني عن أي منتج أو عرض أو خدمة متاحة وسأساعدك فورًا!',
     },
   ]);
 
@@ -222,10 +233,9 @@ export const OtlobhaSmartAssistantModal: React.FC<Props> = ({
         </div>
 
         {/* Quick Otlobha Services Launcher */}
-        <div className="bg-white border-b border-slate-200 px-4 py-2.5 flex gap-2 overflow-x-auto no-scrollbar">
-          {(Object.keys(SERVICE_META) as AssistantServiceKey[])
-            .filter((key) => SERVICE_META[key].showInBar)
-            .map((key) => {
+        {visibleBarServices.length > 0 && (
+          <div className="bg-white border-b border-slate-200 px-4 py-2.5 flex gap-2 overflow-x-auto no-scrollbar">
+            {visibleBarServices.map((key) => {
               const meta = SERVICE_META[key];
               const Icon = meta.icon;
               return (
@@ -243,7 +253,8 @@ export const OtlobhaSmartAssistantModal: React.FC<Props> = ({
                 </button>
               );
             })}
-        </div>
+          </div>
+        )}
 
         {/* Messages Feed */}
         <div ref={feedRef} className="flex-1 overflow-y-auto p-4 space-y-3">
@@ -278,7 +289,7 @@ export const OtlobhaSmartAssistantModal: React.FC<Props> = ({
                 )}
               </div>
 
-              {m.suggestedService && SERVICE_META[m.suggestedService] && (
+              {m.suggestedService && SERVICE_META[m.suggestedService] && isServiceVisible(m.suggestedService) && (
                 <button
                   type="button"
                   onClick={() => {

@@ -1977,13 +1977,13 @@ class OtlobhaCustomerApi {
           body: encodedBody,
         ),
         json: true,
-        timeout: const Duration(seconds: 48),
+        timeout: const Duration(seconds: 25),
       );
       if (res.statusCode != 502 && res.statusCode != 503 && res.statusCode != 504) {
         break;
       }
       if (attempt == 0) {
-        await Future.delayed(const Duration(milliseconds: 900));
+        await Future.delayed(const Duration(milliseconds: 500));
       }
     }
     return _decode(res, endpointHint: '/api/storefront/assistant');

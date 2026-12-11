@@ -1057,6 +1057,40 @@ class _CustomerShellState extends State<CustomerShell> with WidgetsBindingObserv
               _silentSync();
               return;
             }
+            if (type == 'services:updated') {
+              final rawService = payload['service'];
+              if (rawService is Map) {
+                final svcKey = (rawService['service_key'] ?? '').toString().trim();
+                final currentServices = _bootstrap['services'];
+                if (svcKey.isNotEmpty && currentServices is List) {
+                  var replaced = false;
+                  final nextServices = currentServices.map((item) {
+                    if (item is Map && (item['service_key'] ?? '').toString().trim() == svcKey) {
+                      replaced = true;
+                      return Map<String, dynamic>.from(rawService);
+                    }
+                    return item;
+                  }).toList();
+                  if (!replaced) {
+                    nextServices.add(Map<String, dynamic>.from(rawService));
+                  }
+                  if (mounted) {
+                    setState(() {
+                      _bootstrap = <String, dynamic>{..._bootstrap, 'services': nextServices};
+                      if (_serviceSubView == svcKey &&
+                          !(rawService['is_enabled'] == true ||
+                              rawService['is_enabled'] == 1 ||
+                              rawService['is_enabled'] == '1' ||
+                              rawService['is_enabled'] == 'true')) {
+                        _serviceSubView = 'hub';
+                      }
+                    });
+                  }
+                }
+              }
+              _silentSync();
+              return;
+            }
             if (type == 'merchant:status_changed' || type == 'merchant:updated') {
               final merId = (payload['merchant_id'] ?? '').toString();
               final rawOpen = payload.containsKey('is_open_now') ? payload['is_open_now'] : payload['is_open'];
@@ -1836,10 +1870,38 @@ class _CustomerShellState extends State<CustomerShell> with WidgetsBindingObserv
     );
   }
 
+  bool _isServiceEnabled(String key) {
+    final rawServices = (_bootstrap['services'] as List?) ?? const [];
+    for (final s in rawServices) {
+      if (s is Map && (s['service_key'] ?? '').toString().trim() == key) {
+        final v = s['is_enabled'];
+        return v == true || v == 1 || v == '1' || v == 'true';
+      }
+    }
+    return true;
+  }
+
+  Set<String>? _enabledServiceKeys() {
+    final rawServices = (_bootstrap['services'] as List?) ?? const [];
+    if (rawServices.isEmpty) return null;
+    final keys = <String>{};
+    for (final s in rawServices) {
+      if (s is Map) {
+        final key = (s['service_key'] ?? '').toString().trim();
+        final v = s['is_enabled'];
+        if (key.isNotEmpty && (v == true || v == 1 || v == '1' || v == 'true')) {
+          keys.add(key);
+        }
+      }
+    }
+    return keys;
+  }
+
   void _openSmartAssistant() {
     showStorefrontAssistantSheet(
       context: context,
       api: api,
+      enabledServiceKeys: _enabledServiceKeys(),
       getCartCount: () => _quickCart.values.fold<int>(0, (sum, q) => sum + q),
       onAddProduct: _onQuickAdd,
       onOpenCart: () {
@@ -3355,88 +3417,97 @@ class _CustomerShellState extends State<CustomerShell> with WidgetsBindingObserv
                 _switchTab(2, serviceSubView: 'hub');
               },
             ),
-            ListTile(
-              dense: true,
-              leading: const Icon(Icons.storefront, color: Color(0xFFEA580C)),
-              title: const Text('المتاجر والمطاعم المعتمدة', style: TextStyle(fontWeight: FontWeight.w600)),
-              onTap: () {
-                Navigator.pop(context);
-                _switchTab(2, serviceSubView: 'stores');
-              },
-            ),
-            ListTile(
-              dense: true,
-              leading: const Icon(Icons.favorite_rounded, color: Color(0xFFA92224)),
-              title: const Text('المتاجر المفضلة والمتابعة', style: TextStyle(fontWeight: FontWeight.w600)),
-              onTap: () {
-                Navigator.pop(context);
-                _openFollowedStores();
-              },
-            ),
-            ListTile(
-              dense: true,
-              leading: const Icon(Icons.medication, color: Color(0xFF0D9488)),
-              title: const Text('الصيدلية والروشتة', style: TextStyle(fontWeight: FontWeight.w600)),
-              onTap: () {
-                Navigator.pop(context);
-                _switchTab(2, serviceSubView: 'pharmacy');
-              },
-            ),
-            ListTile(
-              dense: true,
-              leading: const Icon(Icons.directions_car, color: Color(0xFFD97706)),
-              title: const Text('اطلبها مشوار', style: TextStyle(fontWeight: FontWeight.w600)),
-              onTap: () {
-                Navigator.pop(context);
-                _switchTab(2, serviceSubView: 'rides');
-              },
-            ),
-            ListTile(
-              dense: true,
-              leading: const Icon(Icons.commute_rounded, color: Color(0xFF4F46E5)),
-              title: const Text('حجز للسفر (بين المحافظات)', style: TextStyle(fontWeight: FontWeight.w600)),
-              onTap: () {
-                Navigator.pop(context);
-                _switchTab(2, serviceSubView: 'travel');
-              },
-            ),
-            ListTile(
-              dense: true,
-              leading: const Icon(Icons.inventory_2, color: Color(0xFFEA580C)),
-              title: const Text('اطلبها طرود (طرود + انقل أشيائك)', style: TextStyle(fontWeight: FontWeight.w600)),
-              onTap: () {
-                Navigator.pop(context);
-                _switchTab(2, serviceSubView: 'parcels');
-              },
-            ),
-            ListTile(
-              dense: true,
-              leading: const Icon(Icons.handyman, color: Color(0xFF0F766E)),
-              title: const Text('اطلبها خدمات (صنايعية وفنيون)', style: TextStyle(fontWeight: FontWeight.w600)),
-              onTap: () {
-                Navigator.pop(context);
-                _switchTab(2, serviceSubView: 'home_services');
-              },
-            ),
-            ListTile(
-              dense: true,
-              leading: const Icon(Icons.shopping_bag, color: Color(0xFF4F46E5)),
-              title: const Text('سوق اطلبها', style: TextStyle(fontWeight: FontWeight.w600)),
-              onTap: () {
-                Navigator.pop(context);
-                _switchTab(2, serviceSubView: 'market');
-              },
-            ),
-            ListTile(
-              dense: true,
-              leading: const Icon(Icons.edit_note, color: Color(0xFFE11D48)),
-              title: const Text('طلب نصي حر', style: TextStyle(fontWeight: FontWeight.w600)),
-              onTap: () {
-                Navigator.pop(context);
-                _orderChannel = 'free_text';
-                _switchTab(3);
-              },
-            ),
+            if (_isServiceEnabled('stores'))
+              ListTile(
+                dense: true,
+                leading: const Icon(Icons.storefront, color: Color(0xFFEA580C)),
+                title: const Text('المتاجر والمطاعم المعتمدة', style: TextStyle(fontWeight: FontWeight.w600)),
+                onTap: () {
+                  Navigator.pop(context);
+                  _switchTab(2, serviceSubView: 'stores');
+                },
+              ),
+            if (_isServiceEnabled('stores'))
+              ListTile(
+                dense: true,
+                leading: const Icon(Icons.favorite_rounded, color: Color(0xFFA92224)),
+                title: const Text('المتاجر المفضلة والمتابعة', style: TextStyle(fontWeight: FontWeight.w600)),
+                onTap: () {
+                  Navigator.pop(context);
+                  _openFollowedStores();
+                },
+              ),
+            if (_isServiceEnabled('pharmacy'))
+              ListTile(
+                dense: true,
+                leading: const Icon(Icons.medication, color: Color(0xFF0D9488)),
+                title: const Text('الصيدلية والروشتة', style: TextStyle(fontWeight: FontWeight.w600)),
+                onTap: () {
+                  Navigator.pop(context);
+                  _switchTab(2, serviceSubView: 'pharmacy');
+                },
+              ),
+            if (_isServiceEnabled('rides'))
+              ListTile(
+                dense: true,
+                leading: const Icon(Icons.directions_car, color: Color(0xFFD97706)),
+                title: const Text('اطلبها مشوار', style: TextStyle(fontWeight: FontWeight.w600)),
+                onTap: () {
+                  Navigator.pop(context);
+                  _switchTab(2, serviceSubView: 'rides');
+                },
+              ),
+            if (_isServiceEnabled('travel'))
+              ListTile(
+                dense: true,
+                leading: const Icon(Icons.commute_rounded, color: Color(0xFF4F46E5)),
+                title: const Text('حجز للسفر (بين المحافظات)', style: TextStyle(fontWeight: FontWeight.w600)),
+                onTap: () {
+                  Navigator.pop(context);
+                  _switchTab(2, serviceSubView: 'travel');
+                },
+              ),
+            if (_isServiceEnabled('parcels'))
+              ListTile(
+                dense: true,
+                leading: const Icon(Icons.inventory_2, color: Color(0xFFEA580C)),
+                title: const Text('اطلبها طرود (طرود + انقل أشيائك)', style: TextStyle(fontWeight: FontWeight.w600)),
+                onTap: () {
+                  Navigator.pop(context);
+                  _switchTab(2, serviceSubView: 'parcels');
+                },
+              ),
+            if (_isServiceEnabled('home_services'))
+              ListTile(
+                dense: true,
+                leading: const Icon(Icons.handyman, color: Color(0xFF0F766E)),
+                title: const Text('اطلبها خدمات (صنايعية وفنيون)', style: TextStyle(fontWeight: FontWeight.w600)),
+                onTap: () {
+                  Navigator.pop(context);
+                  _switchTab(2, serviceSubView: 'home_services');
+                },
+              ),
+            if (_isServiceEnabled('market'))
+              ListTile(
+                dense: true,
+                leading: const Icon(Icons.shopping_bag, color: Color(0xFF4F46E5)),
+                title: const Text('سوق اطلبها', style: TextStyle(fontWeight: FontWeight.w600)),
+                onTap: () {
+                  Navigator.pop(context);
+                  _switchTab(2, serviceSubView: 'market');
+                },
+              ),
+            if (_isServiceEnabled('free_order'))
+              ListTile(
+                dense: true,
+                leading: const Icon(Icons.edit_note, color: Color(0xFFE11D48)),
+                title: const Text('طلب نصي حر', style: TextStyle(fontWeight: FontWeight.w600)),
+                onTap: () {
+                  Navigator.pop(context);
+                  _orderChannel = 'free_text';
+                  _switchTab(3);
+                },
+              ),
             const Divider(),
             const Padding(
               padding: EdgeInsets.fromLTRB(16, 6, 16, 4),

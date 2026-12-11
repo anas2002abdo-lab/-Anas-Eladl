@@ -91,6 +91,7 @@ interface Props {
   onDecrementProduct: (productId: string) => void;
   canAdminManageMainCategories?: boolean;
   onOpenManageMainCategories?: () => void;
+  enabledServices?: Record<string, boolean>;
 }
 
 const FALLBACK_HERO_IMAGES = [
@@ -153,7 +154,9 @@ export const OtlobhaStorefrontHome: React.FC<Props> = ({
   onDecrementProduct,
   canAdminManageMainCategories = false,
   onOpenManageMainCategories,
+  enabledServices,
 }) => {
+  const isServiceVisible = (key: string) => enabledServices?.[key] !== false;
   const [zonePickerOpen, setZonePickerOpen] = useState(false);
   const [filterDrawerOpen, setFilterDrawerOpen] = useState(false);
   const [activeSlideIdx, setActiveSlideIdx] = useState(0);
@@ -331,6 +334,8 @@ export const OtlobhaStorefrontHome: React.FC<Props> = ({
       accentText: 'text-slate-700',
     },
   ];
+
+  const visibleOtlobhaServices = otlobhaServices.filter((srv) => isServiceVisible(srv.id));
 
   return (
     <div className="relative space-y-5 pb-36" dir="rtl">
@@ -548,47 +553,49 @@ export const OtlobhaStorefrontHome: React.FC<Props> = ({
       </section>
 
       {/* 2. SERVICES DIRECTLY BELOW HERO (Ad Banners Permanently Removed — Horizontal Swipeable Cards) */}
-      <section aria-label="خدمات اطلبها" className="space-y-2.5">
-        <div className="flex items-center justify-between px-1">
-          <h2 className="text-base font-black text-slate-900">خدمات اطلبها</h2>
-          <button
-            type="button"
-            onClick={() => onOpenService('hub')}
-            className="text-xs font-extrabold text-[#A92224] hover:underline flex items-center gap-0.5 cursor-pointer"
-          >
-            <span>عرض الكل</span>
-            <ChevronLeft className="w-3.5 h-3.5" />
-          </button>
-        </div>
+      {visibleOtlobhaServices.length > 0 && (
+        <section aria-label="خدمات اطلبها" className="space-y-2.5">
+          <div className="flex items-center justify-between px-1">
+            <h2 className="text-base font-black text-slate-900">خدمات اطلبها</h2>
+            <button
+              type="button"
+              onClick={() => onOpenService('hub')}
+              className="text-xs font-extrabold text-[#A92224] hover:underline flex items-center gap-0.5 cursor-pointer"
+            >
+              <span>عرض الكل</span>
+              <ChevronLeft className="w-3.5 h-3.5" />
+            </button>
+          </div>
 
-        <div className="flex gap-3 overflow-x-auto pb-1.5 no-scrollbar snap-x">
-          {otlobhaServices.map((srv) => {
-            const Icon = srv.icon;
-            return (
-              <button
-                key={srv.id}
-                type="button"
-                onClick={() => onOpenService(srv.id)}
-                className="snap-start shrink-0 min-w-[132px] sm:min-w-[146px] bg-white hover:bg-slate-50/80 rounded-[20px] border border-slate-200/80 p-3.5 flex items-center gap-3 text-right shadow-[0_4px_16px_rgba(15,23,42,0.04)] hover:border-[#A92224]/40 transition-all duration-200 cursor-pointer active:scale-[0.98]"
-              >
-                <span
-                  className={`w-11 h-11 rounded-2xl ${srv.accentBg} ${srv.accentText} flex items-center justify-center shrink-0`}
+          <div className="flex gap-3 overflow-x-auto pb-1.5 no-scrollbar snap-x">
+            {visibleOtlobhaServices.map((srv) => {
+              const Icon = srv.icon;
+              return (
+                <button
+                  key={srv.id}
+                  type="button"
+                  onClick={() => onOpenService(srv.id)}
+                  className="snap-start shrink-0 min-w-[132px] sm:min-w-[146px] bg-white hover:bg-slate-50/80 rounded-[20px] border border-slate-200/80 p-3.5 flex items-center gap-3 text-right shadow-[0_4px_16px_rgba(15,23,42,0.04)] hover:border-[#A92224]/40 transition-all duration-200 cursor-pointer active:scale-[0.98]"
                 >
-                  <Icon className="w-5 h-5" />
-                </span>
-                <span className="min-w-0">
-                  <span className="block text-xs font-black text-slate-900 whitespace-nowrap">
-                    {srv.label}
+                  <span
+                    className={`w-11 h-11 rounded-2xl ${srv.accentBg} ${srv.accentText} flex items-center justify-center shrink-0`}
+                  >
+                    <Icon className="w-5 h-5" />
                   </span>
-                  <span className="block text-[10.5px] font-medium text-slate-500 whitespace-nowrap mt-0.5">
-                    {srv.subtitle}
+                  <span className="min-w-0">
+                    <span className="block text-xs font-black text-slate-900 whitespace-nowrap">
+                      {srv.label}
+                    </span>
+                    <span className="block text-[10.5px] font-medium text-slate-500 whitespace-nowrap mt-0.5">
+                      {srv.subtitle}
+                    </span>
                   </span>
-                </span>
-              </button>
-            );
-          })}
-        </div>
-      </section>
+                </button>
+              );
+            })}
+          </div>
+        </section>
+      )}
 
       {/* Active Scoped Filter Summary (Only when Main Category / Subcategory / Brand / Merchant filter is active) */}
       {hasScopedFilter && (
@@ -798,13 +805,15 @@ export const OtlobhaStorefrontHome: React.FC<Props> = ({
               >
                 عرض جميع المنتجات
               </button>
-              <button
-                type="button"
-                onClick={() => onOpenService('free_order')}
-                className="px-4 py-2.5 rounded-xl bg-[#FFFBEB] border border-[#F5A623] text-[#92400E] text-xs font-bold cursor-pointer"
-              >
-                طلب نصي حر
-              </button>
+              {isServiceVisible('free_order') && (
+                <button
+                  type="button"
+                  onClick={() => onOpenService('free_order')}
+                  className="px-4 py-2.5 rounded-xl bg-[#FFFBEB] border border-[#F5A623] text-[#92400E] text-xs font-bold cursor-pointer"
+                >
+                  طلب نصي حر
+                </button>
+              )}
             </div>
           </div>
         ) : (

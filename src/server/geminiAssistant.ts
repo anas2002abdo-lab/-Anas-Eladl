@@ -1,25 +1,29 @@
 import { GoogleGenAI, ThinkingLevel, Type } from '@google/genai';
 import type { AssistantEcosystemContext } from './assistantKnowledge.ts';
 
-export const OTLOBHA_ASSISTANT_MODEL = 'gemini-4-hydrogen';
-export const OTLOBHA_ASSISTANT_FALLBACK_MODEL = 'gemini-3.1-flash-lite';
+export const OTLOBHA_ASSISTANT_MODEL = 'gemini-3.5-flash-lite';
+export const OTLOBHA_ASSISTANT_FALLBACK_MODEL = 'gemini-4-hydrogen';
 
-const PER_ATTEMPT_TIMEOUT_MS = 14_000;
-const TOTAL_REQUEST_BUDGET_MS = 32_000;
-const MODEL_OVERLOAD_COOLDOWN_MS = 15_000;
-const MODEL_QUOTA_COOLDOWN_MS = 90_000;
+const PRIMARY_ATTEMPT_TIMEOUT_MS = 8_500;
+const FALLBACK_ATTEMPT_TIMEOUT_MS = 8_500;
+const FAST_RESCUE_TIMEOUT_MS = 6_500;
+const TOTAL_REQUEST_BUDGET_MS = 22_000;
+const MODEL_OVERLOAD_COOLDOWN_MS = 12_000;
+const MODEL_QUOTA_COOLDOWN_MS = 60_000;
 
 interface ModelCandidate {
   model: string;
   thinkingLevel?: ThinkingLevel;
+  timeoutMs: number;
 }
 
 const ASSISTANT_MODEL_CANDIDATES: ModelCandidate[] = [
-  { model: OTLOBHA_ASSISTANT_MODEL, thinkingLevel: ThinkingLevel.LOW },
-  { model: OTLOBHA_ASSISTANT_FALLBACK_MODEL, thinkingLevel: ThinkingLevel.MINIMAL },
+  { model: OTLOBHA_ASSISTANT_MODEL, thinkingLevel: ThinkingLevel.LOW, timeoutMs: PRIMARY_ATTEMPT_TIMEOUT_MS },
+  { model: OTLOBHA_ASSISTANT_FALLBACK_MODEL, thinkingLevel: ThinkingLevel.LOW, timeoutMs: FALLBACK_ATTEMPT_TIMEOUT_MS },
+  { model: OTLOBHA_ASSISTANT_MODEL, thinkingLevel: ThinkingLevel.MINIMAL, timeoutMs: FAST_RESCUE_TIMEOUT_MS },
 ];
 
-// Circuit breaker: deprioritize models returning 503 (15s), 429 (90s), or 404 (10m)
+// Circuit breaker: deprioritize models returning 503 (12s), 429 (60s), or 404 (10m)
 const modelCooldownUntil = new Map<string, number>();
 
 export type AssistantSuggestedService =
@@ -300,103 +304,163 @@ export async function runOtlobhaGeminiAssistant(
   const catalogBlock =
     input.catalogProducts.length > 0
       ? input.catalogProducts
-          .slice(0, 12)
+          .slice(0, 8)
           .map(
             (p) =>
               `- id:${p.id} | ${p.name_ar}${p.size_label ? ` (${p.size_label})` : ''} | ${p.effective_price} ج.م${p.is_offer ? ' (عرض)' : ''} | ${p.merchant_name || 'اطلبها'}`
           )
           .join('\n')
-      : 'لا توجد منتجات مطابقة بالكتالوج حاليًا (متاح «الطلب النصي الحر» لطلب أي منتج من أي محل فورًا).';
+      : 'لا توجد منتجات مطابقة بالكتالوج حاليًا.';
 
   const snap = input.ecosystemContext?.snapshot;
   const queryMatches = input.ecosystemContext?.queryMatchesSummary || [];
   const cust = input.ecosystemContext?.customerContext;
 
-  const categoriesBlock =
-    snap && snap.storeCategoriesSummary.length > 0
-      ? snap.storeCategoriesSummary.slice(0, 20).join('، ')
-      : input.categoryNames.length > 0
-      ? input.categoryNames.slice(0, 14).join('، ')
-      : 'المقاضي، الطازج، المشروبات، المنظفات، الصيدلية';
+  const enabledServicesSet = new Set<string>(
+    snap?.enabledServiceKeys && snap.enabledServiceKeys.length > 0
+      ? snap.enabledServiceKeys
+      : ['stores', 'pharmacy', 'rides', 'parcels', 'home_services', 'market', 'travel', 'recipes', 'free_order']
+  );
+  const isSvcOn = (k: string) => {
+    if (k === 'cargo_move') return enabledServicesSet.has('parcels');
+    if (k === 'offers' || k === 'orders' || k === 'support') return true;
+    if (k === 'wallet') return false;
+    return enabledServicesSet.has(k);
+  };
 
-  const merchantsBlock =
-    snap && snap.merchantsSummary.length > 0
-      ? `الإجمالي ${snap.merchantsTotalCount} متجر معتمد (${snap.merchantsOpenCount} مفتوح الآن): ${snap.merchantsSummary.slice(0, 14).join(' | ')}`
-      : input.merchantNames.length > 0
-      ? input.merchantNames.slice(0, 10).join('، ')
-      : 'متاجر وصيدليات المنزلة';
+  // Detect topic intent to keep prompt compact & fast while preserving full accuracy
+  const msgLower = input.message.toLowerCase();
+  const isOverview =
+    /جديد|تحديث|خدمات|متاح|تطبيق|اطلبها|بتقدم|ايه عندك|إيه عندك|ازاي|إزاي|مساعد/.test(msgLower) ||
+    msgLower.length <= 18;
+  const asksZonesOrPricing =
+    isOverview || /توصيل|رسوم|مناطق|قرى|قري|المنزلة|منطقة|سعر|بكام|كم|دليفري/.test(msgLower);
+  const asksStoresOrOffers =
+    isOverview ||
+    /متجر|متاجر|مطعم|مطاعم|محل|سوبر|بقال|عرض|عروض|خصم|كوبون|منتج|ارخص|أرخص|سعر|شراء|اكل|أكل|دواء|صيدل/.test(
+      msgLower
+    );
+  const asksRecipes = /وصف|طبخ|اكلة|أكلة|غداء|عشاء|فطار|مقادير|مطبخ/.test(msgLower);
+  const asksRides = /مشوار|مشاوير|توصيل|تاكسي|توكتوك|توك توك|موتوسيكل|عربية|رحلة/.test(msgLower);
+  const asksCargo = /نقل|عفش|اثاث|أثاث|تروسيكل|ربع نقل|اغراض|أغراض|طرود|طرد|شحن/.test(msgLower);
+  const asksHome = /صنايع|فني|سباك|كهرب|نجار|تكييف|صيان|تنظيف|نقاش|جهاز/.test(msgLower);
+  const asksTravel = /سفر|محافظ|القاهر|المنصور|مقعد|ميكروباص|حجز/.test(msgLower);
+  const asksMarket = /سوق|اعلان|إعلان|بيع|مستعمل|شقة|موبايل/.test(msgLower);
+
+  const activeServiceBullets: string[] = [];
+  if (isSvcOn('stores')) {
+    activeServiceBullets.push(
+      '• المتاجر والمطاعم: تصفح المتاجر والمطاعم ومقارنة الأسعار والطلب من عدة متاجر في طلب واحد.'
+    );
+  }
+  if (isSvcOn('free_order')) {
+    activeServiceBullets.push('• الطلب النصي الحر: كتابة أو تسجيل صوت أو صورة قائمة طلبات من أي محل.');
+  }
+  if (isSvcOn('pharmacy')) {
+    activeServiceBullets.push('• الصيدليات والروشتة: رفع الروشتة أو اسم الدواء للتسعير والتوصيل.');
+  }
+  if (isSvcOn('recipes')) {
+    activeServiceBullets.push('• الوصفات الذكية: وصفات بالخطوات وإضافة المكونات للسلة مباشرة.');
+  }
+  if (isSvcOn('rides')) {
+    activeServiceBullets.push('• اطلبها مشوار: حجز رحلات داخلية بتتبع لحظي ورمز أمان OTP.');
+  }
+  if (isSvcOn('parcels')) {
+    activeServiceBullets.push('• الطرود ونقل الأثاث (انقل أشيائك): توصيل شحنات أو حجز تروسيكل/ربع نقل مع عمال.');
+  }
+  if (isSvcOn('home_services')) {
+    activeServiceBullets.push('• اطلبها خدمات (الصنايعية): سباك، كهربائي، نجار، تكييف، تنظيف وصيانة.');
+  }
+  if (isSvcOn('travel')) {
+    activeServiceBullets.push('• حجز السفر: مقاعد سفر خاصة أو جماعية بين المحافظات.');
+  }
+  if (isSvcOn('market')) {
+    activeServiceBullets.push('• سوق اطلبها: إعلانات بيع وشراء محلية بتواصل مباشر.');
+  }
+
+  const allowedSuggestedServices = [
+    'none',
+    ...Array.from(ALLOWED_SERVICES).filter((s) => s && isSvcOn(s)),
+  ];
 
   const dynamicSections: string[] = [
-    'أنت «مساعد اطلبها الذكي» الشامل لتطبيق ومنظومة «اطلبها» في المنزلة – الدقهلية والقرى المجاورة، مصر.',
-    'أجب بسرعة ودقة ولطف باللهجة المصرية/العربية الواضحة (2-5 جمل مركزة أو نقاط قصيرة عند السؤال عن قائمة/أسعار).',
-    'أنت ملمّ بجميع خدمات ومنظومة العميل وبكل تحديث أو إضافة جديدة في المنصة لحظيًا:',
-    '1) المتاجر والمطاعم والطلب المجمع: تصفح المتاجر والأسماك والبقالة والمطاعم، مقارنة الأسعار، الشراء بالقطعة أو بالوزن، وإمكانية الجمع بين عدة متاجر في طلب واحد (رسوم توصيل أساسية 15 ج.م + رسوم المنطقة البعيدة + 5 ج.م لكل متجر إضافي + 10 ج.م للتوصيل السريع).',
-    '2) الطلب النصي الحر: كتابة أو تسجيل صوت أو رفع صورة قائمة مقاضي من أي محل ليُنفَّذ فورًا.',
-    '3) الصيدليات والروشتة: رفع صورة الروشتة أو اسم الدواء ليراجعه ويسعّره صيدلي مرخص قبل التأكيد.',
-    '4) الوصفات الذكية: تصفح وصفات الطبخ بالخطوات وإضافة مكوناتها من المتاجر للسلة بضغطة واحدة.',
-    '5) اطلبها مشوار: حجز رحلات داخلية بالمنزلة، تتبع لحظي مع الكابتن، رمز أمان OTP لبداية الرحلة، ودردشة.',
-    '6) اطلبها أي حاجة (الطرود): توصيل أي شحنة/أمانة برمز تسليم OTP للمستلم وإمكانية اختيار كابتن محدد.',
-    '7) انقل أشيائك (نقل الأثاث والأغراض): حجز تروسيكل أو ربع نقل مع إمكانية إضافة عمال تحميل وتوصية ذكية بالمركبة.',
-    '8) اطلبها خدمات (الصنايعية والفنيون): طلب سباك، كهربائي، نجار، تكييف، أجهزة، نقاشة، تنظيف بسعر معاينة واضح وOTP لإنهاء الخدمة.',
-    '9) حجز السفر: حجز مقاعد في رحلات سفر خاصة أو جماعية بين المنزلة والمحافظات.',
-    '10) سوق اطلبها: منصة إعلانات بيع وشراء محلية تظهر كمنشورات تواصل اجتماعي (اتصال مباشر + واتساب + مشاركة).',
-    '11) العروض وكوبونات الخصم، محفظة اطلبها وطرق الدفع، تتبع الطلبات والدردشة وإثبات التسليم، وتذاكر الدعم الفني.',
+    'أنت «مساعد اطلبها الذكي» لمنصة «اطلبها» في المنزلة – الدقهلية والقرى المجاورة، مصر.',
+    'قدّم إجابة ذكية، دقيقة، ومدروسة باللهجة المصرية/العربية الواضحة والمختصرة (2-4 جمل أو نقاط مركزة عند عرض أسعار/خيارات).',
+    'الخدمات المفعلة حاليًا فقط (لا تذكر أو تقترح أبدًا أي خدمة غير موجودة في هذه القائمة):',
+    ...activeServiceBullets,
     '',
-    'قواعد الرد:',
-    '- لا تذكر أبدًا مفاتيح برمجية إنجليزية مثل free_order أو cargo_move أو home_services أو pharmacy أو rides أو market داخل reply_ar أو quick_prompts؛ استخدم الأسماء العربية فقط.',
-    '- اعتمد فقط على البيانات الحية أدناه عند ذكر الأسعار أو الكوبونات أو الرحلات أو المتاجر أو التحديثات الجديدة؛ ولا تخترع أسعارًا أو عروضًا غير موجودة.',
-    '- إذا سأل العميل "إيه الجديد؟" أو "آخر التحديثات" أو "إيه الخدمات المتاحة؟"، لخّص له أحدث الإضافات والتحديثات وحالة الخدمات من قسم «أحدث الإضافات والتحديثات الحية في المنصة».',
-    '- إذا وجدت منتجات مناسبة بالكتالوج اذكرها وضع معرّفاتها الدقيقة في suggested_product_ids.',
-    '- في search_keywords اكتب كلمات مفردة قصيرة لأسماء المنتجات فقط إذا كان السؤال عن شراء منتجات، وإلا [].',
-    '- في suggested_service اختر الأنسب لفتح الشاشة مباشرة للعميل من: "none" أو "stores" أو "pharmacy" أو "recipes" أو "rides" أو "parcels" أو "cargo_move" أو "home_services" أو "travel" أو "market" أو "free_order" أو "offers" أو "wallet" أو "orders" أو "support".',
-    '- في quick_prompts قدّم 3 إلى 4 اقتراحات عربية قصيرة ومفيدة للمتابعة.',
+    'قواعد صارمة:',
+    '- لا تكتب أي مفاتيح برمجية إنجليزية داخل reply_ar أو quick_prompts؛ استخدم الأسماء العربية فقط.',
+    '- اعتمد فقط على البيانات الحية أدناه ولا تخترع أسعارًا أو عروضًا غير موجودة.',
+    '- إذا وجدت منتجات مناسبة بالكتالوج ضع معرّفاتها الدقيقة في suggested_product_ids، واكتب search_keywords لأسماء المنتجات فقط عند البحث عن شراء، وإلا [].',
+    `- اختر suggested_service الأنسب من القائمة المفعلة فقط: ${allowedSuggestedServices.map((s) => `"${s}"`).join('، ')}.`,
+    '- في quick_prompts قدّم 3 اقتراحات عربية قصيرة ومفيدة للمتابعة تخص الخدمات المفعلة فقط.',
   ];
 
   if (snap) {
-    const sections = [
-      formatListSection('حالة الخدمات في المنصة حاليًا', snap.servicesSummary),
-      formatListSection('مناطق ونطاقات التوصيل', snap.zonesSummary),
-      formatListSection('قواعد التسعير النشطة', snap.pricingRulesSummary),
-      formatListSection('التصنيفات الرئيسية بالمنصة', snap.mainCategoriesSummary),
-      `أقسام المتاجر: ${categoriesBlock}`,
-      `المتاجر والصيدليات: ${merchantsBlock}`,
-      formatListSection('العروض والصفقات والبانرات النشطة', snap.dealsAndBannersSummary),
-      formatListSection('كوبونات الخصم الفعالة حاليًا', snap.couponsSummary, 'لا توجد كوبونات خصم نشطة حاليًا.'),
-      formatListSection(
-        `الوصفات الذكية (الإجمالي ${snap.recipesTotalCount} وصفة)`,
-        snap.recipesSummary
-      ),
-      formatListSection('خدمات الصنايعية والفنيين المتاحة', snap.homeServicesSummary),
-      formatListSection('مركبات وأسعار المشاوير', snap.ridesSummary),
-      formatListSection('أسعار نقل الأثاث والأغراض (انقل أشيائك)', snap.cargoSummary),
-      formatListSection('رحلات السفر المتاحة حاليًا', snap.travelSummary, 'لا توجد رحلات سفر منشورة حاليًا.'),
-      formatListSection(
-        `أحدث إعلانات سوق اطلبها (الإجمالي ${snap.marketTotalCount} إعلان)`,
-        snap.marketSummary
-      ),
-      formatListSection('طرق الدفع المفعلة', snap.paymentMethodsSummary),
-      formatListSection('أحدث الإضافات والتحديثات الحية في المنصة', snap.recentUpdatesSummary),
-    ].filter(Boolean);
-    dynamicSections.push('', ...sections);
-  } else {
-    dynamicSections.push(`الأقسام: ${categoriesBlock}`, `المتاجر: ${merchantsBlock}`);
+    const sections: string[] = [
+      formatListSection('الخدمات المتاحة الآن', snap.servicesSummary),
+    ];
+    if (asksZonesOrPricing) {
+      sections.push(
+        formatListSection('مناطق التوصيل', snap.zonesSummary.slice(0, 10)),
+        formatListSection('قواعد التسعير', snap.pricingRulesSummary.slice(0, 6))
+      );
+    }
+    if (asksStoresOrOffers && isSvcOn('stores')) {
+      const merchantsBlock =
+        snap.merchantsSummary.length > 0
+          ? `الإجمالي ${snap.merchantsTotalCount} متجر (${snap.merchantsOpenCount} مفتوح الآن): ${snap.merchantsSummary.slice(0, 8).join(' | ')}`
+          : input.merchantNames.slice(0, 8).join('، ');
+      sections.push(
+        `المتاجر المفتوحة: ${merchantsBlock}`,
+        formatListSection('العروض النشطة', snap.dealsAndBannersSummary.slice(0, 6)),
+        formatListSection('الكوبونات الفعالة', snap.couponsSummary.slice(0, 5), 'لا توجد كوبونات خصم نشطة حاليًا.')
+      );
+    }
+    if ((asksRecipes || isOverview) && isSvcOn('recipes') && snap.recipesSummary.length > 0) {
+      sections.push(formatListSection(`الوصفات الذكية (${snap.recipesTotalCount})`, snap.recipesSummary.slice(0, 6)));
+    }
+    if ((asksHome || isOverview) && isSvcOn('home_services') && snap.homeServicesSummary.length > 0) {
+      sections.push(formatListSection('الصنايعية والخدمات المنزلية', snap.homeServicesSummary.slice(0, 8)));
+    }
+    if ((asksRides || isOverview) && isSvcOn('rides') && snap.ridesSummary.length > 0) {
+      sections.push(formatListSection('أسعار المشاوير', snap.ridesSummary.slice(0, 6)));
+    }
+    if ((asksCargo || isOverview) && isSvcOn('parcels') && snap.cargoSummary.length > 0) {
+      sections.push(formatListSection('أسعار نقل الأثاث والأغراض', snap.cargoSummary));
+    }
+    if ((asksTravel || isOverview) && isSvcOn('travel')) {
+      sections.push(formatListSection('رحلات السفر المتاحة', snap.travelSummary.slice(0, 6), 'لا توجد رحلات سفر منشورة حاليًا.'));
+    }
+    if ((asksMarket || isOverview) && isSvcOn('market') && snap.marketSummary.length > 0) {
+      sections.push(formatListSection(`إعلانات سوق اطلبها (${snap.marketTotalCount})`, snap.marketSummary.slice(0, 5)));
+    }
+    if (isOverview || /دفع|فيزا|كاش|انستاباي|فودافون|محفظة/.test(msgLower)) {
+      sections.push(formatListSection('طرق الدفع', snap.paymentMethodsSummary));
+    }
+    if (isOverview && snap.recentUpdatesSummary.length > 0) {
+      sections.push(formatListSection('أحدث التحديثات', snap.recentUpdatesSummary.slice(0, 4)));
+    }
+    dynamicSections.push('', ...sections.filter(Boolean));
   }
 
   if (queryMatches.length > 0) {
-    dynamicSections.push('', formatListSection('مطابقات مباشرة لطلب المستخدم الحالي من قاعدة البيانات', queryMatches));
+    dynamicSections.push('', formatListSection('مطابقات مباشرة من قاعدة البيانات', queryMatches.slice(0, 8)));
   }
 
   if (cust) {
     const custLines = [
       `اسم العميل: ${cust.customerName}`,
-      cust.zoneName ? `المنطقة الافتراضية: ${cust.zoneName}` : '',
-      cust.walletBalance !== undefined ? `رصيد المحفظة: ${cust.walletBalance} ج.م` : '',
-      ...cust.activeItems,
+      cust.zoneName ? `المنطقة: ${cust.zoneName}` : '',
+      ...cust.activeItems.slice(0, 4),
     ].filter(Boolean);
-    dynamicSections.push('', formatListSection('سياق حساب العميل الحالي', custLines));
+    dynamicSections.push('', formatListSection('حساب العميل', custLines));
   }
 
-  dynamicSections.push('', 'منتجات الكتالوج المطابقة/المتاحة:', catalogBlock);
+  if (isSvcOn('stores')) {
+    dynamicSections.push('', 'منتجات الكتالوج المطابقة:', catalogBlock);
+  }
 
   const systemInstruction = dynamicSections.join('\n');
 
@@ -544,13 +608,13 @@ export async function runOtlobhaGeminiAssistant(
         reply_ar: replyAr,
         search_keywords: searchKeywords,
         suggested_product_ids: suggestedProductIds,
-        suggested_service: (ALLOWED_SERVICES.has(normalizedService)
+        suggested_service: (ALLOWED_SERVICES.has(normalizedService) && isSvcOn(normalizedService)
           ? normalizedService
           : '') as AssistantRunOutput['suggested_service'],
         quick_prompts:
           quickPrompts.length > 0
             ? quickPrompts
-            : ['إيه الجديد في المنصة؟', 'أرخص العروض والكوبونات', 'عايز صنايعي أو سباك', 'أسعار المشاوير والسفر'],
+            : ['أرخص العروض المتاحة', 'إيه الخدمات المتاحة دلوقتي؟', 'إزاي أتابع طلبي؟'],
         model: candidate.model,
       };
     } catch (err) {
@@ -611,15 +675,11 @@ export async function runOtlobhaGeminiAssistant(
   const steps: Array<{ candidate: ModelCandidate; waitBeforeMs: number }> = [
     ...round1.map((candidate, idx) => ({
       candidate,
-      waitBeforeMs: idx === 0 ? 0 : 150,
+      waitBeforeMs: idx === 0 ? 0 : 120,
     })),
     ...round1.map((candidate, idx) => ({
       candidate,
-      waitBeforeMs: idx === 0 ? 1000 : 400,
-    })),
-    ...round1.map((candidate, idx) => ({
-      candidate,
-      waitBeforeMs: idx === 0 ? 2200 : 600,
+      waitBeforeMs: idx === 0 ? 500 : 250,
     })),
   ];
 
@@ -629,15 +689,15 @@ export async function runOtlobhaGeminiAssistant(
       continue;
     }
     const remainingBeforeWait = TOTAL_REQUEST_BUDGET_MS - (Date.now() - startedAt);
-    if (remainingBeforeWait < 3_500) {
+    if (remainingBeforeWait < 2_500) {
       break;
     }
     if (waitBeforeMs > 0) {
-      const actualWait = Math.min(waitBeforeMs, Math.max(0, remainingBeforeWait - 3_500));
+      const actualWait = Math.min(waitBeforeMs, Math.max(0, remainingBeforeWait - 2_500));
       if (actualWait > 0) await delay(actualWait);
     }
     const remaining = TOTAL_REQUEST_BUDGET_MS - (Date.now() - startedAt);
-    const effTimeout = Math.min(PER_ATTEMPT_TIMEOUT_MS, Math.max(3_500, remaining));
+    const effTimeout = Math.min(candidate.timeoutMs, Math.max(2_500, remaining));
     try {
       return await invokeCandidate(candidate, effTimeout, { strictSchema: true });
     } catch (err) {
@@ -648,9 +708,9 @@ export async function runOtlobhaGeminiAssistant(
       const errMsg = String((err as any)?.message || err || '').toUpperCase();
       if (errStatus === 400 || errMsg.includes('INVALID_ARGUMENT')) {
         const remAfter400 = TOTAL_REQUEST_BUDGET_MS - (Date.now() - startedAt);
-        if (remAfter400 >= 3_500) {
+        if (remAfter400 >= 2_500) {
           try {
-            return await invokeCandidate(candidate, Math.min(PER_ATTEMPT_TIMEOUT_MS, remAfter400), {
+            return await invokeCandidate(candidate, Math.min(candidate.timeoutMs, remAfter400), {
               strictSchema: false,
             });
           } catch {

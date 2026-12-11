@@ -1133,7 +1133,6 @@ export const MasterCatalogAdminSection: React.FC<Props> = ({ categories, merchan
                             <span>العلامة: <b>{r.brand || '—'}</b></span>
                             <span>الباركود: <b className="font-mono">{r.barcode || '—'}</b></span>
                             <span>السعر المقترح: <b className="text-[#A92224]">{r.proposed_price} ج.م</b></span>
-                            <span>المخزون: <b>{r.proposed_stock}</b></span>
                           </div>
                         </div>
                       </div>
@@ -1653,17 +1652,6 @@ export const MasterCatalogAdminSection: React.FC<Props> = ({ categories, merchan
                   />
                 </div>
                 <div>
-                  <label className="text-xs font-bold text-slate-700">المخزون المتاح</label>
-                  <input
-                    type="number"
-                    min="0"
-                    value={newMaster.stock_quantity}
-                    onChange={(e) => setNewMaster({ ...newMaster, stock_quantity: e.target.value })}
-                    placeholder="50"
-                    className="w-full mt-1 px-3 py-2 rounded-xl border border-slate-200 text-sm tabular-nums"
-                  />
-                </div>
-                <div>
                   <label className="text-xs font-bold text-slate-700">المتجر المستهدف</label>
                   <select
                     value={newMaster.merchant_id}
@@ -1977,16 +1965,6 @@ export const MasterCatalogAdminSection: React.FC<Props> = ({ categories, merchan
                     step="0.5"
                     value={editReqForm.proposed_price}
                     onChange={(e) => setEditReqForm((prev) => ({ ...prev, proposed_price: e.target.value }))}
-                    className="w-full mt-1 px-2.5 py-2 rounded-xl border border-slate-200 text-xs tabular-nums"
-                  />
-                </div>
-                <div>
-                  <label className="text-[11px] font-bold text-slate-700">المخزون</label>
-                  <input
-                    type="number"
-                    min="0"
-                    value={editReqForm.proposed_stock}
-                    onChange={(e) => setEditReqForm((prev) => ({ ...prev, proposed_stock: e.target.value }))}
                     className="w-full mt-1 px-2.5 py-2 rounded-xl border border-slate-200 text-xs tabular-nums"
                   />
                 </div>

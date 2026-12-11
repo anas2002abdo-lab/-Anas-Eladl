@@ -94,6 +94,7 @@ import {
   ensureAllPlatformServicesSeeded,
   listAllServicesOrdered,
 } from './src/server/serviceControl.ts';
+import { invalidateAssistantKnowledgeCache } from './src/server/assistantKnowledge.ts';
 import {
   creditOrAdjustCaptainWallet,
   deductCaptainWalletForCompletedWork,
@@ -101,6 +102,7 @@ import {
   getCaptainWalletBalance,
   initCaptainWalletTables,
   isCaptainWalletEligibleForOrders,
+  reconcileCaptainCashOnHandForDeliveryFees,
   registerCaptainWalletRoutes,
 } from './src/server/captainWalletSystem.ts';
 import { registerRapidPricingRoutes } from './src/server/rapidPricingSystem.ts';
@@ -583,11 +585,7 @@ class InsufficientStockError extends Error {
   readonly productName: string;
   readonly available: number;
   constructor(productName: string, available: number) {
-    super(
-      available <= 0
-        ? `نفد مخزون المنتج "${productName}" حاليًا`
-        : `الكمية المطلوبة من "${productName}" غير متوفرة بالمخزون (المتاح: ${available})`
-    );
+    super(`المنتج "${productName}" غير متاح حاليًا`);
     this.name = 'InsufficientStockError';
     this.productName = productName;
     this.available = available;
@@ -595,75 +593,40 @@ class InsufficientStockError extends Error {
 }
 
 /**
- * Atomically deducts `products.stock_quantity` inside an active SQLite transaction
- * for tracked-stock items (`stock_quantity > 0`). Legacy made-to-order restaurant items
- * with `stock_quantity = 0` and `is_available = 1` remain unaffected so existing menus keep working.
+ * Validates that ordered products are currently marked available (`is_available = 1`).
+ * Inventory/stock tracking is disabled platform-wide; orders never deduct stock quantities.
  */
 function deductInventoryForOrderItems(
   items: Array<{ product_id?: string | null; name_ar?: string; quantity?: number; stock_deducted?: number }>
 ): void {
   if (!Array.isArray(items) || items.length === 0) return;
 
-  const lookupStmt = db.prepare('SELECT id, name_ar, stock_quantity, is_available FROM products WHERE id = ?');
-  const deductStmt = db.prepare(`
-    UPDATE products
-    SET stock_quantity = stock_quantity - ?,
-        is_available = CASE WHEN stock_quantity - ? <= 0 THEN 0 ELSE is_available END
-    WHERE id = ? AND is_available = 1 AND stock_quantity >= ?
-  `);
-
+  const lookupStmt = db.prepare('SELECT id, name_ar, is_available FROM products WHERE id = ?');
   for (const item of items) {
     const pid = item.product_id ? String(item.product_id).trim() : '';
     if (!pid) continue;
-    const needed = Math.max(1, Math.ceil(Number(item.quantity || 1)));
-    const prod = lookupStmt.get(pid) as
-      | { id: string; name_ar: string; stock_quantity: number; is_available: number }
-      | undefined;
+    const prod = lookupStmt.get(pid) as { id: string; name_ar: string; is_available: number } | undefined;
     if (!prod) continue;
     if (!prod.is_available) {
       throw new InsufficientStockError(String(prod.name_ar || item.name_ar || 'المنتج'), 0);
     }
-    const currentStock = Number(prod.stock_quantity ?? 0);
-    // Untracked / made-to-order item (stock_quantity === 0 while available === 1)
-    if (currentStock <= 0) {
-      continue;
-    }
-    const res = deductStmt.run(needed, needed, pid, needed);
-    if (res.changes === 0) {
-      const latest = lookupStmt.get(pid) as { stock_quantity?: number; name_ar?: string } | undefined;
-      throw new InsufficientStockError(
-        String(latest?.name_ar || prod.name_ar || item.name_ar || 'المنتج'),
-        Math.max(0, Number(latest?.stock_quantity ?? 0))
-      );
-    }
-    item.stock_deducted = needed;
+    item.stock_deducted = 0;
   }
 }
 
 /**
- * Restores previously deducted stock when an order or store section is cancelled before pickup/delivery.
- * Clears `stock_deducted` to 0 so repeated cancellation calls can never double-restore inventory.
+ * Stock restoration is a no-op since inventory tracking is disabled platform-wide.
  */
 function restoreInventoryForOrderItems(
   items: Array<Record<string, unknown>>
 ): boolean {
   if (!Array.isArray(items) || items.length === 0) return false;
-  const restoreStmt = db.prepare(`
-    UPDATE products
-    SET stock_quantity = stock_quantity + ?,
-        is_available = CASE WHEN stock_quantity = 0 THEN 1 ELSE is_available END
-    WHERE id = ?
-  `);
-  let restoredAny = false;
   for (const item of items) {
-    const pid = item.product_id ? String(item.product_id).trim() : '';
-    const deducted = Math.floor(Number(item.stock_deducted || 0));
-    if (!pid || deducted <= 0) continue;
-    restoreStmt.run(deducted, pid);
-    item.stock_deducted = 0;
-    restoredAny = true;
+    if (item.stock_deducted) {
+      item.stock_deducted = 0;
+    }
   }
-  return restoredAny;
+  return false;
 }
 
 function runRetentionCleanup(): { deletedTotal: number } {
@@ -1982,12 +1945,27 @@ app.post('/api/auth/logout', (req, res) => {
 app.get('/api/auth/me', requireAuth, (req, res) => {
   res.setHeader('Cache-Control', 'no-store, no-cache, must-revalidate');
   const canAdminEditProducts = isCustomerAppProductAdmin(req.auth);
+  let captainExtra: Record<string, unknown> = {};
+  if (req.auth!.actorType === 'captain') {
+    const daily = getCaptainDailyStats(req.auth!.id);
+    const cashDue = Number(Number(req.auth!.profile.cash_on_hand || 0).toFixed(2));
+    captainExtra = {
+      cash_on_hand: cashDue,
+      cash_due_to_platform: cashDue,
+      today_date_cairo: daily.today_date_cairo,
+      today_orders_count: daily.today_orders_count,
+      today_earnings: daily.today_earnings,
+      open_orders_count: daily.open_orders_count,
+      rating_count: daily.rating_count,
+    };
+  }
   res.json({
     ok: true,
     authenticated: true,
     can_admin_edit_products: canAdminEditProducts,
     user: {
       ...req.auth!.profile,
+      ...captainExtra,
       can_admin_edit_products: canAdminEditProducts,
     },
   });
@@ -2091,6 +2069,7 @@ app.patch('/api/services/:key', requireAuth, requirePermission('services.manage'
   `).run(nextNameAr, nextNameEn, nextEnabled, nextLicenseReady, nextMinOrder, nextMaint, key);
 
   invalidateStorefrontReadCache();
+  invalidateAssistantKnowledgeCache();
 
   recordAuditLog({
     actor_name: req.auth?.fullName,
@@ -2110,7 +2089,8 @@ app.patch('/api/services/:key', requireAuth, requirePermission('services.manage'
     license_ready: Boolean(updated.license_ready),
   };
 
-  broadcastToRooms(['admin:all'], {
+  const liveCustomerRooms = Array.from(chatRooms.keys()).filter((k) => k.startsWith('customer:'));
+  broadcastToRooms(['admin:all', ...liveCustomerRooms], {
     type: 'services:updated',
     service: serialized,
   });
@@ -2436,10 +2416,7 @@ function finishTripTransaction(params: {
     if (info.changes !== 1) return;
     updated = true;
 
-    db.prepare('UPDATE captains SET cash_on_hand = ROUND(cash_on_hand + ?, 2), completed_count = completed_count + 1 WHERE id = ?').run(
-      fare,
-      capId
-    );
+    db.prepare('UPDATE captains SET completed_count = completed_count + 1 WHERE id = ?').run(capId);
     if (fee10 > 0) {
       postDoubleEntryLedger({
         idempotency_base: `trip_completed_${params.tripId}`,
@@ -5545,16 +5522,19 @@ app.patch(
       }
     }
     // 2) Captain commission: applied ONLY to delivery_fee (never merchant products subtotal)
+    // Cash due to platform = net order/products amount (total_amount - delivery_fee) only,
+    // because the delivery fee belongs to the captain and its commission % is deducted from the captain's wallet.
     if (nextCaptainId) {
-      if (String(order.payment_method || 'cash') === 'cash' && orderTotal > 0) {
+      const delFee = Number(order.delivery_fee || 0);
+      const platformCashDue = Math.max(0, Number((orderTotal - delFee).toFixed(2)));
+      if (String(order.payment_method || 'cash') === 'cash' && platformCashDue > 0) {
         db.prepare('UPDATE captains SET cash_on_hand = ROUND(cash_on_hand + ?, 2), completed_count = completed_count + 1 WHERE id = ?').run(
-          orderTotal,
+          platformCashDue,
           nextCaptainId
         );
       } else {
         db.prepare('UPDATE captains SET completed_count = completed_count + 1 WHERE id = ?').run(nextCaptainId);
       }
-      const delFee = Number(order.delivery_fee || 0);
       const capDeliveryPct = commCfg.captain_delivery_commission_pct;
       const capDeliveryComm = Number(((delFee * capDeliveryPct) / 100).toFixed(2));
       if (capDeliveryComm > 0) {
@@ -6360,16 +6340,18 @@ app.patch(
       }
     }
     // 2) Captain commission: applied ONLY to delivery_fee (never merchant products subtotal)
+    // Cash due to platform = net order/products amount (total_amount - delivery_fee) only.
     if (nextCaptainId) {
-      if (String(order.payment_method || 'cash') === 'cash' && nextTotal > 0) {
+      const delFee = Number(order.delivery_fee || 0);
+      const platformCashDue = Math.max(0, Number((nextTotal - delFee).toFixed(2)));
+      if (String(order.payment_method || 'cash') === 'cash' && platformCashDue > 0) {
         db.prepare('UPDATE captains SET cash_on_hand = ROUND(cash_on_hand + ?, 2), completed_count = completed_count + 1 WHERE id = ?').run(
-          nextTotal,
+          platformCashDue,
           nextCaptainId
         );
       } else {
         db.prepare('UPDATE captains SET completed_count = completed_count + 1 WHERE id = ?').run(nextCaptainId);
       }
-      const delFee = Number(order.delivery_fee || 0);
       const capDeliveryPct = commCfg.captain_delivery_commission_pct;
       const capDeliveryComm = Number(((delFee * capDeliveryPct) / 100).toFixed(2));
       if (capDeliveryComm > 0) {
@@ -14775,11 +14757,7 @@ app.post(
       .run(id, cap.full_name, delivery_id);
     if (info.changes !== 1) return;
     changed = true;
-    const parcelCash = Number(del.delivery_fee || 0);
-    db.prepare('UPDATE captains SET completed_count = completed_count + 1, cash_on_hand = ROUND(cash_on_hand + ?, 2) WHERE id = ?').run(
-      parcelCash > 0 ? parcelCash : 0,
-      id
-    );
+    db.prepare('UPDATE captains SET completed_count = completed_count + 1 WHERE id = ?').run(id);
   });
   tx();
   if (!changed) {
@@ -15071,7 +15049,13 @@ app.patch(
       }
       db.prepare('UPDATE captains SET completed_count = completed_count + 1 WHERE id = ?').run(id);
       if (order.payment_method === 'cash') {
-        db.prepare('UPDATE captains SET cash_on_hand = cash_on_hand + ? WHERE id = ?').run(Number(order.total_amount || 0), id);
+        const platformCashDue = Math.max(
+          0,
+          Number((Number(order.total_amount || 0) - Number(order.delivery_fee || 0)).toFixed(2))
+        );
+        if (platformCashDue > 0) {
+          db.prepare('UPDATE captains SET cash_on_hand = ROUND(cash_on_hand + ?, 2) WHERE id = ?').run(platformCashDue, id);
+        }
       }
     }
   });
@@ -16948,7 +16932,8 @@ export class ErrorOverlay extends HTMLElement {}
             const seededServices = ensureAllPlatformServicesSeeded();
             const bootRes = ensureBootstrapSuperAdmin();
             const recon = reconcileAllExistingProductsToMasterCatalog();
-            if (seededServices.changed || bootRes.created || recon.reconciled > 0 || recon.new_masters > 0) {
+            const cashRecon = reconcileCaptainCashOnHandForDeliveryFees();
+            if (seededServices.changed || bootRes.created || recon.reconciled > 0 || recon.new_masters > 0 || cashRecon.updated > 0) {
               await syncChangesToCloudSql(db, 'startup:post_hydration_init', rebuildProductsFtsIndex);
             }
           }
@@ -16980,6 +16965,7 @@ export class ErrorOverlay extends HTMLElement {}
           });
         });
     } else {
+      reconcileCaptainCashOnHandForDeliveryFees();
       startAccountDeletionMaintenance(accountDeletionMaintenanceDeps);
       startAdminAlertMonitor({
         broadcastAdminEvent: (payload) => {

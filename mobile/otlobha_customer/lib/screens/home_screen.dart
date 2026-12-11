@@ -1217,8 +1217,20 @@ class _HomeScreenState extends State<HomeScreen> with WidgetsBindingObserver {
   }
 
   Widget _buildServicesStrip() {
+    final rawServices = (widget.bootstrap['services'] as List?) ?? const [];
+    final serviceEnabledMap = <String, bool>{};
+    for (final s in rawServices) {
+      if (s is Map) {
+        final key = (s['service_key'] ?? '').toString().trim();
+        if (key.isEmpty) continue;
+        final raw = s['is_enabled'];
+        serviceEnabledMap[key] = raw == true || raw == 1 || raw == '1' || raw == 'true';
+      }
+    }
+    bool isEnabled(String key) => serviceEnabledMap[key] ?? true;
+
     final services = [
-      if (widget.onOpenRecipes != null)
+      if (widget.onOpenRecipes != null && isEnabled('recipes'))
         (
           label: 'الوصفات الذكية',
           subtitle: 'تسوق واطبخ',
@@ -1226,63 +1238,75 @@ class _HomeScreenState extends State<HomeScreen> with WidgetsBindingObserver {
           color: const Color(0xFFA92224),
           onTap: widget.onOpenRecipes!,
         ),
-      (
-        label: 'طلب نصي حر',
-        subtitle: 'اكتب طلبك براحتك',
-        icon: Icons.edit_note_rounded,
-        color: const Color(0xFFA92224),
-        onTap: widget.onOpenFreeOrderCart,
-      ),
-      (
-        label: 'الصيدليات',
-        subtitle: 'روشتة وأدوية',
-        icon: Icons.medication_rounded,
-        color: const Color(0xFF0D9488),
-        onTap: () => widget.onOpenService('pharmacy'),
-      ),
-      (
-        label: 'اطلبها مشوار',
-        subtitle: 'توصيل فوري',
-        icon: Icons.directions_car_rounded,
-        color: const Color(0xFFD97706),
-        onTap: () => widget.onOpenService('rides'),
-      ),
-      (
-        label: 'حجز للسفر',
-        subtitle: 'سفر بين المحافظات',
-        icon: Icons.commute_rounded,
-        color: const Color(0xFF4F46E5),
-        onTap: () => widget.onOpenService('travel'),
-      ),
-      (
-        label: 'اطلبها طرود',
-        subtitle: 'طرود وانقل أشيائك',
-        icon: Icons.inventory_2_rounded,
-        color: const Color(0xFFEA580C),
-        onTap: () => widget.onOpenService('parcels'),
-      ),
-      (
-        label: 'اطلبها خدمات',
-        subtitle: 'سباكة وكهرباء وصيانة',
-        icon: Icons.handyman_rounded,
-        color: const Color(0xFF0F766E),
-        onTap: () => widget.onOpenService('home_services'),
-      ),
-      (
-        label: 'سوق اطلبها',
-        subtitle: 'عروض ومنتجات',
-        icon: Icons.shopping_bag_rounded,
-        color: const Color(0xFF4F46E5),
-        onTap: () => widget.onOpenService('market'),
-      ),
-      (
-        label: 'كل المتاجر',
-        subtitle: 'متاجر المنزلة',
-        icon: Icons.storefront_rounded,
-        color: const Color(0xFF334155),
-        onTap: () => widget.onOpenService('stores'),
-      ),
+      if (isEnabled('free_order'))
+        (
+          label: 'طلب نصي حر',
+          subtitle: 'اكتب طلبك براحتك',
+          icon: Icons.edit_note_rounded,
+          color: const Color(0xFFA92224),
+          onTap: widget.onOpenFreeOrderCart,
+        ),
+      if (isEnabled('pharmacy'))
+        (
+          label: 'الصيدليات',
+          subtitle: 'روشتة وأدوية',
+          icon: Icons.medication_rounded,
+          color: const Color(0xFF0D9488),
+          onTap: () => widget.onOpenService('pharmacy'),
+        ),
+      if (isEnabled('rides'))
+        (
+          label: 'اطلبها مشوار',
+          subtitle: 'توصيل فوري',
+          icon: Icons.directions_car_rounded,
+          color: const Color(0xFFD97706),
+          onTap: () => widget.onOpenService('rides'),
+        ),
+      if (isEnabled('travel'))
+        (
+          label: 'حجز للسفر',
+          subtitle: 'سفر بين المحافظات',
+          icon: Icons.commute_rounded,
+          color: const Color(0xFF4F46E5),
+          onTap: () => widget.onOpenService('travel'),
+        ),
+      if (isEnabled('parcels'))
+        (
+          label: 'اطلبها طرود',
+          subtitle: 'طرود وانقل أشيائك',
+          icon: Icons.inventory_2_rounded,
+          color: const Color(0xFFEA580C),
+          onTap: () => widget.onOpenService('parcels'),
+        ),
+      if (isEnabled('home_services'))
+        (
+          label: 'اطلبها خدمات',
+          subtitle: 'سباكة وكهرباء وصيانة',
+          icon: Icons.handyman_rounded,
+          color: const Color(0xFF0F766E),
+          onTap: () => widget.onOpenService('home_services'),
+        ),
+      if (isEnabled('market'))
+        (
+          label: 'سوق اطلبها',
+          subtitle: 'عروض ومنتجات',
+          icon: Icons.shopping_bag_rounded,
+          color: const Color(0xFF4F46E5),
+          onTap: () => widget.onOpenService('market'),
+        ),
+      if (isEnabled('stores'))
+        (
+          label: 'كل المتاجر',
+          subtitle: 'متاجر المنزلة',
+          icon: Icons.storefront_rounded,
+          color: const Color(0xFF334155),
+          onTap: () => widget.onOpenService('stores'),
+        ),
     ];
+
+    if (services.isEmpty) {
+      return const SizedBox.shrink();
+    }
 
     return SizedBox(
       height: 112,

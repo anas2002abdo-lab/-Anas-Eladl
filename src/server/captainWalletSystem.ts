@@ -167,10 +167,10 @@ export function getCaptainDailyStats(captainId: string): CaptainDailyStats {
   }
 
   const comm = getCommissionSettings();
-  const capNetRatio = Math.max(0, Math.min(1, 1 - Number(comm.captain_delivery_commission_pct || 0) / 100));
-  const ridesNetRatio = Math.max(0, Math.min(1, 1 - Number(comm.rides_commission_pct || 0) / 100));
-  const parcelsNetRatio = Math.max(0, Math.min(1, 1 - Number(comm.parcels_commission_pct || 0) / 100));
-  const cargoNetRatio = Math.max(0, Math.min(1, 1 - Number(comm.cargo_commission_pct || 0) / 100));
+  const capCommPct = Math.max(0, Math.min(100, Number(comm.captain_delivery_commission_pct || 0)));
+  const ridesCommPct = Math.max(0, Math.min(100, Number(comm.rides_commission_pct || 0)));
+  const parcelsCommPct = Math.max(0, Math.min(100, Number(comm.parcels_commission_pct || 0)));
+  const cargoCommPct = Math.max(0, Math.min(100, Number(comm.cargo_commission_pct || 0)));
 
   let todayOrders = 0;
   let todayEarnings = 0;
@@ -180,15 +180,16 @@ export function getCaptainDailyStats(captainId: string): CaptainDailyStats {
   try {
     const ordToday = db
       .prepare(
-        `SELECT COUNT(*) as cnt, COALESCE(SUM(delivery_fee), 0) as sum_fee
+        `SELECT COUNT(*) as cnt,
+                COALESCE(SUM(MAX(0, COALESCE(delivery_fee, 0) - ROUND(COALESCE(delivery_fee, 0) * ? / 100.0, 2))), 0) as sum_net
          FROM orders
          WHERE captain_id = ?
            AND status = 'delivered'
-           AND COALESCE(delivered_at, created_at) >= ?`
+           AND datetime(COALESCE(delivered_at, created_at)) >= datetime(?)`
       )
-      .get(captainId, startUtcSql) as { cnt?: number; sum_fee?: number } | undefined;
+      .get(capCommPct, captainId, startUtcSql) as { cnt?: number; sum_net?: number } | undefined;
     todayOrders += Number(ordToday?.cnt || 0);
-    todayEarnings += Number(ordToday?.sum_fee || 0) * capNetRatio;
+    todayEarnings += Number(ordToday?.sum_net || 0);
 
     const ordOpen = db
       .prepare(
@@ -207,14 +208,14 @@ export function getCaptainDailyStats(captainId: string): CaptainDailyStats {
         `SELECT COUNT(*) as cnt,
                 COALESCE(SUM(CASE
                   WHEN COALESCE(driver_net_earnings, 0) > 0 THEN driver_net_earnings
-                  ELSE COALESCE(final_fare, estimated_fare, 0) * ?
+                  ELSE MAX(0, COALESCE(final_fare, estimated_fare, 0) - ROUND(COALESCE(final_fare, estimated_fare, 0) * ? / 100.0, 2))
                 END), 0) as sum_net
          FROM trips
          WHERE captain_id = ?
            AND status = 'completed'
-           AND COALESCE(completed_at, created_at) >= ?`
+           AND datetime(COALESCE(completed_at, created_at)) >= datetime(?)`
       )
-      .get(ridesNetRatio, captainId, startUtcSql) as { cnt?: number; sum_net?: number } | undefined;
+      .get(ridesCommPct, captainId, startUtcSql) as { cnt?: number; sum_net?: number } | undefined;
     todayOrders += Number(ridesToday?.cnt || 0);
     todayEarnings += Number(ridesToday?.sum_net || 0);
 
@@ -232,15 +233,16 @@ export function getCaptainDailyStats(captainId: string): CaptainDailyStats {
   try {
     const parcelsToday = db
       .prepare(
-        `SELECT COUNT(*) as cnt, COALESCE(SUM(delivery_fee), 0) as sum_fee
+        `SELECT COUNT(*) as cnt,
+                COALESCE(SUM(MAX(0, COALESCE(delivery_fee, 0) - ROUND(COALESCE(delivery_fee, 0) * ? / 100.0, 2))), 0) as sum_net
          FROM deliveries
          WHERE captain_id = ?
            AND status = 'delivered'
-           AND COALESCE(delivered_at, created_at) >= ?`
+           AND datetime(COALESCE(delivered_at, created_at)) >= datetime(?)`
       )
-      .get(captainId, startUtcSql) as { cnt?: number; sum_fee?: number } | undefined;
+      .get(parcelsCommPct, captainId, startUtcSql) as { cnt?: number; sum_net?: number } | undefined;
     todayOrders += Number(parcelsToday?.cnt || 0);
-    todayEarnings += Number(parcelsToday?.sum_fee || 0) * parcelsNetRatio;
+    todayEarnings += Number(parcelsToday?.sum_net || 0);
 
     const parcelsOpen = db
       .prepare(
@@ -256,15 +258,16 @@ export function getCaptainDailyStats(captainId: string): CaptainDailyStats {
   try {
     const cargoToday = db
       .prepare(
-        `SELECT COUNT(*) as cnt, COALESCE(SUM(COALESCE(final_total, estimated_total, 0)), 0) as sum_total
+        `SELECT COUNT(*) as cnt,
+                COALESCE(SUM(MAX(0, COALESCE(final_total, estimated_total, 0) - ROUND(COALESCE(final_total, estimated_total, 0) * ? / 100.0, 2))), 0) as sum_net
          FROM cargo_move_requests
          WHERE captain_id = ?
            AND status = 'delivered'
-           AND COALESCE(delivered_at, updated_at, created_at) >= ?`
+           AND datetime(COALESCE(delivered_at, updated_at, created_at)) >= datetime(?)`
       )
-      .get(captainId, startUtcSql) as { cnt?: number; sum_total?: number } | undefined;
+      .get(cargoCommPct, captainId, startUtcSql) as { cnt?: number; sum_net?: number } | undefined;
     todayOrders += Number(cargoToday?.cnt || 0);
-    todayEarnings += Number(cargoToday?.sum_total || 0) * cargoNetRatio;
+    todayEarnings += Number(cargoToday?.sum_net || 0);
 
     const cargoOpen = db
       .prepare(
@@ -296,6 +299,159 @@ export function getCaptainDailyStats(captainId: string): CaptainDailyStats {
     open_orders_count: openOrders,
     rating_count: ratingCount,
   };
+}
+
+/**
+ * One-time idempotent startup reconciliation for captains whose `cash_on_hand`
+ * was recorded before delivery fees were excluded from cash due to platform
+ * (e.g. a 380 EGP cash store order = 350 products + 30 delivery fee stored 380
+ * instead of 350). Only touches rows whose current balance matches the old
+ * buggy sum since their last admin reset, and records a one-time audit marker
+ * so it never overwrites future adjustments.
+ */
+export function reconcileCaptainCashOnHandForDeliveryFees(): { updated: number } {
+  try {
+    const alreadyRan = db
+      .prepare("SELECT id FROM audit_logs WHERE action = 'SYSTEM_CAPTAIN_CASH_RECONCILE_V1' LIMIT 1")
+      .get() as { id?: string } | undefined;
+    if (alreadyRan?.id) return { updated: 0 };
+
+    const captains = db
+      .prepare('SELECT id, full_name, cash_on_hand FROM captains WHERE cash_on_hand > 0')
+      .all() as Array<{ id: string; full_name: string; cash_on_hand: number }>;
+
+    let updated = 0;
+    const fixTx = db.transaction(() => {
+      for (const cap of captains) {
+        const currentCash = Number(Number(cap.cash_on_hand || 0).toFixed(2));
+        if (currentCash <= 0) continue;
+
+        const lastReset = db
+          .prepare(
+            "SELECT MAX(created_at) as ts FROM audit_logs WHERE action = 'CAPTAIN_CASH_DUE_RESET' AND entity_id = ?"
+          )
+          .get(cap.id) as { ts?: string | null } | undefined;
+        const sinceTs = lastReset?.ts ? String(lastReset.ts) : null;
+
+        const ordAgg = sinceTs
+          ? (db
+              .prepare(
+                `SELECT
+                   COALESCE(SUM(COALESCE(total_amount, 0)), 0) as sum_total,
+                   COALESCE(SUM(COALESCE(delivery_fee, 0)), 0) as sum_fee,
+                   COALESCE(SUM(MAX(0, COALESCE(total_amount, 0) - COALESCE(delivery_fee, 0))), 0) as sum_net
+                 FROM orders
+                 WHERE captain_id = ?
+                   AND status = 'delivered'
+                   AND payment_method = 'cash'
+                   AND datetime(COALESCE(delivered_at, created_at)) > datetime(?)`
+              )
+              .get(cap.id, sinceTs) as { sum_total?: number; sum_fee?: number; sum_net?: number } | undefined)
+          : (db
+              .prepare(
+                `SELECT
+                   COALESCE(SUM(COALESCE(total_amount, 0)), 0) as sum_total,
+                   COALESCE(SUM(COALESCE(delivery_fee, 0)), 0) as sum_fee,
+                   COALESCE(SUM(MAX(0, COALESCE(total_amount, 0) - COALESCE(delivery_fee, 0))), 0) as sum_net
+                 FROM orders
+                 WHERE captain_id = ?
+                   AND status = 'delivered'
+                   AND payment_method = 'cash'`
+              )
+              .get(cap.id) as { sum_total?: number; sum_fee?: number; sum_net?: number } | undefined);
+
+        const sumTotal = Number(Number(ordAgg?.sum_total || 0).toFixed(2));
+        const sumFee = Number(Number(ordAgg?.sum_fee || 0).toFixed(2));
+        const sumNet = Number(Number(ordAgg?.sum_net || 0).toFixed(2));
+
+        let sumTrips = 0;
+        let sumParcels = 0;
+        let sumCargo = 0;
+        try {
+          const tRow = sinceTs
+            ? (db
+                .prepare(
+                  `SELECT COALESCE(SUM(COALESCE(final_fare, customer_proposed_fare, estimated_fare, 0)), 0) as s
+                   FROM trips WHERE captain_id = ? AND status = 'completed' AND COALESCE(payment_method, 'cash') = 'cash'
+                   AND datetime(COALESCE(completed_at, created_at)) > datetime(?)`
+                )
+                .get(cap.id, sinceTs) as { s?: number } | undefined)
+            : (db
+                .prepare(
+                  `SELECT COALESCE(SUM(COALESCE(final_fare, customer_proposed_fare, estimated_fare, 0)), 0) as s
+                   FROM trips WHERE captain_id = ? AND status = 'completed' AND COALESCE(payment_method, 'cash') = 'cash'`
+                )
+                .get(cap.id) as { s?: number } | undefined);
+          sumTrips = Number(Number(tRow?.s || 0).toFixed(2));
+        } catch {
+          // ignore
+        }
+        try {
+          const pRow = sinceTs
+            ? (db
+                .prepare(
+                  `SELECT COALESCE(SUM(COALESCE(delivery_fee, 0)), 0) as s
+                   FROM deliveries WHERE captain_id = ? AND status = 'delivered'
+                   AND datetime(COALESCE(delivered_at, created_at)) > datetime(?)`
+                )
+                .get(cap.id, sinceTs) as { s?: number } | undefined)
+            : (db
+                .prepare(
+                  `SELECT COALESCE(SUM(COALESCE(delivery_fee, 0)), 0) as s
+                   FROM deliveries WHERE captain_id = ? AND status = 'delivered'`
+                )
+                .get(cap.id) as { s?: number } | undefined);
+          sumParcels = Number(Number(pRow?.s || 0).toFixed(2));
+        } catch {
+          // ignore
+        }
+        try {
+          const cRow = sinceTs
+            ? (db
+                .prepare(
+                  `SELECT COALESCE(SUM(COALESCE(final_total, estimated_total, 0)), 0) as s
+                   FROM cargo_move_requests WHERE captain_id = ? AND status = 'delivered' AND COALESCE(payment_method, 'cash') = 'cash'
+                   AND datetime(COALESCE(delivered_at, updated_at, created_at)) > datetime(?)`
+                )
+                .get(cap.id, sinceTs) as { s?: number } | undefined)
+            : (db
+                .prepare(
+                  `SELECT COALESCE(SUM(COALESCE(final_total, estimated_total, 0)), 0) as s
+                   FROM cargo_move_requests WHERE captain_id = ? AND status = 'delivered' AND COALESCE(payment_method, 'cash') = 'cash'`
+                )
+                .get(cap.id) as { s?: number } | undefined);
+          sumCargo = Number(Number(cRow?.s || 0).toFixed(2));
+        } catch {
+          // ignore
+        }
+
+        const oldOrdersOnly = sumTotal;
+        const oldAllServices = Number((sumTotal + sumTrips + sumParcels + sumCargo).toFixed(2));
+
+        if (sumFee > 0 && Math.abs(currentCash - oldOrdersOnly) <= 0.05 && sumNet < currentCash) {
+          db.prepare('UPDATE captains SET cash_on_hand = ? WHERE id = ?').run(sumNet, cap.id);
+          updated += 1;
+        } else if (oldAllServices > 0 && Math.abs(currentCash - oldAllServices) <= 0.05 && sumNet < currentCash) {
+          db.prepare('UPDATE captains SET cash_on_hand = ? WHERE id = ?').run(sumNet, cap.id);
+          updated += 1;
+        }
+      }
+
+      db.prepare(
+        `INSERT INTO audit_logs (id, actor_name, actor_role, action, entity_type, entity_id, reason, details)
+         VALUES (?, 'النظام', 'super_admin', 'SYSTEM_CAPTAIN_CASH_RECONCILE_V1', 'captains', 'all', ?, ?)`
+      ).run(
+        `aud_reconcile_cash_v1_${Date.now()}`,
+        'تصحيح تلقائي لخانة الكاش المستحق للمنصة لاستبعاد رسوم التوصيل',
+        `تم فحص وتسوية خانة الكاش المستحق للمنصة لعدد ${updated} كابتن تلقائياً.`
+      );
+    });
+    fixTx();
+    return { updated };
+  } catch (err) {
+    console.warn('[CaptainCashReconcile] skipped:', err instanceof Error ? err.message : err);
+    return { updated: 0 };
+  }
 }
 
 export interface CaptainWalletRow {
@@ -848,12 +1004,14 @@ export function registerCaptainWalletRoutes(app: Express, deps: CaptainWalletDep
     requireOwnership((req) => req.params.id, { allowRoles: [...ALL_ADMIN_ROLES] }),
     (req: Request, res: Response) => {
       const captainId = String(req.params.id);
-      const cap = db.prepare('SELECT id, full_name, phone, availability_status, verification_status FROM captains WHERE id = ?').get(captainId) as
+      const cap = db.prepare('SELECT id, full_name, phone, availability_status, verification_status, cash_on_hand FROM captains WHERE id = ?').get(captainId) as
         | Record<string, unknown>
         | undefined;
       if (!cap) return res.status(404).json({ error: 'حساب الكابتن غير موجود' });
 
       const wallet = ensureCaptainWallet(captainId, String(cap.full_name || ''));
+      const daily = getCaptainDailyStats(captainId);
+      const cashDue = Number(Number(cap.cash_on_hand || 0).toFixed(2));
       const transactions = db
         .prepare('SELECT * FROM captain_wallet_transactions WHERE captain_id = ? ORDER BY created_at DESC LIMIT 80')
         .all(captainId);
@@ -870,6 +1028,13 @@ export function registerCaptainWalletRoutes(app: Express, deps: CaptainWalletDep
         availability_status: cap.availability_status,
         wallet,
         balance: Number(wallet.available_balance.toFixed(2)),
+        cash_on_hand: cashDue,
+        cash_due_to_platform: cashDue,
+        today_date_cairo: daily.today_date_cairo,
+        today_orders_count: daily.today_orders_count,
+        today_earnings: daily.today_earnings,
+        open_orders_count: daily.open_orders_count,
+        rating_count: daily.rating_count,
         is_blocked_zero_balance: wallet.available_balance <= 0 || wallet.is_frozen,
         zero_balance_message_ar: wallet.available_balance <= 0 ? ZERO_WALLET_BLOCK_MSG_AR : '',
         payment_settings: getCaptainWalletPaymentInstructions(),

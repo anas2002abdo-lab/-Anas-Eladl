@@ -1185,12 +1185,9 @@ export function registerCargoMovingRoutes(app: Express, deps: CargoMovingDeps = 
       const updated = db.prepare('SELECT * FROM cargo_move_requests WHERE id = ?').get(id) as Record<string, unknown>;
       if (nextStatus === 'delivered' && updated.captain_id) {
         const cargoTotal = Number(updated.final_total ?? updated.estimated_total ?? 0);
-        if (cargoTotal > 0 && String(updated.payment_method || 'cash') !== 'wallet') {
-          db.prepare('UPDATE captains SET cash_on_hand = ROUND(cash_on_hand + ?, 2), completed_count = completed_count + 1 WHERE id = ?').run(
-            cargoTotal,
-            String(updated.captain_id)
-          );
-        }
+        db.prepare('UPDATE captains SET completed_count = completed_count + 1 WHERE id = ?').run(
+          String(updated.captain_id)
+        );
         const rate = getCommissionSettings().cargo_commission_pct;
         const cargoComm = Number(((cargoTotal * rate) / 100).toFixed(2));
         if (cargoComm > 0) {
@@ -1326,12 +1323,9 @@ export function registerCargoMovingRoutes(app: Express, deps: CargoMovingDeps = 
       const updated = db.prepare('SELECT * FROM cargo_move_requests WHERE id = ?').get(id) as Record<string, unknown>;
       if (!wasDelivered && updated.captain_id) {
         const cargoTotal = Number(updated.final_total ?? updated.estimated_total ?? 0);
-        if (cargoTotal > 0 && String(updated.payment_method || 'cash') !== 'wallet') {
-          db.prepare('UPDATE captains SET cash_on_hand = ROUND(cash_on_hand + ?, 2), completed_count = completed_count + 1 WHERE id = ?').run(
-            cargoTotal,
-            String(updated.captain_id)
-          );
-        }
+        db.prepare('UPDATE captains SET completed_count = completed_count + 1 WHERE id = ?').run(
+          String(updated.captain_id)
+        );
         const rate = getCommissionSettings().cargo_commission_pct;
         const cargoComm = Number(((cargoTotal * rate) / 100).toFixed(2));
         if (cargoComm > 0) {

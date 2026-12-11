@@ -2992,7 +2992,6 @@ class _AdminProductEditBottomSheetState extends State<_AdminProductEditBottomShe
   final _nameEnCtrl = TextEditingController();
   final _basePriceCtrl = TextEditingController();
   final _salePriceCtrl = TextEditingController();
-  final _stockCtrl = TextEditingController();
   final _brandCtrl = TextEditingController();
   final _sizeCtrl = TextEditingController();
   final _barcodeCtrl = TextEditingController();
@@ -3027,7 +3026,6 @@ class _AdminProductEditBottomSheetState extends State<_AdminProductEditBottomShe
     _nameEnCtrl.dispose();
     _basePriceCtrl.dispose();
     _salePriceCtrl.dispose();
-    _stockCtrl.dispose();
     _brandCtrl.dispose();
     _sizeCtrl.dispose();
     _barcodeCtrl.dispose();
@@ -3063,7 +3061,6 @@ class _AdminProductEditBottomSheetState extends State<_AdminProductEditBottomShe
       _basePriceCtrl.text = p['base_price'] != null ? '${p['base_price']}' : '0';
       _salePriceCtrl.text =
           p['sale_price'] != null && p['sale_price'].toString().isNotEmpty ? '${p['sale_price']}' : '';
-      _stockCtrl.text = p['stock_quantity'] != null ? '${p['stock_quantity']}' : '0';
       _brandCtrl.text = (p['brand'] ?? '').toString();
       _sizeCtrl.text = (p['size_label'] ?? '').toString();
       _barcodeCtrl.text = (p['barcode'] ?? '').toString();
@@ -3146,7 +3143,6 @@ class _AdminProductEditBottomSheetState extends State<_AdminProductEditBottomShe
       setState(() => _error = 'سعر العرض يجب أن يكون أقل من أو يساوي السعر الأساسي');
       return;
     }
-    final stockQty = int.tryParse(_stockCtrl.text.trim()) ?? 0;
     final parsedWeightStep = _isWeighted
         ? (double.tryParse(_weightStepCtrl.text.trim()) ?? -1)
         : 1.0;
@@ -3173,7 +3169,6 @@ class _AdminProductEditBottomSheetState extends State<_AdminProductEditBottomShe
         'name_en': _nameEnCtrl.text.trim(),
         'base_price': basePrice,
         'sale_price': salePrice,
-        'stock_quantity': stockQty < 0 ? 0 : stockQty,
         if (_selectedCategoryId.isNotEmpty) 'category_id': _selectedCategoryId,
         'brand': _brandCtrl.text.trim(),
         'size_label': _sizeCtrl.text.trim(),

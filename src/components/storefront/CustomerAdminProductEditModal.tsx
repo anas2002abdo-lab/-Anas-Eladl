@@ -83,7 +83,6 @@ export const CustomerAdminProductEditModal: React.FC<Props> = ({
   const [categoryId, setCategoryId] = useState('');
   const [basePrice, setBasePrice] = useState('');
   const [salePrice, setSalePrice] = useState('');
-  const [stockQty, setStockQty] = useState('0');
   const [brand, setBrand] = useState('');
   const [sizeLabel, setSizeLabel] = useState('');
   const [barcode, setBarcode] = useState('');
@@ -117,7 +116,6 @@ export const CustomerAdminProductEditModal: React.FC<Props> = ({
         setCategoryId(String(p.category_id || ''));
         setBasePrice(p.base_price != null ? String(p.base_price) : '0');
         setSalePrice(p.sale_price != null && p.sale_price !== '' ? String(p.sale_price) : '');
-        setStockQty(p.stock_quantity != null ? String(p.stock_quantity) : '0');
         setBrand(String(p.brand || ''));
         setSizeLabel(String(p.size_label || ''));
         setBarcode(String(p.barcode || ''));
@@ -175,7 +173,6 @@ export const CustomerAdminProductEditModal: React.FC<Props> = ({
       setError('سعر العرض يجب أن يكون أقل من أو يساوي السعر الأساسي');
       return;
     }
-    const parsedStock = Math.max(0, Math.floor(Number(stockQty || 0)));
     const parsedStep = isWeighted ? Number(weightStep || 0.25) : 1;
     if (isWeighted && (!Number.isFinite(parsedStep) || parsedStep < 0.05 || parsedStep > 10)) {
       setError('مقدار الزيادة بالوزن يجب أن يكون بين 0.05 و 10');
@@ -198,7 +195,6 @@ export const CustomerAdminProductEditModal: React.FC<Props> = ({
         category_id: categoryId || undefined,
         base_price: parsedBase,
         sale_price: parsedSale,
-        stock_quantity: Number.isFinite(parsedStock) ? parsedStock : 0,
         brand: brand.trim(),
         size_label: sizeLabel.trim(),
         barcode: barcode.trim(),

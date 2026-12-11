@@ -321,7 +321,7 @@ class _StorePageScreenState extends State<StorePageScreen> with SingleTickerProv
                   dense: true,
                   contentPadding: EdgeInsets.zero,
                   activeColor: _brandRed,
-                  title: const Text('عودة منتج غير متوفر للمخزون', style: TextStyle(fontWeight: FontWeight.w700, fontSize: 13.5)),
+                  title: const Text('عودة منتج غير متوفر للعرض', style: TextStyle(fontWeight: FontWeight.w700, fontSize: 13.5)),
                   value: notifyBackInStock,
                   onChanged: (v) => setModalState(() => notifyBackInStock = v),
                 ),

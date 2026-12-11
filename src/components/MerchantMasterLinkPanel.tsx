@@ -419,7 +419,7 @@ export const MerchantMasterLinkPanel: React.FC<Props> = ({
       });
       onToast(
         res.updated_existing
-          ? 'تم تحديث سعر ومخزون متجرك لهذا المنتج المركزي بنجاح'
+          ? 'تم تحديث سعر وتوفر متجرك لهذا المنتج المركزي بنجاح'
           : 'تم ربط المنتج بمتجرك بنجاح وسيظهر الآن في مقارنة الأسعار!'
       );
       setSelectedMaster(null);
@@ -992,7 +992,7 @@ export const MerchantMasterLinkPanel: React.FC<Props> = ({
                 <div className="text-xs font-black text-slate-700 flex items-center gap-1.5">
                   <Sparkles className="w-4 h-4 text-[#F5A623]" />
                   {matchResult.match_status === 'exact'
-                    ? 'تم العثور على تطابق تام في الكتالوج المركزي — اختره لربط سعرك ومخزونك فورًا:'
+                    ? 'تم العثور على تطابق تام في الكتالوج المركزي — اختره لربط سعرك بمتجرك فورًا:'
                     : 'منتجات مطابقة محتملة — اختر المنتج المطابق في العلامة والحجم أو أرسل طلب منتج جديد:'}
                 </div>
                 <div className="grid grid-cols-1 md:grid-cols-2 gap-2.5">
