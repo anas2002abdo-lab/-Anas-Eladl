@@ -771,68 +771,59 @@ export const OtlobhaStorefrontHome: React.FC<Props> = ({
         ref={categoriesStickyRef}
         role="region"
         aria-label="الأقسام الرئيسية"
-        className={`sticky top-[66px] sm:top-[72px] !mt-2.5 rounded-[22px] border px-2 py-1.5 -mx-2 transition-[background-color,box-shadow,border-color] duration-200 ${
+        className={`sticky top-[66px] sm:top-[72px] !mt-2 rounded-2xl border px-1.5 py-1 -mx-1.5 transition-[background-color,box-shadow,border-color] duration-200 ${
           zonePickerOpen ? 'z-10' : 'z-30'
         } ${
           isCategoriesPinned
-            ? 'bg-white/92 backdrop-blur-xl border-slate-200/90 shadow-[0_12px_32px_rgba(15,23,42,0.14)]'
+            ? 'bg-white/92 backdrop-blur-xl border-slate-200/90 shadow-[0_10px_28px_rgba(15,23,42,0.13)]'
             : 'bg-transparent border-transparent shadow-none'
         }`}
       >
-        <div className="flex items-center gap-2.5 overflow-x-auto no-scrollbar snap-x">
-          {/* Filter Drawer Trigger Card (68px height — includes Subcategories selection) */}
+        <div className="flex items-center gap-1.5 overflow-x-auto no-scrollbar snap-x">
+          {/* Compact Filter Drawer Trigger Pill (36px height) */}
           <button
             type="button"
             onClick={() => setFilterDrawerOpen(true)}
-            className={`snap-start h-[68px] px-4 rounded-[18px] border flex items-center gap-2.5 shrink-0 transition-all cursor-pointer ${
+            className={`snap-start h-[36px] px-2.5 rounded-xl border flex items-center gap-1.5 shrink-0 transition-all cursor-pointer ${
               hasScopedFilter
-                ? 'bg-[#86191B] border-[#86191B] text-white shadow-sm'
-                : 'bg-white border-slate-200/90 text-slate-800 hover:border-[#A92224]/50 shadow-[0_3px_12px_rgba(15,23,42,0.04)]'
+                ? 'bg-[#86191B] border-[#86191B] text-white shadow-xs'
+                : 'bg-white border-slate-200/90 text-slate-800 hover:border-[#A92224]/50 shadow-[0_2px_6px_rgba(15,23,42,0.04)]'
             }`}
           >
             <span
-              className={`w-10 h-10 rounded-xl flex items-center justify-center shrink-0 ${
+              className={`w-[22px] h-[22px] rounded-md flex items-center justify-center shrink-0 ${
                 hasScopedFilter ? 'bg-white/15 text-[#F5A623]' : 'bg-[#FEF2F2] text-[#A92224]'
               }`}
             >
-              <SlidersHorizontal className="w-4 h-4" />
+              <SlidersHorizontal className="w-3 h-3" />
             </span>
-            <span className="text-right">
-              <span className="block text-xs font-black whitespace-nowrap">الفلاتر</span>
-              <span
-                className={`block text-[10px] font-medium whitespace-nowrap ${
-                  hasScopedFilter ? 'text-white/80' : 'text-slate-400'
-                }`}
-              >
-                الأقسام الفرعية
-              </span>
-            </span>
+            <span className="text-[11.5px] font-extrabold whitespace-nowrap">الفلاتر</span>
           </button>
 
-          {/* "الكل" Category Card (68px height) */}
+          {/* Compact "الكل" Pill (36px height) */}
           <button
             type="button"
             onClick={() => {
               if (hasScopedFilter) onClearAllFilters();
               onSelectMainCategory('');
             }}
-            className={`snap-start h-[68px] px-4 rounded-[18px] border flex items-center gap-2.5 shrink-0 transition-all cursor-pointer ${
+            className={`snap-start h-[36px] px-2.5 rounded-xl border flex items-center gap-1.5 shrink-0 transition-all cursor-pointer ${
               !hasScopedFilter
-                ? 'bg-[#A92224] border-[#A92224] text-white shadow-[0_8px_20px_rgba(169,34,36,0.22)]'
-                : 'bg-white border-slate-200/90 text-slate-800 hover:border-[#A92224]/50 shadow-[0_3px_12px_rgba(15,23,42,0.04)]'
+                ? 'bg-[#A92224] border-[#A92224] text-white shadow-[0_4px_12px_rgba(169,34,36,0.22)]'
+                : 'bg-white border-slate-200/90 text-slate-800 hover:border-[#A92224]/50 shadow-[0_2px_6px_rgba(15,23,42,0.04)]'
             }`}
           >
             <span
-              className={`w-10 h-10 rounded-xl flex items-center justify-center shrink-0 ${
+              className={`w-[22px] h-[22px] rounded-md flex items-center justify-center shrink-0 ${
                 !hasScopedFilter ? 'bg-white/15 text-white' : 'bg-slate-100 text-slate-700'
               }`}
             >
-              <LayoutGrid className="w-4 h-4" />
+              <LayoutGrid className="w-3 h-3" />
             </span>
-            <span className="text-xs font-black whitespace-nowrap">الكل</span>
+            <span className="text-[11.5px] font-extrabold whitespace-nowrap">الكل</span>
           </button>
 
-          {/* Platform Main Categories Cards (68px height — replaces subcategories in swipeable strip) */}
+          {/* Compact Platform Main Categories Pills (36px height — name + tiny thumbnail only) */}
           {mainCategories.map((mc) => {
             const active = selectedMainCategoryId === mc.id;
             const Icon = MAIN_CAT_ICONS[mc.icon_key] || LayoutGrid;
@@ -842,10 +833,10 @@ export const OtlobhaStorefrontHome: React.FC<Props> = ({
                 key={mc.id}
                 type="button"
                 onClick={() => onSelectMainCategory(active ? '' : mc.id)}
-                className={`snap-start h-[68px] px-3.5 rounded-[18px] border flex items-center gap-2.5 shrink-0 transition-all cursor-pointer ${
+                className={`snap-start h-[36px] px-2.5 rounded-xl border flex items-center gap-1.5 shrink-0 transition-all cursor-pointer ${
                   active
-                    ? 'bg-[#A92224] border-[#A92224] text-white shadow-[0_8px_20px_rgba(169,34,36,0.22)]'
-                    : 'bg-white border-slate-200/90 text-slate-800 hover:border-[#A92224]/50 shadow-[0_3px_12px_rgba(15,23,42,0.04)]'
+                    ? 'bg-[#A92224] border-[#A92224] text-white shadow-[0_4px_12px_rgba(169,34,36,0.22)]'
+                    : 'bg-white border-slate-200/90 text-slate-800 hover:border-[#A92224]/50 shadow-[0_2px_6px_rgba(15,23,42,0.04)]'
                 }`}
               >
                 {mc.image_url ? (
@@ -853,11 +844,11 @@ export const OtlobhaStorefrontHome: React.FC<Props> = ({
                     src={mc.image_url}
                     alt={mc.name_ar}
                     referrerPolicy="no-referrer"
-                    className="w-10 h-10 rounded-xl object-cover bg-slate-100 shrink-0"
+                    className="w-[22px] h-[22px] rounded-md object-cover bg-slate-100 shrink-0"
                   />
                 ) : (
                   <span
-                    className={`w-10 h-10 rounded-xl flex items-center justify-center shrink-0 ${
+                    className={`w-[22px] h-[22px] rounded-md flex items-center justify-center shrink-0 ${
                       active ? 'bg-white/15 text-white' : ''
                     }`}
                     style={
@@ -866,21 +857,10 @@ export const OtlobhaStorefrontHome: React.FC<Props> = ({
                         : { backgroundColor: `${accent}14`, color: accent }
                     }
                   >
-                    <Icon className="w-5 h-5" />
+                    <Icon className="w-3 h-3" />
                   </span>
                 )}
-                <span className="text-right">
-                  <span className="block text-xs font-extrabold whitespace-nowrap">{mc.name_ar}</span>
-                  {typeof mc.products_count === 'number' && mc.products_count > 0 && (
-                    <span
-                      className={`block text-[10px] font-medium tabular-nums whitespace-nowrap ${
-                        active ? 'text-white/80' : 'text-slate-400'
-                      }`}
-                    >
-                      {mc.products_count} منتج
-                    </span>
-                  )}
-                </span>
+                <span className="text-[11.5px] font-extrabold whitespace-nowrap">{mc.name_ar}</span>
               </button>
             );
           })}

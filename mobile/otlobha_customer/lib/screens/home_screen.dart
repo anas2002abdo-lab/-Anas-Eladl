@@ -1485,7 +1485,7 @@ class _HomeScreenState extends State<HomeScreen> with WidgetsBindingObserver {
     Widget fallback() => Center(
           child: Icon(
             _mainCategoryIconForKey(iconKey),
-            size: 16,
+            size: 13,
             color: active ? Colors.white : accent,
           ),
         );
@@ -1538,7 +1538,7 @@ class _HomeScreenState extends State<HomeScreen> with WidgetsBindingObserver {
           ];
 
     return SizedBox(
-      height: 52,
+      height: 36,
       child: NotificationListener<ScrollNotification>(
         onNotification: (notification) {
           if (notification.metrics.axis == Axis.horizontal) {
@@ -1550,11 +1550,11 @@ class _HomeScreenState extends State<HomeScreen> with WidgetsBindingObserver {
           controller: controller,
           scrollDirection: Axis.horizontal,
           physics: const BouncingScrollPhysics(),
-          padding: EdgeInsets.symmetric(horizontal: sticky ? 12 : 16),
+          padding: EdgeInsets.symmetric(horizontal: sticky ? 8 : 16),
           children: [
           if (widget.api.canAdminEditProducts)
             Padding(
-              padding: const EdgeInsets.only(left: 8),
+              padding: const EdgeInsets.only(left: 6),
               child: InkWell(
                 onTap: () async {
                   final changed = await AdminMainCategoriesSheet.show(context, widget.api);
@@ -1562,27 +1562,27 @@ class _HomeScreenState extends State<HomeScreen> with WidgetsBindingObserver {
                     _fetchStorefront(reset: true);
                   }
                 },
-                borderRadius: BorderRadius.circular(15),
+                borderRadius: BorderRadius.circular(12),
                 child: Container(
-                  height: 52,
-                  padding: const EdgeInsets.symmetric(horizontal: 10),
+                  height: 36,
+                  padding: const EdgeInsets.symmetric(horizontal: 8),
                   decoration: BoxDecoration(
                     color: const Color(0xFF0F172A),
-                    borderRadius: BorderRadius.circular(15),
+                    borderRadius: BorderRadius.circular(12),
                     boxShadow: const [
-                      BoxShadow(color: Color(0x1F0F172A), blurRadius: 8, offset: Offset(0, 2)),
+                      BoxShadow(color: Color(0x180F172A), blurRadius: 6, offset: Offset(0, 2)),
                     ],
                   ),
                   child: const Row(
                     mainAxisSize: MainAxisSize.min,
                     children: [
-                      Icon(Icons.dashboard_customize_rounded, size: 16, color: Color(0xFFF5A623)),
-                      SizedBox(width: 6),
+                      Icon(Icons.dashboard_customize_rounded, size: 13, color: Color(0xFFF5A623)),
+                      SizedBox(width: 4),
                       Text(
                         'إدارة الأقسام',
                         style: TextStyle(
-                          fontSize: 11.5,
-                          fontWeight: FontWeight.w900,
+                          fontSize: 11,
+                          fontWeight: FontWeight.w800,
                           color: Colors.white,
                         ),
                       ),
@@ -1591,49 +1591,49 @@ class _HomeScreenState extends State<HomeScreen> with WidgetsBindingObserver {
                 ),
               ),
             ),
-          // 1. Filters Card (compact 52px height — allows selecting Subcategories, Main Category, Store, Brand)
+          // 1. Compact Filters Pill (36px height)
           Padding(
-            padding: const EdgeInsets.only(left: 8),
+            padding: const EdgeInsets.only(left: 6),
             child: InkWell(
               onTap: _openFilterModal,
-              borderRadius: BorderRadius.circular(15),
+              borderRadius: BorderRadius.circular(12),
               child: Container(
-                height: 52,
-                padding: const EdgeInsets.symmetric(horizontal: 10),
+                height: 36,
+                padding: const EdgeInsets.symmetric(horizontal: 8),
                 decoration: BoxDecoration(
                   color: _hasScopedFilter ? const Color(0xFF86191B) : Colors.white,
-                  borderRadius: BorderRadius.circular(15),
+                  borderRadius: BorderRadius.circular(12),
                   border: Border.all(
                     color: _hasScopedFilter ? const Color(0xFF86191B) : const Color(0xFFE2E8F0),
                   ),
                   boxShadow: const [
-                    BoxShadow(color: Color(0x080F172A), blurRadius: 8, offset: Offset(0, 2)),
+                    BoxShadow(color: Color(0x060F172A), blurRadius: 6, offset: Offset(0, 1)),
                   ],
                 ),
                 child: Row(
                   mainAxisSize: MainAxisSize.min,
                   children: [
                     Container(
-                      width: 30,
-                      height: 30,
+                      width: 22,
+                      height: 22,
                       decoration: BoxDecoration(
                         color: _hasScopedFilter
                             ? Colors.white.withOpacity(0.16)
                             : const Color(0xFFF1F5F9),
-                        borderRadius: BorderRadius.circular(10),
+                        borderRadius: BorderRadius.circular(7),
                       ),
                       child: Icon(
                         Icons.tune_rounded,
-                        size: 16,
+                        size: 13,
                         color: _hasScopedFilter ? const Color(0xFFF5A623) : const Color(0xFF0F172A),
                       ),
                     ),
-                    const SizedBox(width: 7),
+                    const SizedBox(width: 5),
                     Text(
                       'الفلاتر',
                       style: TextStyle(
-                        fontSize: 12,
-                        fontWeight: FontWeight.w900,
+                        fontSize: 11.5,
+                        fontWeight: FontWeight.w800,
                         color: _hasScopedFilter ? Colors.white : const Color(0xFF0F172A),
                       ),
                     ),
@@ -1643,9 +1643,9 @@ class _HomeScreenState extends State<HomeScreen> with WidgetsBindingObserver {
             ),
           ),
 
-          // 2. All Categories Card (compact 52px height)
+          // 2. Compact All Categories Pill (36px height)
           Padding(
-            padding: const EdgeInsets.only(left: 8),
+            padding: const EdgeInsets.only(left: 6),
             child: InkWell(
               onTap: () {
                 final alreadyAll = _isAllHomeFeed;
@@ -1657,21 +1657,21 @@ class _HomeScreenState extends State<HomeScreen> with WidgetsBindingObserver {
                   _fetchStorefront(reset: true);
                 }
               },
-              borderRadius: BorderRadius.circular(15),
+              borderRadius: BorderRadius.circular(12),
               child: Container(
-                height: 52,
-                padding: const EdgeInsets.symmetric(horizontal: 10),
+                height: 36,
+                padding: const EdgeInsets.symmetric(horizontal: 8),
                 decoration: BoxDecoration(
                   color: hasNoCat ? const Color(0xFFA92224) : Colors.white,
-                  borderRadius: BorderRadius.circular(15),
+                  borderRadius: BorderRadius.circular(12),
                   border: Border.all(
                     color: hasNoCat ? const Color(0xFFA92224) : const Color(0xFFE2E8F0),
                   ),
                   boxShadow: [
                     BoxShadow(
-                      color: hasNoCat ? const Color(0x2EA92224) : const Color(0x080F172A),
-                      blurRadius: 8,
-                      offset: const Offset(0, 3),
+                      color: hasNoCat ? const Color(0x28A92224) : const Color(0x060F172A),
+                      blurRadius: 6,
+                      offset: const Offset(0, 2),
                     ),
                   ],
                 ),
@@ -1679,24 +1679,24 @@ class _HomeScreenState extends State<HomeScreen> with WidgetsBindingObserver {
                   mainAxisSize: MainAxisSize.min,
                   children: [
                     Container(
-                      width: 30,
-                      height: 30,
+                      width: 22,
+                      height: 22,
                       decoration: BoxDecoration(
                         color: hasNoCat ? Colors.white.withOpacity(0.18) : const Color(0xFFFEF2F2),
-                        borderRadius: BorderRadius.circular(10),
+                        borderRadius: BorderRadius.circular(7),
                       ),
                       child: Icon(
                         Icons.grid_view_rounded,
-                        size: 16,
+                        size: 13,
                         color: hasNoCat ? Colors.white : const Color(0xFFA92224),
                       ),
                     ),
-                    const SizedBox(width: 7),
+                    const SizedBox(width: 5),
                     Text(
                       'الكل',
                       style: TextStyle(
-                        fontSize: 12,
-                        fontWeight: FontWeight.w900,
+                        fontSize: 11.5,
+                        fontWeight: FontWeight.w800,
                         color: hasNoCat ? Colors.white : const Color(0xFF1E293B),
                       ),
                     ),
@@ -1706,7 +1706,7 @@ class _HomeScreenState extends State<HomeScreen> with WidgetsBindingObserver {
             ),
           ),
 
-          // 3. Platform Main Categories Cards (compact 52px height — Subcategories live in Filters)
+          // 3. Compact Platform Main Categories Pills (36px height — name + tiny 22x22 image/icon only)
           ...platformMainCats.map((cat) {
             final mainCatId = (cat['id'] ?? '').toString();
             final mainCatName = (cat['name_ar'] ?? '').toString().trim();
@@ -1716,7 +1716,7 @@ class _HomeScreenState extends State<HomeScreen> with WidgetsBindingObserver {
             final active = widget.selectedMainCategoryId == mainCatId;
 
             return Padding(
-              padding: const EdgeInsets.only(left: 8),
+              padding: const EdgeInsets.only(left: 6),
               child: InkWell(
                 onTap: () {
                   if (active) {
@@ -1725,21 +1725,21 @@ class _HomeScreenState extends State<HomeScreen> with WidgetsBindingObserver {
                     widget.onSelectMainCategory?.call(mainCatId, mainCatName);
                   }
                 },
-                borderRadius: BorderRadius.circular(15),
+                borderRadius: BorderRadius.circular(12),
                 child: Container(
-                  height: 52,
-                  padding: const EdgeInsets.symmetric(horizontal: 9),
+                  height: 36,
+                  padding: const EdgeInsets.symmetric(horizontal: 8),
                   decoration: BoxDecoration(
                     color: active ? const Color(0xFFA92224) : Colors.white,
-                    borderRadius: BorderRadius.circular(15),
+                    borderRadius: BorderRadius.circular(12),
                     border: Border.all(
                       color: active ? const Color(0xFFA92224) : const Color(0xFFE2E8F0),
                     ),
                     boxShadow: [
                       BoxShadow(
-                        color: active ? const Color(0x2EA92224) : const Color(0x080F172A),
-                        blurRadius: 8,
-                        offset: const Offset(0, 3),
+                        color: active ? const Color(0x28A92224) : const Color(0x060F172A),
+                        blurRadius: 6,
+                        offset: const Offset(0, 2),
                       ),
                     ],
                   ),
@@ -1747,24 +1747,24 @@ class _HomeScreenState extends State<HomeScreen> with WidgetsBindingObserver {
                     mainAxisSize: MainAxisSize.min,
                     children: [
                       Container(
-                        width: 32,
-                        height: 32,
+                        width: 22,
+                        height: 22,
                         decoration: BoxDecoration(
                           color: active ? Colors.white.withOpacity(0.18) : accent.withOpacity(0.11),
-                          borderRadius: BorderRadius.circular(10),
+                          borderRadius: BorderRadius.circular(7),
                         ),
                         clipBehavior: Clip.antiAlias,
                         child: _buildMainCategoryThumb(mainCatRawImg, iconKey, accent, active),
                       ),
-                      const SizedBox(width: 7),
+                      const SizedBox(width: 5),
                       ConstrainedBox(
-                        constraints: const BoxConstraints(maxWidth: 124),
+                        constraints: const BoxConstraints(maxWidth: 112),
                         child: Text(
                           mainCatName,
                           maxLines: 1,
                           overflow: TextOverflow.ellipsis,
                           style: TextStyle(
-                            fontSize: 12,
+                            fontSize: 11.5,
                             fontWeight: FontWeight.w800,
                             color: active ? Colors.white : const Color(0xFF1E293B),
                           ),
@@ -2186,7 +2186,7 @@ class _HomeScreenState extends State<HomeScreen> with WidgetsBindingObserver {
         .map((e) => Map<String, dynamic>.from(e))
         .toList();
     final linkedHierarchy = _resolveLinkedHierarchy();
-    final categoriesBlockHeight = 52.0 +
+    final categoriesBlockHeight = 36.0 +
         (linkedHierarchy.hasLevel1 ? 37.0 : 0.0) +
         (linkedHierarchy.hasSubs ? 32.0 : 0.0);
 
