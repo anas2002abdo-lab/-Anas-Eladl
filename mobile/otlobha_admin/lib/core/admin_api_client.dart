@@ -660,6 +660,26 @@ class OtlobhaAdminApi {
     throw AdminApiException('تعذر تصدير تقرير Excel (${res.statusCode})', statusCode: res.statusCode);
   }
 
+  Future<Uri?> createExcelReportDownloadUri(String type) async {
+    try {
+      final res = await _request(
+        'POST',
+        '/api/admin/reports/export-link',
+        body: {'type': type},
+      );
+      if (res is Map) {
+        final path = (res['download_path'] ?? '').toString().trim();
+        if (path.isNotEmpty) {
+          final normalizedBase = baseUrl.endsWith('/') ? baseUrl.substring(0, baseUrl.length - 1) : baseUrl;
+          return Uri.parse(path.startsWith('http') ? path : '$normalizedBase$path');
+        }
+      }
+    } catch (_) {
+      // Optional fallback link; direct bytes save still works independently
+    }
+    return null;
+  }
+
   // ---- Super Admin Staff RBAC & Activity ----
   Future<List<Map<String, dynamic>>> fetchRbacRoles() async {
     final res = await _request('GET', '/api/admin/rbac/roles') as Map<String, dynamic>;

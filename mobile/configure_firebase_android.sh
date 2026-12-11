@@ -1542,15 +1542,24 @@ else:
 
     customer_main_kt = f"""package {pkg_name}
 
+import android.content.ContentValues
 import android.content.Intent
+import android.media.MediaScannerConnection
+import android.net.Uri
+import android.os.Build
 import android.os.Bundle
+import android.os.Environment
+import android.provider.MediaStore
 import io.flutter.embedding.android.FlutterActivity
 import io.flutter.embedding.engine.FlutterEngine
 import io.flutter.plugin.common.MethodChannel
+import java.io.File
+import java.io.FileOutputStream
 
 class MainActivity : FlutterActivity() {{
     private val bgChannelName = "com.otlobha/background_push"
     private val deepLinkChannelName = "com.otlobha.customer/deep_links"
+    private val filesChannelName = "com.otlobha/files"
     private var deepLinkChannel: MethodChannel? = null
     private var pendingDeepLinkUrl: String? = null
 
@@ -1593,7 +1602,142 @@ class MainActivity : FlutterActivity() {{
                     else -> result.notImplemented()
                 }}
             }}
+            MethodChannel(flutterEngine.dartExecutor.binaryMessenger, filesChannelName)
+                .setMethodCallHandler {{ call, result ->
+                    when (call.method) {{
+                        "saveToDownloads" -> {{
+                            try {{
+                                val rawName = call.argument<String>("fileName") ?: "otlobha_report.xlsx"
+                                val mimeType = call.argument<String>("mimeType")
+                                    ?: "application/vnd.openxmlformats-officedocument.spreadsheetml.sheet"
+                                val bytes = call.argument<ByteArray>("bytes")
+                                if (bytes == null || bytes.isEmpty()) {{
+                                    result.error("EMPTY_BYTES", "الملف فارغ", null)
+                                    return@setMethodCallHandler
+                                }}
+                                val saved = saveBytesToPublicDownloads(rawName, mimeType, bytes)
+                                result.success(saved)
+                            }} catch (e: Throwable) {{
+                                result.error("SAVE_FAILED", e.message ?: "تعذر حفظ الملف", null)
+                            }}
+                        }}
+                        "openContentUri" -> {{
+                            try {{
+                                val uriStr = call.argument<String>("uri")?.trim() ?: ""
+                                val mime = call.argument<String>("mimeType")?.trim()
+                                    ?: "application/vnd.openxmlformats-officedocument.spreadsheetml.sheet"
+                                if (uriStr.isEmpty()) {{
+                                    result.success(false)
+                                    return@setMethodCallHandler
+                                }}
+                                val viewIntent = Intent(Intent.ACTION_VIEW).apply {{
+                                    setDataAndType(Uri.parse(uriStr), mime)
+                                    addFlags(Intent.FLAG_GRANT_READ_URI_PERMISSION)
+                                    addFlags(Intent.FLAG_ACTIVITY_NEW_TASK)
+                                }}
+                                startActivity(Intent.createChooser(viewIntent, "فتح التقرير بواسطة").apply {{
+                                    addFlags(Intent.FLAG_ACTIVITY_NEW_TASK)
+                                }})
+                                result.success(true)
+                            }} catch (_: Throwable) {{
+                                result.success(false)
+                            }}
+                        }}
+                        "shareContentUri" -> {{
+                            try {{
+                                val uriStr = call.argument<String>("uri")?.trim() ?: ""
+                                val mime = call.argument<String>("mimeType")?.trim()
+                                    ?: "application/vnd.openxmlformats-officedocument.spreadsheetml.sheet"
+                                val subject = call.argument<String>("subject")?.trim() ?: "تقرير اطلبها"
+                                if (uriStr.isEmpty()) {{
+                                    result.success(false)
+                                    return@setMethodCallHandler
+                                }}
+                                val shareIntent = Intent(Intent.ACTION_SEND).apply {{
+                                    type = mime
+                                    putExtra(Intent.EXTRA_STREAM, Uri.parse(uriStr))
+                                    putExtra(Intent.EXTRA_SUBJECT, subject)
+                                    addFlags(Intent.FLAG_GRANT_READ_URI_PERMISSION)
+                                }}
+                                startActivity(Intent.createChooser(shareIntent, "مشاركة التقرير").apply {{
+                                    addFlags(Intent.FLAG_ACTIVITY_NEW_TASK)
+                                }})
+                                result.success(true)
+                            }} catch (_: Throwable) {{
+                                result.success(false)
+                            }}
+                        }}
+                        else -> result.notImplemented()
+                    }}
+                }}
         }} catch (_: Throwable) {{
+        }}
+    }}
+
+    private fun saveBytesToPublicDownloads(
+        rawName: String,
+        mimeType: String,
+        bytes: ByteArray
+    ): Map<String, Any> {{
+        val cleaned = rawName.trim().map {{ c ->
+            if (c.isLetterOrDigit() || c == '.' || c == '_' || c == '-') c else '_'
+        }}.joinToString("")
+        val safeName = if (cleaned.isBlank()) "otlobha_report.xlsx" else cleaned
+
+        if (Build.VERSION.SDK_INT >= Build.VERSION_CODES.Q) {{
+            val resolver = applicationContext.contentResolver
+            val values = ContentValues().apply {{
+                put(MediaStore.Downloads.DISPLAY_NAME, safeName)
+                put(MediaStore.Downloads.MIME_TYPE, mimeType)
+                put(MediaStore.Downloads.RELATIVE_PATH, Environment.DIRECTORY_DOWNLOADS + "/Otlobha")
+                put(MediaStore.Downloads.IS_PENDING, 1)
+            }}
+            val uri = resolver.insert(MediaStore.Downloads.EXTERNAL_CONTENT_URI, values)
+                ?: throw IllegalStateException("MediaStore insert returned null")
+            try {{
+                resolver.openOutputStream(uri)?.use {{ out ->
+                    out.write(bytes)
+                    out.flush()
+                }} ?: throw IllegalStateException("Cannot open output stream")
+                val doneValues = ContentValues().apply {{
+                    put(MediaStore.Downloads.IS_PENDING, 0)
+                }}
+                resolver.update(uri, doneValues, null, null)
+            }} catch (e: Throwable) {{
+                try {{
+                    resolver.delete(uri, null, null)
+                }} catch (_: Throwable) {{
+                }}
+                throw e
+            }}
+            return mapOf(
+                "saved" to true,
+                "uri" to uri.toString(),
+                "displayPath" to "التنزيلات / Otlobha / $safeName",
+                "fileName" to safeName
+            )
+        }} else {{
+            @Suppress("DEPRECATION")
+            val downloadsRoot = Environment.getExternalStoragePublicDirectory(Environment.DIRECTORY_DOWNLOADS)
+            val folder = File(downloadsRoot, "Otlobha")
+            if (!folder.exists()) folder.mkdirs()
+            val target = File(folder, safeName)
+            FileOutputStream(target).use {{ out ->
+                out.write(bytes)
+                out.flush()
+            }}
+            MediaScannerConnection.scanFile(
+                applicationContext,
+                arrayOf(target.absolutePath),
+                arrayOf(mimeType),
+                null
+            )
+            return mapOf(
+                "saved" to true,
+                "uri" to Uri.fromFile(target).toString(),
+                "displayPath" to "التنزيلات / Otlobha / $safeName",
+                "fileName" to safeName
+            )
         }}
     }}
 
@@ -1611,5 +1755,5 @@ class MainActivity : FlutterActivity() {{
 }}
 """
     main_kt_path.write_text(customer_main_kt, encoding="utf-8")
-    print(f"[FCM Android Setup] Generated Google Play compliant MainActivity (FCM + deep links) in {pkg_dir} ({pkg_name}).")
+    print(f"[FCM Android Setup] Generated Google Play compliant MainActivity (FCM + deep links + MediaStore downloads) in {pkg_dir} ({pkg_name}).")
 PYEOF

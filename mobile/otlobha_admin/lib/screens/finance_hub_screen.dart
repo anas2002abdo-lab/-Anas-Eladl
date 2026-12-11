@@ -1,8 +1,7 @@
-import 'dart:io';
 import 'package:flutter/material.dart';
-import 'package:path_provider/path_provider.dart';
 import '../core/admin_api_client.dart';
 import '../core/admin_theme.dart';
+import '../core/report_file_saver.dart';
 import '../widgets/admin_ui.dart';
 import 'captain_wallets_admin_screen.dart';
 
@@ -63,13 +62,19 @@ class _FinanceHubScreenState extends State<FinanceHubScreen>
     setState(() => _exporting = true);
     try {
       final bytes = await widget.api.downloadExcelReportBytes(reportType);
-      final dir = await getApplicationDocumentsDirectory();
-      final ts = DateTime.now().millisecondsSinceEpoch;
-      final filePath = '${dir.path}/otlobha_${reportType}_$ts.xlsx';
-      final file = File(filePath);
-      await file.writeAsBytes(bytes, flush: true);
+      final fallbackUri = await widget.api.createExcelReportDownloadUri(reportType);
       if (!mounted) return;
-      showAdminSnack(context, 'تم تصدير وحفظ ملف Excel بنجاح (${bytes.length} بايت): $filePath');
+      final isOps = reportType == 'operations';
+      final fileName = ReportFileSaver.buildDatedFileName(
+        isOps ? 'otlobha_operations_report' : 'otlobha_finance_report',
+      );
+      await ReportFileSaver.saveAndPresentExcel(
+        context: context,
+        bytes: bytes,
+        fileName: fileName,
+        reportTitleAr: isOps ? 'تقرير التشغيل' : 'التقرير المالي',
+        fallbackBrowserUri: fallbackUri,
+      );
     } catch (e) {
       if (mounted) showAdminSnack(context, e.toString(), isError: true);
     } finally {
@@ -392,7 +397,7 @@ class _FinanceHubScreenState extends State<FinanceHubScreen>
               Text('تصدير التقارير المعتمدة (Excel .xlsx)', style: TextStyle(fontWeight: FontWeight.w800, fontSize: 15, color: p.ink)),
               const SizedBox(height: 6),
               Text(
-                'توليد ملف Excel فوري للدفتر المحاسبي والتسويات أو التشغيل وحفظه على الجهاز.',
+                'توليد وحفظ ملف Excel مباشرة في مجلد التنزيلات (Downloads/Otlobha) مع إمكانية الفتح والمشاركة فوراً.',
                 style: TextStyle(fontSize: 12.5, color: p.muted),
               ),
               const SizedBox(height: 12),

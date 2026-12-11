@@ -1,10 +1,9 @@
 import 'dart:async';
-import 'dart:io';
 import 'package:flutter/material.dart';
 import 'package:flutter/services.dart';
-import 'package:path_provider/path_provider.dart';
 import '../core/admin_api_client.dart';
 import '../core/admin_theme.dart';
+import '../core/report_file_saver.dart';
 import '../widgets/admin_ui.dart';
 
 class _UndoBatch {
@@ -935,16 +934,22 @@ class _RapidPricingScreenState extends State<RapidPricingScreen> {
                   q: _searchCtrl.text,
                   filter: _filterKind,
                 );
-                final dir = await getApplicationDocumentsDirectory();
-                final stamp = DateTime.now().millisecondsSinceEpoch;
-                final file = File('${dir.path}/otlobha_prices_$stamp.xlsx');
-                await file.writeAsBytes(bytes, flush: true);
+                final fileName = ReportFileSaver.buildDatedFileName('otlobha_prices');
+                final saved = await ReportFileSaver.saveExcelBytes(
+                  bytes: bytes,
+                  fileName: fileName,
+                );
                 setModalState(() {
                   exporting = false;
-                  savedPath = file.path;
+                  savedPath = saved.displayPath;
                 });
                 if (mounted) {
-                  showAdminSnack(context, 'تم تصدير ملف Excel وحفظه على الجهاز');
+                  showAdminSnack(
+                    context,
+                    saved.savedToPublicDownloads
+                        ? 'تم حفظ ملف الأسعار في ${saved.displayPath}'
+                        : 'تم تصدير ملف Excel وحفظه على الجهاز',
+                  );
                 }
               } catch (e) {
                 setModalState(() => exporting = false);

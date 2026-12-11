@@ -1,3 +1,4 @@
+import crypto from 'crypto';
 import type { Express, Request, Response } from 'express';
 import * as XLSX from 'xlsx';
 import { db, recordAuditLog, uid } from './db.ts';
@@ -12,9 +13,11 @@ import {
   extractDelegatedServices,
   hasAuthPermission,
   isAdminAuth,
+  optionalAuth,
   requireAuth,
   requirePermission,
   requireRole,
+  validateAuthConfiguration,
   type AuthContext,
 } from './auth.ts';
 import {
@@ -2202,48 +2205,179 @@ export function registerAdminOpsRoutes(app: Express, deps: AdminOpsDeps): void {
     });
   });
 
-  app.get('/api/admin/reports/export.xlsx', requireAuth, requirePermission('reports.export', 'ledger.view', 'reports.view'), (req, res) => {
-    const auth = req.auth!;
-    const reportType = String(req.query.type || 'finance').trim();
-    const canFinance = hasAuthPermission(auth, 'ledger.view', 'reports.export', 'settlements.approve');
-    const canOps = hasAuthPermission(auth, 'orders.view', 'reports.view');
+  const signReportDownloadToken = (payload: {
+    rt: 'finance' | 'operations';
+    fn: string;
+    role: string;
+    exp: number;
+  }): string => {
+    const secret = validateAuthConfiguration().accessSecret;
+    const encoded = Buffer.from(JSON.stringify(payload), 'utf8').toString('base64url');
+    const sig = crypto
+      .createHmac('sha256', secret)
+      .update(`otlobha_report_dl_v1:${encoded}`)
+      .digest('base64url');
+    return `${encoded}.${sig}`;
+  };
 
-    if (reportType === 'finance' && !canFinance) {
-      return res.status(403).json({ error: 'صلاحيات دورك لا تسمح بتصدير التقارير المالية' });
+  const verifyReportDownloadToken = (
+    rawToken: string
+  ): { rt: 'finance' | 'operations'; fn: string; role: string; exp: number } | null => {
+    const parts = rawToken.trim().split('.');
+    if (parts.length !== 2) return null;
+    const [encoded, sig] = parts;
+    if (!encoded || !sig) return null;
+    try {
+      const secret = validateAuthConfiguration().accessSecret;
+      const expected = crypto
+        .createHmac('sha256', secret)
+        .update(`otlobha_report_dl_v1:${encoded}`)
+        .digest('base64url');
+      const a = Buffer.from(sig, 'utf8');
+      const b = Buffer.from(expected, 'utf8');
+      if (a.length !== b.length || !crypto.timingSafeEqual(a, b)) return null;
+      const parsed = JSON.parse(Buffer.from(encoded, 'base64url').toString('utf8')) as {
+        rt?: unknown;
+        fn?: unknown;
+        role?: unknown;
+        exp?: unknown;
+      };
+      if (parsed.rt !== 'finance' && parsed.rt !== 'operations') return null;
+      if (typeof parsed.exp !== 'number' || parsed.exp < Date.now()) return null;
+      return {
+        rt: parsed.rt,
+        fn: typeof parsed.fn === 'string' && parsed.fn.trim() ? parsed.fn.trim() : 'Admin',
+        role: typeof parsed.role === 'string' && parsed.role.trim() ? parsed.role.trim() : 'admin',
+        exp: parsed.exp,
+      };
+    } catch {
+      return null;
     }
-    if (reportType === 'operations' && !canOps) {
-      return res.status(403).json({ error: 'صلاحيات دورك لا تسمح بتصدير تقارير التشغيل' });
+  };
+
+  app.post(
+    '/api/admin/reports/export-link',
+    requireAuth,
+    requirePermission('reports.export', 'ledger.view', 'reports.view'),
+    (req, res) => {
+      const auth = req.auth!;
+      const rawType = String(req.body?.type || req.query.type || 'finance').trim();
+      const reportType: 'finance' | 'operations' = rawType === 'operations' ? 'operations' : 'finance';
+      const canFinance = hasAuthPermission(auth, 'ledger.view', 'reports.export', 'settlements.approve');
+      const canOps = hasAuthPermission(auth, 'orders.view', 'reports.view');
+
+      if (reportType === 'finance' && !canFinance) {
+        return res.status(403).json({ error: 'صلاحيات دورك لا تسمح بتصدير التقارير المالية' });
+      }
+      if (reportType === 'operations' && !canOps) {
+        return res.status(403).json({ error: 'صلاحيات دورك لا تسمح بتصدير تقارير التشغيل' });
+      }
+
+      const dateStamp = new Date().toISOString().slice(0, 10);
+      const filename = `otlobha_${reportType}_report_${dateStamp}.xlsx`;
+      const token = signReportDownloadToken({
+        rt: reportType,
+        fn: auth.fullName,
+        role: auth.role,
+        exp: Date.now() + 10 * 60 * 1000,
+      });
+
+      return res.json({
+        ok: true,
+        report_type: reportType,
+        filename,
+        token,
+        download_path: `/api/admin/reports/export.xlsx?type=${encodeURIComponent(reportType)}&dl_token=${encodeURIComponent(token)}`,
+      });
+    }
+  );
+
+  app.get('/api/admin/reports/export.xlsx', (req, res) => {
+    const rawType = String(req.query.type || 'finance').trim();
+    const reportType: 'finance' | 'operations' = rawType === 'operations' ? 'operations' : 'finance';
+    const dlToken = String(req.query.dl_token || '').trim();
+
+    let actorName = '';
+    let actorRole = '';
+
+    const auth = optionalAuth(req);
+    if (auth) {
+      const hasAnyExportPerm = hasAuthPermission(auth, 'reports.export', 'ledger.view', 'reports.view');
+      if (!hasAnyExportPerm) {
+        return res.status(403).json({ error: 'صلاحيات دورك لا تسمح بتصدير التقارير' });
+      }
+      const canFinance = hasAuthPermission(auth, 'ledger.view', 'reports.export', 'settlements.approve');
+      const canOps = hasAuthPermission(auth, 'orders.view', 'reports.view');
+      if (reportType === 'finance' && !canFinance) {
+        return res.status(403).json({ error: 'صلاحيات دورك لا تسمح بتصدير التقارير المالية' });
+      }
+      if (reportType === 'operations' && !canOps) {
+        return res.status(403).json({ error: 'صلاحيات دورك لا تسمح بتصدير تقارير التشغيل' });
+      }
+      actorName = auth.fullName;
+      actorRole = auth.role;
+    } else if (dlToken) {
+      const ticket = verifyReportDownloadToken(dlToken);
+      if (!ticket || ticket.rt !== reportType) {
+        return res.status(401).json({ error: 'رابط تحميل التقرير منتهي الصلاحية أو غير صالح، أعد المحاولة من التطبيق' });
+      }
+      actorName = ticket.fn;
+      actorRole = ticket.role;
+    } else {
+      return res.status(401).json({ error: 'يجب تسجيل الدخول أولاً' });
     }
 
     const wb = XLSX.utils.book_new();
     if (reportType === 'operations') {
       const orders = db
         .prepare('SELECT order_number, customer_name, merchant_name, captain_name, zone_name, status, total_amount, created_at FROM orders ORDER BY created_at DESC LIMIT 500')
-        .all();
-      XLSX.utils.book_append_sheet(wb, XLSX.utils.json_to_sheet(orders), 'Orders');
+        .all() as Array<Record<string, unknown>>;
+      const opsSheet =
+        orders.length > 0
+          ? XLSX.utils.json_to_sheet(orders)
+          : XLSX.utils.aoa_to_sheet([
+              ['order_number', 'customer_name', 'merchant_name', 'captain_name', 'zone_name', 'status', 'total_amount', 'created_at'],
+            ]);
+      XLSX.utils.book_append_sheet(wb, opsSheet, 'Orders');
     } else {
       const ledger = db
         .prepare('SELECT id, account_code, account_type, debit, credit, reference_type, reference_id, description_ar, created_at FROM ledger_entries ORDER BY created_at DESC LIMIT 500')
-        .all();
+        .all() as Array<Record<string, unknown>>;
       const settlements = db
         .prepare('SELECT id, beneficiary_name, beneficiary_type, gross_earnings, deducted_commissions, net_payout, payout_method, status, created_at FROM settlements ORDER BY created_at DESC LIMIT 300')
-        .all();
-      XLSX.utils.book_append_sheet(wb, XLSX.utils.json_to_sheet(ledger), 'Ledger');
-      XLSX.utils.book_append_sheet(wb, XLSX.utils.json_to_sheet(settlements), 'Settlements');
+        .all() as Array<Record<string, unknown>>;
+      const ledgerSheet =
+        ledger.length > 0
+          ? XLSX.utils.json_to_sheet(ledger)
+          : XLSX.utils.aoa_to_sheet([
+              ['id', 'account_code', 'account_type', 'debit', 'credit', 'reference_type', 'reference_id', 'description_ar', 'created_at'],
+            ]);
+      const settlementsSheet =
+        settlements.length > 0
+          ? XLSX.utils.json_to_sheet(settlements)
+          : XLSX.utils.aoa_to_sheet([
+              ['id', 'beneficiary_name', 'beneficiary_type', 'gross_earnings', 'deducted_commissions', 'net_payout', 'payout_method', 'status', 'created_at'],
+            ]);
+      XLSX.utils.book_append_sheet(wb, ledgerSheet, 'Ledger');
+      XLSX.utils.book_append_sheet(wb, settlementsSheet, 'Settlements');
     }
 
     const buffer = XLSX.write(wb, { type: 'buffer', bookType: 'xlsx' }) as Buffer;
     recordAuditLog({
-      actor_name: auth.fullName,
-      actor_role: auth.role,
+      actor_name: actorName,
+      actor_role: actorRole,
       action: 'ADMIN_REPORT_EXPORTED',
       entity_type: 'reports',
       entity_id: reportType,
-      details: `تصدير تقرير Excel (${reportType}) بواسطة ${auth.fullName}`,
+      details: `تصدير تقرير Excel (${reportType}) بواسطة ${actorName}`,
     });
 
+    const dateStamp = new Date().toISOString().slice(0, 10);
+    const filename = `otlobha_${reportType}_report_${dateStamp}.xlsx`;
     res.setHeader('Content-Type', 'application/vnd.openxmlformats-officedocument.spreadsheetml.sheet');
-    res.setHeader('Content-Disposition', `attachment; filename="otlobha_${reportType}_report.xlsx"`);
+    res.setHeader('Content-Disposition', `attachment; filename="${filename}"`);
+    res.setHeader('Content-Length', String(buffer.length));
+    res.setHeader('Cache-Control', 'no-store');
     res.send(buffer);
   });
 
