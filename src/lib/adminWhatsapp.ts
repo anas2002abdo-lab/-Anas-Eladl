@@ -102,3 +102,35 @@ export function buildCaptainWhatsappUrl(params: {
 
   return `https://wa.me/${formatted}?text=${encodeURIComponent(text)}`;
 }
+
+export function buildMerchantTransferVerifyWhatsappUrl(params: {
+  adminPhone?: string | null;
+  orderNumber: string;
+  merchantName: string;
+  customerName?: string | null;
+  methodLabel: string;
+  totalAmount: number;
+  storeSubtotal?: number;
+}): string | null {
+  const formatted = formatEgyptWhatsappPhone(params.adminPhone);
+  if (!formatted) return null;
+  const orderNum = String(params.orderNumber || '').replace(/^#/, '');
+  const customerName = String(params.customerName || 'العميل').trim();
+  const subtotalLine =
+    params.storeSubtotal && params.storeSubtotal > 0 && params.storeSubtotal !== params.totalAmount
+      ? ` (أصناف متجرنا: ${params.storeSubtotal} ج.م)`
+      : '';
+
+  const text =
+    `السلام عليكم ورحمة الله وبركاته 👋\n` +
+    `مع حضرتك متجر: ${params.merchantName}\n\n` +
+    `استفسار وتأكيد تحويل للطلب رقم #${orderNum}\n` +
+    `العميل: ${customerName}\n` +
+    `طريقة الدفع: ${params.methodLabel}\n` +
+    `إجمالي الطلب: ${params.totalAmount} ج.م${subtotalLine}\n\n` +
+    `برجاء تأكيد هل التحويل ده صحيح ووصل لحساب المنصة فعلاً ولا لأ قبل ما نبدأ تجهيز الطلب؟\n` +
+    `شكرًا لحضراتكم 🙏`;
+
+  return `https://wa.me/${formatted}?text=${encodeURIComponent(text)}`;
+}
+

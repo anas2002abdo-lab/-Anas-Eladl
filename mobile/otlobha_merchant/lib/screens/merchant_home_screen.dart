@@ -43,6 +43,7 @@ class _MerchantHomeScreenState extends State<MerchantHomeScreen> with WidgetsBin
   bool _loadingProducts = false;
   bool _loadingRequests = false;
   String? _busyOrderId;
+  String _adminWhatsappNumber = '';
   String _productSearch = '';
   String _productViewMode = 'all'; // all | unavailable
   int _productsPage = 1;
@@ -170,8 +171,83 @@ class _MerchantHomeScreenState extends State<MerchantHomeScreen> with WidgetsBin
       _refreshDedicatedCaptains();
     }
     _syncMerchantProfileFromServer();
+    _loadAdminWhatsappNumber();
     _connectWs();
     _startPollingTimer();
+  }
+
+  Future<void> _loadAdminWhatsappNumber() async {
+    try {
+      final cfg = await widget.api.fetchPaymentSettings();
+      final resolved = (cfg['effective_admin_whatsapp_number'] ??
+              cfg['admin_whatsapp_number'] ??
+              cfg['vodafone_cash_number'] ??
+              '')
+          .toString()
+          .trim();
+      if (mounted && resolved.isNotEmpty) {
+        setState(() => _adminWhatsappNumber = resolved);
+      }
+    } catch (_) {
+      // ignore transient network errors
+    }
+  }
+
+  String _formatEgyptWhatsappPhone(String raw) {
+    final digits = raw.replaceAll(RegExp(r'[^0-9]'), '');
+    if (digits.isEmpty) return '';
+    if (digits.startsWith('0020') && digits.length >= 14) return digits.substring(2);
+    if (digits.startsWith('20') && digits.length >= 12) return digits;
+    if (digits.startsWith('0') && digits.length == 11) return '2$digits';
+    if (digits.startsWith('1') && digits.length == 10) return '20$digits';
+    return digits;
+  }
+
+  Future<void> _openAdminTransferVerifyWhatsapp({
+    required String orderNumber,
+    required String customerName,
+    required String methodLabel,
+    required double totalAmount,
+    required double mySubtotal,
+  }) async {
+    var rawPhone = _adminWhatsappNumber.trim();
+    if (rawPhone.isEmpty) {
+      await _loadAdminWhatsappNumber();
+      rawPhone = _adminWhatsappNumber.trim();
+    }
+    final formatted = _formatEgyptWhatsappPhone(rawPhone);
+    if (formatted.isEmpty) {
+      if (mounted) {
+        ScaffoldMessenger.of(context).showSnackBar(
+          const SnackBar(
+            content: Text('لم يتم تسجيل رقم واتساب الإدارة بعد في إعدادات الدفع بلوحة الإدارة.'),
+          ),
+        );
+      }
+      return;
+    }
+    final cleanOrderNum = orderNumber.replaceFirst(RegExp(r'^#'), '');
+    final merchantName = (widget.merchant['business_name_ar'] ?? 'المتجر').toString().trim();
+    final safeCustomer = customerName.trim().isNotEmpty ? customerName.trim() : 'العميل';
+    final subtotalNote = (mySubtotal > 0 && mySubtotal != totalAmount)
+        ? ' (أصناف متجرنا: ${mySubtotal.toStringAsFixed(0)} ج.م)'
+        : '';
+    final message =
+        'السلام عليكم ورحمة الله وبركاته 👋\n'
+        'مع حضرتك متجر: $merchantName\n\n'
+        'استفسار وتأكيد تحويل للطلب رقم #$cleanOrderNum\n'
+        'العميل: $safeCustomer\n'
+        'طريقة الدفع: $methodLabel\n'
+        'إجمالي الطلب: ${totalAmount.toStringAsFixed(0)} ج.م$subtotalNote\n\n'
+        'برجاء تأكيد هل التحويل ده صحيح ووصل لحساب المنصة فعلاً ولا لأ قبل ما نبدأ تجهيز الطلب؟\n'
+        'شكرًا لحضراتكم 🙏';
+    final uri = Uri.parse('https://wa.me/$formatted?text=${Uri.encodeComponent(message)}');
+    final launched = await launchUrl(uri, mode: LaunchMode.externalApplication);
+    if (!launched && mounted) {
+      ScaffoldMessenger.of(context).showSnackBar(
+        const SnackBar(content: Text('تعذر فتح تطبيق واتساب على هذا الجهاز.')),
+      );
+    }
   }
 
   bool _isMerchantOpenFlag(Map<String, dynamic> m) {
@@ -1400,6 +1476,7 @@ class _MerchantHomeScreenState extends State<MerchantHomeScreen> with WidgetsBin
   void _showPaymentProofDialog({
     required String proofUrl,
     required String orderNumber,
+    required String customerName,
     required String methodLabel,
     required double totalAmount,
     required double mySubtotal,
@@ -1458,13 +1535,28 @@ class _MerchantHomeScreenState extends State<MerchantHomeScreen> with WidgetsBin
                 crossAxisAlignment: CrossAxisAlignment.stretch,
                 children: [
                   const Text(
-                    'تأكد من مطابقة المبلغ وبيانات التحويل قبل البدء في تجهيز الطلب',
+                    'تأكد من الإدارة عبر واتساب أن التحويل صحيح ووصل قبل البدء في تجهيز الطلب',
                     textAlign: TextAlign.center,
                     style: TextStyle(fontSize: 11.5, fontWeight: FontWeight.w700, color: Color(0xFF0F766E)),
                   ),
                   const SizedBox(height: 8),
-                  FilledButton(
-                    style: FilledButton.styleFrom(backgroundColor: MerchantAppConfig.brandSlate),
+                  FilledButton.icon(
+                    style: FilledButton.styleFrom(backgroundColor: const Color(0xFF16A34A)),
+                    onPressed: () {
+                      Navigator.of(ctx).pop();
+                      _openAdminTransferVerifyWhatsapp(
+                        orderNumber: orderNumber,
+                        customerName: customerName,
+                        methodLabel: methodLabel,
+                        totalAmount: totalAmount,
+                        mySubtotal: mySubtotal,
+                      );
+                    },
+                    icon: const Icon(Icons.chat_rounded, size: 17),
+                    label: const Text('تأكيد التحويل مع الإدارة (واتساب)', style: TextStyle(fontWeight: FontWeight.w800)),
+                  ),
+                  const SizedBox(height: 6),
+                  OutlinedButton(
                     onPressed: () => Navigator.of(ctx).pop(),
                     child: const Text('إغلاق'),
                   ),
@@ -1484,8 +1576,33 @@ class _MerchantHomeScreenState extends State<MerchantHomeScreen> with WidgetsBin
     final methodLabel = _paymentMethodLabel(pm);
     final totalAmount = (order['total_amount'] as num?)?.toDouble() ?? mySubtotal;
     final orderNumber = (order['order_number'] ?? order['id'] ?? '').toString();
+    final customerName = (order['customer_name'] ?? 'العميل').toString();
 
     if (isTransfer) {
+      final whatsappVerifyBtn = SizedBox(
+        height: 32,
+        child: FilledButton.icon(
+          style: FilledButton.styleFrom(
+            backgroundColor: const Color(0xFF16A34A),
+            foregroundColor: Colors.white,
+            padding: const EdgeInsets.symmetric(horizontal: 10),
+            shape: RoundedRectangleBorder(borderRadius: BorderRadius.circular(8)),
+          ),
+          onPressed: () => _openAdminTransferVerifyWhatsapp(
+            orderNumber: orderNumber,
+            customerName: customerName,
+            methodLabel: methodLabel,
+            totalAmount: totalAmount,
+            mySubtotal: mySubtotal,
+          ),
+          icon: const Icon(Icons.chat_rounded, size: 15),
+          label: const Text(
+            'تأكيد التحويل (واتساب الإدارة)',
+            style: TextStyle(fontSize: 11, fontWeight: FontWeight.w800),
+          ),
+        ),
+      );
+
       if (proofUrl.isNotEmpty) {
         return Container(
           padding: const EdgeInsets.all(10),
@@ -1502,6 +1619,7 @@ class _MerchantHomeScreenState extends State<MerchantHomeScreen> with WidgetsBin
                 onTap: () => _showPaymentProofDialog(
                   proofUrl: proofUrl,
                   orderNumber: orderNumber,
+                  customerName: customerName,
                   methodLabel: methodLabel,
                   totalAmount: totalAmount,
                   mySubtotal: mySubtotal,
@@ -1531,29 +1649,37 @@ class _MerchantHomeScreenState extends State<MerchantHomeScreen> with WidgetsBin
                     ),
                     const SizedBox(height: 3),
                     const Text(
-                      'يرجى مراجعة صورة التحويل والتأكد من وصول المبلغ قبل البدء في تجهيز الطلب.',
+                      'تأكد من الإدارة عبر واتساب أن التحويل صحيح ووصل قبل البدء في تجهيز الطلب.',
                       style: TextStyle(fontSize: 11, fontWeight: FontWeight.w600, color: Color(0xFF0F766E)),
                     ),
-                    const SizedBox(height: 6),
-                    SizedBox(
-                      height: 30,
-                      child: OutlinedButton.icon(
-                        style: OutlinedButton.styleFrom(
-                          foregroundColor: const Color(0xFF0F766E),
-                          side: const BorderSide(color: Color(0xFF0F766E)),
-                          padding: const EdgeInsets.symmetric(horizontal: 10),
-                          shape: RoundedRectangleBorder(borderRadius: BorderRadius.circular(8)),
+                    const SizedBox(height: 7),
+                    Wrap(
+                      spacing: 6,
+                      runSpacing: 6,
+                      children: [
+                        SizedBox(
+                          height: 32,
+                          child: OutlinedButton.icon(
+                            style: OutlinedButton.styleFrom(
+                              foregroundColor: const Color(0xFF0F766E),
+                              side: const BorderSide(color: Color(0xFF0F766E)),
+                              padding: const EdgeInsets.symmetric(horizontal: 10),
+                              shape: RoundedRectangleBorder(borderRadius: BorderRadius.circular(8)),
+                            ),
+                            onPressed: () => _showPaymentProofDialog(
+                              proofUrl: proofUrl,
+                              orderNumber: orderNumber,
+                              customerName: customerName,
+                              methodLabel: methodLabel,
+                              totalAmount: totalAmount,
+                              mySubtotal: mySubtotal,
+                            ),
+                            icon: const Icon(Icons.visibility_rounded, size: 15),
+                            label: const Text('عرض الإيصال', style: TextStyle(fontSize: 11, fontWeight: FontWeight.w800)),
+                          ),
                         ),
-                        onPressed: () => _showPaymentProofDialog(
-                          proofUrl: proofUrl,
-                          orderNumber: orderNumber,
-                          methodLabel: methodLabel,
-                          totalAmount: totalAmount,
-                          mySubtotal: mySubtotal,
-                        ),
-                        icon: const Icon(Icons.visibility_rounded, size: 15),
-                        label: const Text('عرض إيصال التحويل', style: TextStyle(fontSize: 11, fontWeight: FontWeight.w800)),
-                      ),
+                        whatsappVerifyBtn,
+                      ],
                     ),
                   ],
                 ),
@@ -1584,9 +1710,11 @@ class _MerchantHomeScreenState extends State<MerchantHomeScreen> with WidgetsBin
                   ),
                   const SizedBox(height: 2),
                   const Text(
-                    'لا تبدأ بتجهيز الطلب قبل التأكد من وصول التحويل.',
+                    'لا تبدأ بتجهيز الطلب قبل التأكد من الإدارة عبر واتساب أن التحويل صحيح ووصل.',
                     style: TextStyle(fontSize: 11, fontWeight: FontWeight.w700, color: Color(0xFFBE123C)),
                   ),
+                  const SizedBox(height: 7),
+                  whatsappVerifyBtn,
                 ],
               ),
             ),
@@ -2253,6 +2381,8 @@ class _MerchantHomeScreenState extends State<MerchantHomeScreen> with WidgetsBin
     final descCtrl = TextEditingController(text: (widget.merchant['description_ar'] ?? '').toString());
     String imageUrl = (widget.merchant['image_url'] ?? '').toString().trim();
     String coverUrl = (widget.merchant['cover_image_url'] ?? '').toString().trim();
+    bool imageChanged = false;
+    bool coverChanged = false;
     final picker = ImagePicker();
     bool saving = false;
 
@@ -2338,7 +2468,10 @@ class _MerchantHomeScreenState extends State<MerchantHomeScreen> with WidgetsBin
                                         try {
                                           final dataUrl = await pickImageAsDataUrl(ImageSource.gallery, isCover: true);
                                           if (dataUrl != null) {
-                                            setSheetState(() => coverUrl = dataUrl);
+                                            setSheetState(() {
+                                              coverUrl = dataUrl;
+                                              coverChanged = true;
+                                            });
                                           }
                                         } catch (e) {
                                           _snack('تعذر اختيار خلفية المتجر: $e', isError: true);
@@ -2351,7 +2484,12 @@ class _MerchantHomeScreenState extends State<MerchantHomeScreen> with WidgetsBin
                                 const SizedBox(width: 6),
                                 IconButton.filled(
                                   style: IconButton.styleFrom(backgroundColor: Colors.black54, foregroundColor: Colors.white),
-                                  onPressed: saving ? null : () => setSheetState(() => coverUrl = ''),
+                                  onPressed: saving
+                                      ? null
+                                      : () => setSheetState(() {
+                                            coverUrl = '';
+                                            coverChanged = true;
+                                          }),
                                   icon: const Icon(Icons.delete_outline, size: 18),
                                   tooltip: 'إزالة الخلفية',
                                 ),
@@ -2389,7 +2527,10 @@ class _MerchantHomeScreenState extends State<MerchantHomeScreen> with WidgetsBin
                                       try {
                                         final dataUrl = await pickImageAsDataUrl(ImageSource.gallery, isCover: false);
                                         if (dataUrl != null) {
-                                          setSheetState(() => imageUrl = dataUrl);
+                                          setSheetState(() {
+                                            imageUrl = dataUrl;
+                                            imageChanged = true;
+                                          });
                                         }
                                       } catch (e) {
                                         _snack('تعذر اختيار صورة المتجر: $e', isError: true);
@@ -2405,7 +2546,10 @@ class _MerchantHomeScreenState extends State<MerchantHomeScreen> with WidgetsBin
                                       try {
                                         final dataUrl = await pickImageAsDataUrl(ImageSource.camera, isCover: false);
                                         if (dataUrl != null) {
-                                          setSheetState(() => imageUrl = dataUrl);
+                                          setSheetState(() {
+                                            imageUrl = dataUrl;
+                                            imageChanged = true;
+                                          });
                                         }
                                       } catch (e) {
                                         _snack('تعذر فتح الكاميرا: $e', isError: true);
@@ -2483,8 +2627,8 @@ class _MerchantHomeScreenState extends State<MerchantHomeScreen> with WidgetsBin
                                 branchName: branchCtrl.text.trim(),
                                 workingHours: hoursCtrl.text.trim(),
                                 descriptionAr: descCtrl.text.trim(),
-                                imageUrl: imageUrl,
-                                coverImageUrl: coverUrl,
+                                imageUrl: imageChanged ? imageUrl : null,
+                                coverImageUrl: coverChanged ? coverUrl : null,
                               );
                               final updated = Map<String, dynamic>.from(widget.merchant);
                               updated.addAll(serverMer);

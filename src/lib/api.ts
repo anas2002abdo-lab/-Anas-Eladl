@@ -1155,6 +1155,7 @@ export const api = {
     return request<{
       banners: any[];
       main_categories?: import('../shared/types').PlatformMainCategory[];
+      linked_categories?: import('../shared/types').MainCategoryInternalNode[];
       categories: any[];
       products: any[];
       brands: string[];

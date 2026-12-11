@@ -1253,6 +1253,12 @@ class MerchantApiClient {
     );
     return Map<String, dynamic>.from(_decode(res) as Map);
   }
+
+  Future<Map<String, dynamic>> fetchPaymentSettings() async {
+    final uri = Uri.parse('${MerchantAppConfig.normalizedBaseUrl}/api/payment-settings');
+    final res = await http.get(uri, headers: _headers()).timeout(const Duration(seconds: 15));
+    return Map<String, dynamic>.from(_decode(res) as Map);
+  }
 }
 
 class MerchantProductsPageResult {

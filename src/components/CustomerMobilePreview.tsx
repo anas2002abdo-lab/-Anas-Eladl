@@ -292,6 +292,7 @@ export const CustomerMobilePreview: React.FC<Props> = ({ lang, onNotify, onRefre
   // Flagship Storefront State (Home, Categories, Smart Search, Product Details Sheet, Smart Assistant)
   const [storefrontBanners, setStorefrontBanners] = useState<StorefrontBannerRecord[]>([]);
   const [storefrontMainCategories, setStorefrontMainCategories] = useState<PlatformMainCategory[]>([]);
+  const [storefrontLinkedCategories, setStorefrontLinkedCategories] = useState<import('../shared/types').MainCategoryInternalNode[]>([]);
   const [storefrontCategories, setStorefrontCategories] = useState<StorefrontCategoryRecord[]>([]);
   const [storefrontProducts, setStorefrontProducts] = useState<StorefrontProductCard[]>([]);
   const [storefrontBrands, setStorefrontBrands] = useState<string[]>([]);
@@ -1123,6 +1124,9 @@ export const CustomerMobilePreview: React.FC<Props> = ({ lang, onNotify, onRefre
       if (Array.isArray(res.main_categories)) {
         setStorefrontMainCategories(res.main_categories);
       }
+      setStorefrontLinkedCategories(
+        nextMainCat && Array.isArray(res.linked_categories) ? res.linked_categories : []
+      );
       setStorefrontCategories(res.categories || []);
       setStorefrontBrands(res.brands || []);
       setStorefrontProducts((prev) =>
@@ -3320,6 +3324,7 @@ export const CustomerMobilePreview: React.FC<Props> = ({ lang, onNotify, onRefre
               merchants={merchants}
               banners={storefrontBanners}
               mainCategories={storefrontMainCategories}
+              linkedCategories={storefrontLinkedCategories}
               categories={storefrontCategories}
               products={storefrontProducts}
               brands={storefrontBrands}
@@ -3364,8 +3369,9 @@ export const CustomerMobilePreview: React.FC<Props> = ({ lang, onNotify, onRefre
                   });
                 } else {
                   setStorefrontMainCategoryId(mainCatId);
-                  if (mainCatId) {
-                    setStorefrontCategoryId('');
+                  setStorefrontCategoryId('');
+                  if (!mainCatId) {
+                    setStorefrontLinkedCategories([]);
                   }
                 }
               }}

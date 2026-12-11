@@ -9108,6 +9108,8 @@ function getPaymentSettingsRow() {
     instapay_instructions_ar: String(
       row.instapay_instructions_ar || 'امسح باركود إنستا باي أو انسخ الرابط وحوّل المبلغ ثم أرفق صورة التحويل'
     ),
+    admin_whatsapp_number: String(row.admin_whatsapp_number || ''),
+    effective_admin_whatsapp_number: String(row.admin_whatsapp_number || row.vodafone_cash_number || ''),
   };
 }
 
@@ -9162,6 +9164,10 @@ app.put('/api/payment-settings', requireAuth, requireRole(...ALL_ADMIN_ROLES), (
     req.body.instapay_instructions_ar !== undefined
       ? String(req.body.instapay_instructions_ar).trim().slice(0, 300)
       : current.instapay_instructions_ar;
+  const admin_whatsapp_number =
+    req.body.admin_whatsapp_number !== undefined
+      ? String(req.body.admin_whatsapp_number).replace(/[^\d+\s-]/g, '').trim().slice(0, 30)
+      : current.admin_whatsapp_number;
 
   db.prepare(`
     UPDATE payment_settings SET
@@ -9181,6 +9187,7 @@ app.put('/api/payment-settings', requireAuth, requireRole(...ALL_ADMIN_ROLES), (
       instapay_qr_image_url = ?,
       instapay_link = ?,
       instapay_instructions_ar = ?,
+      admin_whatsapp_number = ?,
       updated_at = datetime('now')
     WHERE id = 'default'
   `).run(
@@ -9199,7 +9206,8 @@ app.put('/api/payment-settings', requireAuth, requireRole(...ALL_ADMIN_ROLES), (
     instapay_enabled,
     instapay_qr_image_url,
     instapay_link,
-    instapay_instructions_ar
+    instapay_instructions_ar,
+    admin_whatsapp_number
   );
 
   const updated = getPaymentSettingsRow();
@@ -9209,7 +9217,7 @@ app.put('/api/payment-settings', requireAuth, requireRole(...ALL_ADMIN_ROLES), (
     action: 'PAYMENT_SETTINGS_UPDATED',
     entity_type: 'payment_settings',
     entity_id: 'default',
-    details: `تحديث إعدادات الدفع (كاش: ${updated.cod_enabled ? 'مفعل' : 'معطل'}، فودافون كاش: ${updated.vodafone_cash_enabled ? (updated.vodafone_cash_number || 'مفعل') : 'معطل'}، إنستا باي: ${updated.instapay_enabled ? 'مفعل' : 'معطل'})`,
+    details: `تحديث إعدادات الدفع (كاش: ${updated.cod_enabled ? 'مفعل' : 'معطل'}، فودافون كاش: ${updated.vodafone_cash_enabled ? (updated.vodafone_cash_number || 'مفعل') : 'معطل'}، إنستا باي: ${updated.instapay_enabled ? 'مفعل' : 'معطل'}، واتساب الإدارة: ${updated.admin_whatsapp_number || 'تلقائي'})`,
   });
 
   res.json({ ok: true, settings: updated });

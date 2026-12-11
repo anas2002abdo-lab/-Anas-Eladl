@@ -38,6 +38,8 @@ const SYNCED_TABLES: TableRegistryEntry[] = [
   { name: 'captains', table: schema.captains, pkName: 'id', pkColumn: schema.captains.id },
   { name: 'captain_documents', table: schema.captainDocuments, pkName: 'id', pkColumn: schema.captainDocuments.id },
   { name: 'captain_ratings', table: schema.captainRatings, pkName: 'id', pkColumn: schema.captainRatings.id },
+  { name: 'merchant_branding_media', table: schema.merchantBrandingMedia, pkName: 'id', pkColumn: schema.merchantBrandingMedia.id },
+  { name: 'service_provider_media', table: schema.serviceProviderMedia, pkName: 'id', pkColumn: schema.serviceProviderMedia.id },
   { name: 'merchants', table: schema.merchants, pkName: 'id', pkColumn: schema.merchants.id },
   { name: 'merchant_onboarding_applications', table: schema.merchantOnboardingApplications, pkName: 'id', pkColumn: schema.merchantOnboardingApplications.id },
   { name: 'merchant_onboarding_documents', table: schema.merchantOnboardingDocuments, pkName: 'id', pkColumn: schema.merchantOnboardingDocuments.id },
@@ -107,8 +109,14 @@ const BACKFILLED_TABLES_META_KEY = 'backfilled_tables_v2';
 const JWT_ACCESS_SECRET_META_KEY = 'jwt_access_secret_v1';
 const JWT_REFRESH_SECRET_META_KEY = 'jwt_refresh_secret_v1';
 const UPSERT_CHUNK_SIZE = 150;
+const MEDIA_UPSERT_CHUNK_SIZE = 5;
+const MEDIA_TABLE_NAMES = new Set(['merchant_branding_media', 'service_provider_media']);
 const DELETE_CHUNK_SIZE = 400;
 const READ_FRESHNESS_INTERVAL_MS = 4000;
+
+function getUpsertChunkSize(tableName: string): number {
+  return MEDIA_TABLE_NAMES.has(tableName) ? MEDIA_UPSERT_CHUNK_SIZE : UPSERT_CHUNK_SIZE;
+}
 
 const TABLE_REGISTRY_BY_NAME = new Map<string, TableRegistryEntry>(
   SYNCED_TABLES.map((entry) => [entry.name, entry])
@@ -520,8 +528,9 @@ async function seedCloudSqlFromSqlite(sqliteDb: Database.Database): Promise<stri
           .map((r) => normalizeRowForPg(entry, r));
 
         const conflictSet = buildConflictUpdateSet(entry);
-        for (let i = 0; i < normalizedRows.length; i += UPSERT_CHUNK_SIZE) {
-          const chunk = normalizedRows.slice(i, i + UPSERT_CHUNK_SIZE);
+        const chunkSize = getUpsertChunkSize(entry.name);
+        for (let i = 0; i < normalizedRows.length; i += chunkSize) {
+          const chunk = normalizedRows.slice(i, i + chunkSize);
           await tx
             .insert(entry.table)
             .values(chunk as never)
@@ -691,8 +700,9 @@ export async function ensureHydratedFromCloudSql(
               await pgDb.transaction(async (tx) => {
                 for (const item of tablesToSeedUp) {
                   const conflictSet = buildConflictUpdateSet(item.entry);
-                  for (let i = 0; i < item.rows.length; i += UPSERT_CHUNK_SIZE) {
-                    const chunk = item.rows.slice(i, i + UPSERT_CHUNK_SIZE);
+                  const chunkSize = getUpsertChunkSize(item.entry.name);
+                  for (let i = 0; i < item.rows.length; i += chunkSize) {
+                    const chunk = item.rows.slice(i, i + chunkSize);
                     await tx
                       .insert(item.entry.table)
                       .values(chunk as never)
@@ -1033,8 +1043,9 @@ export async function syncChangesToCloudSql(
           for (const delta of tableDeltas) {
             if (delta.upserts.length > 0) {
               const conflictSet = buildConflictUpdateSet(delta.entry);
-              for (let i = 0; i < delta.upserts.length; i += UPSERT_CHUNK_SIZE) {
-                const chunk = delta.upserts.slice(i, i + UPSERT_CHUNK_SIZE);
+              const chunkSize = getUpsertChunkSize(delta.entry.name);
+              for (let i = 0; i < delta.upserts.length; i += chunkSize) {
+                const chunk = delta.upserts.slice(i, i + chunkSize);
                 await tx
                   .insert(delta.entry.table)
                   .values(chunk as never)

@@ -521,20 +521,23 @@ export function registerMerchantOnboardingRoutes(app: Express, deps: MerchantOnb
     });
   });
 
-  // Public read-only serving for store logo & cover images persisted in SQLite
+  // Public read-only serving for store logo & cover images persisted in SQLite & Cloud SQL
   app.get('/api/public/merchant-media/:mediaId', (req: Request, res: Response) => {
     const mediaId = String(req.params.mediaId || '').trim();
     if (!/^[a-zA-Z0-9_-]{4,80}$/.test(mediaId)) {
+      res.setHeader('Cache-Control', 'no-store');
       return res.status(400).end();
     }
     const row = db
       .prepare('SELECT mime_type, data_url FROM merchant_branding_media WHERE id = ?')
       .get(mediaId) as { mime_type?: string; data_url?: string } | undefined;
     if (!row || !row.data_url) {
+      res.setHeader('Cache-Control', 'no-store');
       return res.status(404).end();
     }
     const match = String(row.data_url).match(/^data:(image\/(?:jpeg|jpg|png|webp));base64,([A-Za-z0-9+/=\s]+)$/i);
     if (!match) {
+      res.setHeader('Cache-Control', 'no-store');
       return res.status(404).end();
     }
     const mimeType = match[1].toLowerCase() === 'image/jpg' ? 'image/jpeg' : match[1].toLowerCase();

@@ -91,6 +91,10 @@ class HomeScreen extends StatefulWidget {
 
 class _HomeScreenState extends State<HomeScreen> with WidgetsBindingObserver {
   final ScrollController _scrollCtrl = ScrollController();
+  final ScrollController _inlineCategoriesCtrl = ScrollController();
+  final ScrollController _pinnedCategoriesCtrl = ScrollController();
+  final GlobalKey _homeStackKey = GlobalKey();
+  final GlobalKey _categoriesSlotKey = GlobalKey();
 
   bool _loading = true;
   bool _loadingMore = false;
@@ -105,12 +109,15 @@ class _HomeScreenState extends State<HomeScreen> with WidgetsBindingObserver {
   List<Map<String, dynamic>> _banners = [];
   List<Map<String, dynamic>> _mainCategories = [];
   List<Map<String, dynamic>> _categories = [];
+  List<Map<String, dynamic>> _linkedCategories = [];
   List<Map<String, dynamic>> _products = [];
   List<String> _brands = [];
 
   Timer? _heroFadeTimer;
   int _heroIndex = 0;
   double _scrollOffset = 0;
+  bool _isCategoriesPinned = false;
+  double _categoriesHorizOffset = 0;
 
   static const List<Map<String, dynamic>> _fallbackHeroSlides = [
     {
@@ -178,7 +185,12 @@ class _HomeScreenState extends State<HomeScreen> with WidgetsBindingObserver {
         oldWidget.selectedCategoryId != widget.selectedCategoryId ||
         oldWidget.selectedBrand != widget.selectedBrand ||
         oldWidget.selectedMerchantId != widget.selectedMerchantId) {
+      if (oldWidget.selectedMainCategoryId != widget.selectedMainCategoryId &&
+          _linkedCategories.isNotEmpty) {
+        _linkedCategories = [];
+      }
       _fetchStorefront(reset: true);
+      WidgetsBinding.instance.addPostFrameCallback((_) => _updateCategoriesPinnedState());
     }
   }
 
@@ -188,6 +200,8 @@ class _HomeScreenState extends State<HomeScreen> with WidgetsBindingObserver {
     _heroFadeTimer?.cancel();
     _scrollCtrl.removeListener(_handleScroll);
     _scrollCtrl.dispose();
+    _inlineCategoriesCtrl.dispose();
+    _pinnedCategoriesCtrl.dispose();
     super.dispose();
   }
 
@@ -219,6 +233,40 @@ class _HomeScreenState extends State<HomeScreen> with WidgetsBindingObserver {
     return scaled + media.padding.top;
   }
 
+  void _updateCategoriesPinnedState() {
+    if (!mounted || !_scrollCtrl.hasClients) return;
+    final topPadding = MediaQuery.of(context).padding.top;
+    // Floating pinned search bar ends at topPadding + 10 + 44 = topPadding + 54; leave 8px clean breathing gap
+    final pinnedCardsTop = topPadding + 62.0;
+
+    bool nextPinned = _isCategoriesPinned;
+    final slotBox = _categoriesSlotKey.currentContext?.findRenderObject() as RenderBox?;
+    final stackBox = _homeStackKey.currentContext?.findRenderObject() as RenderBox?;
+
+    if (slotBox != null && slotBox.attached && stackBox != null && stackBox.attached) {
+      final slotDy = slotBox.localToGlobal(Offset.zero, ancestor: stackBox).dy;
+      nextPinned = slotDy <= pinnedCardsTop;
+    } else {
+      // If the inline sliver scrolled far off-screen past cacheExtent, stay pinned while scrolled down
+      nextPinned = _scrollCtrl.position.pixels > 220.0;
+    }
+
+    if (nextPinned != _isCategoriesPinned) {
+      setState(() => _isCategoriesPinned = nextPinned);
+      WidgetsBinding.instance.addPostFrameCallback((_) {
+        if (!mounted) return;
+        final targetCtrl = _isCategoriesPinned ? _pinnedCategoriesCtrl : _inlineCategoriesCtrl;
+        if (targetCtrl.hasClients) {
+          final maxExt = targetCtrl.position.maxScrollExtent;
+          final clampedOffset = _categoriesHorizOffset.clamp(0.0, maxExt).toDouble();
+          if ((targetCtrl.offset - clampedOffset).abs() > 0.5) {
+            targetCtrl.jumpTo(clampedOffset);
+          }
+        }
+      });
+    }
+  }
+
   void _handleScroll() {
     if (!_scrollCtrl.hasClients) return;
     final pos = _scrollCtrl.position;
@@ -228,6 +276,8 @@ class _HomeScreenState extends State<HomeScreen> with WidgetsBindingObserver {
     if ((clamped - _scrollOffset).abs() >= 0.5 && mounted) {
       setState(() => _scrollOffset = clamped);
     }
+
+    _updateCategoriesPinnedState();
 
     if (_loading || _loadingMore || !_hasMore) return;
     if (pos.pixels >= pos.maxScrollExtent - 360) {
@@ -282,6 +332,7 @@ class _HomeScreenState extends State<HomeScreen> with WidgetsBindingObserver {
       final rawBanners = (res['banners'] as List?) ?? [];
       final rawMainCats = (res['main_categories'] as List?) ?? [];
       final rawCats = (res['categories'] as List?) ?? [];
+      final rawLinkedCats = (res['linked_categories'] as List?) ?? [];
       final rawProducts = (res['products'] as List?) ?? [];
       final rawBrands = (res['brands'] as List?) ?? [];
       final pagination = res['pagination'] is Map
@@ -301,6 +352,10 @@ class _HomeScreenState extends State<HomeScreen> with WidgetsBindingObserver {
           .map((e) => Map<String, dynamic>.from(e))
           .toList();
       final parsedCats = rawCats
+          .whereType<Map>()
+          .map((e) => Map<String, dynamic>.from(e))
+          .toList();
+      final parsedLinkedCats = rawLinkedCats
           .whereType<Map>()
           .map((e) => Map<String, dynamic>.from(e))
           .toList();
@@ -324,6 +379,7 @@ class _HomeScreenState extends State<HomeScreen> with WidgetsBindingObserver {
           _banners = parsedBanners;
           _mainCategories = parsedMainCats;
           _categories = parsedCats;
+          _linkedCategories = widget.selectedMainCategoryId.isNotEmpty ? parsedLinkedCats : [];
           _brands = parsedBrands;
           if (_heroIndex >= _heroSlides.length) _heroIndex = 0;
         } else {
@@ -342,6 +398,7 @@ class _HomeScreenState extends State<HomeScreen> with WidgetsBindingObserver {
         _loadingMore = false;
         _error = null;
       });
+      WidgetsBinding.instance.addPostFrameCallback((_) => _updateCategoriesPinnedState());
     } catch (e) {
       if (!mounted || seq != _fetchSeq) return;
       _loadingStartedAt = null;
@@ -379,11 +436,14 @@ class _HomeScreenState extends State<HomeScreen> with WidgetsBindingObserver {
       parts.add('القسم الرئيسي: $name');
     }
     if (widget.selectedCategoryId.isNotEmpty) {
-      final found = _categories.where((c) => (c['id'] ?? '').toString() == widget.selectedCategoryId);
+      final foundLinked = _linkedCategories.where((c) => (c['id'] ?? '').toString() == widget.selectedCategoryId);
+      final found = foundLinked.isNotEmpty
+          ? foundLinked
+          : _categories.where((c) => (c['id'] ?? '').toString() == widget.selectedCategoryId);
       final name = widget.selectedCategoryName.isNotEmpty
           ? widget.selectedCategoryName
           : (found.isNotEmpty ? (found.first['name_ar'] ?? 'القسم الفرعي').toString() : 'قسم فرعي');
-      parts.add('القسم الفرعي: $name');
+      parts.add('القسم: $name');
     }
     if (widget.selectedBrand.isNotEmpty) {
       parts.add('الماركة: ${widget.selectedBrand}');
@@ -1455,7 +1515,7 @@ class _HomeScreenState extends State<HomeScreen> with WidgetsBindingObserver {
     );
   }
 
-  Widget _buildCategoriesStrip68() {
+  Widget _buildCategoriesStrip68({required ScrollController controller, bool sticky = false}) {
     final hasNoCat = widget.selectedMainCategoryId.isEmpty &&
         widget.selectedCategoryId.isEmpty &&
         widget.selectedBrand.isEmpty &&
@@ -1479,11 +1539,19 @@ class _HomeScreenState extends State<HomeScreen> with WidgetsBindingObserver {
 
     return SizedBox(
       height: 52,
-      child: ListView(
-        scrollDirection: Axis.horizontal,
-        physics: const BouncingScrollPhysics(),
-        padding: const EdgeInsets.symmetric(horizontal: 16),
-        children: [
+      child: NotificationListener<ScrollNotification>(
+        onNotification: (notification) {
+          if (notification.metrics.axis == Axis.horizontal) {
+            _categoriesHorizOffset = notification.metrics.pixels;
+          }
+          return false;
+        },
+        child: ListView(
+          controller: controller,
+          scrollDirection: Axis.horizontal,
+          physics: const BouncingScrollPhysics(),
+          padding: EdgeInsets.symmetric(horizontal: sticky ? 12 : 16),
+          children: [
           if (widget.api.canAdminEditProducts)
             Padding(
               padding: const EdgeInsets.only(left: 8),
@@ -1709,7 +1777,396 @@ class _HomeScreenState extends State<HomeScreen> with WidgetsBindingObserver {
             );
           }),
         ],
+        ),
       ),
+    );
+  }
+
+  _LinkedHierarchyData _resolveLinkedHierarchy() {
+    if (widget.selectedMainCategoryId.isEmpty || _linkedCategories.isEmpty) {
+      return const _LinkedHierarchyData.empty();
+    }
+
+    final byId = <String, Map<String, dynamic>>{};
+    for (final node in _linkedCategories) {
+      final id = (node['id'] ?? '').toString().trim();
+      if (id.isNotEmpty) byId[id] = node;
+    }
+
+    final level1Nodes = <Map<String, dynamic>>[];
+    final childrenByParent = <String, List<Map<String, dynamic>>>{};
+
+    for (final node in byId.values) {
+      final pid = (node['parent_id'] ?? '').toString().trim();
+      if (pid.isNotEmpty && byId.containsKey(pid)) {
+        childrenByParent.putIfAbsent(pid, () => <Map<String, dynamic>>[]).add(node);
+      } else {
+        level1Nodes.add(node);
+      }
+    }
+
+    int compareNodes(Map<String, dynamic> a, Map<String, dynamic> b) {
+      final sa = (a['sort_order'] is num) ? (a['sort_order'] as num).toDouble() : 0.0;
+      final sb = (b['sort_order'] is num) ? (b['sort_order'] as num).toDouble() : 0.0;
+      if (sa != sb) return sa.compareTo(sb);
+      return (a['name_ar'] ?? '').toString().compareTo((b['name_ar'] ?? '').toString());
+    }
+
+    level1Nodes.sort(compareNodes);
+    for (final list in childrenByParent.values) {
+      list.sort(compareNodes);
+    }
+
+    final duplicateNameCounts = <String, int>{};
+    for (final node in level1Nodes) {
+      final n = (node['name_ar'] ?? '').toString().trim();
+      if (n.isNotEmpty) {
+        duplicateNameCounts[n] = (duplicateNameCounts[n] ?? 0) + 1;
+      }
+    }
+
+    final pathList = <String>[];
+    final pathIds = <String>{};
+    final selectedId = widget.selectedCategoryId.trim();
+    if (selectedId.isNotEmpty && byId.containsKey(selectedId)) {
+      String cur = selectedId;
+      final seen = <String>{};
+      while (cur.isNotEmpty && byId.containsKey(cur) && !seen.contains(cur)) {
+        seen.add(cur);
+        pathList.insert(0, cur);
+        pathIds.add(cur);
+        cur = (byId[cur]?['parent_id'] ?? '').toString().trim();
+      }
+    }
+
+    final activeLevel1Id = pathList.isNotEmpty ? pathList.first : '';
+    String subParentId = '';
+    List<Map<String, dynamic>> subNodes = const [];
+    String? subBackParentId;
+    String subBackLabel = '';
+
+    if (activeLevel1Id.isNotEmpty) {
+      final selectedKids = childrenByParent[selectedId] ?? const <Map<String, dynamic>>[];
+      if (selectedId != activeLevel1Id && selectedKids.isNotEmpty) {
+        subParentId = selectedId;
+        subNodes = selectedKids;
+        final parentOfSelected = (byId[selectedId]?['parent_id'] ?? '').toString().trim();
+        subBackParentId = (parentOfSelected.isNotEmpty && byId.containsKey(parentOfSelected))
+            ? parentOfSelected
+            : activeLevel1Id;
+        subBackLabel = (byId[subBackParentId]?['name_ar'] ?? 'رجوع').toString().trim();
+      } else if (pathList.length >= 2) {
+        final parentOfSelected = pathList[pathList.length - 2];
+        subParentId = parentOfSelected;
+        subNodes = childrenByParent[parentOfSelected] ?? const <Map<String, dynamic>>[];
+        if (parentOfSelected != activeLevel1Id) {
+          final grandParent = (byId[parentOfSelected]?['parent_id'] ?? '').toString().trim();
+          subBackParentId = (grandParent.isNotEmpty && byId.containsKey(grandParent))
+              ? grandParent
+              : activeLevel1Id;
+          subBackLabel = (byId[subBackParentId]?['name_ar'] ?? 'رجوع').toString().trim();
+        }
+      } else {
+        subParentId = activeLevel1Id;
+        subNodes = childrenByParent[activeLevel1Id] ?? const <Map<String, dynamic>>[];
+      }
+    }
+
+    return _LinkedHierarchyData(
+      level1Nodes: level1Nodes,
+      childrenByParent: childrenByParent,
+      byId: byId,
+      pathIds: pathIds,
+      activeLevel1Id: activeLevel1Id,
+      subParentId: subParentId,
+      subNodes: subNodes,
+      subBackParentId: subBackParentId,
+      subBackLabel: subBackLabel,
+      duplicateNameCounts: duplicateNameCounts,
+    );
+  }
+
+  String _formatLinkedNodeLabel(Map<String, dynamic> node, _LinkedHierarchyData hierarchy) {
+    final name = (node['name_ar'] ?? '').toString().trim();
+    final merchantName = (node['merchant_name'] ?? '').toString().trim();
+    if (merchantName.isNotEmpty && (hierarchy.duplicateNameCounts[name] ?? 0) > 1) {
+      return '$name ($merchantName)';
+    }
+    return name;
+  }
+
+  Widget _buildCompactLinkedCategoriesStrip({
+    required _LinkedHierarchyData hierarchy,
+    required bool sticky,
+  }) {
+    final isAllActive = widget.selectedCategoryId.isEmpty;
+
+    return SizedBox(
+      height: 31,
+      child: SingleChildScrollView(
+        scrollDirection: Axis.horizontal,
+        physics: const BouncingScrollPhysics(),
+        padding: EdgeInsets.symmetric(horizontal: sticky ? 8 : 16),
+        child: Row(
+          children: [
+            // All within active Main Category
+            Padding(
+              padding: const EdgeInsets.only(left: 6),
+              child: InkWell(
+                onTap: () => widget.onSelectCategory('', ''),
+                borderRadius: BorderRadius.circular(999),
+                child: Container(
+                  height: 30,
+                  padding: const EdgeInsets.symmetric(horizontal: 11),
+                  alignment: Alignment.center,
+                  decoration: BoxDecoration(
+                    color: isAllActive ? const Color(0xFFA92224) : Colors.white,
+                    borderRadius: BorderRadius.circular(999),
+                    border: Border.all(
+                      color: isAllActive ? const Color(0xFFA92224) : const Color(0xFFE2E8F0),
+                    ),
+                  ),
+                  child: Text(
+                    'الكل',
+                    style: TextStyle(
+                      fontSize: 11,
+                      fontWeight: FontWeight.w800,
+                      color: isAllActive ? Colors.white : const Color(0xFF334155),
+                    ),
+                  ),
+                ),
+              ),
+            ),
+            ...hierarchy.level1Nodes.map((node) {
+              final id = (node['id'] ?? '').toString().trim();
+              final label = _formatLinkedNodeLabel(node, hierarchy);
+              final isSelected = widget.selectedCategoryId == id;
+              final isInPath = hierarchy.pathIds.contains(id);
+              final hasKids = (hierarchy.childrenByParent[id] ?? const []).isNotEmpty;
+
+              return Padding(
+                padding: const EdgeInsets.only(left: 6),
+                child: InkWell(
+                  onTap: () {
+                    if (isSelected) {
+                      widget.onSelectCategory('', '');
+                    } else {
+                      widget.onSelectCategory(id, (node['name_ar'] ?? '').toString().trim());
+                    }
+                  },
+                  borderRadius: BorderRadius.circular(999),
+                  child: Container(
+                    height: 30,
+                    padding: const EdgeInsets.symmetric(horizontal: 10),
+                    decoration: BoxDecoration(
+                      color: isInPath ? const Color(0xFFA92224) : Colors.white,
+                      borderRadius: BorderRadius.circular(999),
+                      border: Border.all(
+                        color: isInPath ? const Color(0xFFA92224) : const Color(0xFFE2E8F0),
+                      ),
+                    ),
+                    child: Row(
+                      mainAxisSize: MainAxisSize.min,
+                      children: [
+                        ConstrainedBox(
+                          constraints: const BoxConstraints(maxWidth: 132),
+                          child: Text(
+                            label,
+                            maxLines: 1,
+                            overflow: TextOverflow.ellipsis,
+                            style: TextStyle(
+                              fontSize: 11,
+                              fontWeight: FontWeight.w800,
+                              color: isInPath ? Colors.white : const Color(0xFF334155),
+                            ),
+                          ),
+                        ),
+                        if (hasKids) ...[
+                          const SizedBox(width: 2),
+                          Icon(
+                            Icons.keyboard_arrow_down_rounded,
+                            size: 14,
+                            color: isInPath ? Colors.white.withOpacity(0.92) : const Color(0xFF94A3B8),
+                          ),
+                        ],
+                      ],
+                    ),
+                  ),
+                ),
+              );
+            }),
+          ],
+        ),
+      ),
+    );
+  }
+
+  Widget _buildCompactSubcategoriesStrip({
+    required _LinkedHierarchyData hierarchy,
+    required bool sticky,
+  }) {
+    final parentNode = hierarchy.byId[hierarchy.subParentId];
+    final parentName = (parentNode?['name_ar'] ?? '').toString().trim();
+    final isAllSubsActive = widget.selectedCategoryId == hierarchy.subParentId;
+
+    return SizedBox(
+      height: 27,
+      child: SingleChildScrollView(
+        scrollDirection: Axis.horizontal,
+        physics: const BouncingScrollPhysics(),
+        padding: EdgeInsets.symmetric(horizontal: sticky ? 8 : 16),
+        child: Row(
+          children: [
+            if (hierarchy.subBackParentId != null)
+              Padding(
+                padding: const EdgeInsets.only(left: 5),
+                child: InkWell(
+                  onTap: () => widget.onSelectCategory(
+                    hierarchy.subBackParentId!,
+                    hierarchy.subBackLabel,
+                  ),
+                  borderRadius: BorderRadius.circular(999),
+                  child: Container(
+                    height: 26,
+                    padding: const EdgeInsets.symmetric(horizontal: 9),
+                    decoration: BoxDecoration(
+                      color: const Color(0xFFFEF2F2),
+                      borderRadius: BorderRadius.circular(999),
+                      border: Border.all(color: const Color(0xFFFECACA)),
+                    ),
+                    child: Row(
+                      mainAxisSize: MainAxisSize.min,
+                      children: [
+                        const Icon(Icons.arrow_forward_rounded, size: 12, color: Color(0xFFA92224)),
+                        const SizedBox(width: 3),
+                        ConstrainedBox(
+                          constraints: const BoxConstraints(maxWidth: 92),
+                          child: Text(
+                            hierarchy.subBackLabel,
+                            maxLines: 1,
+                            overflow: TextOverflow.ellipsis,
+                            style: const TextStyle(
+                              fontSize: 10.5,
+                              fontWeight: FontWeight.w800,
+                              color: Color(0xFFA92224),
+                            ),
+                          ),
+                        ),
+                      ],
+                    ),
+                  ),
+                ),
+              )
+            else
+              Padding(
+                padding: const EdgeInsets.only(left: 5),
+                child: InkWell(
+                  onTap: () => widget.onSelectCategory(hierarchy.subParentId, parentName),
+                  borderRadius: BorderRadius.circular(999),
+                  child: Container(
+                    height: 26,
+                    padding: const EdgeInsets.symmetric(horizontal: 10),
+                    alignment: Alignment.center,
+                    decoration: BoxDecoration(
+                      color: isAllSubsActive ? const Color(0xFF1E293B) : const Color(0xFFF8FAFC),
+                      borderRadius: BorderRadius.circular(999),
+                      border: Border.all(
+                        color: isAllSubsActive ? const Color(0xFF1E293B) : const Color(0xFFE2E8F0),
+                      ),
+                    ),
+                    child: Text(
+                      'الكل',
+                      style: TextStyle(
+                        fontSize: 10.5,
+                        fontWeight: FontWeight.w800,
+                        color: isAllSubsActive ? Colors.white : const Color(0xFF475569),
+                      ),
+                    ),
+                  ),
+                ),
+              ),
+            ...hierarchy.subNodes.map((node) {
+              final id = (node['id'] ?? '').toString().trim();
+              final name = (node['name_ar'] ?? '').toString().trim();
+              final isSelected = widget.selectedCategoryId == id;
+              final hasKids = (hierarchy.childrenByParent[id] ?? const []).isNotEmpty;
+
+              return Padding(
+                padding: const EdgeInsets.only(left: 5),
+                child: InkWell(
+                  onTap: () {
+                    if (isSelected) {
+                      widget.onSelectCategory(hierarchy.subParentId, parentName);
+                    } else {
+                      widget.onSelectCategory(id, name);
+                    }
+                  },
+                  borderRadius: BorderRadius.circular(999),
+                  child: Container(
+                    height: 26,
+                    padding: const EdgeInsets.symmetric(horizontal: 10),
+                    decoration: BoxDecoration(
+                      color: isSelected ? const Color(0xFF1E293B) : const Color(0xFFF8FAFC),
+                      borderRadius: BorderRadius.circular(999),
+                      border: Border.all(
+                        color: isSelected ? const Color(0xFF1E293B) : const Color(0xFFE2E8F0),
+                      ),
+                    ),
+                    child: Row(
+                      mainAxisSize: MainAxisSize.min,
+                      children: [
+                        ConstrainedBox(
+                          constraints: const BoxConstraints(maxWidth: 120),
+                          child: Text(
+                            name,
+                            maxLines: 1,
+                            overflow: TextOverflow.ellipsis,
+                            style: TextStyle(
+                              fontSize: 10.5,
+                              fontWeight: isSelected ? FontWeight.w800 : FontWeight.w700,
+                              color: isSelected ? Colors.white : const Color(0xFF475569),
+                            ),
+                          ),
+                        ),
+                        if (hasKids) ...[
+                          const SizedBox(width: 2),
+                          Icon(
+                            Icons.chevron_left_rounded,
+                            size: 13,
+                            color: isSelected ? Colors.white.withOpacity(0.9) : const Color(0xFF94A3B8),
+                          ),
+                        ],
+                      ],
+                    ),
+                  ),
+                ),
+              );
+            }),
+          ],
+        ),
+      ),
+    );
+  }
+
+  Widget _buildCategoriesBlock({
+    required ScrollController controller,
+    required bool sticky,
+    required _LinkedHierarchyData hierarchy,
+  }) {
+    return Column(
+      mainAxisSize: MainAxisSize.min,
+      crossAxisAlignment: CrossAxisAlignment.stretch,
+      children: [
+        _buildCategoriesStrip68(controller: controller, sticky: sticky),
+        if (hierarchy.hasLevel1) ...[
+          const SizedBox(height: 6),
+          _buildCompactLinkedCategoriesStrip(hierarchy: hierarchy, sticky: sticky),
+        ],
+        if (hierarchy.hasSubs) ...[
+          const SizedBox(height: 5),
+          _buildCompactSubcategoriesStrip(hierarchy: hierarchy, sticky: sticky),
+        ],
+      ],
     );
   }
 
@@ -1728,16 +2185,28 @@ class _HomeScreenState extends State<HomeScreen> with WidgetsBindingObserver {
         .whereType<Map>()
         .map((e) => Map<String, dynamic>.from(e))
         .toList();
+    final linkedHierarchy = _resolveLinkedHierarchy();
+    final categoriesBlockHeight = 52.0 +
+        (linkedHierarchy.hasLevel1 ? 37.0 : 0.0) +
+        (linkedHierarchy.hasSubs ? 32.0 : 0.0);
 
     return Container(
       color: const Color(0xFFF7F7F8),
       child: Stack(
+        key: _homeStackKey,
         children: [
           RefreshIndicator(
             color: const Color(0xFFA92224),
             edgeOffset: topPadding + 16,
             onRefresh: () => _fetchStorefront(reset: true),
-            child: CustomScrollView(
+            child: NotificationListener<ScrollMetricsNotification>(
+              onNotification: (notification) {
+                if (notification.metrics.axis == Axis.vertical) {
+                  WidgetsBinding.instance.addPostFrameCallback((_) => _updateCategoriesPinnedState());
+                }
+                return false;
+              },
+              child: CustomScrollView(
               controller: _scrollCtrl,
               physics: const AlwaysScrollableScrollPhysics(),
               slivers: [
@@ -1807,11 +2276,21 @@ class _HomeScreenState extends State<HomeScreen> with WidgetsBindingObserver {
                   ),
                 ),
 
-                // 4. Categories Horizontal Scrollable Strip (compact 52px height)
+                // 4. Categories Horizontal Scrollable Strip + Compact Linked & Sub-Category Strips (pins right under floating Search Bar on scroll)
                 SliverToBoxAdapter(
                   child: Padding(
                     padding: const EdgeInsets.only(top: 12),
-                    child: _buildCategoriesStrip68(),
+                    child: SizedBox(
+                      key: _categoriesSlotKey,
+                      height: categoriesBlockHeight,
+                      child: _isCategoriesPinned
+                          ? const SizedBox.shrink()
+                          : _buildCategoriesBlock(
+                              controller: _inlineCategoriesCtrl,
+                              sticky: false,
+                              hierarchy: linkedHierarchy,
+                            ),
+                    ),
                   ),
                 ),
 
@@ -1994,7 +2473,48 @@ class _HomeScreenState extends State<HomeScreen> with WidgetsBindingObserver {
                 ),
               ],
             ),
+            ),
           ),
+
+          // Pinned Floating Categories Strip (locks smoothly right below the Floating Oval Search Bar on scroll)
+          if (_isCategoriesPinned)
+            Positioned(
+              top: topPadding + 56.0,
+              left: 0,
+              right: 0,
+              child: Padding(
+                padding: const EdgeInsets.symmetric(horizontal: 8),
+                child: ClipRRect(
+                  borderRadius: BorderRadius.circular(20),
+                  child: BackdropFilter(
+                    filter: ImageFilter.blur(sigmaX: 14, sigmaY: 14),
+                    child: Container(
+                      padding: const EdgeInsets.symmetric(vertical: 6),
+                      decoration: BoxDecoration(
+                        color: Colors.white.withOpacity(0.92),
+                        borderRadius: BorderRadius.circular(20),
+                        border: Border.all(
+                          color: const Color(0xFFE2E8F0).withOpacity(0.95),
+                          width: 1.1,
+                        ),
+                        boxShadow: [
+                          BoxShadow(
+                            color: Colors.black.withOpacity(0.14),
+                            blurRadius: 18,
+                            offset: const Offset(0, 7),
+                          ),
+                        ],
+                      ),
+                      child: _buildCategoriesBlock(
+                        controller: _pinnedCategoriesCtrl,
+                        sticky: true,
+                        hierarchy: linkedHierarchy,
+                      ),
+                    ),
+                  ),
+                ),
+              ),
+            ),
 
           // Single Truly Floating 82% Oval Search Bar hovering independently over Hero & gliding smoothly to top-pinned on scroll
           Positioned(
@@ -2018,4 +2538,45 @@ class _HomeScreenState extends State<HomeScreen> with WidgetsBindingObserver {
       ),
     );
   }
+}
+
+class _LinkedHierarchyData {
+  final List<Map<String, dynamic>> level1Nodes;
+  final Map<String, List<Map<String, dynamic>>> childrenByParent;
+  final Map<String, Map<String, dynamic>> byId;
+  final Set<String> pathIds;
+  final String activeLevel1Id;
+  final String subParentId;
+  final List<Map<String, dynamic>> subNodes;
+  final String? subBackParentId;
+  final String subBackLabel;
+  final Map<String, int> duplicateNameCounts;
+
+  const _LinkedHierarchyData({
+    required this.level1Nodes,
+    required this.childrenByParent,
+    required this.byId,
+    required this.pathIds,
+    required this.activeLevel1Id,
+    required this.subParentId,
+    required this.subNodes,
+    required this.subBackParentId,
+    required this.subBackLabel,
+    required this.duplicateNameCounts,
+  });
+
+  const _LinkedHierarchyData.empty()
+      : level1Nodes = const [],
+        childrenByParent = const {},
+        byId = const {},
+        pathIds = const {},
+        activeLevel1Id = '',
+        subParentId = '',
+        subNodes = const [],
+        subBackParentId = null,
+        subBackLabel = '',
+        duplicateNameCounts = const {};
+
+  bool get hasLevel1 => level1Nodes.isNotEmpty;
+  bool get hasSubs => subNodes.isNotEmpty;
 }

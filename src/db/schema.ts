@@ -177,6 +177,7 @@ export const paymentSettings = pgTable('payment_settings', {
   instapay_qr_image_url: text('instapay_qr_image_url').notNull().default(''),
   instapay_link: text('instapay_link').notNull().default(''),
   instapay_instructions_ar: text('instapay_instructions_ar').notNull().default(''),
+  admin_whatsapp_number: text('admin_whatsapp_number').notNull().default(''),
   updated_at: text('updated_at').notNull().default(''),
 });
 
@@ -1138,6 +1139,8 @@ export const merchantOnboardingApplications = pgTable('merchant_onboarding_appli
   supports_free_order: integer('supports_free_order').default(1),
   activity_details_json: text('activity_details_json').default('{}'),
   terms_accepted: integer('terms_accepted').default(0),
+  logo_image_url: text('logo_image_url').default(''),
+  cover_image_url: text('cover_image_url').default(''),
   review_note: text('review_note').default(''),
   requested_changes_json: text('requested_changes_json').default('[]'),
   rejection_reason: text('rejection_reason').default(''),
@@ -1149,6 +1152,21 @@ export const merchantOnboardingApplications = pgTable('merchant_onboarding_appli
   activated_at: text('activated_at'),
   created_at: text('created_at').notNull().default(''),
   updated_at: text('updated_at').notNull().default(''),
+});
+
+export const merchantBrandingMedia = pgTable('merchant_branding_media', {
+  id: text('id').primaryKey(),
+  mime_type: text('mime_type').notNull().default('image/jpeg'),
+  data_url: text('data_url').notNull(),
+  created_at: text('created_at').notNull().default(''),
+});
+
+export const serviceProviderMedia = pgTable('service_provider_media', {
+  id: text('id').primaryKey(),
+  mime_type: text('mime_type').notNull().default('image/jpeg'),
+  data_url: text('data_url').notNull(),
+  byte_size: integer('byte_size').notNull().default(0),
+  created_at: text('created_at').notNull().default(''),
 });
 
 export const merchantOnboardingDocuments = pgTable('merchant_onboarding_documents', {

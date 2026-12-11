@@ -1736,10 +1736,8 @@ class _CustomerShellState extends State<CustomerShell> with WidgetsBindingObserv
     setState(() {
       _storefrontMainCategoryId = mainCategoryId;
       _storefrontMainCategoryName = mainCategoryName;
-      if (mainCategoryId.isNotEmpty) {
-        _storefrontCategoryId = '';
-        _storefrontCategoryName = '';
-      }
+      _storefrontCategoryId = '';
+      _storefrontCategoryName = '';
       _storefrontBrand = '';
       _storefrontMerchantId = '';
       _storefrontMerchantName = '';

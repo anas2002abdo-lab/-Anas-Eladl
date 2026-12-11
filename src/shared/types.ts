@@ -95,6 +95,8 @@ export interface PaymentSettings {
   instapay_qr_image_url: string;
   instapay_link: string;
   instapay_instructions_ar: string;
+  admin_whatsapp_number?: string;
+  effective_admin_whatsapp_number?: string;
   updated_at?: string;
 }
 
@@ -1290,6 +1292,8 @@ export interface MainCategoryInternalNode {
   full_path_ar: string;
   products_count: number;
   children_count: number;
+  merchant_id?: string | null;
+  merchant_name?: string;
 }
 
 export interface MainCategoryExploreResponse {

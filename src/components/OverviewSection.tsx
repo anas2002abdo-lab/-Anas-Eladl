@@ -1466,6 +1466,39 @@ export const OverviewSection: React.FC<Props> = ({
                 </div>
               </div>
             </div>
+
+            {/* 5. Admin WhatsApp Number for Merchant Transfer Confirmation */}
+            <div className="lg:col-span-2 rounded-xl border border-emerald-200 bg-emerald-50/50 p-4 space-y-2.5">
+              <div className="flex flex-wrap items-center justify-between gap-2">
+                <div className="flex items-center gap-2.5">
+                  <div className="w-9 h-9 rounded-lg bg-emerald-600 text-white flex items-center justify-center shrink-0">
+                    <MessageSquare className="w-4 h-4" />
+                  </div>
+                  <div>
+                    <h4 className="text-sm font-bold text-slate-900">
+                      {isAr ? 'رقم واتساب الإدارة لتأكيد التحويلات للتجار' : 'Admin WhatsApp for Transfer Verification'}
+                    </h4>
+                    <p className="text-[11px] text-slate-600">
+                      {isAr
+                        ? 'يظهر كزر واتساب مباشر للتاجر داخل طلبات فودافون كاش وإنستا باي ليسأل الإدارة هل التحويل صحيح ووصل أم لا (إذا تُرك فارغًا يُستخدم رقم فودافون كاش تلقائيًا).'
+                        : 'Shown as a direct WhatsApp button for merchants on Vodafone Cash / InstaPay orders (falls back to Vodafone Cash number if blank).'}
+                    </p>
+                  </div>
+                </div>
+              </div>
+              <div className="max-w-md">
+                <input
+                  type="tel"
+                  dir="ltr"
+                  placeholder="010XXXXXXXX"
+                  value={paymentSettings.admin_whatsapp_number || ''}
+                  onChange={(e) =>
+                    setPaymentSettings({ ...paymentSettings, admin_whatsapp_number: e.target.value })
+                  }
+                  className="w-full px-3 py-2 bg-white border border-emerald-300 rounded-lg text-sm font-mono-num font-bold text-slate-900 focus:outline-none focus:border-emerald-600 text-left"
+                />
+              </div>
+            </div>
           </div>
         )}
       </div>

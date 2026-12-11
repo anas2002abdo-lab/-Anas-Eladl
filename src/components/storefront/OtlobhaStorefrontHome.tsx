@@ -29,6 +29,7 @@ import {
   X,
 } from 'lucide-react';
 import type {
+  MainCategoryInternalNode,
   MerchantRecord,
   PlatformMainCategory,
   ServiceZone,
@@ -61,6 +62,7 @@ interface Props {
   merchants: MerchantRecord[];
   banners: StorefrontBannerRecord[];
   mainCategories: PlatformMainCategory[];
+  linkedCategories?: MainCategoryInternalNode[];
   categories: StorefrontCategoryRecord[];
   products: StorefrontProductCard[];
   brands: string[];
@@ -125,6 +127,7 @@ export const OtlobhaStorefrontHome: React.FC<Props> = ({
   merchants,
   banners,
   mainCategories,
+  linkedCategories = [],
   categories,
   products,
   brands,
@@ -162,7 +165,10 @@ export const OtlobhaStorefrontHome: React.FC<Props> = ({
   const [activeSlideIdx, setActiveSlideIdx] = useState(0);
   const [floatingOffset, setFloatingOffset] = useState(82);
   const [isSearchPinned, setIsSearchPinned] = useState(false);
+  const [isCategoriesPinned, setIsCategoriesPinned] = useState(false);
   const heroSectionRef = useRef<HTMLElement | null>(null);
+  const categoriesSentinelRef = useRef<HTMLDivElement | null>(null);
+  const categoriesStickyRef = useRef<HTMLDivElement | null>(null);
   const initialHeroTopRef = useRef<number | null>(null);
   const { text: searchPlaceholder, isAnimating: isSearchPlaceholderAnimating } = useTypewriterPlaceholder({
     active: true,
@@ -214,6 +220,15 @@ export const OtlobhaStorefrontHome: React.FC<Props> = ({
       const nextOffset = Math.max(0, restOffset - scrolled);
       setFloatingOffset(nextOffset);
       setIsSearchPinned(nextOffset <= 4);
+
+      const sentinelEl = categoriesSentinelRef.current;
+      const stickyEl = categoriesStickyRef.current;
+      if (sentinelEl && stickyEl) {
+        const gap = stickyEl.getBoundingClientRect().top - sentinelEl.getBoundingClientRect().top;
+        setIsCategoriesPinned(gap > 14);
+      } else {
+        setIsCategoriesPinned(false);
+      }
     };
 
     updateFloatingPosition();
@@ -226,11 +241,103 @@ export const OtlobhaStorefrontHome: React.FC<Props> = ({
   }, []);
 
   const activeMainCatObj = mainCategories.find((c) => c.id === selectedMainCategoryId);
-  const activeCatObj = categories.find((c) => c.id === selectedCategoryId);
+  const activeCatObj =
+    linkedCategories.find((c) => c.id === selectedCategoryId) ||
+    categories.find((c) => c.id === selectedCategoryId);
   const activeMerchantObj = merchants.find((m) => m.id === selectedMerchantId);
   const hasScopedFilter = Boolean(
     selectedMainCategoryId || selectedCategoryId || selectedBrand || selectedMerchantId
   );
+
+  // Build hierarchical tree for linked categories under the selected Main Category
+  // Row 2: Level 1 linked categories (compact 30px pills)
+  // Row 3: Level 2+ child subcategories under the active linked category (ultra-compact 26px pills)
+  const linkedHierarchy = useMemo(() => {
+    const byId = new Map<string, MainCategoryInternalNode>();
+    const childrenByParent = new Map<string, MainCategoryInternalNode[]>();
+    for (const node of linkedCategories) {
+      byId.set(node.id, node);
+    }
+    for (const node of linkedCategories) {
+      const pid = node.parent_id && byId.has(node.parent_id) ? node.parent_id : '__root__';
+      const arr = childrenByParent.get(pid) || [];
+      arr.push(node);
+      childrenByParent.set(pid, arr);
+    }
+    const level1Nodes = childrenByParent.get('__root__') || [];
+
+    // Reconstruct active ancestry path [L1, L2, L3...] from selectedCategoryId
+    const pathIds: string[] = [];
+    if (selectedCategoryId && byId.has(selectedCategoryId)) {
+      const seen = new Set<string>();
+      let cur: string | null = selectedCategoryId;
+      while (cur && byId.has(cur) && !seen.has(cur)) {
+        seen.add(cur);
+        pathIds.unshift(cur);
+        const parentId: string | null = byId.get(cur)?.parent_id ?? null;
+        cur = parentId && byId.has(parentId) ? parentId : null;
+      }
+    }
+
+    const activeLevel1Id = pathIds[0] || '';
+    let subParentId = '';
+    let subNodes: MainCategoryInternalNode[] = [];
+    let subBackParentId = '';
+    let subBackLabel = '';
+
+    if (activeLevel1Id) {
+      const deepestId = pathIds[pathIds.length - 1];
+      const deepestKids = childrenByParent.get(deepestId) || [];
+      if (pathIds.length === 1) {
+        subParentId = activeLevel1Id;
+        subNodes = deepestKids;
+      } else if (deepestKids.length > 0) {
+        // Deepest selected subcategory also has children -> drill cleanly into Row 3 without adding a 4th row
+        subParentId = deepestId;
+        subNodes = deepestKids;
+        subBackParentId = pathIds[pathIds.length - 2] || activeLevel1Id;
+        subBackLabel = byId.get(deepestId)?.name_ar || '';
+      } else {
+        // Show sibling subcategories at the deepest selected level
+        subParentId = pathIds[pathIds.length - 2] || activeLevel1Id;
+        subNodes = childrenByParent.get(subParentId) || [];
+        if (pathIds.length >= 3) {
+          subBackParentId = pathIds[pathIds.length - 3] || activeLevel1Id;
+          subBackLabel = byId.get(subParentId)?.name_ar || '';
+        }
+      }
+    }
+
+    const formatRowLabels = (nodes: MainCategoryInternalNode[]) => {
+      const nameCounts = new Map<string, number>();
+      for (const n of nodes) {
+        const key = (n.name_ar || '').trim();
+        nameCounts.set(key, (nameCounts.get(key) || 0) + 1);
+      }
+      const labels = new Map<string, string>();
+      for (const n of nodes) {
+        const base = (n.name_ar || '').trim();
+        const dup = (nameCounts.get(base) || 0) > 1;
+        const mer = (n.merchant_name || '').trim();
+        labels.set(n.id, dup && mer ? `${base} · ${mer}` : base);
+      }
+      return labels;
+    };
+
+    return {
+      byId,
+      childrenByParent,
+      level1Nodes,
+      level1Labels: formatRowLabels(level1Nodes),
+      pathIds,
+      activeLevel1Id,
+      subParentId,
+      subNodes,
+      subLabels: formatRowLabels(subNodes),
+      subBackParentId,
+      subBackLabel,
+    };
+  }, [linkedCategories, selectedCategoryId]);
 
   const handleBannerClick = (b: Partial<StorefrontBannerRecord>) => {
     const tf = String(b.target_filter || '').trim();
@@ -638,28 +745,41 @@ export const OtlobhaStorefrontHome: React.FC<Props> = ({
         </div>
       )}
 
-      {/* 3. PLATFORM MAIN CATEGORIES HORIZONTAL SCROLLABLE STRIP (EXACT 68px CARD HEIGHT) */}
-      <section aria-label="الأقسام الرئيسية" className="space-y-2.5">
-        <div className="flex items-center justify-between gap-2 px-1">
-          <h2 className="text-base font-black text-slate-900">تصفح حسب القسم</h2>
-          <div className="flex items-center gap-2 shrink-0">
-            {canAdminManageMainCategories && onOpenManageMainCategories && (
-              <button
-                type="button"
-                onClick={onOpenManageMainCategories}
-                className="inline-flex items-center gap-1 px-2.5 py-1 rounded-xl bg-[#A92224] hover:bg-[#86191B] text-white text-[11px] font-black shadow-xs transition cursor-pointer"
-              >
-                <Settings2 className="w-3.5 h-3.5" />
-                <span>إدارة الأقسام</span>
-              </button>
-            )}
-            <span className="text-xs font-semibold text-slate-500 tabular-nums">
-              {mainCategories.length} قسم رئيسي
-            </span>
-          </div>
+      {/* 3. PLATFORM MAIN CATEGORIES HEADER + STICKY FLOATING HORIZONTAL STRIP (EXACT 68px CARD HEIGHT) */}
+      <div className="flex items-center justify-between gap-2 px-1">
+        <h2 className="text-base font-black text-slate-900">تصفح حسب القسم</h2>
+        <div className="flex items-center gap-2 shrink-0">
+          {canAdminManageMainCategories && onOpenManageMainCategories && (
+            <button
+              type="button"
+              onClick={onOpenManageMainCategories}
+              className="inline-flex items-center gap-1 px-2.5 py-1 rounded-xl bg-[#A92224] hover:bg-[#86191B] text-white text-[11px] font-black shadow-xs transition cursor-pointer"
+            >
+              <Settings2 className="w-3.5 h-3.5" />
+              <span>إدارة الأقسام</span>
+            </button>
+          )}
+          <span className="text-xs font-semibold text-slate-500 tabular-nums">
+            {mainCategories.length} قسم رئيسي
+          </span>
         </div>
+      </div>
 
-        <div className="flex items-center gap-2.5 overflow-x-auto pb-1.5 no-scrollbar snap-x">
+      <div ref={categoriesSentinelRef} aria-hidden="true" className="h-0 !mt-0 !mb-0" />
+
+      <div
+        ref={categoriesStickyRef}
+        role="region"
+        aria-label="الأقسام الرئيسية"
+        className={`sticky top-[66px] sm:top-[72px] !mt-2.5 rounded-[22px] border px-2 py-1.5 -mx-2 transition-[background-color,box-shadow,border-color] duration-200 ${
+          zonePickerOpen ? 'z-10' : 'z-30'
+        } ${
+          isCategoriesPinned
+            ? 'bg-white/92 backdrop-blur-xl border-slate-200/90 shadow-[0_12px_32px_rgba(15,23,42,0.14)]'
+            : 'bg-transparent border-transparent shadow-none'
+        }`}
+      >
+        <div className="flex items-center gap-2.5 overflow-x-auto no-scrollbar snap-x">
           {/* Filter Drawer Trigger Card (68px height — includes Subcategories selection) */}
           <button
             type="button"
@@ -765,7 +885,106 @@ export const OtlobhaStorefrontHome: React.FC<Props> = ({
             );
           })}
         </div>
-      </section>
+
+        {/* Row 2: Compact Linked Categories Strip (shown when a Main Category is selected and has linked categories) */}
+        {selectedMainCategoryId && linkedHierarchy.level1Nodes.length > 0 && (
+          <div className="mt-1.5 pt-1.5 border-t border-slate-200/70 flex items-center gap-1.5 overflow-x-auto no-scrollbar snap-x">
+            <button
+              type="button"
+              onClick={() => onSelectCategory('')}
+              className={`snap-start h-[30px] px-3 rounded-full text-[11px] font-extrabold whitespace-nowrap shrink-0 border transition-all cursor-pointer ${
+                !linkedHierarchy.activeLevel1Id
+                  ? 'bg-[#A92224] border-[#A92224] text-white shadow-xs'
+                  : 'bg-white border-slate-200/90 text-slate-700 hover:border-[#A92224]/50'
+              }`}
+            >
+              الكل
+            </button>
+            {linkedHierarchy.level1Nodes.map((node) => {
+              const isSelected = linkedHierarchy.activeLevel1Id === node.id;
+              const hasKids = (linkedHierarchy.childrenByParent.get(node.id) || []).length > 0;
+              const label = linkedHierarchy.level1Labels.get(node.id) || node.name_ar;
+              return (
+                <button
+                  key={node.id}
+                  type="button"
+                  onClick={() => onSelectCategory(isSelected && selectedCategoryId === node.id ? '' : node.id)}
+                  className={`snap-start h-[30px] px-3 rounded-full text-[11px] font-bold whitespace-nowrap shrink-0 border inline-flex items-center gap-1 transition-all cursor-pointer ${
+                    isSelected
+                      ? 'bg-[#A92224] border-[#A92224] text-white shadow-xs'
+                      : 'bg-white border-slate-200/90 text-slate-700 hover:border-[#A92224]/50'
+                  }`}
+                >
+                  <span>{label}</span>
+                  {hasKids && (
+                    <ChevronDown
+                      className={`w-3 h-3 shrink-0 transition-transform ${
+                        isSelected ? 'rotate-180 text-amber-200' : 'text-slate-400'
+                      }`}
+                    />
+                  )}
+                </button>
+              );
+            })}
+          </div>
+        )}
+
+        {/* Row 3: Ultra-Compact Subcategories Strip (shown when a Linked Category has child subcategories) */}
+        {selectedMainCategoryId && linkedHierarchy.subNodes.length > 0 && (
+          <div className="mt-1 flex items-center gap-1.5 overflow-x-auto no-scrollbar snap-x">
+            {linkedHierarchy.subBackParentId ? (
+              <button
+                type="button"
+                onClick={() => onSelectCategory(linkedHierarchy.subBackParentId)}
+                className="snap-start h-[26px] px-2.5 rounded-full text-[10.5px] font-extrabold whitespace-nowrap shrink-0 bg-slate-100 hover:bg-slate-200 text-slate-700 border border-slate-200/80 inline-flex items-center gap-1 cursor-pointer"
+              >
+                <span>←</span>
+                <span>{linkedHierarchy.subBackLabel || 'رجوع'}</span>
+              </button>
+            ) : (
+              <button
+                type="button"
+                onClick={() => onSelectCategory(linkedHierarchy.subParentId)}
+                className={`snap-start h-[26px] px-2.5 rounded-full text-[10.5px] font-extrabold whitespace-nowrap shrink-0 border transition-all cursor-pointer ${
+                  selectedCategoryId === linkedHierarchy.subParentId
+                    ? 'bg-slate-900 border-slate-900 text-white'
+                    : 'bg-slate-50 border-slate-200/90 text-slate-600 hover:border-slate-400'
+                }`}
+              >
+                الكل
+              </button>
+            )}
+            {linkedHierarchy.subNodes.map((sub) => {
+              const isSubSelected = selectedCategoryId === sub.id;
+              const hasSubKids = (linkedHierarchy.childrenByParent.get(sub.id) || []).length > 0;
+              const label = linkedHierarchy.subLabels.get(sub.id) || sub.name_ar;
+              return (
+                <button
+                  key={sub.id}
+                  type="button"
+                  onClick={() =>
+                    onSelectCategory(isSubSelected ? linkedHierarchy.subParentId : sub.id)
+                  }
+                  className={`snap-start h-[26px] px-2.5 rounded-full text-[10.5px] font-bold whitespace-nowrap shrink-0 border inline-flex items-center gap-1 transition-all cursor-pointer ${
+                    isSubSelected
+                      ? 'bg-slate-900 border-slate-900 text-white shadow-xs'
+                      : 'bg-slate-50 border-slate-200/90 text-slate-700 hover:border-[#A92224]/50 hover:bg-white'
+                  }`}
+                >
+                  <span>{label}</span>
+                  {hasSubKids && (
+                    <ChevronDown
+                      className={`w-2.5 h-2.5 shrink-0 ${
+                        isSubSelected ? 'text-amber-300' : 'text-slate-400'
+                      }`}
+                    />
+                  )}
+                </button>
+              );
+            })}
+          </div>
+        )}
+      </div>
 
       {/* 4. PRODUCTS GRID: 2 EQUAL COLUMNS WITH EXACT 16px GAP (gap-4) & LARGE CRISP IMAGES */}
       <section aria-label="المنتجات" className="space-y-3">

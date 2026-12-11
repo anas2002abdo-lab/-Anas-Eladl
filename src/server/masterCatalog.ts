@@ -33,6 +33,7 @@ import { notifyStoreFollowers } from './storesReviewsSystem.ts';
 import { normalizeArabicText } from './geoService.ts';
 import {
   getActiveMainCategoriesForStorefront,
+  resolveMainCategoryLinkedCategories,
   resolveMainCategoryProductIds,
 } from './mainCategoriesSystem.ts';
 
@@ -3084,6 +3085,7 @@ export function registerMasterCatalogRoutes(app: Express): void {
       return res.json({
         banners,
         main_categories: mainCategories,
+        linked_categories: [],
         categories: rolledCategories,
         products: pageProducts,
         brands,
@@ -3224,9 +3226,14 @@ export function registerMasterCatalogRoutes(app: Express): void {
         .all(...params, limit, offset) as Array<Record<string, any>>;
     }
 
+    const linkedCategories = mainCategoryId
+      ? resolveMainCategoryLinkedCategories(mainCategoryId, merchantId || null)
+      : [];
+
     res.json({
       banners,
       main_categories: mainCategories,
+      linked_categories: linkedCategories,
       categories: rolledCategories,
       products: enrichStorefrontProducts(rawProducts),
       brands,

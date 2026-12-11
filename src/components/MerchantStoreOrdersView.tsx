@@ -12,6 +12,7 @@ import {
   FileSpreadsheet,
   FileWarning,
   MapPin,
+  MessageCircle,
   Package,
   PackageCheck,
   Phone,
@@ -23,6 +24,7 @@ import {
   X,
 } from 'lucide-react';
 import { api } from '../lib/api.ts';
+import { buildMerchantTransferVerifyWhatsappUrl } from '../lib/adminWhatsapp.ts';
 import type {
   CategoryRecord,
   InvoiceDesignConfig,
@@ -84,16 +86,35 @@ export const MerchantStoreOrdersView: React.FC<Props> = ({
   const [previewProofModal, setPreviewProofModal] = useState<{
     url: string;
     orderNumber: string;
+    customerName: string;
     methodLabel: string;
     totalAmount: number;
     storeSubtotal: number;
   } | null>(null);
+  const [adminWhatsappPhone, setAdminWhatsappPhone] = useState<string>('');
   const [invoiceModal, setInvoiceModal] = useState<{
     invoice: OfficialOrderInvoiceData;
     design: InvoiceDesignConfig;
     mode: 'view' | 'preview';
   } | null>(null);
   const [invoiceBusyId, setInvoiceBusyId] = useState<string | null>(null);
+
+  useEffect(() => {
+    let active = true;
+    api
+      .getPaymentSettings()
+      .then((s) => {
+        if (!active) return;
+        const resolved = String(
+          s?.effective_admin_whatsapp_number || s?.admin_whatsapp_number || s?.vodafone_cash_number || ''
+        ).trim();
+        setAdminWhatsappPhone(resolved);
+      })
+      .catch(() => {});
+    return () => {
+      active = false;
+    };
+  }, []);
 
   // Live in-app + OS/Browser notification state for incoming merchant orders
   const [incomingAlert, setIncomingAlert] = useState<{ title: string; body: string } | null>(null);
@@ -989,6 +1010,40 @@ export const MerchantStoreOrdersView: React.FC<Props> = ({
                       : 'كاش عند الاستلام';
 
                   if (isTransfer) {
+                    const waVerifyUrl = buildMerchantTransferVerifyWhatsappUrl({
+                      adminPhone: adminWhatsappPhone,
+                      orderNumber: order.order_number,
+                      merchantName: merchant.business_name_ar || 'المتجر',
+                      customerName: order.customer_name,
+                      methodLabel: pmLabel,
+                      totalAmount: Number(order.total_amount || 0),
+                      storeSubtotal: Number(view.mySubtotal || 0),
+                    });
+                    const renderWhatsappVerifyButton = () =>
+                      waVerifyUrl ? (
+                        <a
+                          href={waVerifyUrl}
+                          target="_blank"
+                          rel="noopener noreferrer"
+                          className="inline-flex items-center gap-1.5 px-3 py-2 bg-[#16A34A] hover:bg-[#15803D] text-white rounded-xl text-xs font-bold whitespace-nowrap shadow-xs transition-colors"
+                          title="إرسال رسالة واتساب للإدارة للتأكد من وصول التحويل"
+                        >
+                          <MessageCircle className="w-3.5 h-3.5" />
+                          <span>تأكيد التحويل (واتساب الإدارة)</span>
+                        </a>
+                      ) : (
+                        <button
+                          type="button"
+                          onClick={() =>
+                            onNotify('لم يتم تسجيل رقم واتساب الإدارة بعد في إعدادات الدفع بلوحة الإدارة.')
+                          }
+                          className="inline-flex items-center gap-1.5 px-3 py-2 bg-emerald-600/80 hover:bg-emerald-700 text-white rounded-xl text-xs font-bold whitespace-nowrap"
+                        >
+                          <MessageCircle className="w-3.5 h-3.5" />
+                          <span>تأكيد التحويل (واتساب الإدارة)</span>
+                        </button>
+                      );
+
                     if (proofUrl) {
                       return (
                         <div className="p-3 rounded-xl bg-teal-50/75 border border-teal-200 flex flex-col sm:flex-row sm:items-center justify-between gap-3">
@@ -1004,17 +1059,18 @@ export const MerchantStoreOrdersView: React.FC<Props> = ({
                                 </span>
                               </div>
                               <p className="text-[11px] font-semibold text-teal-800 leading-relaxed">
-                                يرجى فتح صورة التحويل والتأكد من وصول المبلغ قبل البدء في تجهيز الطلب.
+                                يرجى مراجعة الإيصال والتأكد من الإدارة عبر واتساب أن التحويل صحيح ووصل قبل التجهيز.
                               </p>
                             </div>
                           </div>
-                          <div className="flex items-center gap-2.5 shrink-0">
+                          <div className="flex flex-wrap items-center gap-2 shrink-0">
                             <button
                               type="button"
                               onClick={() =>
                                 setPreviewProofModal({
                                   url: proofUrl,
                                   orderNumber: order.order_number,
+                                  customerName: order.customer_name || 'العميل',
                                   methodLabel: pmLabel,
                                   totalAmount: Number(order.total_amount || 0),
                                   storeSubtotal: Number(view.mySubtotal || 0),
@@ -1035,6 +1091,7 @@ export const MerchantStoreOrdersView: React.FC<Props> = ({
                                 setPreviewProofModal({
                                   url: proofUrl,
                                   orderNumber: order.order_number,
+                                  customerName: order.customer_name || 'العميل',
                                   methodLabel: pmLabel,
                                   totalAmount: Number(order.total_amount || 0),
                                   storeSubtotal: Number(view.mySubtotal || 0),
@@ -1043,23 +1100,27 @@ export const MerchantStoreOrdersView: React.FC<Props> = ({
                               className="inline-flex items-center gap-1.5 px-3 py-2 bg-teal-700 hover:bg-teal-800 text-white rounded-xl text-xs font-bold whitespace-nowrap"
                             >
                               <Eye className="w-3.5 h-3.5" />
-                              <span>عرض إيصال التحويل</span>
+                              <span>عرض الإيصال</span>
                             </button>
+                            {renderWhatsappVerifyButton()}
                           </div>
                         </div>
                       );
                     }
                     return (
-                      <div className="p-3 rounded-xl bg-rose-50 border border-rose-300 flex items-start gap-2.5 text-rose-900">
-                        <ShieldAlert className="w-5 h-5 text-rose-600 shrink-0 mt-0.5" />
-                        <div className="text-xs space-y-0.5">
-                          <p className="font-extrabold">
-                            تنبيه هام: الدفع ({pmLabel}) — لم يتم إرفاق صورة تحويل!
-                          </p>
-                          <p className="text-[11px] font-semibold text-rose-800">
-                            لا تبدأ بتجهيز الطلب قبل التحقق من إتمام التحويل والتواصل مع الإدارة أو العميل.
-                          </p>
+                      <div className="p-3 rounded-xl bg-rose-50 border border-rose-300 flex flex-col sm:flex-row sm:items-center justify-between gap-3 text-rose-900">
+                        <div className="flex items-start gap-2.5 min-w-0">
+                          <ShieldAlert className="w-5 h-5 text-rose-600 shrink-0 mt-0.5" />
+                          <div className="text-xs space-y-0.5">
+                            <p className="font-extrabold">
+                              تنبيه هام: الدفع ({pmLabel}) — لم يتم إرفاق صورة تحويل!
+                            </p>
+                            <p className="text-[11px] font-semibold text-rose-800">
+                              لا تبدأ بتجهيز الطلب قبل التأكد من الإدارة عبر واتساب أن التحويل صحيح ووصل.
+                            </p>
+                          </div>
                         </div>
+                        <div className="shrink-0">{renderWhatsappVerifyButton()}</div>
                       </div>
                     );
                   }
@@ -1314,17 +1375,41 @@ export const MerchantStoreOrdersView: React.FC<Props> = ({
                 className="max-w-full max-h-[64vh] object-contain rounded-xl border border-slate-200 bg-white shadow-sm"
               />
             </div>
-            <div className="p-3.5 bg-white border-t border-slate-100 flex items-center justify-between gap-3">
+            <div className="p-3.5 bg-white border-t border-slate-100 flex flex-wrap items-center justify-between gap-2.5">
               <span className="text-[11px] font-bold text-teal-800">
-                تأكد من مطابقة المبلغ وبيانات التحويل قبل تجهيز الطلب
+                تأكد من الإدارة عبر واتساب أن التحويل صحيح ووصل قبل تجهيز الطلب
               </span>
-              <button
-                type="button"
-                onClick={() => setPreviewProofModal(null)}
-                className="px-4 py-2 bg-slate-900 hover:bg-slate-800 text-white rounded-xl text-xs font-bold shrink-0"
-              >
-                إغلاق
-              </button>
+              <div className="flex items-center gap-2 shrink-0">
+                {(() => {
+                  const modalWaUrl = buildMerchantTransferVerifyWhatsappUrl({
+                    adminPhone: adminWhatsappPhone,
+                    orderNumber: previewProofModal.orderNumber,
+                    merchantName: merchant.business_name_ar || 'المتجر',
+                    customerName: previewProofModal.customerName,
+                    methodLabel: previewProofModal.methodLabel,
+                    totalAmount: previewProofModal.totalAmount,
+                    storeSubtotal: previewProofModal.storeSubtotal,
+                  });
+                  return modalWaUrl ? (
+                    <a
+                      href={modalWaUrl}
+                      target="_blank"
+                      rel="noopener noreferrer"
+                      className="inline-flex items-center gap-1.5 px-3.5 py-2 bg-[#16A34A] hover:bg-[#15803D] text-white rounded-xl text-xs font-bold"
+                    >
+                      <MessageCircle className="w-3.5 h-3.5" />
+                      <span>واتساب الإدارة للتأكيد</span>
+                    </a>
+                  ) : null;
+                })()}
+                <button
+                  type="button"
+                  onClick={() => setPreviewProofModal(null)}
+                  className="px-4 py-2 bg-slate-900 hover:bg-slate-800 text-white rounded-xl text-xs font-bold shrink-0"
+                >
+                  إغلاق
+                </button>
+              </div>
             </div>
           </div>
         </div>

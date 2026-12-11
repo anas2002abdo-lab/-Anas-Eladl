@@ -619,6 +619,7 @@ export function initDatabase(): void {
       instapay_qr_image_url TEXT NOT NULL DEFAULT '',
       instapay_link TEXT NOT NULL DEFAULT '',
       instapay_instructions_ar TEXT NOT NULL DEFAULT 'امسح باركود إنستا باي أو انسخ الرابط وحوّل المبلغ ثم أرفق صورة التحويل',
+      admin_whatsapp_number TEXT NOT NULL DEFAULT '',
       updated_at TEXT NOT NULL DEFAULT (datetime('now'))
     );
 
@@ -742,6 +743,9 @@ export function initDatabase(): void {
   }
   if (!hasPayCol('instapay_instructions_ar')) {
     db.exec("ALTER TABLE payment_settings ADD COLUMN instapay_instructions_ar TEXT NOT NULL DEFAULT 'امسح باركود إنستا باي أو انسخ الرابط وحوّل المبلغ ثم أرفق صورة التحويل'");
+  }
+  if (!hasPayCol('admin_whatsapp_number')) {
+    db.exec("ALTER TABLE payment_settings ADD COLUMN admin_whatsapp_number TEXT NOT NULL DEFAULT ''");
   }
 
   // Non-destructive one-time migration: remove restrictive FK on orders.merchant_id so historical orders survive permanent merchant deletion

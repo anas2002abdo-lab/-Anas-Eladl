@@ -919,6 +919,8 @@ function buildAllowedInternalCategories(
   full_path_ar: string;
   products_count: number;
   children_count: number;
+  merchant_id: string | null;
+  merchant_name: string;
 }> {
   const isGeneral = Number(mainCategory.is_general) === 1;
   const scopedProducts = merchantId
@@ -966,9 +968,27 @@ function buildAllowedInternalCategories(
   } else {
     // Non-general main category: strictly include ONLY internal categories that belong to (mainCategory, merchant)
     // 1. Any category directly matching the main category rules (if it belongs to this store or has products for this store)
-    const merIdsToCheck = merchantId
-      ? [merchantId]
-      : Array.from(new Set(scopedProducts.map((p) => p.merchant_id)));
+    const merIdsSet = new Set<string>();
+    if (merchantId) {
+      merIdsSet.add(merchantId);
+    } else {
+      for (const p of scopedProducts) {
+        if (p.merchant_id) merIdsSet.add(p.merchant_id);
+      }
+      const merLinks = snap.merchantLinksByMc.get(mainCategory.id);
+      if (merLinks) {
+        for (const mid of merLinks.keys()) {
+          if (mid) merIdsSet.add(mid);
+        }
+      }
+      const intLinks = snap.internalLinksByMc.get(mainCategory.id) || [];
+      for (const link of intLinks) {
+        if (link.link_type === 'include' && link.merchant_id) {
+          merIdsSet.add(link.merchant_id);
+        }
+      }
+    }
+    const merIdsToCheck = Array.from(merIdsSet);
 
     for (const c of snap.categories) {
       if (merchantId && c.merchant_id && c.merchant_id !== merchantId) continue;
@@ -1058,6 +1078,8 @@ function buildAllowedInternalCategories(
     full_path_ar: string;
     products_count: number;
     children_count: number;
+    merchant_id: string | null;
+    merchant_name: string;
   }> = [];
 
   const visited = new Set<string>();
@@ -1068,6 +1090,7 @@ function buildAllowedInternalCategories(
       visited.add(c.id);
       const myKids = childrenMap.get(c.id) || [];
       const meta = snap.metaMap.get(c.id);
+      const merName = c.merchant_id ? snap.merchantById.get(c.merchant_id)?.business_name_ar || '' : '';
       ordered.push({
         id: c.id,
         parent_id: effectiveParent.get(c.id) || null,
@@ -1080,6 +1103,8 @@ function buildAllowedInternalCategories(
         full_path_ar: meta?.full_path_ar || c.full_path_ar || `${c.name_ar};`,
         products_count: rolledCount.get(c.id) || 0,
         children_count: myKids.length,
+        merchant_id: c.merchant_id || null,
+        merchant_name: merName,
       });
       dfs(c.id, depth + 1);
     }
@@ -1214,6 +1239,26 @@ export function resolveMainCategoryProductIds(idOrSlug: string): {
     found: true,
     productIds: rows.map((p) => p.id),
   };
+}
+
+/**
+ * Resolves the hierarchical linked internal categories (L1 -> L2 -> L3+) belonging
+ * to a platform main category so /api/storefront/home can render compact inline
+ * drill-down category strips right underneath the main categories bar.
+ */
+export function resolveMainCategoryLinkedCategories(
+  idOrSlug: string,
+  merchantId: string | null = null
+) {
+  const key = String(idOrSlug || '').trim();
+  if (!key) return [];
+  ensureMainCategoriesSchema();
+  const snap = buildResolutionSnapshot();
+  const target = snap.mainCategories.find((m) => m.id === key || m.slug === key);
+  if (!target || Number(target.is_active) !== 1) return [];
+  const membership = computeMainCategoryMembership(snap);
+  const mcProducts = membership.productsByMc.get(target.id) || [];
+  return buildAllowedInternalCategories(snap, target, merchantId || null, mcProducts);
 }
 
 export function registerMainCategoriesRoutes(app: Express): void {

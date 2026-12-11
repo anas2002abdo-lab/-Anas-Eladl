@@ -400,15 +400,22 @@ export function registerHomeServicesRoutes(app: Express, deps: HomeServicesDeps 
   app.get('/api/public/service-media/:mediaId', (req: Request, res: Response) => {
     const mediaId = String(req.params.mediaId || '').trim();
     if (!/^sp_[a-f0-9]{16,32}$/i.test(mediaId)) {
+      res.setHeader('Cache-Control', 'no-store');
       return res.status(400).json({ error: 'معرّف الصورة غير صالح' });
     }
     const row = db
       .prepare('SELECT mime_type, data_url FROM service_provider_media WHERE id = ?')
       .get(mediaId) as { mime_type: string; data_url: string } | undefined;
-    if (!row) return res.status(404).json({ error: 'الصورة غير موجودة' });
+    if (!row) {
+      res.setHeader('Cache-Control', 'no-store');
+      return res.status(404).json({ error: 'الصورة غير موجودة' });
+    }
 
     const match = String(row.data_url || '').match(ALLOWED_IMAGE_MIME_RE);
-    if (!match) return res.status(400).json({ error: 'محتوى الصورة غير صالح' });
+    if (!match) {
+      res.setHeader('Cache-Control', 'no-store');
+      return res.status(400).json({ error: 'محتوى الصورة غير صالح' });
+    }
     const buf = Buffer.from(match[2].replace(/\s+/g, ''), 'base64');
     res.setHeader('Content-Type', row.mime_type);
     res.setHeader('X-Content-Type-Options', 'nosniff');
