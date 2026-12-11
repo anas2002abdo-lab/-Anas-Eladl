@@ -48,6 +48,27 @@ export const CaptainWalletsAdminPanel: React.FC<Props> = ({ lang, onNotify, onRe
 
   // Image lightbox
   const [previewImageUrl, setPreviewImageUrl] = useState<string | null>(null);
+  const [confirmResetCash, setConfirmResetCash] = useState(false);
+  const [resettingCash, setResettingCash] = useState(false);
+
+  const handleResetCashDue = async () => {
+    if (!selectedCaptainId) return;
+    setResettingCash(true);
+    try {
+      const res = await api.resetCaptainCashDue(selectedCaptainId);
+      setConfirmResetCash(false);
+      await Promise.all([loadList(true), loadDetail(selectedCaptainId), onRefreshOverview()]);
+      onNotify(
+        isAr
+          ? `تم تصفير الكاش المستحق للمنصة (${Number(res.previous_amount || 0).toFixed(2)} ج.م ← 0.00 ج.م)`
+          : `Cash due reset (${Number(res.previous_amount || 0).toFixed(2)} -> 0.00 EGP)`
+      );
+    } catch (err) {
+      onNotify((err as Error).message);
+    } finally {
+      setResettingCash(false);
+    }
+  };
 
   const loadList = async (keepSelection = true) => {
     setLoading(true);
@@ -346,15 +367,53 @@ export const CaptainWalletsAdminPanel: React.FC<Props> = ({ lang, onNotify, onRe
                       </span>
                     </p>
                   </div>
-                  <div className="text-end">
-                    <p className="text-[11px] text-slate-500">الرصيد الحالي بالمحفظة</p>
-                    <p
-                      className={`text-2xl font-black tabular-nums ${
-                        detail.balance <= 0 ? 'text-rose-700' : 'text-emerald-700'
-                      }`}
-                    >
-                      {detail.balance} ج.م
-                    </p>
+                  <div className="flex flex-wrap items-center gap-4">
+                    <div className="text-end px-3 py-2 rounded-xl bg-emerald-50 border border-emerald-200">
+                      <p className="text-[11px] text-emerald-800 font-semibold">كاش مستحق للمنصة</p>
+                      <p className="text-lg font-black tabular-nums text-emerald-900">
+                        {Number(detail.captain?.cash_on_hand || 0).toFixed(2)} ج.م
+                      </p>
+                      {confirmResetCash ? (
+                        <div className="mt-1 flex items-center justify-end gap-1">
+                          <button
+                            type="button"
+                            disabled={resettingCash}
+                            onClick={handleResetCashDue}
+                            className="px-2 py-0.5 rounded bg-emerald-700 text-white text-[10px] font-bold cursor-pointer"
+                          >
+                            {resettingCash ? '...' : 'تأكيد التصفير'}
+                          </button>
+                          <button
+                            type="button"
+                            disabled={resettingCash}
+                            onClick={() => setConfirmResetCash(false)}
+                            className="px-2 py-0.5 rounded bg-white border border-slate-300 text-slate-600 text-[10px] font-bold cursor-pointer"
+                          >
+                            إلغاء
+                          </button>
+                        </div>
+                      ) : (
+                        <button
+                          type="button"
+                          disabled={Number(detail.captain?.cash_on_hand || 0) <= 0}
+                          onClick={() => setConfirmResetCash(true)}
+                          className="mt-1 inline-flex items-center gap-1 px-2.5 py-1 rounded-lg bg-emerald-600 hover:bg-emerald-700 disabled:bg-slate-200 disabled:text-slate-400 text-white text-[11px] font-bold cursor-pointer disabled:cursor-not-allowed"
+                        >
+                          <RefreshCw className="w-3 h-3" />
+                          <span>تصفير الكاش</span>
+                        </button>
+                      )}
+                    </div>
+                    <div className="text-end">
+                      <p className="text-[11px] text-slate-500">الرصيد الحالي بالمحفظة</p>
+                      <p
+                        className={`text-2xl font-black tabular-nums ${
+                          detail.balance <= 0 ? 'text-rose-700' : 'text-emerald-700'
+                        }`}
+                      >
+                        {detail.balance} ج.م
+                      </p>
+                    </div>
                   </div>
                 </div>
 

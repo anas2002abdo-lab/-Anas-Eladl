@@ -130,6 +130,13 @@ export interface CaptainRecord {
   lng: number;
   location_updated_at?: string | null;
   cash_on_hand: number;
+  cash_due_to_platform?: number;
+  wallet_balance?: number;
+  today_date_cairo?: string;
+  today_orders_count?: number;
+  today_earnings?: number;
+  open_orders_count?: number;
+  rating_count?: number;
   cash_limit: number;
   total_penalties?: number;
   rating_avg: number;

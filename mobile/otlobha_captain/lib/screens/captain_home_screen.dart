@@ -9,6 +9,7 @@ import 'package:url_launcher/url_launcher.dart';
 import 'package:web_socket_channel/io.dart';
 import 'package:web_socket_channel/web_socket_channel.dart';
 import '../core/api_client.dart';
+import '../core/captain_theme.dart';
 import '../core/ws_backoff.dart';
 import '../widgets/captain_order_details_block.dart';
 import 'captain_order_chat_screen.dart';
@@ -45,14 +46,17 @@ class CaptainHomeScreen extends StatefulWidget {
 }
 
 class _CaptainHomeScreenState extends State<CaptainHomeScreen> {
-  static const Color _primaryRed = Color(0xFFA92224);
-  static const Color _darkRed = Color(0xFF86191B);
-  static const Color _gold = Color(0xFFF5A623);
+  static const Color _primaryRed = CaptainBrand.crimson;
+  static const Color _darkRed = CaptainBrand.crimsonDark;
+  static const Color _gold = CaptainBrand.gold;
 
   final Map<String, TextEditingController> _otpCtrls = {};
   final TextEditingController _rideOtpCtrl = TextEditingController();
   bool _updatingGps = false;
   bool _busyRideAction = false;
+  bool _busyAvailability = false;
+  bool _showMap = false;
+  String? _expandedOrderId;
 
   String _tileUrl = 'https://tile.openstreetmap.org/{z}/{x}/{y}.png';
   String _attribution = '© OpenStreetMap contributors';
@@ -530,24 +534,95 @@ class _CaptainHomeScreenState extends State<CaptainHomeScreen> {
     );
   }
 
+  String _formatOrderElapsed(dynamic rawCreatedAt) {
+    final created = DateTime.tryParse((rawCreatedAt ?? '').toString());
+    if (created == null) return 'جاهز للتنفيذ';
+    final mins = _now.difference(created.toLocal()).inMinutes;
+    if (mins < 1) return 'الآن';
+    if (mins < 60) return 'منذ $mins دقيقة';
+    final hrs = mins ~/ 60;
+    return 'منذ $hrs ساعة';
+  }
+
+  String _orderStatusAr(String status) {
+    switch (status) {
+      case 'ready_for_pickup':
+        return 'جاهز للاستلام';
+      case 'assigned':
+      case 'captain_assigned':
+        return 'تم التعيين لك';
+      case 'on_the_way':
+        return 'في الطريق للعميل';
+      case 'preparing':
+        return 'قيد التجهيز';
+      default:
+        return 'طلب مفتوح';
+    }
+  }
+
+  Future<void> _setAvailability(bool nextOnline) async {
+    if (_busyAvailability) return;
+    setState(() => _busyAvailability = true);
+    try {
+      await widget.api.setCaptainRideAvailability(
+        online: nextOnline,
+        lat: _driverPoint.latitude,
+        lng: _driverPoint.longitude,
+      );
+      if (nextOnline) {
+        unawaited(_syncGpsNow());
+      }
+      await widget.onRefresh();
+    } catch (e) {
+      if (mounted) {
+        ScaffoldMessenger.of(context).showSnackBar(SnackBar(content: Text('$e')));
+      }
+    } finally {
+      if (mounted) setState(() => _busyAvailability = false);
+    }
+  }
+
+  double _numVal(dynamic raw, [double fallback = 0.0]) {
+    if (raw is num) return raw.toDouble();
+    return double.tryParse((raw ?? '').toString()) ?? fallback;
+  }
+
+  int _intVal(dynamic raw, [int fallback = 0]) {
+    if (raw is num) return raw.toInt();
+    return int.tryParse((raw ?? '').toString()) ?? fallback;
+  }
+
   @override
   Widget build(BuildContext context) {
     final cap = widget.captain;
     final capId = cap['id'].toString();
     final isApproved = cap['verification_status'] == 'approved' || cap['status'] == 'approved';
     final isOnline = cap['availability_status'] == 'available' || cap['availability_status'] == 'busy';
+    final walletBalance = _numVal(cap['wallet_balance']);
+    final isWalletBlocked = walletBalance <= 0 || cap['wallet_zero_blocked'] == true;
 
-    final capOrders = widget.orders
-        .where((o) => o['captain_id'] == capId)
-        .toList();
+    final ratingAvg = _numVal(cap['rating_avg'], 5.0);
+    final ratingCount = _intVal(cap['rating_count'], _intVal(cap['completed_count']));
+    final avatarUrl = (cap['avatar_url'] ?? cap['selfie_url'] ?? '').toString().trim();
+
+    final capOrders = widget.orders.where((o) => o['captain_id'] == capId).toList();
     final openOrders = capOrders.where((o) => o['status'] != 'delivered' && o['status'] != 'cancelled').toList();
-    final completedOrders = capOrders.where((o) => o['status'] == 'delivered').toList();
     final activeParcels = widget.parcels.where((p) => p['status'] != 'delivered').toList();
+    final activeCargo = _cargoMoves.where((m) => m['status'] != 'delivered' && m['status'] != 'cancelled').toList();
 
     final liveOffers = _rideOffers.where((o) {
       final exp = DateTime.tryParse(o['expires_at']?.toString() ?? '');
       return exp == null || exp.isAfter(_now);
     }).toList();
+
+    // Daily stats computed strictly on Cairo calendar day (resets automatically at 12:00 AM)
+    final openTotalCount = openOrders.length +
+        activeParcels.length +
+        activeCargo.length +
+        (_activeRide != null ? 1 : 0);
+    final todayOrdersCount = _intVal(cap['today_orders_count']);
+    final todayEarnings = _numVal(cap['today_earnings']);
+    final cashDue = _numVal(cap['cash_due_to_platform'] ?? cap['cash_on_hand']);
 
     final activeRoute = _activeRide != null ? _parseRoutePoints(_activeRide!['route_geometry_json']) : <LatLng>[];
     final mapMarkers = <Marker>[
@@ -575,7 +650,7 @@ class _CaptainHomeScreenState extends State<CaptainHomeScreen> {
           child: Container(
             padding: const EdgeInsets.symmetric(horizontal: 6, vertical: 3),
             decoration: BoxDecoration(
-              color: const Color(0xFF059669),
+              color: CaptainBrand.onlineGreen,
               borderRadius: BorderRadius.circular(14),
               border: Border.all(color: Colors.white, width: 2),
             ),
@@ -592,7 +667,7 @@ class _CaptainHomeScreenState extends State<CaptainHomeScreen> {
           child: Container(
             padding: const EdgeInsets.symmetric(horizontal: 6, vertical: 3),
             decoration: BoxDecoration(
-              color: const Color(0xFFEA580C),
+              color: CaptainBrand.goldDark,
               borderRadius: BorderRadius.circular(14),
               border: Border.all(color: Colors.white, width: 2),
             ),
@@ -603,299 +678,492 @@ class _CaptainHomeScreenState extends State<CaptainHomeScreen> {
         ),
     ];
 
-    return ListView(
-      padding: const EdgeInsets.all(14),
-      children: [
-        // Captain Status + Online/Offline Control Card
-        Container(
-          padding: const EdgeInsets.all(14),
-          decoration: BoxDecoration(
-            gradient: const LinearGradient(colors: [_primaryRed, _darkRed]),
-            borderRadius: BorderRadius.circular(16),
-          ),
-          child: Column(
-            crossAxisAlignment: CrossAxisAlignment.start,
-            children: [
-              Row(
-                mainAxisAlignment: MainAxisAlignment.spaceBetween,
-                children: [
-                  Expanded(
-                    child: Text(
-                      '${cap['full_name']}',
-                      style: const TextStyle(fontWeight: FontWeight.bold, fontSize: 16, color: Colors.white),
-                    ),
-                  ),
-                  Container(
-                    padding: const EdgeInsets.symmetric(horizontal: 8, vertical: 3),
-                    decoration: BoxDecoration(color: Colors.white.withOpacity(0.18), borderRadius: BorderRadius.circular(8)),
-                    child: Text('★ ${cap['rating_avg'] ?? 5.0}',
-                        style: const TextStyle(fontSize: 11.5, fontWeight: FontWeight.bold, color: _gold)),
-                  ),
-                ],
-              ),
-              const SizedBox(height: 4),
-              Text(
-                '${cap['vehicle_type']} · ${cap['vehicle_model']} · ${cap['plate_number']}',
-                style: const TextStyle(fontSize: 12, color: Colors.white70),
-              ),
-              const SizedBox(height: 10),
-              if (!isApproved)
-                Container(
-                  width: double.infinity,
-                  padding: const EdgeInsets.all(10),
-                  decoration: BoxDecoration(
-                    color: Colors.amber.shade100,
-                    borderRadius: BorderRadius.circular(10),
-                  ),
-                  child: Text(
-                    'حسابك بانتظار اعتماد الإدارة (${cap['status']}) — لا يمكنك استقبال الرحلات قبل الموافقة.',
-                    style: const TextStyle(fontSize: 11.5, fontWeight: FontWeight.bold, color: Color(0xFF92400E)),
-                  ),
-                )
-              else if (((cap['wallet_balance'] as num?)?.toDouble() ?? 0.0) <= 0 || cap['wallet_zero_blocked'] == true)
-                Column(
-                  crossAxisAlignment: CrossAxisAlignment.stretch,
-                  children: [
-                    Container(
-                      padding: const EdgeInsets.all(10),
-                      decoration: BoxDecoration(
-                        color: const Color(0xFFFEF2F2),
-                        borderRadius: BorderRadius.circular(10),
-                        border: Border.all(color: const Color(0xFFFCA5A5)),
-                      ),
-                      child: const Text(
-                        'رصيد محفظتك وصل إلى 0 ج.م — تم إيقاف استقبال الطلبات تلقائياً. اشحن محفظتك عبر فودافون كاش أو إنستاباي من شات الشحن.',
-                        style: TextStyle(fontSize: 11.5, fontWeight: FontWeight.bold, color: Color(0xFF991B1B)),
-                      ),
-                    ),
-                    const SizedBox(height: 8),
-                    ElevatedButton.icon(
-                      style: ElevatedButton.styleFrom(
-                        backgroundColor: const Color(0xFFF5A623),
-                        foregroundColor: Colors.black,
-                        minimumSize: const Size.fromHeight(44),
-                      ),
-                      onPressed: widget.onOpenWalletChat,
-                      icon: const Icon(Icons.account_balance_wallet_rounded, size: 18),
-                      label: const Text('فتح شات شحن المحفظة الآن', style: TextStyle(fontWeight: FontWeight.w900)),
-                    ),
-                  ],
-                )
-              else
-                Row(
-                  children: [
-                    Expanded(
-                      child: ElevatedButton.icon(
-                        style: ElevatedButton.styleFrom(
-                          backgroundColor: isOnline ? const Color(0xFF059669) : Colors.white,
-                          foregroundColor: isOnline ? Colors.white : const Color(0xFF0F172A),
-                          minimumSize: const Size.fromHeight(44),
-                        ),
-                        onPressed: () async {
-                          final nextOnline = !isOnline;
-                          try {
-                            await widget.api.setCaptainRideAvailability(
-                              online: nextOnline,
-                              lat: _driverPoint.latitude,
-                              lng: _driverPoint.longitude,
-                            );
-                            if (nextOnline) _syncGpsNow();
-                            await widget.onRefresh();
-                          } catch (e) {
-                            if (mounted) ScaffoldMessenger.of(context).showSnackBar(SnackBar(content: Text('$e')));
-                          }
-                        },
-                        icon: const Icon(Icons.power_settings_new, size: 18),
-                        label: Text(isOnline ? 'متصل — يستقبل رحلات' : 'غير متصل — اضغط للاتصال'),
-                      ),
-                    ),
-                    const SizedBox(width: 8),
-                    IconButton(
-                      style: IconButton.styleFrom(backgroundColor: Colors.white.withOpacity(0.18)),
-                      onPressed: _updatingGps ? null : _syncGpsNow,
-                      icon: const Icon(Icons.my_location, color: Colors.white),
-                      tooltip: 'تحديث موقعي GPS',
-                    ),
-                  ],
-                ),
-            ],
-          ),
-        ),
-        const SizedBox(height: 10),
+    final showMapNow = _showMap || _activeRide != null;
 
-        // Captain Prepaid Wallet Card + Top-Up Chat Shortcut
-        if (widget.onOpenWalletChat != null) ...[
-          InkWell(
-            onTap: widget.onOpenWalletChat,
-            borderRadius: BorderRadius.circular(14),
-            child: Container(
-              padding: const EdgeInsets.symmetric(horizontal: 14, vertical: 12),
-              decoration: BoxDecoration(
-                color: (((cap['wallet_balance'] as num?)?.toDouble() ?? 0.0) <= 0)
-                    ? const Color(0xFFFEF2F2)
-                    : const Color(0xFFECFDF5),
-                borderRadius: BorderRadius.circular(14),
-                border: Border.all(
-                  color: (((cap['wallet_balance'] as num?)?.toDouble() ?? 0.0) <= 0)
-                      ? const Color(0xFFFCA5A5)
-                      : const Color(0xFF6EE7B7),
+    return RefreshIndicator(
+      color: CaptainBrand.crimson,
+      onRefresh: () async {
+        await Future.wait([widget.onRefresh(), _loadRideState()]);
+      },
+      child: ListView(
+        physics: const AlwaysScrollableScrollPhysics(),
+        padding: const EdgeInsets.fromLTRB(16, 14, 16, 28),
+        children: [
+          // 1) HERO PROFILE & SHIFT CONTROL CARD (Reference Layout + Otlobha Identity)
+          Container(
+            padding: const EdgeInsets.fromLTRB(16, 16, 16, 14),
+            decoration: CaptainBrand.elevatedCard(radius: 24),
+            child: Column(
+              children: [
+                Row(
+                  crossAxisAlignment: CrossAxisAlignment.center,
+                  children: [
+                    // Right (RTL start): Captain Name, Gold Rating, Live Status
+                    Expanded(
+                      child: Column(
+                        crossAxisAlignment: CrossAxisAlignment.start,
+                        children: [
+                          Text(
+                            (cap['full_name'] ?? 'كابتن اطلبها').toString(),
+                            maxLines: 1,
+                            overflow: TextOverflow.ellipsis,
+                            style: const TextStyle(
+                              fontSize: 19,
+                              fontWeight: FontWeight.w900,
+                              color: CaptainBrand.ink,
+                              height: 1.2,
+                            ),
+                          ),
+                          const SizedBox(height: 6),
+                          Row(
+                            children: [
+                              const Icon(Icons.star_rounded, color: CaptainBrand.gold, size: 20),
+                              const SizedBox(width: 4),
+                              Text(
+                                ratingAvg.toStringAsFixed(2),
+                                style: const TextStyle(
+                                  fontSize: 15,
+                                  fontWeight: FontWeight.w900,
+                                  color: CaptainBrand.ink,
+                                ),
+                              ),
+                              const SizedBox(width: 6),
+                              Flexible(
+                                child: Text(
+                                  '($ratingCount تقييم)',
+                                  overflow: TextOverflow.ellipsis,
+                                  style: const TextStyle(
+                                    fontSize: 12.5,
+                                    fontWeight: FontWeight.w600,
+                                    color: CaptainBrand.muted,
+                                  ),
+                                ),
+                              ),
+                            ],
+                          ),
+                          const SizedBox(height: 6),
+                          Row(
+                            children: [
+                              Icon(
+                                Icons.location_on_rounded,
+                                size: 17,
+                                color: isOnline && !isWalletBlocked && isApproved
+                                    ? CaptainBrand.onlineGreen
+                                    : CaptainBrand.muted,
+                              ),
+                              const SizedBox(width: 4),
+                              Expanded(
+                                child: RichText(
+                                  maxLines: 1,
+                                  overflow: TextOverflow.ellipsis,
+                                  text: TextSpan(
+                                    style: const TextStyle(fontSize: 12, fontWeight: FontWeight.w700),
+                                    children: isOnline && !isWalletBlocked && isApproved
+                                        ? const [
+                                            TextSpan(
+                                              text: 'متصل الآن',
+                                              style: TextStyle(color: CaptainBrand.onlineGreen, fontWeight: FontWeight.w800),
+                                            ),
+                                            TextSpan(
+                                              text: ' • جاهز لاستقبال الطلبات',
+                                              style: TextStyle(color: CaptainBrand.ink, fontWeight: FontWeight.w600),
+                                            ),
+                                          ]
+                                        : [
+                                            TextSpan(
+                                              text: !isApproved
+                                                  ? 'بانتظار اعتماد الإدارة'
+                                                  : isWalletBlocked
+                                                      ? 'المحفظة تحتاج شحن'
+                                                      : 'غير متصل',
+                                              style: const TextStyle(color: CaptainBrand.crimson, fontWeight: FontWeight.w800),
+                                            ),
+                                            const TextSpan(
+                                              text: ' • متوقف حالياً',
+                                              style: TextStyle(color: CaptainBrand.muted, fontWeight: FontWeight.w600),
+                                            ),
+                                          ],
+                                  ),
+                                ),
+                              ),
+                            ],
+                          ),
+                        ],
+                      ),
+                    ),
+                    const SizedBox(width: 12),
+                    // Left (RTL end): Circular Avatar with Crimson Ring + Gold Star Badge
+                    SizedBox(
+                      width: 78,
+                      height: 78,
+                      child: Stack(
+                        clipBehavior: Clip.none,
+                        children: [
+                          Container(
+                            width: 74,
+                            height: 74,
+                            padding: const EdgeInsets.all(2.5),
+                            decoration: BoxDecoration(
+                              shape: BoxShape.circle,
+                              border: Border.all(color: CaptainBrand.crimson, width: 2.5),
+                              color: CaptainBrand.crimsonSoft,
+                              boxShadow: const [
+                                BoxShadow(
+                                  color: Color(0x1FA92224),
+                                  blurRadius: 12,
+                                  offset: Offset(0, 4),
+                                ),
+                              ],
+                            ),
+                            child: ClipOval(
+                              child: avatarUrl.isNotEmpty
+                                  ? Image.network(
+                                      avatarUrl,
+                                      fit: BoxFit.cover,
+                                      errorBuilder: (_, __, ___) => Image.asset(
+                                        'assets/images/otlobha_logo.jpg',
+                                        fit: BoxFit.cover,
+                                      ),
+                                    )
+                                  : Container(
+                                      color: Colors.white,
+                                      padding: const EdgeInsets.all(4),
+                                      child: Image.asset(
+                                        'assets/images/otlobha_logo.jpg',
+                                        fit: BoxFit.contain,
+                                      ),
+                                    ),
+                            ),
+                          ),
+                          Positioned(
+                            bottom: 2,
+                            right: -2,
+                            child: Container(
+                              width: 26,
+                              height: 26,
+                              decoration: BoxDecoration(
+                                color: CaptainBrand.gold,
+                                shape: BoxShape.circle,
+                                border: Border.all(color: Colors.white, width: 2),
+                                boxShadow: const [
+                                  BoxShadow(color: Color(0x33000000), blurRadius: 4, offset: Offset(0, 2)),
+                                ],
+                              ),
+                              child: const Icon(Icons.star_rounded, color: Colors.white, size: 15),
+                            ),
+                          ),
+                        ],
+                      ),
+                    ),
+                  ],
                 ),
-              ),
-              child: Row(
-                children: [
-                  CircleAvatar(
-                    backgroundColor: (((cap['wallet_balance'] as num?)?.toDouble() ?? 0.0) <= 0)
-                        ? const Color(0xFFDC2626)
-                        : const Color(0xFF059669),
-                    child: const Icon(Icons.account_balance_wallet_rounded, color: Colors.white, size: 20),
-                  ),
-                  const SizedBox(width: 10),
-                  Expanded(
-                    child: Column(
-                      crossAxisAlignment: CrossAxisAlignment.start,
-                      children: [
-                        Text(
-                          'محفظة الطيار: ${(((cap['wallet_balance'] as num?)?.toDouble() ?? 0.0)).toStringAsFixed(2)} ج.م',
-                          style: const TextStyle(fontWeight: FontWeight.w900, fontSize: 13.5, color: Color(0xFF0F172A)),
+                const SizedBox(height: 14),
+
+                // Status Banners or Tactile Shift Switch + GPS Pill
+                if (!isApproved)
+                  Container(
+                    width: double.infinity,
+                    padding: const EdgeInsets.symmetric(horizontal: 12, vertical: 10),
+                    decoration: BoxDecoration(
+                      color: CaptainBrand.goldSoft,
+                      borderRadius: BorderRadius.circular(14),
+                      border: Border.all(color: CaptainBrand.gold),
+                    ),
+                    child: Text(
+                      'حسابك بانتظار اعتماد الإدارة (${cap['status']}) — لا يمكنك استقبال الطلبات قبل الموافقة.',
+                      style: const TextStyle(fontSize: 12, fontWeight: FontWeight.w700, color: Color(0xFF92400E)),
+                    ),
+                  )
+                else if (isWalletBlocked)
+                  Column(
+                    crossAxisAlignment: CrossAxisAlignment.stretch,
+                    children: [
+                      Container(
+                        padding: const EdgeInsets.symmetric(horizontal: 12, vertical: 10),
+                        decoration: BoxDecoration(
+                          color: CaptainBrand.crimsonSoft,
+                          borderRadius: BorderRadius.circular(14),
+                          border: Border.all(color: CaptainBrand.crimsonBorder),
                         ),
-                        const Text(
-                          'شات شحن فودافون كاش / إنستاباي + كشف خصومات الأوردرات',
-                          style: TextStyle(fontSize: 11, color: Color(0xFF475569)),
+                        child: const Text(
+                          'رصيد محفظتك وصل إلى 0 ج.م — تم إيقاف استقبال الطلبات تلقائياً. اشحن محفظتك لبدء العمل فوراً.',
+                          style: TextStyle(fontSize: 11.5, fontWeight: FontWeight.w700, color: CaptainBrand.crimsonDark),
+                        ),
+                      ),
+                      if (widget.onOpenWalletChat != null) ...[
+                        const SizedBox(height: 8),
+                        ElevatedButton.icon(
+                          style: ElevatedButton.styleFrom(
+                            backgroundColor: CaptainBrand.crimson,
+                            foregroundColor: Colors.white,
+                            minimumSize: const Size.fromHeight(44),
+                            shape: RoundedRectangleBorder(borderRadius: BorderRadius.circular(14)),
+                          ),
+                          onPressed: widget.onOpenWalletChat,
+                          icon: const Icon(Icons.account_balance_wallet_rounded, size: 18),
+                          label: const Text('فتح شات شحن المحفظة الآن', style: TextStyle(fontWeight: FontWeight.w900)),
                         ),
                       ],
-                    ),
-                  ),
-                  const Icon(Icons.chat_bubble_outline_rounded, color: Color(0xFF0F172A), size: 20),
-                ],
-              ),
-            ),
-          ),
-          const SizedBox(height: 10),
-        ],
-
-        // Live OpenStreetMap for Captain
-        ClipRRect(
-          borderRadius: BorderRadius.circular(14),
-          child: SizedBox(
-            height: 210,
-            child: Stack(
-              children: [
-                FlutterMap(
-                  options: MapOptions(initialCenter: _driverPoint, initialZoom: 13.8),
-                  children: [
-                    TileLayer(urlTemplate: _tileUrl, userAgentPackageName: 'com.otlobha.captain'),
-                    if (activeRoute.length > 1)
-                      PolylineLayer(
-                        polylines: [Polyline(points: activeRoute, color: _primaryRed, strokeWidth: 4)],
+                    ],
+                  )
+                else
+                  Row(
+                    children: [
+                      // Segmented التشغيل ▶ / إيقاف ⏻ pill control
+                      Expanded(
+                        child: Container(
+                          height: 48,
+                          padding: const EdgeInsets.all(3),
+                          decoration: BoxDecoration(
+                            color: CaptainBrand.surfaceMuted,
+                            borderRadius: BorderRadius.circular(30),
+                            border: Border.all(color: CaptainBrand.hairline),
+                          ),
+                          child: Row(
+                            children: [
+                              Expanded(
+                                child: GestureDetector(
+                                  onTap: _busyAvailability || isOnline ? null : () => _setAvailability(true),
+                                  child: AnimatedContainer(
+                                    duration: const Duration(milliseconds: 220),
+                                    decoration: BoxDecoration(
+                                      gradient: isOnline
+                                          ? const LinearGradient(
+                                              colors: [CaptainBrand.onlineGreen, CaptainBrand.onlineGreenDark],
+                                            )
+                                          : null,
+                                      borderRadius: BorderRadius.circular(26),
+                                      boxShadow: isOnline
+                                          ? const [
+                                              BoxShadow(
+                                                color: Color(0x4016A34A),
+                                                blurRadius: 8,
+                                                offset: Offset(0, 3),
+                                              ),
+                                            ]
+                                          : null,
+                                    ),
+                                    child: Center(
+                                      child: Row(
+                                        mainAxisAlignment: MainAxisAlignment.center,
+                                        children: [
+                                          Icon(
+                                            Icons.play_arrow_rounded,
+                                            size: 20,
+                                            color: isOnline ? Colors.white : CaptainBrand.muted,
+                                          ),
+                                          const SizedBox(width: 4),
+                                          Text(
+                                            'تشغيل',
+                                            style: TextStyle(
+                                              fontSize: 13.5,
+                                              fontWeight: FontWeight.w900,
+                                              color: isOnline ? Colors.white : CaptainBrand.muted,
+                                            ),
+                                          ),
+                                        ],
+                                      ),
+                                    ),
+                                  ),
+                                ),
+                              ),
+                              Expanded(
+                                child: GestureDetector(
+                                  onTap: _busyAvailability || !isOnline ? null : () => _setAvailability(false),
+                                  child: AnimatedContainer(
+                                    duration: const Duration(milliseconds: 220),
+                                    decoration: BoxDecoration(
+                                      color: !isOnline ? CaptainBrand.crimson : Colors.transparent,
+                                      borderRadius: BorderRadius.circular(26),
+                                      boxShadow: !isOnline
+                                          ? const [
+                                              BoxShadow(
+                                                color: Color(0x33A92224),
+                                                blurRadius: 8,
+                                                offset: Offset(0, 3),
+                                              ),
+                                            ]
+                                          : null,
+                                    ),
+                                    child: Center(
+                                      child: Row(
+                                        mainAxisAlignment: MainAxisAlignment.center,
+                                        children: [
+                                          Icon(
+                                            Icons.power_settings_new_rounded,
+                                            size: 18,
+                                            color: !isOnline ? Colors.white : CaptainBrand.ink,
+                                          ),
+                                          const SizedBox(width: 4),
+                                          Text(
+                                            'إيقاف',
+                                            style: TextStyle(
+                                              fontSize: 13.5,
+                                              fontWeight: FontWeight.w800,
+                                              color: !isOnline ? Colors.white : CaptainBrand.ink,
+                                            ),
+                                          ),
+                                        ],
+                                      ),
+                                    ),
+                                  ),
+                                ),
+                              ),
+                            ],
+                          ),
+                        ),
                       ),
-                    MarkerLayer(markers: mapMarkers),
-                  ],
-                ),
-                Positioned(
-                  left: 8,
-                  bottom: 6,
-                  child: Container(
-                    padding: const EdgeInsets.symmetric(horizontal: 6, vertical: 2),
-                    decoration: BoxDecoration(color: Colors.white.withOpacity(0.88), borderRadius: BorderRadius.circular(6)),
-                    child: Text(_attribution, style: const TextStyle(fontSize: 9.5, color: Colors.black87)),
+                      const SizedBox(width: 10),
+                      // GPS ✓ Pill Button
+                      InkWell(
+                        onTap: _updatingGps ? null : _syncGpsNow,
+                        borderRadius: BorderRadius.circular(30),
+                        child: Container(
+                          height: 48,
+                          padding: const EdgeInsets.symmetric(horizontal: 14),
+                          decoration: BoxDecoration(
+                            color: CaptainBrand.surfaceMuted,
+                            borderRadius: BorderRadius.circular(30),
+                            border: Border.all(color: CaptainBrand.hairline),
+                          ),
+                          child: Row(
+                            mainAxisSize: MainAxisSize.min,
+                            children: [
+                              if (_updatingGps)
+                                const SizedBox(
+                                  width: 16,
+                                  height: 16,
+                                  child: CircularProgressIndicator(strokeWidth: 2, color: CaptainBrand.crimson),
+                                )
+                              else
+                                const Icon(Icons.check_circle_rounded, color: CaptainBrand.onlineGreen, size: 19),
+                              const SizedBox(width: 6),
+                              const Text(
+                                'GPS',
+                                style: TextStyle(
+                                  fontSize: 13.5,
+                                  fontWeight: FontWeight.w900,
+                                  color: CaptainBrand.ink,
+                                  letterSpacing: 0.3,
+                                ),
+                              ),
+                              const SizedBox(width: 4),
+                              const Icon(Icons.near_me_rounded, color: CaptainBrand.crimson, size: 18),
+                            ],
+                          ),
+                        ),
+                      ),
+                    ],
                   ),
-                ),
               ],
             ),
           ),
-        ),
-        const SizedBox(height: 10),
 
-        // Intercity Travel Publishing Entry (Shown ONLY when admin enables travel publishing for this captain)
-        if ((cap['can_publish_private_travel'] == true ||
-                cap['can_publish_private_travel'] == 1 ||
-                cap['can_publish_public_travel'] == true ||
-                cap['can_publish_public_travel'] == 1) &&
-            widget.onOpenTravelTab != null) ...[
-          InkWell(
-            onTap: widget.onOpenTravelTab,
-            borderRadius: BorderRadius.circular(16),
-            child: Container(
-              padding: const EdgeInsets.all(14),
-              decoration: BoxDecoration(
-                gradient: const LinearGradient(colors: [Color(0xFF4F46E5), Color(0xFF312E81)]),
-                borderRadius: BorderRadius.circular(16),
-              ),
+          const SizedBox(height: 14),
+
+          // 2) 4-COLUMN KPI METRICS STRIP CARD (Matching Reference Exact Order)
+          Container(
+            padding: const EdgeInsets.symmetric(vertical: 14, horizontal: 6),
+            decoration: CaptainBrand.elevatedCard(radius: 22),
+            child: IntrinsicHeight(
               child: Row(
                 children: [
-                  Container(
-                    width: 44,
-                    height: 44,
-                    decoration: BoxDecoration(
-                      color: Colors.white.withOpacity(0.18),
-                      borderRadius: BorderRadius.circular(12),
-                    ),
-                    child: const Icon(Icons.commute_rounded, color: Colors.white, size: 26),
+                  _buildKpiColumn(
+                    icon: Icons.assignment_rounded,
+                    iconColor: CaptainBrand.crimson,
+                    label: 'الأوردرات\nالمفتوحة',
+                    value: '$openTotalCount',
+                    valueColor: CaptainBrand.crimson,
+                    onTap: () => widget.onOpenOrdersTab('open'),
                   ),
-                  const SizedBox(width: 12),
-                  const Expanded(
-                    child: Column(
-                      crossAxisAlignment: CrossAxisAlignment.start,
-                      children: [
-                        Text(
-                          'نشر إعلان رحلة سفر (خاص / عام)',
-                          style: TextStyle(color: Colors.white, fontWeight: FontWeight.bold, fontSize: 14),
-                        ),
-                        SizedBox(height: 2),
-                        Text(
-                          'انشر رحلة بمدة زمنية وحدد مكان التواجد والأجرة وعدد الركاب',
-                          style: TextStyle(color: Colors.white70, fontSize: 11.5),
-                        ),
-                      ],
-                    ),
+                  _verticalHairline(),
+                  _buildKpiColumn(
+                    icon: Icons.event_note_rounded,
+                    iconColor: CaptainBrand.crimson,
+                    label: 'أوردرات\nاليوم',
+                    value: '$todayOrdersCount',
+                    valueColor: CaptainBrand.ink,
+                    onTap: () => widget.onOpenOrdersTab('completed'),
                   ),
-                  const Icon(Icons.chevron_left, color: Colors.white),
+                  _verticalHairline(),
+                  _buildKpiColumn(
+                    icon: Icons.monetization_on_rounded,
+                    iconColor: CaptainBrand.gold,
+                    label: 'أرباح\nاليوم',
+                    value: todayEarnings.toStringAsFixed(todayEarnings == todayEarnings.roundToDouble() ? 0 : 2),
+                    unit: 'ج.م',
+                    valueColor: CaptainBrand.ink,
+                    onTap: widget.onOpenSettlementTab,
+                  ),
+                  _verticalHairline(),
+                  _buildKpiColumn(
+                    icon: Icons.savings_rounded,
+                    iconColor: CaptainBrand.onlineGreen,
+                    label: 'كاش مستحق\nللمنصة',
+                    value: cashDue.toStringAsFixed(cashDue == cashDue.roundToDouble() ? 0 : 2),
+                    unit: 'ج.م',
+                    valueColor: cashDue > 0 ? CaptainBrand.crimsonDark : CaptainBrand.onlineGreenDark,
+                    onTap: widget.onOpenSettlementTab,
+                  ),
                 ],
               ),
             ),
           ),
-          const SizedBox(height: 10),
-        ],
 
-        // Incoming Timed Ride Offers (Auto-Dispatch)
-        if (liveOffers.isNotEmpty) ...[
-          const Text('طلبات المشاوير الواردة إليك الآن', style: TextStyle(fontWeight: FontWeight.bold, fontSize: 15, color: _primaryRed)),
-          const SizedBox(height: 6),
-          ...liveOffers.map((offer) {
-            final exp = DateTime.tryParse(offer['expires_at']?.toString() ?? '');
-            final remain = exp != null ? exp.difference(_now).inSeconds.clamp(0, 999).toInt() : 30;
-            final offerId = offer['id'].toString();
-            return Card(
-              color: const Color(0xFFFEF2F2),
-              shape: RoundedRectangleBorder(
-                borderRadius: BorderRadius.circular(14),
-                side: const BorderSide(color: _primaryRed, width: 2),
-              ),
-              child: Padding(
+          const SizedBox(height: 14),
+
+          // 3) INCOMING TIMED RIDE OFFERS (Auto-Dispatch)
+          if (liveOffers.isNotEmpty) ...[
+            _buildSectionHeader(
+              title: 'طلبات المشاوير الواردة الآن',
+              count: liveOffers.length,
+              accentColor: CaptainBrand.crimson,
+            ),
+            const SizedBox(height: 8),
+            ...liveOffers.map((offer) {
+              final exp = DateTime.tryParse(offer['expires_at']?.toString() ?? '');
+              final remain = exp != null ? exp.difference(_now).inSeconds.clamp(0, 999).toInt() : 30;
+              final offerId = offer['id'].toString();
+              return Container(
+                margin: const EdgeInsets.only(bottom: 10),
                 padding: const EdgeInsets.all(14),
+                decoration: CaptainBrand.elevatedCard(
+                  color: CaptainBrand.crimsonSoft,
+                  radius: 20,
+                  borderColor: CaptainBrand.crimson,
+                ),
                 child: Column(
                   crossAxisAlignment: CrossAxisAlignment.start,
                   children: [
                     Row(
                       mainAxisAlignment: MainAxisAlignment.spaceBetween,
                       children: [
-                        Text('طلب رحلة · ${offer['vehicle_type']}', style: const TextStyle(fontWeight: FontWeight.bold, fontSize: 14)),
+                        Text(
+                          'طلب رحلة · ${offer['vehicle_type']}',
+                          style: const TextStyle(fontWeight: FontWeight.w900, fontSize: 14.5, color: CaptainBrand.ink),
+                        ),
                         Container(
-                          padding: const EdgeInsets.symmetric(horizontal: 8, vertical: 4),
-                          decoration: BoxDecoration(color: Colors.amber.shade100, borderRadius: BorderRadius.circular(8)),
-                          child: Text('$remain ثانية', style: const TextStyle(fontWeight: FontWeight.bold, color: Color(0xFF92400E))),
+                          padding: const EdgeInsets.symmetric(horizontal: 10, vertical: 4),
+                          decoration: BoxDecoration(
+                            color: CaptainBrand.gold,
+                            borderRadius: BorderRadius.circular(10),
+                          ),
+                          child: Text(
+                            '$remain ثانية',
+                            style: const TextStyle(fontWeight: FontWeight.w900, fontSize: 12, color: Colors.white),
+                          ),
                         ),
                       ],
                     ),
                     const SizedBox(height: 6),
-                    Text('من: ${offer['pickup_address']}', style: const TextStyle(fontSize: 12.5)),
-                    Text('إلى: ${offer['dropoff_address']}', style: const TextStyle(fontSize: 12.5)),
+                    Text('من: ${offer['pickup_address']}', style: const TextStyle(fontSize: 12.5, color: CaptainBrand.ink)),
+                    Text('إلى: ${offer['dropoff_address']}', style: const TextStyle(fontSize: 12.5, color: CaptainBrand.ink)),
                     const SizedBox(height: 4),
                     Text(
                       'المسافة: ${offer['distance_km']} كم · الأجرة: ${offer['estimated_fare']} ج.م',
-                      style: const TextStyle(fontWeight: FontWeight.bold, color: _primaryRed, fontSize: 13.5),
+                      style: const TextStyle(fontWeight: FontWeight.w900, color: CaptainBrand.crimson, fontSize: 13.5),
                     ),
-                    const SizedBox(height: 8),
+                    const SizedBox(height: 10),
                     _buildRideMapsCoordButtons(offer),
                     const SizedBox(height: 10),
                     Row(
@@ -904,9 +1172,10 @@ class _CaptainHomeScreenState extends State<CaptainHomeScreen> {
                           flex: 2,
                           child: ElevatedButton.icon(
                             style: ElevatedButton.styleFrom(
-                              backgroundColor: const Color(0xFF059669),
+                              backgroundColor: CaptainBrand.onlineGreen,
                               foregroundColor: Colors.white,
                               minimumSize: const Size.fromHeight(44),
+                              shape: RoundedRectangleBorder(borderRadius: BorderRadius.circular(14)),
                             ),
                             onPressed: _busyRideAction
                                 ? null
@@ -923,14 +1192,19 @@ class _CaptainHomeScreenState extends State<CaptainHomeScreen> {
                                       if (mounted) setState(() => _busyRideAction = false);
                                     }
                                   },
-                            icon: const Icon(Icons.check_circle, size: 17),
-                            label: const Text('قبول الرحلة'),
+                            icon: const Icon(Icons.check_circle_rounded, size: 18),
+                            label: const Text('قبول الرحلة', style: TextStyle(fontWeight: FontWeight.w900)),
                           ),
                         ),
                         const SizedBox(width: 8),
                         Expanded(
                           child: OutlinedButton(
-                            style: OutlinedButton.styleFrom(foregroundColor: Colors.red, minimumSize: const Size.fromHeight(44)),
+                            style: OutlinedButton.styleFrom(
+                              foregroundColor: CaptainBrand.crimson,
+                              side: const BorderSide(color: CaptainBrand.crimson),
+                              minimumSize: const Size.fromHeight(44),
+                              shape: RoundedRectangleBorder(borderRadius: BorderRadius.circular(14)),
+                            ),
                             onPressed: _busyRideAction
                                 ? null
                                 : () async {
@@ -944,203 +1218,467 @@ class _CaptainHomeScreenState extends State<CaptainHomeScreen> {
                                       if (mounted) setState(() => _busyRideAction = false);
                                     }
                                   },
-                            child: const Text('رفض'),
+                            child: const Text('رفض', style: TextStyle(fontWeight: FontWeight.w800)),
                           ),
                         ),
                       ],
                     ),
                   ],
                 ),
-              ),
-            );
-          }),
-          const SizedBox(height: 10),
-        ],
-
-        // Active Ride Stepper Card
-        if (_activeRide != null) ...[
-          _buildActiveRideStepper(_activeRide!),
-          const SizedBox(height: 10),
-        ],
-
-        // Quick Stats Row (Orders + Cash)
-        Row(
-          children: [
-            Expanded(
-              child: InkWell(
-                onTap: () => widget.onOpenOrdersTab('open'),
-                child: Card(
-                  child: Padding(
-                    padding: const EdgeInsets.all(12),
-                    child: Column(
-                      crossAxisAlignment: CrossAxisAlignment.start,
-                      children: [
-                        const Text('أوردرات مفتوحة', style: TextStyle(fontSize: 11, color: Colors.black54)),
-                        const SizedBox(height: 4),
-                        Text('${openOrders.length}', style: const TextStyle(fontSize: 19, fontWeight: FontWeight.bold, color: Color(0xFFEA580C))),
-                      ],
-                    ),
-                  ),
-                ),
-              ),
-            ),
-            const SizedBox(width: 6),
-            Expanded(
-              child: InkWell(
-                onTap: () => widget.onOpenOrdersTab('completed'),
-                child: Card(
-                  child: Padding(
-                    padding: const EdgeInsets.all(12),
-                    child: Column(
-                      crossAxisAlignment: CrossAxisAlignment.start,
-                      children: [
-                        const Text('تمت اليوم', style: TextStyle(fontSize: 11, color: Colors.black54)),
-                        const SizedBox(height: 4),
-                        Text('${completedOrders.length}', style: const TextStyle(fontSize: 19, fontWeight: FontWeight.bold, color: Color(0xFF0D9488))),
-                      ],
-                    ),
-                  ),
-                ),
-              ),
-            ),
-            const SizedBox(width: 6),
-            Expanded(
-              child: InkWell(
-                onTap: widget.onOpenSettlementTab,
-                child: Card(
-                  child: Padding(
-                    padding: const EdgeInsets.all(12),
-                    child: Column(
-                      crossAxisAlignment: CrossAxisAlignment.start,
-                      children: [
-                        const Text('الأرباح والكاش', style: TextStyle(fontSize: 11, color: Colors.black54)),
-                        const SizedBox(height: 4),
-                        Text('${cap['cash_on_hand']}', style: const TextStyle(fontSize: 19, fontWeight: FontWeight.bold)),
-                      ],
-                    ),
-                  ),
-                ),
-              ),
-            ),
+              );
+            }),
+            const SizedBox(height: 6),
           ],
-        ),
-        const SizedBox(height: 14),
 
-        // Preserved Open Store Orders Section
-        Row(
-          mainAxisAlignment: MainAxisAlignment.spaceBetween,
-          children: [
-            const Text('الأوردرات المفتوحة الآن', style: TextStyle(fontWeight: FontWeight.bold, fontSize: 15)),
-            TextButton(onPressed: () => widget.onOpenOrdersTab('all'), child: const Text('سجل أوردرات اليوم')),
+          // 4) ACTIVE RIDE STEPPER CARD
+          if (_activeRide != null) ...[
+            _buildActiveRideStepper(_activeRide!),
+            const SizedBox(height: 14),
           ],
-        ),
-        if (openOrders.isEmpty)
-          const Card(
-            child: Padding(
-              padding: EdgeInsets.all(16),
-              child: Text('لا توجد أوردرات متاجر مفتوحة حاليًا.', style: TextStyle(color: Colors.black54)),
-            ),
-          )
-        else
-          ...openOrders.map((raw) {
-            final o = Map<String, dynamic>.from(raw as Map);
-            final hasProof = o['delivery_proof_image_url'] != null && o['delivery_proof_image_url'].toString().isNotEmpty;
-            return Card(
-              child: Padding(
-                padding: const EdgeInsets.all(12),
-                child: Column(
-                  crossAxisAlignment: CrossAxisAlignment.start,
+
+          // 5) OPEN ORDERS SECTION CARD (Reference Layout with Soft Crimson Sub-Cards & "اذهب للعمل")
+          Container(
+            padding: const EdgeInsets.fromLTRB(14, 14, 14, 14),
+            decoration: CaptainBrand.elevatedCard(radius: 22),
+            child: Column(
+              crossAxisAlignment: CrossAxisAlignment.stretch,
+              children: [
+                Row(
+                  mainAxisAlignment: MainAxisAlignment.spaceBetween,
                   children: [
-                    CaptainOrderDetailsBlock(order: o),
-                    const SizedBox(height: 8),
-                    Wrap(
-                      spacing: 8,
-                      runSpacing: 6,
+                    Row(
                       children: [
-                        OutlinedButton.icon(
-                          onPressed: () => _openOrderChat(o),
-                          icon: const Icon(Icons.chat_bubble_outline, size: 15),
-                          label: Text('الشات (${o['chat_count'] ?? 0})', style: const TextStyle(fontSize: 12)),
-                        ),
-                        if (o['status'] != 'on_the_way')
-                          ElevatedButton(
-                            style: ElevatedButton.styleFrom(backgroundColor: const Color(0xFF0F172A), foregroundColor: Colors.white),
-                            onPressed: () async {
-                              try {
-                                await widget.api.updateOrderStatus(capId, o['id'].toString(), 'on_the_way');
-                                unawaited(_sendFreshLocationFix(force: true));
-                                await widget.onRefresh();
-                                if (mounted) await _openOrderChat(o);
-                              } catch (e) {
-                                if (mounted) ScaffoldMessenger.of(context).showSnackBar(SnackBar(content: Text('$e')));
-                              }
-                            },
-                            child: const Text('تم الاستلام', style: TextStyle(fontSize: 12)),
+                        const Text(
+                          'الأوردرات المفتوحة',
+                          style: TextStyle(
+                            fontSize: 16,
+                            fontWeight: FontWeight.w900,
+                            color: CaptainBrand.crimson,
                           ),
-                        ElevatedButton(
-                          style: ElevatedButton.styleFrom(backgroundColor: const Color(0xFF0D9488), foregroundColor: Colors.white),
-                          onPressed: () async {
-                            if (!hasProof) {
-                              ScaffoldMessenger.of(context).showSnackBar(
-                                const SnackBar(content: Text('شرط إلزامي: صوّر الأوردر عند منزل العميل وأرسله في الشات أولًا')),
-                              );
-                              await _openOrderChat(o);
-                              return;
-                            }
-                            try {
-                              await widget.api.updateOrderStatus(capId, o['id'].toString(), 'delivered');
-                              await widget.onRefresh();
-                            } catch (e) {
-                              if (mounted) ScaffoldMessenger.of(context).showSnackBar(SnackBar(content: Text('$e')));
-                            }
-                          },
-                          child: const Text('تم التسليم', style: TextStyle(fontSize: 12)),
+                        ),
+                        const SizedBox(width: 8),
+                        Container(
+                          width: 26,
+                          height: 26,
+                          decoration: const BoxDecoration(
+                            color: CaptainBrand.crimson,
+                            shape: BoxShape.circle,
+                          ),
+                          child: Center(
+                            child: Text(
+                              '${openOrders.length}',
+                              style: const TextStyle(
+                                color: Colors.white,
+                                fontSize: 13,
+                                fontWeight: FontWeight.w900,
+                              ),
+                            ),
+                          ),
                         ),
                       ],
                     ),
+                    InkWell(
+                      onTap: () => widget.onOpenOrdersTab('all'),
+                      borderRadius: BorderRadius.circular(10),
+                      child: const Padding(
+                        padding: EdgeInsets.symmetric(horizontal: 6, vertical: 4),
+                        child: Row(
+                          mainAxisSize: MainAxisSize.min,
+                          children: [
+                            Text(
+                              'عرض الكل',
+                              style: TextStyle(
+                                fontSize: 13.5,
+                                fontWeight: FontWeight.w800,
+                                color: CaptainBrand.ink,
+                              ),
+                            ),
+                            SizedBox(width: 2),
+                            Icon(Icons.chevron_left_rounded, size: 20, color: CaptainBrand.crimson),
+                          ],
+                        ),
+                      ),
+                    ),
+                  ],
+                ),
+                const SizedBox(height: 12),
+
+                if (openOrders.isEmpty)
+                  Container(
+                    padding: const EdgeInsets.symmetric(horizontal: 14, vertical: 20),
+                    decoration: BoxDecoration(
+                      color: CaptainBrand.canvas,
+                      borderRadius: BorderRadius.circular(16),
+                      border: Border.all(color: CaptainBrand.hairline),
+                    ),
+                    child: Column(
+                      children: [
+                        Container(
+                          width: 52,
+                          height: 52,
+                          decoration: const BoxDecoration(
+                            color: CaptainBrand.crimsonSoft,
+                            shape: BoxShape.circle,
+                          ),
+                          child: const Icon(Icons.delivery_dining_rounded, color: CaptainBrand.crimson, size: 28),
+                        ),
+                        const SizedBox(height: 8),
+                        const Text(
+                          'لا توجد أوردرات مفتوحة حالياً',
+                          style: TextStyle(fontSize: 14, fontWeight: FontWeight.w800, color: CaptainBrand.ink),
+                        ),
+                        const SizedBox(height: 3),
+                        const Text(
+                          'ابقِ زر التشغيل مفعلاً لاستقبال الطلبات فور تجهيزها',
+                          textAlign: TextAlign.center,
+                          style: TextStyle(fontSize: 11.5, color: CaptainBrand.muted),
+                        ),
+                      ],
+                    ),
+                  )
+                else
+                  ...openOrders.map((raw) {
+                    final o = Map<String, dynamic>.from(raw as Map);
+                    final orderId = o['id'].toString();
+                    final orderNum = (o['order_number'] ?? orderId).toString();
+                    final zoneOrAddress = (o['zone_name'] ?? o['address_landmark'] ?? o['merchant_name'] ?? 'المنزلة').toString();
+                    final elapsedLabel = _formatOrderElapsed(o['created_at']);
+                    final statusLabel = _orderStatusAr((o['status'] ?? '').toString());
+                    final hasProof = o['delivery_proof_image_url'] != null && o['delivery_proof_image_url'].toString().isNotEmpty;
+                    final isExpanded = _expandedOrderId == orderId;
+
+                    return Container(
+                      margin: const EdgeInsets.only(bottom: 10),
+                      padding: const EdgeInsets.all(12),
+                      decoration: BoxDecoration(
+                        color: CaptainBrand.crimsonSoft,
+                        borderRadius: BorderRadius.circular(18),
+                        border: Border.all(color: CaptainBrand.crimsonBorder, width: 1.2),
+                      ),
+                      child: Column(
+                        crossAxisAlignment: CrossAxisAlignment.stretch,
+                        children: [
+                          Row(
+                            crossAxisAlignment: CrossAxisAlignment.center,
+                            children: [
+                              // Right (RTL start): Order Number, Location Pin, Time
+                              Expanded(
+                                child: Column(
+                                  crossAxisAlignment: CrossAxisAlignment.start,
+                                  children: [
+                                    Text(
+                                      'طلب رقم #$orderNum',
+                                      maxLines: 1,
+                                      overflow: TextOverflow.ellipsis,
+                                      style: const TextStyle(
+                                        fontSize: 15,
+                                        fontWeight: FontWeight.w900,
+                                        color: CaptainBrand.ink,
+                                      ),
+                                    ),
+                                    const SizedBox(height: 5),
+                                    Row(
+                                      children: [
+                                        const Icon(Icons.location_on_rounded, size: 16, color: CaptainBrand.crimson),
+                                        const SizedBox(width: 4),
+                                        Expanded(
+                                          child: Text(
+                                            zoneOrAddress,
+                                            maxLines: 1,
+                                            overflow: TextOverflow.ellipsis,
+                                            style: const TextStyle(
+                                              fontSize: 12.5,
+                                              fontWeight: FontWeight.w700,
+                                              color: CaptainBrand.ink,
+                                            ),
+                                          ),
+                                        ),
+                                      ],
+                                    ),
+                                    const SizedBox(height: 4),
+                                    Row(
+                                      children: [
+                                        const Icon(Icons.access_time_rounded, size: 15, color: CaptainBrand.muted),
+                                        const SizedBox(width: 4),
+                                        Flexible(
+                                          child: Text(
+                                            '$elapsedLabel · $statusLabel',
+                                            maxLines: 1,
+                                            overflow: TextOverflow.ellipsis,
+                                            style: const TextStyle(
+                                              fontSize: 11.5,
+                                              fontWeight: FontWeight.w600,
+                                              color: CaptainBrand.muted,
+                                            ),
+                                          ),
+                                        ),
+                                      ],
+                                    ),
+                                  ],
+                                ),
+                              ),
+                              const SizedBox(width: 8),
+                              // Center: Official Otlobha Delivery Scooter Badge
+                              Container(
+                                width: 56,
+                                height: 56,
+                                padding: const EdgeInsets.all(4),
+                                decoration: BoxDecoration(
+                                  color: Colors.white,
+                                  shape: BoxShape.circle,
+                                  border: Border.all(color: CaptainBrand.crimsonBorder, width: 1.5),
+                                ),
+                                child: ClipOval(
+                                  child: Image.asset(
+                                    'assets/images/otlobha_logo.jpg',
+                                    fit: BoxFit.contain,
+                                  ),
+                                ),
+                              ),
+                              const SizedBox(width: 10),
+                              // Left (RTL end): Crimson "اذهب للعمل" Action Button
+                              InkWell(
+                                onTap: () {
+                                  setState(() {
+                                    _expandedOrderId = isExpanded ? null : orderId;
+                                  });
+                                },
+                                borderRadius: BorderRadius.circular(16),
+                                child: Container(
+                                  padding: const EdgeInsets.symmetric(horizontal: 13, vertical: 11),
+                                  decoration: BoxDecoration(
+                                    gradient: const LinearGradient(
+                                      begin: Alignment.topCenter,
+                                      end: Alignment.bottomCenter,
+                                      colors: [CaptainBrand.crimsonBright, CaptainBrand.crimson],
+                                    ),
+                                    borderRadius: BorderRadius.circular(16),
+                                    boxShadow: const [
+                                      BoxShadow(
+                                        color: Color(0x38A92224),
+                                        blurRadius: 10,
+                                        offset: Offset(0, 4),
+                                      ),
+                                    ],
+                                  ),
+                                  child: Column(
+                                    mainAxisSize: MainAxisSize.min,
+                                    children: [
+                                      Icon(
+                                        isExpanded ? Icons.keyboard_arrow_up_rounded : Icons.near_me_rounded,
+                                        color: Colors.white,
+                                        size: 20,
+                                      ),
+                                      const SizedBox(height: 3),
+                                      Text(
+                                        isExpanded ? 'إخفاء' : 'اذهب للعمل',
+                                        style: const TextStyle(
+                                          color: Colors.white,
+                                          fontSize: 12,
+                                          fontWeight: FontWeight.w900,
+                                        ),
+                                      ),
+                                    ],
+                                  ),
+                                ),
+                              ),
+                            ],
+                          ),
+
+                          // Expanded Operational Details & Actions
+                          if (isExpanded) ...[
+                            const Padding(
+                              padding: EdgeInsets.symmetric(vertical: 10),
+                              child: Divider(color: CaptainBrand.crimsonBorder, height: 1),
+                            ),
+                            Container(
+                              padding: const EdgeInsets.all(10),
+                              decoration: BoxDecoration(
+                                color: Colors.white,
+                                borderRadius: BorderRadius.circular(14),
+                                border: Border.all(color: CaptainBrand.hairline),
+                              ),
+                              child: CaptainOrderDetailsBlock(order: o),
+                            ),
+                            const SizedBox(height: 10),
+                            Wrap(
+                              spacing: 8,
+                              runSpacing: 8,
+                              children: [
+                                OutlinedButton.icon(
+                                  style: OutlinedButton.styleFrom(
+                                    foregroundColor: CaptainBrand.crimson,
+                                    side: const BorderSide(color: CaptainBrand.crimsonBorder),
+                                    backgroundColor: Colors.white,
+                                    shape: RoundedRectangleBorder(borderRadius: BorderRadius.circular(12)),
+                                  ),
+                                  onPressed: () => _openOrderChat(o),
+                                  icon: const Icon(Icons.chat_bubble_outline_rounded, size: 15),
+                                  label: Text('الشات (${o['chat_count'] ?? 0})', style: const TextStyle(fontSize: 12, fontWeight: FontWeight.w800)),
+                                ),
+                                if (o['status'] != 'on_the_way')
+                                  ElevatedButton.icon(
+                                    style: ElevatedButton.styleFrom(
+                                      backgroundColor: CaptainBrand.ink,
+                                      foregroundColor: Colors.white,
+                                      shape: RoundedRectangleBorder(borderRadius: BorderRadius.circular(12)),
+                                    ),
+                                    onPressed: () async {
+                                      try {
+                                        await widget.api.updateOrderStatus(capId, orderId, 'on_the_way');
+                                        unawaited(_sendFreshLocationFix(force: true));
+                                        await widget.onRefresh();
+                                        if (mounted) await _openOrderChat(o);
+                                      } catch (e) {
+                                        if (mounted) ScaffoldMessenger.of(context).showSnackBar(SnackBar(content: Text('$e')));
+                                      }
+                                    },
+                                    icon: const Icon(Icons.inventory_2_outlined, size: 15),
+                                    label: const Text('تم الاستلام', style: TextStyle(fontSize: 12, fontWeight: FontWeight.w800)),
+                                  ),
+                                ElevatedButton.icon(
+                                  style: ElevatedButton.styleFrom(
+                                    backgroundColor: CaptainBrand.onlineGreen,
+                                    foregroundColor: Colors.white,
+                                    shape: RoundedRectangleBorder(borderRadius: BorderRadius.circular(12)),
+                                  ),
+                                  onPressed: () async {
+                                    if (!hasProof) {
+                                      ScaffoldMessenger.of(context).showSnackBar(
+                                        const SnackBar(content: Text('شرط إلزامي: صوّر الأوردر عند منزل العميل وأرسله في الشات أولاً')),
+                                      );
+                                      await _openOrderChat(o);
+                                      return;
+                                    }
+                                    try {
+                                      await widget.api.updateOrderStatus(capId, orderId, 'delivered');
+                                      await widget.onRefresh();
+                                    } catch (e) {
+                                      if (mounted) ScaffoldMessenger.of(context).showSnackBar(SnackBar(content: Text('$e')));
+                                    }
+                                  },
+                                  icon: const Icon(Icons.check_circle_outline_rounded, size: 15),
+                                  label: const Text('تم التسليم', style: TextStyle(fontSize: 12, fontWeight: FontWeight.w800)),
+                                ),
+                              ],
+                            ),
+                          ],
+                        ],
+                      ),
+                    );
+                  }),
+              ],
+            ),
+          ),
+
+          // 6) INTERCITY TRAVEL BANNER (Only when enabled by Admin)
+          if ((cap['can_publish_private_travel'] == true ||
+                  cap['can_publish_private_travel'] == 1 ||
+                  cap['can_publish_public_travel'] == true ||
+                  cap['can_publish_public_travel'] == 1) &&
+              widget.onOpenTravelTab != null) ...[
+            const SizedBox(height: 14),
+            InkWell(
+              onTap: widget.onOpenTravelTab,
+              borderRadius: BorderRadius.circular(20),
+              child: Container(
+                padding: const EdgeInsets.all(14),
+                decoration: BoxDecoration(
+                  gradient: const LinearGradient(
+                    colors: [CaptainBrand.crimsonDark, CaptainBrand.crimson],
+                  ),
+                  borderRadius: BorderRadius.circular(20),
+                  boxShadow: const [
+                    BoxShadow(color: Color(0x28A92224), blurRadius: 12, offset: Offset(0, 5)),
+                  ],
+                ),
+                child: Row(
+                  children: [
+                    Container(
+                      width: 44,
+                      height: 44,
+                      decoration: BoxDecoration(
+                        color: Colors.white.withOpacity(0.18),
+                        borderRadius: BorderRadius.circular(14),
+                      ),
+                      child: const Icon(Icons.commute_rounded, color: CaptainBrand.gold, size: 25),
+                    ),
+                    const SizedBox(width: 12),
+                    const Expanded(
+                      child: Column(
+                        crossAxisAlignment: CrossAxisAlignment.start,
+                        children: [
+                          Text(
+                            'نشر إعلان رحلة سفر (خاص / عام)',
+                            style: TextStyle(color: Colors.white, fontWeight: FontWeight.w900, fontSize: 14),
+                          ),
+                          SizedBox(height: 2),
+                          Text(
+                            'انشر رحلة بمدة زمنية وحدد مكان التواجد والأجرة وعدد الركاب',
+                            style: TextStyle(color: Colors.white70, fontSize: 11.5),
+                          ),
+                        ],
+                      ),
+                    ),
+                    const Icon(Icons.chevron_left_rounded, color: Colors.white),
                   ],
                 ),
               ),
-            );
-          }),
+            ),
+          ],
 
-        // Assigned "انقل أشيائك" Cargo Moving Jobs
-        if (_cargoMoves.any((m) => m['status'] != 'delivered' && m['status'] != 'cancelled')) ...[
-          const SizedBox(height: 14),
-          const Text('مهام «انقل أشيائك» (نقل أغراض)', style: TextStyle(fontWeight: FontWeight.bold, fontSize: 15)),
-          const SizedBox(height: 6),
-          ..._cargoMoves
-              .where((m) => m['status'] != 'delivered' && m['status'] != 'cancelled')
-              .map((m) {
-            final mid = m['id'].toString();
-            final st = (m['status'] ?? '').toString();
-            final otpCtrl = _otpCtrls.putIfAbsent('cargo_$mid', () => TextEditingController());
-            final photos = (m['photos'] as List?) ?? [];
-            return Card(
-              color: const Color(0xFFFFFBEB),
-              margin: const EdgeInsets.only(bottom: 10),
-              child: Padding(
-                padding: const EdgeInsets.all(12),
+          // 7) ASSIGNED CARGO MOVING JOBS ("انقل أشيائك")
+          if (activeCargo.isNotEmpty) ...[
+            const SizedBox(height: 14),
+            _buildSectionHeader(
+              title: 'مهام «انقل أشيائك» (نقل أغراض)',
+              count: activeCargo.length,
+              accentColor: CaptainBrand.goldDark,
+            ),
+            const SizedBox(height: 8),
+            ...activeCargo.map((m) {
+              final mid = m['id'].toString();
+              final st = (m['status'] ?? '').toString();
+              final otpCtrl = _otpCtrls.putIfAbsent('cargo_$mid', () => TextEditingController());
+              final photos = (m['photos'] as List?) ?? [];
+              return Container(
+                margin: const EdgeInsets.only(bottom: 10),
+                padding: const EdgeInsets.all(14),
+                decoration: CaptainBrand.elevatedCard(
+                  color: CaptainBrand.goldSoft,
+                  radius: 20,
+                  borderColor: CaptainBrand.gold,
+                ),
                 child: Column(
                   crossAxisAlignment: CrossAxisAlignment.start,
                   children: [
                     Row(
                       mainAxisAlignment: MainAxisAlignment.spaceBetween,
                       children: [
-                        Text('${m['request_number']} · ${m['vehicle_label_ar']}', style: const TextStyle(fontWeight: FontWeight.bold)),
-                        Text('${m['final_total'] ?? m['estimated_total']} ج.م', style: const TextStyle(fontWeight: FontWeight.w800, color: _primaryRed)),
+                        Text(
+                          '${m['request_number']} · ${m['vehicle_label_ar']}',
+                          style: const TextStyle(fontWeight: FontWeight.w900, color: CaptainBrand.ink),
+                        ),
+                        Text(
+                          '${m['final_total'] ?? m['estimated_total']} ج.م',
+                          style: const TextStyle(fontWeight: FontWeight.w900, color: CaptainBrand.crimson),
+                        ),
                       ],
                     ),
                     const SizedBox(height: 4),
-                    Text('العميل: ${m['customer_name']} ${m['customer_phone'] ?? ''}', style: const TextStyle(fontSize: 12, fontWeight: FontWeight.w600)),
+                    Text('العميل: ${m['customer_name']} ${m['customer_phone'] ?? ''}',
+                        style: const TextStyle(fontSize: 12, fontWeight: FontWeight.w700)),
                     Text('التحميل: ${m['pickup_address']}', style: const TextStyle(fontSize: 12)),
                     Text('الوصول: ${m['dropoff_address']}', style: const TextStyle(fontSize: 12)),
                     Text(
                       'الأغراض: ${m['items_description'] ?? ''} ${photos.isNotEmpty ? '(${photos.length} صور)' : ''}',
-                      style: const TextStyle(fontSize: 11.5, color: Colors.black87),
+                      style: const TextStyle(fontSize: 11.5, color: CaptainBrand.ink),
                     ),
                     if (m['needs_workers'] == true)
-                      Text('عمال تحميل وتنزيل مطلوبين: ${m['workers_count']} عامل', style: const TextStyle(fontSize: 11.5, color: Color(0xFFB45309), fontWeight: FontWeight.bold)),
+                      Text(
+                        'عمال تحميل وتنزيل مطلوبين: ${m['workers_count']} عامل',
+                        style: const TextStyle(fontSize: 11.5, color: CaptainBrand.goldDark, fontWeight: FontWeight.bold),
+                      ),
                     const SizedBox(height: 8),
                     Wrap(
                       spacing: 6,
@@ -1148,7 +1686,7 @@ class _CaptainHomeScreenState extends State<CaptainHomeScreen> {
                       children: [
                         if (st == 'captain_assigned')
                           ElevatedButton(
-                            style: ElevatedButton.styleFrom(backgroundColor: const Color(0xFF0F172A), foregroundColor: Colors.white),
+                            style: ElevatedButton.styleFrom(backgroundColor: CaptainBrand.ink, foregroundColor: Colors.white),
                             onPressed: () async {
                               try {
                                 await widget.api.updateCargoMoveStatus(mid, 'driver_on_the_way', lat: _driverPoint.latitude, lng: _driverPoint.longitude);
@@ -1161,7 +1699,7 @@ class _CaptainHomeScreenState extends State<CaptainHomeScreen> {
                           ),
                         if (st == 'driver_on_the_way')
                           ElevatedButton(
-                            style: ElevatedButton.styleFrom(backgroundColor: const Color(0xFFD97706), foregroundColor: Colors.white),
+                            style: ElevatedButton.styleFrom(backgroundColor: CaptainBrand.goldDark, foregroundColor: Colors.white),
                             onPressed: () async {
                               try {
                                 await widget.api.updateCargoMoveStatus(mid, 'loading', lat: _driverPoint.latitude, lng: _driverPoint.longitude);
@@ -1174,7 +1712,7 @@ class _CaptainHomeScreenState extends State<CaptainHomeScreen> {
                           ),
                         if (st == 'loading')
                           ElevatedButton(
-                            style: ElevatedButton.styleFrom(backgroundColor: const Color(0xFF4F46E5), foregroundColor: Colors.white),
+                            style: ElevatedButton.styleFrom(backgroundColor: CaptainBrand.crimson, foregroundColor: Colors.white),
                             onPressed: () async {
                               try {
                                 await widget.api.updateCargoMoveStatus(mid, 'in_transit', lat: _driverPoint.latitude, lng: _driverPoint.longitude);
@@ -1195,12 +1733,12 @@ class _CaptainHomeScreenState extends State<CaptainHomeScreen> {
                             child: TextField(
                               controller: otpCtrl,
                               keyboardType: TextInputType.number,
-                              decoration: const InputDecoration(border: OutlineInputBorder(), isDense: true, hintText: 'رمز OTP من العميل'),
+                              decoration: const InputDecoration(isDense: true, hintText: 'رمز OTP من العميل'),
                             ),
                           ),
                           const SizedBox(width: 8),
                           ElevatedButton(
-                            style: ElevatedButton.styleFrom(backgroundColor: const Color(0xFF059669), foregroundColor: Colors.white),
+                            style: ElevatedButton.styleFrom(backgroundColor: CaptainBrand.onlineGreen, foregroundColor: Colors.white),
                             onPressed: () async {
                               try {
                                 await widget.api.updateCargoMoveStatus(
@@ -1223,25 +1761,33 @@ class _CaptainHomeScreenState extends State<CaptainHomeScreen> {
                     ],
                   ],
                 ),
-              ),
-            );
-          }),
-        ],
+              );
+            }),
+          ],
 
-        // Preserved Active Parcels (OTP)
-        if (activeParcels.isNotEmpty) ...[
-          const SizedBox(height: 14),
-          const Text('مهام الطرود (تأكيد بـ OTP)', style: TextStyle(fontWeight: FontWeight.bold, fontSize: 15)),
-          ...activeParcels.map((p) {
-            final ctrl = _otpCtrls.putIfAbsent(p['id'].toString(), () => TextEditingController());
-            return Card(
-              child: Padding(
-                padding: const EdgeInsets.all(12),
+          // 8) ACTIVE PARCELS (OTP)
+          if (activeParcels.isNotEmpty) ...[
+            const SizedBox(height: 14),
+            _buildSectionHeader(
+              title: 'مهام الطرود (تأكيد بـ OTP)',
+              count: activeParcels.length,
+              accentColor: CaptainBrand.crimson,
+            ),
+            const SizedBox(height: 8),
+            ...activeParcels.map((p) {
+              final ctrl = _otpCtrls.putIfAbsent(p['id'].toString(), () => TextEditingController());
+              return Container(
+                margin: const EdgeInsets.only(bottom: 10),
+                padding: const EdgeInsets.all(14),
+                decoration: CaptainBrand.elevatedCard(radius: 18),
                 child: Column(
                   crossAxisAlignment: CrossAxisAlignment.start,
                   children: [
-                    Text('${p['delivery_number']} · ${p['item_category']}', style: const TextStyle(fontWeight: FontWeight.bold)),
-                    Text('${p['pickup_address']} ← ${p['dropoff_address']}', style: const TextStyle(fontSize: 12)),
+                    Text('${p['delivery_number']} · ${p['item_category']}',
+                        style: const TextStyle(fontWeight: FontWeight.w900, color: CaptainBrand.ink)),
+                    const SizedBox(height: 3),
+                    Text('${p['pickup_address']} ← ${p['dropoff_address']}',
+                        style: const TextStyle(fontSize: 12, color: CaptainBrand.muted)),
                     const SizedBox(height: 8),
                     Row(
                       children: [
@@ -1249,12 +1795,12 @@ class _CaptainHomeScreenState extends State<CaptainHomeScreen> {
                           child: TextField(
                             controller: ctrl,
                             keyboardType: TextInputType.number,
-                            decoration: const InputDecoration(border: OutlineInputBorder(), isDense: true, hintText: 'OTP المستلم'),
+                            decoration: const InputDecoration(isDense: true, hintText: 'OTP المستلم'),
                           ),
                         ),
                         const SizedBox(width: 8),
                         ElevatedButton(
-                          style: ElevatedButton.styleFrom(backgroundColor: const Color(0xFF0D9488), foregroundColor: Colors.white),
+                          style: ElevatedButton.styleFrom(backgroundColor: CaptainBrand.onlineGreen, foregroundColor: Colors.white),
                           onPressed: () async {
                             try {
                               await widget.api.completeParcelWithOtp(capId, p['id'].toString(), ctrl.text);
@@ -1269,10 +1815,192 @@ class _CaptainHomeScreenState extends State<CaptainHomeScreen> {
                     ),
                   ],
                 ),
-              ),
-            );
-          }),
+              );
+            }),
+          ],
+
+          // 9) COLLAPSIBLE LIVE OPENSTREETMAP (Auto-shown on active ride, toggleable anytime)
+          const SizedBox(height: 14),
+          Container(
+            decoration: CaptainBrand.elevatedCard(radius: 20),
+            child: Column(
+              children: [
+                InkWell(
+                  onTap: () => setState(() => _showMap = !_showMap),
+                  borderRadius: BorderRadius.circular(20),
+                  child: Padding(
+                    padding: const EdgeInsets.symmetric(horizontal: 14, vertical: 12),
+                    child: Row(
+                      children: [
+                        Container(
+                          width: 36,
+                          height: 36,
+                          decoration: BoxDecoration(
+                            color: CaptainBrand.crimsonSoft,
+                            borderRadius: BorderRadius.circular(12),
+                          ),
+                          child: const Icon(Icons.map_rounded, color: CaptainBrand.crimson, size: 20),
+                        ),
+                        const SizedBox(width: 10),
+                        const Expanded(
+                          child: Column(
+                            crossAxisAlignment: CrossAxisAlignment.start,
+                            children: [
+                              Text(
+                                'خريطة الموقع والمسار المباشر',
+                                style: TextStyle(fontSize: 13.5, fontWeight: FontWeight.w800, color: CaptainBrand.ink),
+                              ),
+                              Text(
+                                'اضغط لعرض أو إخفاء موقعك الحي ومسار الرحلة',
+                                style: TextStyle(fontSize: 11, color: CaptainBrand.muted),
+                              ),
+                            ],
+                          ),
+                        ),
+                        Icon(
+                          showMapNow ? Icons.keyboard_arrow_up_rounded : Icons.keyboard_arrow_down_rounded,
+                          color: CaptainBrand.crimson,
+                        ),
+                      ],
+                    ),
+                  ),
+                ),
+                if (showMapNow)
+                  Padding(
+                    padding: const EdgeInsets.fromLTRB(12, 0, 12, 12),
+                    child: ClipRRect(
+                      borderRadius: BorderRadius.circular(14),
+                      child: SizedBox(
+                        height: 210,
+                        child: Stack(
+                          children: [
+                            FlutterMap(
+                              options: MapOptions(initialCenter: _driverPoint, initialZoom: 13.8),
+                              children: [
+                                TileLayer(urlTemplate: _tileUrl, userAgentPackageName: 'com.otlobha.captain'),
+                                if (activeRoute.length > 1)
+                                  PolylineLayer(
+                                    polylines: [Polyline(points: activeRoute, color: _primaryRed, strokeWidth: 4)],
+                                  ),
+                                MarkerLayer(markers: mapMarkers),
+                              ],
+                            ),
+                            Positioned(
+                              left: 8,
+                              bottom: 6,
+                              child: Container(
+                                padding: const EdgeInsets.symmetric(horizontal: 6, vertical: 2),
+                                decoration: BoxDecoration(
+                                  color: Colors.white.withOpacity(0.9),
+                                  borderRadius: BorderRadius.circular(6),
+                                ),
+                                child: Text(_attribution, style: const TextStyle(fontSize: 9.5, color: Colors.black87)),
+                              ),
+                            ),
+                          ],
+                        ),
+                      ),
+                    ),
+                  ),
+              ],
+            ),
+          ),
         ],
+      ),
+    );
+  }
+
+  Widget _verticalHairline() {
+    return Container(
+      width: 1,
+      margin: const EdgeInsets.symmetric(vertical: 8),
+      color: CaptainBrand.hairline,
+    );
+  }
+
+  Widget _buildKpiColumn({
+    required IconData icon,
+    required Color iconColor,
+    required String label,
+    required String value,
+    String? unit,
+    required Color valueColor,
+    required VoidCallback onTap,
+  }) {
+    return Expanded(
+      child: InkWell(
+        onTap: onTap,
+        borderRadius: BorderRadius.circular(14),
+        child: Padding(
+          padding: const EdgeInsets.symmetric(horizontal: 3, vertical: 4),
+          child: Column(
+            mainAxisSize: MainAxisSize.min,
+            children: [
+              Icon(icon, color: iconColor, size: 28),
+              const SizedBox(height: 6),
+              Text(
+                label,
+                textAlign: TextAlign.center,
+                maxLines: 2,
+                overflow: TextOverflow.ellipsis,
+                style: const TextStyle(
+                  fontSize: 10.5,
+                  fontWeight: FontWeight.w700,
+                  color: CaptainBrand.ink,
+                  height: 1.25,
+                ),
+              ),
+              const SizedBox(height: 6),
+              FittedBox(
+                fit: BoxFit.scaleDown,
+                child: Text(
+                  value,
+                  style: TextStyle(
+                    fontSize: 17.5,
+                    fontWeight: FontWeight.w900,
+                    color: valueColor,
+                  ),
+                ),
+              ),
+              if (unit != null)
+                Text(
+                  unit,
+                  style: const TextStyle(
+                    fontSize: 10.5,
+                    fontWeight: FontWeight.w800,
+                    color: CaptainBrand.muted,
+                  ),
+                ),
+            ],
+          ),
+        ),
+      ),
+    );
+  }
+
+  Widget _buildSectionHeader({
+    required String title,
+    required int count,
+    required Color accentColor,
+  }) {
+    return Row(
+      children: [
+        Text(
+          title,
+          style: TextStyle(fontSize: 15.5, fontWeight: FontWeight.w900, color: accentColor),
+        ),
+        const SizedBox(width: 8),
+        Container(
+          padding: const EdgeInsets.symmetric(horizontal: 8, vertical: 2),
+          decoration: BoxDecoration(
+            color: accentColor,
+            borderRadius: BorderRadius.circular(12),
+          ),
+          child: Text(
+            '$count',
+            style: const TextStyle(color: Colors.white, fontSize: 12, fontWeight: FontWeight.w900),
+          ),
+        ),
       ],
     );
   }
@@ -1281,180 +2009,198 @@ class _CaptainHomeScreenState extends State<CaptainHomeScreen> {
     final st = (trip['status'] ?? '').toString();
     final tid = trip['id'].toString();
     final phone = trip['customer_phone']?.toString() ?? '';
-    return Card(
-      color: const Color(0xFFECFDF5),
-      shape: RoundedRectangleBorder(
-        borderRadius: BorderRadius.circular(14),
-        side: const BorderSide(color: Color(0xFF059669), width: 2),
+    return Container(
+      padding: const EdgeInsets.all(14),
+      decoration: CaptainBrand.elevatedCard(
+        color: CaptainBrand.onlineGreenSoft,
+        radius: 22,
+        borderColor: CaptainBrand.onlineGreen,
       ),
-      child: Padding(
-        padding: const EdgeInsets.all(14),
-        child: Column(
-          crossAxisAlignment: CrossAxisAlignment.start,
-          children: [
+      child: Column(
+        crossAxisAlignment: CrossAxisAlignment.start,
+        children: [
+          Row(
+            mainAxisAlignment: MainAxisAlignment.spaceBetween,
+            children: [
+              Text('رحلة نشطة · ${trip['trip_number']}',
+                  style: const TextStyle(fontWeight: FontWeight.w900, fontSize: 14.5, color: CaptainBrand.ink)),
+              Text('${trip['final_fare'] ?? trip['estimated_fare']} ج.م',
+                  style: const TextStyle(fontWeight: FontWeight.w900, color: CaptainBrand.crimson, fontSize: 15)),
+            ],
+          ),
+          const SizedBox(height: 5),
+          Text('العميل: ${trip['customer_name']} ${phone.isNotEmpty ? '($phone)' : ''}',
+              style: const TextStyle(fontSize: 12.5, fontWeight: FontWeight.w700, color: CaptainBrand.ink)),
+          Text('الانطلاق: ${trip['pickup_address']}', style: const TextStyle(fontSize: 12)),
+          Text('الوجهة: ${trip['dropoff_address']}', style: const TextStyle(fontSize: 12)),
+          const SizedBox(height: 8),
+          _buildRideMapsCoordButtons(trip),
+          const SizedBox(height: 8),
+          Wrap(
+            spacing: 6,
+            runSpacing: 6,
+            children: [
+              if (phone.isNotEmpty)
+                OutlinedButton.icon(
+                  onPressed: () {
+                    Clipboard.setData(ClipboardData(text: phone));
+                    ScaffoldMessenger.of(context).showSnackBar(SnackBar(content: Text('تم نسخ رقم العميل: $phone')));
+                  },
+                  icon: const Icon(Icons.phone_rounded, size: 15),
+                  label: const Text('نسخ الرقم', style: TextStyle(fontSize: 11.5)),
+                ),
+              OutlinedButton.icon(
+                onPressed: () => _openTripChat(tid),
+                icon: const Icon(Icons.chat_rounded, size: 15),
+                label: const Text('محادثة العميل', style: TextStyle(fontSize: 11.5)),
+              ),
+              OutlinedButton.icon(
+                onPressed: () => _showDisputeDialog(tid),
+                icon: const Icon(Icons.warning_amber_rounded, size: 15, color: CaptainBrand.goldDark),
+                label: const Text('طوارئ', style: TextStyle(fontSize: 11.5)),
+              ),
+            ],
+          ),
+          const SizedBox(height: 10),
+          if (st == 'accepted')
             Row(
-              mainAxisAlignment: MainAxisAlignment.spaceBetween,
               children: [
-                Text('رحلة نشطة · ${trip['trip_number']}', style: const TextStyle(fontWeight: FontWeight.bold, fontSize: 14)),
-                Text('${trip['final_fare'] ?? trip['estimated_fare']} ج.م',
-                    style: const TextStyle(fontWeight: FontWeight.w800, color: _primaryRed, fontSize: 15)),
-              ],
-            ),
-            const SizedBox(height: 4),
-            Text('العميل: ${trip['customer_name']} ${phone.isNotEmpty ? '($phone)' : ''}', style: const TextStyle(fontSize: 12.5, fontWeight: FontWeight.w600)),
-            Text('الانطلاق: ${trip['pickup_address']}', style: const TextStyle(fontSize: 12)),
-            Text('الوجهة: ${trip['dropoff_address']}', style: const TextStyle(fontSize: 12)),
-            const SizedBox(height: 8),
-            _buildRideMapsCoordButtons(trip),
-            const SizedBox(height: 8),
-            Wrap(
-              spacing: 6,
-              runSpacing: 6,
-              children: [
-                if (phone.isNotEmpty)
-                  OutlinedButton.icon(
-                    onPressed: () {
-                      Clipboard.setData(ClipboardData(text: phone));
-                      ScaffoldMessenger.of(context).showSnackBar(SnackBar(content: Text('تم نسخ رقم العميل: $phone')));
-                    },
-                    icon: const Icon(Icons.phone, size: 15),
-                    label: const Text('نسخ الرقم', style: TextStyle(fontSize: 11.5)),
-                  ),
-                OutlinedButton.icon(
-                  onPressed: () => _openTripChat(tid),
-                  icon: const Icon(Icons.chat, size: 15),
-                  label: const Text('محادثة العميل', style: TextStyle(fontSize: 11.5)),
-                ),
-                OutlinedButton.icon(
-                  onPressed: () => _showDisputeDialog(tid),
-                  icon: const Icon(Icons.warning_amber, size: 15, color: Colors.orange),
-                  label: const Text('طوارئ', style: TextStyle(fontSize: 11.5)),
-                ),
-              ],
-            ),
-            const SizedBox(height: 10),
-            if (st == 'accepted')
-              Row(
-                children: [
-                  Expanded(
-                    child: ElevatedButton(
-                      style: ElevatedButton.styleFrom(backgroundColor: _primaryRed, foregroundColor: Colors.white, minimumSize: const Size.fromHeight(44)),
-                      onPressed: _busyRideAction
-                          ? null
-                          : () async {
-                              setState(() => _busyRideAction = true);
-                              try {
-                                await widget.api.markRideArrived(tid);
-                                await _loadRideState();
-                              } catch (e) {
-                                if (mounted) ScaffoldMessenger.of(context).showSnackBar(SnackBar(content: Text('$e')));
-                              } finally {
-                                if (mounted) setState(() => _busyRideAction = false);
-                              }
-                            },
-                      child: const Text('وصلت إلى العميل'),
+                Expanded(
+                  child: ElevatedButton(
+                    style: ElevatedButton.styleFrom(
+                      backgroundColor: CaptainBrand.crimson,
+                      foregroundColor: Colors.white,
+                      minimumSize: const Size.fromHeight(44),
+                      shape: RoundedRectangleBorder(borderRadius: BorderRadius.circular(14)),
                     ),
-                  ),
-                  const SizedBox(width: 8),
-                  OutlinedButton(
-                    style: OutlinedButton.styleFrom(foregroundColor: Colors.red),
                     onPressed: _busyRideAction
                         ? null
                         : () async {
                             setState(() => _busyRideAction = true);
                             try {
-                              await widget.api.cancelRideV2(tid);
+                              await widget.api.markRideArrived(tid);
                               await _loadRideState();
-                              await widget.onRefresh();
                             } catch (e) {
                               if (mounted) ScaffoldMessenger.of(context).showSnackBar(SnackBar(content: Text('$e')));
                             } finally {
                               if (mounted) setState(() => _busyRideAction = false);
                             }
                           },
-                    child: const Text('إلغاء'),
+                    child: const Text('وصلت إلى العميل', style: TextStyle(fontWeight: FontWeight.w800)),
                   ),
-                ],
-              ),
-            if (st == 'arrived') ...[
-              const Text('أدخل رمز بدء الرحلة (4 أرقام) من تطبيق العميل:', style: TextStyle(fontSize: 12, fontWeight: FontWeight.bold)),
-              const SizedBox(height: 6),
-              Row(
-                children: [
-                  SizedBox(
-                    width: 110,
-                    child: TextField(
-                      controller: _rideOtpCtrl,
-                      keyboardType: TextInputType.number,
-                      maxLength: 4,
-                      textAlign: TextAlign.center,
-                      decoration: const InputDecoration(
-                        border: OutlineInputBorder(),
-                        counterText: '',
-                        isDense: true,
-                        hintText: '0000',
-                      ),
-                    ),
+                ),
+                const SizedBox(width: 8),
+                OutlinedButton(
+                  style: OutlinedButton.styleFrom(
+                    foregroundColor: CaptainBrand.crimson,
+                    side: const BorderSide(color: CaptainBrand.crimson),
+                    shape: RoundedRectangleBorder(borderRadius: BorderRadius.circular(14)),
                   ),
-                  const SizedBox(width: 8),
-                  Expanded(
-                    child: ElevatedButton(
-                      style: ElevatedButton.styleFrom(backgroundColor: const Color(0xFF6D28D9), foregroundColor: Colors.white, minimumSize: const Size.fromHeight(44)),
-                      onPressed: _busyRideAction
-                          ? null
-                          : () async {
-                              final code = _rideOtpCtrl.text.trim();
-                              if (code.length != 4) {
-                                ScaffoldMessenger.of(context).showSnackBar(const SnackBar(content: Text('أدخل رمزاً من 4 أرقام')));
-                                return;
-                              }
-                              setState(() => _busyRideAction = true);
-                              try {
-                                await widget.api.startRideWithOtp(tid, code);
-                                _rideOtpCtrl.clear();
-                                await _loadRideState();
-                              } catch (e) {
-                                if (mounted) ScaffoldMessenger.of(context).showSnackBar(SnackBar(content: Text('$e')));
-                              } finally {
-                                if (mounted) setState(() => _busyRideAction = false);
-                              }
-                            },
-                      child: const Text('تحقق وبدء الرحلة'),
-                    ),
-                  ),
-                ],
-              ),
-            ],
-            if (st == 'in_progress')
-              ElevatedButton(
-                style: ElevatedButton.styleFrom(backgroundColor: const Color(0xFF059669), foregroundColor: Colors.white, minimumSize: const Size.fromHeight(46)),
-                onPressed: _busyRideAction
-                    ? null
-                    : () async {
-                        setState(() => _busyRideAction = true);
-                        try {
-                          final res = await widget.api.completeRideV2(tid);
-                          await _loadRideState();
-                          await widget.onRefresh();
-                          if (mounted) {
-                            ScaffoldMessenger.of(context).showSnackBar(
-                              SnackBar(
-                                content: Text(
-                                  'اكتملت الرحلة! الأجرة: ${res['final_fare']} ج.م · صافي ربحك: ${res['driver_net_earnings']} ج.م',
-                                ),
-                              ),
-                            );
+                  onPressed: _busyRideAction
+                      ? null
+                      : () async {
+                          setState(() => _busyRideAction = true);
+                          try {
+                            await widget.api.cancelRideV2(tid);
+                            await _loadRideState();
+                            await widget.onRefresh();
+                          } catch (e) {
+                            if (mounted) ScaffoldMessenger.of(context).showSnackBar(SnackBar(content: Text('$e')));
+                          } finally {
+                            if (mounted) setState(() => _busyRideAction = false);
                           }
-                        } catch (e) {
-                          if (mounted) ScaffoldMessenger.of(context).showSnackBar(SnackBar(content: Text('$e')));
-                        } finally {
-                          if (mounted) setState(() => _busyRideAction = false);
-                        }
-                      },
-                child: const Text('إنهاء الرحلة وتحصيل الأجرة'),
-              ),
+                        },
+                  child: const Text('إلغاء'),
+                ),
+              ],
+            ),
+          if (st == 'arrived') ...[
+            const Text('أدخل رمز بدء الرحلة (4 أرقام) من تطبيق العميل:', style: TextStyle(fontSize: 12, fontWeight: FontWeight.bold)),
+            const SizedBox(height: 6),
+            Row(
+              children: [
+                SizedBox(
+                  width: 110,
+                  child: TextField(
+                    controller: _rideOtpCtrl,
+                    keyboardType: TextInputType.number,
+                    maxLength: 4,
+                    textAlign: TextAlign.center,
+                    decoration: const InputDecoration(
+                      counterText: '',
+                      isDense: true,
+                      hintText: '0000',
+                    ),
+                  ),
+                ),
+                const SizedBox(width: 8),
+                Expanded(
+                  child: ElevatedButton(
+                    style: ElevatedButton.styleFrom(
+                      backgroundColor: CaptainBrand.ink,
+                      foregroundColor: Colors.white,
+                      minimumSize: const Size.fromHeight(44),
+                      shape: RoundedRectangleBorder(borderRadius: BorderRadius.circular(14)),
+                    ),
+                    onPressed: _busyRideAction
+                        ? null
+                        : () async {
+                            final code = _rideOtpCtrl.text.trim();
+                            if (code.length != 4) {
+                              ScaffoldMessenger.of(context).showSnackBar(const SnackBar(content: Text('أدخل رمزاً من 4 أرقام')));
+                              return;
+                            }
+                            setState(() => _busyRideAction = true);
+                            try {
+                              await widget.api.startRideWithOtp(tid, code);
+                              _rideOtpCtrl.clear();
+                              await _loadRideState();
+                            } catch (e) {
+                              if (mounted) ScaffoldMessenger.of(context).showSnackBar(SnackBar(content: Text('$e')));
+                            } finally {
+                              if (mounted) setState(() => _busyRideAction = false);
+                            }
+                          },
+                    child: const Text('تحقق وبدء الرحلة', style: TextStyle(fontWeight: FontWeight.w800)),
+                  ),
+                ),
+              ],
+            ),
           ],
-        ),
+          if (st == 'in_progress')
+            ElevatedButton(
+              style: ElevatedButton.styleFrom(
+                backgroundColor: CaptainBrand.onlineGreen,
+                foregroundColor: Colors.white,
+                minimumSize: const Size.fromHeight(46),
+                shape: RoundedRectangleBorder(borderRadius: BorderRadius.circular(14)),
+              ),
+              onPressed: _busyRideAction
+                  ? null
+                  : () async {
+                      setState(() => _busyRideAction = true);
+                      try {
+                        final res = await widget.api.completeRideV2(tid);
+                        await _loadRideState();
+                        await widget.onRefresh();
+                        if (mounted) {
+                          ScaffoldMessenger.of(context).showSnackBar(
+                            SnackBar(
+                              content: Text(
+                                'اكتملت الرحلة! الأجرة: ${res['final_fare']} ج.م · صافي ربحك: ${res['driver_net_earnings']} ج.م',
+                              ),
+                            ),
+                          );
+                        }
+                      } catch (e) {
+                        if (mounted) ScaffoldMessenger.of(context).showSnackBar(SnackBar(content: Text('$e')));
+                      } finally {
+                        if (mounted) setState(() => _busyRideAction = false);
+                      }
+                    },
+              child: const Text('إنهاء الرحلة وتحصيل الأجرة', style: TextStyle(fontWeight: FontWeight.w900)),
+            ),
+        ],
       ),
     );
   }

@@ -4,6 +4,7 @@ import { GoogleGenAI, ThinkingLevel, Type } from '@google/genai';
 import { db, uid } from './db.ts';
 import { assertServiceEnabled } from './serviceControl.ts';
 import { deductCaptainWalletForCompletedWork } from './captainWalletSystem.ts';
+import { getCommissionSettings } from './commissionSystem.ts';
 import { ALL_ADMIN_ROLES, isOrderDispatchAdmin, requireAuth, requireRole } from './auth.ts';
 import { isCaptainCompatibleWithService } from './vehicleCompatibility.ts';
 import { isValidGpsCoord, recordCaptainLocationInMemory } from './engines.ts';
@@ -1184,10 +1185,13 @@ export function registerCargoMovingRoutes(app: Express, deps: CargoMovingDeps = 
       const updated = db.prepare('SELECT * FROM cargo_move_requests WHERE id = ?').get(id) as Record<string, unknown>;
       if (nextStatus === 'delivered' && updated.captain_id) {
         const cargoTotal = Number(updated.final_total ?? updated.estimated_total ?? 0);
-        const parcelsRule = db
-          .prepare("SELECT commission_rate FROM pricing_rules WHERE service_type = 'parcels' LIMIT 1")
-          .get() as { commission_rate?: number } | undefined;
-        const rate = Number(parcelsRule?.commission_rate ?? 15);
+        if (cargoTotal > 0 && String(updated.payment_method || 'cash') !== 'wallet') {
+          db.prepare('UPDATE captains SET cash_on_hand = ROUND(cash_on_hand + ?, 2), completed_count = completed_count + 1 WHERE id = ?').run(
+            cargoTotal,
+            String(updated.captain_id)
+          );
+        }
+        const rate = getCommissionSettings().cargo_commission_pct;
         const cargoComm = Number(((cargoTotal * rate) / 100).toFixed(2));
         if (cargoComm > 0) {
           deductCaptainWalletForCompletedWork({
@@ -1197,7 +1201,7 @@ export function registerCargoMovingRoutes(app: Express, deps: CargoMovingDeps = 
             referenceType: 'cargo_move',
             referenceId: id,
             referenceNumber: String(updated.request_number || id),
-            noteAr: `خصم عمولة طلب نقل أغراض #${String(updated.request_number || id)} (${rate}%)`,
+            noteAr: `خصم عمولة نقل أشيائك #${String(updated.request_number || id)} (${rate}% من كامل الخدمة ${cargoTotal} ج.م)`,
           });
         }
       }
@@ -1309,6 +1313,7 @@ export function registerCargoMovingRoutes(app: Express, deps: CargoMovingDeps = 
         return res.status(400).json({ error: 'لا يمكن تأكيد تسليم طلب ملغى' });
       }
 
+      const wasDelivered = row.status === 'delivered';
       db.prepare(`
         UPDATE cargo_move_requests
         SET status = 'delivered',
@@ -1319,6 +1324,28 @@ export function registerCargoMovingRoutes(app: Express, deps: CargoMovingDeps = 
       `).run(id);
 
       const updated = db.prepare('SELECT * FROM cargo_move_requests WHERE id = ?').get(id) as Record<string, unknown>;
+      if (!wasDelivered && updated.captain_id) {
+        const cargoTotal = Number(updated.final_total ?? updated.estimated_total ?? 0);
+        if (cargoTotal > 0 && String(updated.payment_method || 'cash') !== 'wallet') {
+          db.prepare('UPDATE captains SET cash_on_hand = ROUND(cash_on_hand + ?, 2), completed_count = completed_count + 1 WHERE id = ?').run(
+            cargoTotal,
+            String(updated.captain_id)
+          );
+        }
+        const rate = getCommissionSettings().cargo_commission_pct;
+        const cargoComm = Number(((cargoTotal * rate) / 100).toFixed(2));
+        if (cargoComm > 0) {
+          deductCaptainWalletForCompletedWork({
+            captainId: String(updated.captain_id),
+            amount: cargoComm,
+            txType: 'cargo_deduction',
+            referenceType: 'cargo_move',
+            referenceId: id,
+            referenceNumber: String(updated.request_number || id),
+            noteAr: `خصم عمولة نقل أشيائك #${String(updated.request_number || id)} (${rate}% من كامل الخدمة ${cargoTotal} ج.م)`,
+          });
+        }
+      }
       const serialized = serializeCargoMoveRow(updated, { includeOtp: true });
 
       const rooms = ['admin'];

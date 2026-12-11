@@ -8,6 +8,7 @@ import {
   requireRole,
 } from './auth.ts';
 import type { PushChannelId } from './pushService.ts';
+import { getCommissionSettings } from './commissionSystem.ts';
 
 export const ZERO_WALLET_BLOCK_MSG_AR =
   'وصل رصيد محفظتك إلى 0 ج.م وتم إيقاف استقبال الطلبات مؤقتاً. اشحن عبر فودافون كاش أو إنستاباي وأرسل صورة التحويل والمبلغ في «شات شحن المحفظة» لإعادة التفعيل فوراً.';
@@ -108,6 +109,193 @@ export function initCaptainWalletTables(): void {
     CREATE INDEX IF NOT EXISTS idx_cap_wallet_tx_cap_created
       ON captain_wallet_transactions(captain_id, created_at DESC);
   `);
+  try {
+    db.exec('ALTER TABLE deliveries ADD COLUMN delivered_at TEXT');
+  } catch {
+    // column already exists
+  }
+}
+
+/**
+ * Returns the current Egypt (Africa/Cairo) calendar date and the exact UTC SQLite
+ * timestamp of today's 00:00:00 Cairo midnight so daily orders & daily earnings
+ * automatically reset to 0 the moment the clock passes 12:00 AM.
+ */
+export function getCairoDayWindow(): { cairoDate: string; startUtcSql: string } {
+  const now = new Date();
+  const cairoDate = new Intl.DateTimeFormat('en-CA', {
+    timeZone: 'Africa/Cairo',
+    year: 'numeric',
+    month: '2-digit',
+    day: '2-digit',
+  }).format(now);
+  const tzParts = new Intl.DateTimeFormat('en-US', {
+    timeZone: 'Africa/Cairo',
+    timeZoneName: 'shortOffset',
+  }).formatToParts(now);
+  const offsetStr = tzParts.find((p) => p.type === 'timeZoneName')?.value || 'GMT+2';
+  const m = offsetStr.match(/GMT([+-])(\d{1,2})(?::?(\d{2}))?/i);
+  let offsetMinutes = 120;
+  if (m) {
+    const sign = m[1] === '-' ? -1 : 1;
+    offsetMinutes = sign * (Number(m[2]) * 60 + Number(m[3] || 0));
+  }
+  const [y, mo, d] = cairoDate.split('-').map(Number);
+  const utcMs = Date.UTC(y, mo - 1, d, 0, 0, 0) - offsetMinutes * 60_000;
+  const startUtcSql = new Date(utcMs).toISOString().replace('T', ' ').slice(0, 19);
+  return { cairoDate, startUtcSql };
+}
+
+export interface CaptainDailyStats {
+  today_date_cairo: string;
+  today_orders_count: number;
+  today_earnings: number;
+  open_orders_count: number;
+  rating_count: number;
+}
+
+export function getCaptainDailyStats(captainId: string): CaptainDailyStats {
+  const { cairoDate, startUtcSql } = getCairoDayWindow();
+  if (!captainId) {
+    return {
+      today_date_cairo: cairoDate,
+      today_orders_count: 0,
+      today_earnings: 0,
+      open_orders_count: 0,
+      rating_count: 0,
+    };
+  }
+
+  const comm = getCommissionSettings();
+  const capNetRatio = Math.max(0, Math.min(1, 1 - Number(comm.captain_delivery_commission_pct || 0) / 100));
+  const ridesNetRatio = Math.max(0, Math.min(1, 1 - Number(comm.rides_commission_pct || 0) / 100));
+  const parcelsNetRatio = Math.max(0, Math.min(1, 1 - Number(comm.parcels_commission_pct || 0) / 100));
+  const cargoNetRatio = Math.max(0, Math.min(1, 1 - Number(comm.cargo_commission_pct || 0) / 100));
+
+  let todayOrders = 0;
+  let todayEarnings = 0;
+  let openOrders = 0;
+  let ratingCount = 0;
+
+  try {
+    const ordToday = db
+      .prepare(
+        `SELECT COUNT(*) as cnt, COALESCE(SUM(delivery_fee), 0) as sum_fee
+         FROM orders
+         WHERE captain_id = ?
+           AND status = 'delivered'
+           AND COALESCE(delivered_at, created_at) >= ?`
+      )
+      .get(captainId, startUtcSql) as { cnt?: number; sum_fee?: number } | undefined;
+    todayOrders += Number(ordToday?.cnt || 0);
+    todayEarnings += Number(ordToday?.sum_fee || 0) * capNetRatio;
+
+    const ordOpen = db
+      .prepare(
+        `SELECT COUNT(*) as cnt FROM orders
+         WHERE captain_id = ? AND status NOT IN ('delivered', 'cancelled', 'refunded')`
+      )
+      .get(captainId) as { cnt?: number } | undefined;
+    openOrders += Number(ordOpen?.cnt || 0);
+  } catch {
+    // ignore if table unavailable
+  }
+
+  try {
+    const ridesToday = db
+      .prepare(
+        `SELECT COUNT(*) as cnt,
+                COALESCE(SUM(CASE
+                  WHEN COALESCE(driver_net_earnings, 0) > 0 THEN driver_net_earnings
+                  ELSE COALESCE(final_fare, estimated_fare, 0) * ?
+                END), 0) as sum_net
+         FROM trips
+         WHERE captain_id = ?
+           AND status = 'completed'
+           AND COALESCE(completed_at, created_at) >= ?`
+      )
+      .get(ridesNetRatio, captainId, startUtcSql) as { cnt?: number; sum_net?: number } | undefined;
+    todayOrders += Number(ridesToday?.cnt || 0);
+    todayEarnings += Number(ridesToday?.sum_net || 0);
+
+    const ridesOpen = db
+      .prepare(
+        `SELECT COUNT(*) as cnt FROM trips
+         WHERE captain_id = ? AND status IN ('accepted', 'arrived', 'in_progress')`
+      )
+      .get(captainId) as { cnt?: number } | undefined;
+    openOrders += Number(ridesOpen?.cnt || 0);
+  } catch {
+    // ignore
+  }
+
+  try {
+    const parcelsToday = db
+      .prepare(
+        `SELECT COUNT(*) as cnt, COALESCE(SUM(delivery_fee), 0) as sum_fee
+         FROM deliveries
+         WHERE captain_id = ?
+           AND status = 'delivered'
+           AND COALESCE(delivered_at, created_at) >= ?`
+      )
+      .get(captainId, startUtcSql) as { cnt?: number; sum_fee?: number } | undefined;
+    todayOrders += Number(parcelsToday?.cnt || 0);
+    todayEarnings += Number(parcelsToday?.sum_fee || 0) * parcelsNetRatio;
+
+    const parcelsOpen = db
+      .prepare(
+        `SELECT COUNT(*) as cnt FROM deliveries
+         WHERE captain_id = ? AND status NOT IN ('delivered', 'cancelled')`
+      )
+      .get(captainId) as { cnt?: number } | undefined;
+    openOrders += Number(parcelsOpen?.cnt || 0);
+  } catch {
+    // ignore
+  }
+
+  try {
+    const cargoToday = db
+      .prepare(
+        `SELECT COUNT(*) as cnt, COALESCE(SUM(COALESCE(final_total, estimated_total, 0)), 0) as sum_total
+         FROM cargo_move_requests
+         WHERE captain_id = ?
+           AND status = 'delivered'
+           AND COALESCE(delivered_at, updated_at, created_at) >= ?`
+      )
+      .get(captainId, startUtcSql) as { cnt?: number; sum_total?: number } | undefined;
+    todayOrders += Number(cargoToday?.cnt || 0);
+    todayEarnings += Number(cargoToday?.sum_total || 0) * cargoNetRatio;
+
+    const cargoOpen = db
+      .prepare(
+        `SELECT COUNT(*) as cnt FROM cargo_move_requests
+         WHERE captain_id = ? AND status NOT IN ('delivered', 'cancelled')`
+      )
+      .get(captainId) as { cnt?: number } | undefined;
+    openOrders += Number(cargoOpen?.cnt || 0);
+  } catch {
+    // ignore
+  }
+
+  try {
+    const ratRow = db
+      .prepare(
+        `SELECT COUNT(*) as cnt FROM captain_ratings
+         WHERE captain_id = ? AND rating IS NOT NULL`
+      )
+      .get(captainId) as { cnt?: number } | undefined;
+    ratingCount = Number(ratRow?.cnt || 0);
+  } catch {
+    // ignore
+  }
+
+  return {
+    today_date_cairo: cairoDate,
+    today_orders_count: todayOrders,
+    today_earnings: Number(todayEarnings.toFixed(2)),
+    open_orders_count: openOrders,
+    rating_count: ratingCount,
+  };
 }
 
 export interface CaptainWalletRow {
@@ -850,7 +1038,7 @@ export function registerCaptainWalletRoutes(app: Express, deps: CaptainWalletDep
     (_req: Request, res: Response) => {
       const captains = db
         .prepare(
-          `SELECT id, full_name, phone, vehicle_type, plate_number, verification_status, availability_status, completed_count
+          `SELECT id, full_name, phone, vehicle_type, plate_number, verification_status, availability_status, completed_count, cash_on_hand, cash_limit
            FROM captains
            ORDER BY rowid DESC`
         )
@@ -893,6 +1081,9 @@ export function registerCaptainWalletRoutes(app: Express, deps: CaptainWalletDep
           verification_status: c.verification_status,
           availability_status: c.availability_status,
           completed_count: Number(c.completed_count || 0),
+          cash_on_hand: Number(Number(c.cash_on_hand || 0).toFixed(2)),
+          cash_due_to_platform: Number(Number(c.cash_on_hand || 0).toFixed(2)),
+          cash_limit: Number(c.cash_limit || 1000),
           wallet_id: wallet.id,
           balance: balanceNum,
           wallet_balance: balanceNum,
@@ -942,7 +1133,7 @@ export function registerCaptainWalletRoutes(app: Express, deps: CaptainWalletDep
     (req: Request, res: Response) => {
       const captainId = String(req.params.captainId);
       const cap = db
-        .prepare('SELECT id, full_name, phone, vehicle_type, plate_number, verification_status, availability_status FROM captains WHERE id = ?')
+        .prepare('SELECT id, full_name, phone, vehicle_type, plate_number, verification_status, availability_status, cash_on_hand, cash_limit FROM captains WHERE id = ?')
         .get(captainId) as Record<string, unknown> | undefined;
       if (!cap) return res.status(404).json({ error: 'حساب الطيار غير موجود' });
 
@@ -1104,6 +1295,70 @@ export function registerCaptainWalletRoutes(app: Express, deps: CaptainWalletDep
       });
 
       res.json({ ok: true });
+    }
+  );
+
+  // 9. Admin / Accountant: Reset Captain Cash Due to Platform (تصفير الكاش المستحق للمنصة)
+  app.post(
+    '/api/admin/captains/:captainId/reset-cash-due',
+    requireAuth,
+    requirePermission('captains.monitor', 'captains.review', 'settlements.approve', 'wallet.adjust_with_reason'),
+    (req: Request, res: Response) => {
+      const captainId = String(req.params.captainId);
+      const auth = req.auth!;
+      const note = String(req.body?.note || '').trim().slice(0, 300);
+
+      const cap = db
+        .prepare('SELECT id, full_name, cash_on_hand FROM captains WHERE id = ?')
+        .get(captainId) as { id: string; full_name: string; cash_on_hand: number } | undefined;
+      if (!cap) return res.status(404).json({ error: 'حساب الطيار غير موجود' });
+
+      const previousAmount = Number(Number(cap.cash_on_hand || 0).toFixed(2));
+      db.prepare('UPDATE captains SET cash_on_hand = 0 WHERE id = ?').run(captainId);
+
+      deps.recordAuditLog({
+        actor_name: auth.fullName,
+        actor_role: auth.role,
+        action: 'CAPTAIN_CASH_DUE_RESET',
+        entity_type: 'captains',
+        entity_id: captainId,
+        reason: note || 'تصفير الكاش المستحق للمنصة بعد التوريد',
+        details: `تم تصفير خانة الكاش المستحق للمنصة للطيار ${cap.full_name} من ${previousAmount} ج.م إلى 0.00 ج.م بواسطة ${auth.fullName}${note ? ` — ملاحظة: ${note}` : ''}`,
+      });
+
+      deps.broadcastToRooms([`captain:${captainId}`, 'admin:all'], {
+        type: 'captains:updated',
+        captain_id: captainId,
+        cash_on_hand: 0,
+        cash_due_to_platform: 0,
+      });
+      deps.broadcastToRooms([`captain:${captainId}`, 'admin:all'], {
+        type: 'captain:wallet_updated',
+        captain_id: captainId,
+        cash_on_hand: 0,
+      });
+
+      if (previousAmount > 0) {
+        deps.enqueueSystemPushNotification({
+          targetApp: 'captain',
+          recipientId: captainId,
+          category: 'operational',
+          titleAr: 'تم تصفير الكاش المستحق للمنصة',
+          bodyAr: `قامت الإدارة بتصفير الكاش المستحق للمنصة (${previousAmount.toFixed(2)} ج.م) وأصبح رصيد العهدة 0.00 ج.م.`,
+          deepLink: 'home',
+          channelId: 'otlobha_orders_channel',
+          sentBy: auth.fullName,
+        });
+      }
+
+      res.json({
+        ok: true,
+        captain_id: captainId,
+        captain_name: cap.full_name,
+        previous_amount: previousAmount,
+        cash_on_hand: 0,
+        cash_due_to_platform: 0,
+      });
     }
   );
 }

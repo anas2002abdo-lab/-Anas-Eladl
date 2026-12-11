@@ -1448,4 +1448,52 @@ class OtlobhaAdminApi {
     );
     return res is Map ? Map<String, dynamic>.from(res) : {};
   }
+
+  // ---- Unified Commission System (نظام العمولات الرسمي) ----
+  Future<Map<String, dynamic>> fetchCommissions() async {
+    final res = await _request('GET', '/api/admin/commissions');
+    if (res is Map) return Map<String, dynamic>.from(res);
+    return {'settings': <String, dynamic>{}, 'merchants': const []};
+  }
+
+  Future<Map<String, dynamic>> updateCommissions(Map<String, dynamic> payload) async {
+    final res = await _request(
+      'PUT',
+      '/api/admin/commissions',
+      body: payload,
+    );
+    return res is Map ? Map<String, dynamic>.from(res) : {};
+  }
+
+  Future<Map<String, dynamic>> updateMerchantCommission(String merchantId, double commissionRate) async {
+    final res = await _request(
+      'PATCH',
+      '/api/admin/commissions/merchants/${Uri.encodeComponent(merchantId)}',
+      body: {'commission_rate': commissionRate},
+    );
+    return res is Map ? Map<String, dynamic>.from(res) : {};
+  }
+
+  Future<Map<String, dynamic>> bulkUpdateMerchantsCommission(String merchantType, double commissionRate) async {
+    final res = await _request(
+      'PATCH',
+      '/api/admin/commissions/merchants-bulk',
+      body: {
+        'merchant_type': merchantType,
+        'commission_rate': commissionRate,
+      },
+    );
+    return res is Map ? Map<String, dynamic>.from(res) : {};
+  }
+
+  Future<Map<String, dynamic>> resetCaptainCashDue(String captainId, {String? note}) async {
+    final res = await _request(
+      'POST',
+      '/api/admin/captains/${Uri.encodeComponent(captainId)}/reset-cash-due',
+      body: {
+        if (note != null && note.trim().isNotEmpty) 'note': note.trim(),
+      },
+    );
+    return res is Map ? Map<String, dynamic>.from(res) : {};
+  }
 }

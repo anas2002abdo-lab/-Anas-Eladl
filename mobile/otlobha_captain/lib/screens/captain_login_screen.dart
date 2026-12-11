@@ -1,5 +1,6 @@
 import 'package:flutter/material.dart';
 import '../core/api_client.dart';
+import '../core/captain_theme.dart';
 import 'register_kyc_screen.dart';
 
 class CaptainLoginScreen extends StatefulWidget {
@@ -56,39 +57,62 @@ class _CaptainLoginScreenState extends State<CaptainLoginScreen> {
   @override
   Widget build(BuildContext context) {
     return Scaffold(
-      body: SafeArea(
-        child: Center(
-          child: SingleChildScrollView(
-            padding: const EdgeInsets.all(20),
+      backgroundColor: CaptainBrand.canvas,
+      body: Column(
+        children: [
+          // Curved Otlobha Crimson Brand Top Header
+          Container(
+            width: double.infinity,
+            padding: EdgeInsets.fromLTRB(20, MediaQuery.of(context).padding.top + 28, 20, 34),
+            decoration: const BoxDecoration(
+              gradient: LinearGradient(
+                begin: Alignment.topRight,
+                end: Alignment.bottomLeft,
+                colors: [CaptainBrand.crimsonBright, CaptainBrand.crimson, CaptainBrand.crimsonDark],
+              ),
+              borderRadius: BorderRadius.vertical(bottom: Radius.circular(32)),
+            ),
             child: Column(
-              crossAxisAlignment: CrossAxisAlignment.stretch,
               children: [
-                Center(
-                  child: ClipRRect(
-                    borderRadius: BorderRadius.circular(18),
-                    child: Container(
-                      color: Colors.white,
-                      padding: const EdgeInsets.all(6),
-                      child: Image.asset('assets/images/otlobha_logo.jpg', width: 90, height: 90, fit: BoxFit.contain),
-                    ),
+                Container(
+                  width: 96,
+                  height: 96,
+                  padding: const EdgeInsets.all(6),
+                  decoration: BoxDecoration(
+                    color: Colors.white,
+                    shape: BoxShape.circle,
+                    border: Border.all(color: CaptainBrand.gold, width: 3),
+                    boxShadow: const [
+                      BoxShadow(color: Color(0x33000000), blurRadius: 16, offset: Offset(0, 6)),
+                    ],
+                  ),
+                  child: ClipOval(
+                    child: Image.asset('assets/images/otlobha_logo.jpg', fit: BoxFit.contain),
                   ),
                 ),
-                const SizedBox(height: 16),
+                const SizedBox(height: 14),
                 const Text(
-                  'تطبيق اطلبها كابتن – المنزلة',
-                  textAlign: TextAlign.center,
-                  style: TextStyle(fontSize: 18, fontWeight: FontWeight.bold, color: Color(0xFF0F172A)),
+                  'اطلبها كابتن',
+                  style: TextStyle(fontSize: 22, fontWeight: FontWeight.w900, color: Colors.white),
                 ),
                 const SizedBox(height: 4),
                 const Text(
-                  'سجّل الدخول باسم المستخدم وكلمة المرور الخاصة بك',
+                  'سجّل الدخول لبدء استقبال الأوردرات والمشاوير',
                   textAlign: TextAlign.center,
-                  style: TextStyle(fontSize: 12, color: Colors.black54),
+                  style: TextStyle(fontSize: 12.5, color: Colors.white70, fontWeight: FontWeight.w600),
                 ),
-                const SizedBox(height: 24),
-                Card(
-                  child: Padding(
-                    padding: const EdgeInsets.all(16),
+              ],
+            ),
+          ),
+          Expanded(
+            child: SingleChildScrollView(
+              padding: const EdgeInsets.fromLTRB(20, 22, 20, 24),
+              child: Column(
+                crossAxisAlignment: CrossAxisAlignment.stretch,
+                children: [
+                  Container(
+                    padding: const EdgeInsets.all(20),
+                    decoration: CaptainBrand.elevatedCard(radius: 24),
                     child: Column(
                       crossAxisAlignment: CrossAxisAlignment.stretch,
                       children: [
@@ -97,14 +121,13 @@ class _CaptainLoginScreenState extends State<CaptainLoginScreen> {
                           child: TextField(
                             controller: _usernameCtrl,
                             decoration: const InputDecoration(
-                              border: OutlineInputBorder(),
                               labelText: 'اسم المستخدم (Username)',
                               hintText: 'captain1',
-                              prefixIcon: Icon(Icons.person_outline),
+                              prefixIcon: Icon(Icons.person_outline_rounded, color: CaptainBrand.crimson),
                             ),
                           ),
                         ),
-                        const SizedBox(height: 12),
+                        const SizedBox(height: 14),
                         Directionality(
                           textDirection: TextDirection.ltr,
                           child: TextField(
@@ -112,9 +135,8 @@ class _CaptainLoginScreenState extends State<CaptainLoginScreen> {
                             obscureText: _obscure,
                             onSubmitted: (_) => _submit(),
                             decoration: InputDecoration(
-                              border: const OutlineInputBorder(),
                               labelText: 'كلمة المرور (Password)',
-                              prefixIcon: const Icon(Icons.lock_outline),
+                              prefixIcon: const Icon(Icons.lock_outline_rounded, color: CaptainBrand.crimson),
                               suffixIcon: IconButton(
                                 icon: Icon(_obscure ? Icons.visibility_outlined : Icons.visibility_off_outlined),
                                 onPressed: () => setState(() => _obscure = !_obscure),
@@ -122,48 +144,59 @@ class _CaptainLoginScreenState extends State<CaptainLoginScreen> {
                             ),
                           ),
                         ),
-                        const SizedBox(height: 16),
+                        const SizedBox(height: 20),
                         ElevatedButton.icon(
                           style: ElevatedButton.styleFrom(
-                            backgroundColor: const Color(0xFFEA580C),
+                            backgroundColor: CaptainBrand.crimson,
                             foregroundColor: Colors.white,
-                            minimumSize: const Size.fromHeight(48),
+                            minimumSize: const Size.fromHeight(50),
+                            shape: RoundedRectangleBorder(borderRadius: BorderRadius.circular(16)),
+                            elevation: 0,
                           ),
                           onPressed: _loading ? null : _submit,
-                          icon: const Icon(Icons.login),
-                          label: Text(_loading ? 'جاري التحقق...' : 'تسجيل الدخول'),
+                          icon: const Icon(Icons.login_rounded),
+                          label: Text(
+                            _loading ? 'جاري التحقق...' : 'تسجيل الدخول',
+                            style: const TextStyle(fontSize: 15, fontWeight: FontWeight.w900),
+                          ),
                         ),
                       ],
                     ),
                   ),
-                ),
-                const SizedBox(height: 12),
-                OutlinedButton.icon(
-                  style: OutlinedButton.styleFrom(
-                    minimumSize: const Size.fromHeight(48),
-                    foregroundColor: const Color(0xFF0F172A),
-                  ),
-                  onPressed: () async {
-                    await Navigator.push(
-                      context,
-                      MaterialPageRoute(
-                        builder: (_) => RegisterKycScreen(
-                          api: widget.api,
-                          onRegistered: (newId) {
-                            Navigator.pop(context);
-                            widget.onLoggedIn(newId);
-                          },
+                  const SizedBox(height: 14),
+                  OutlinedButton.icon(
+                    style: OutlinedButton.styleFrom(
+                      minimumSize: const Size.fromHeight(48),
+                      foregroundColor: CaptainBrand.crimson,
+                      side: const BorderSide(color: CaptainBrand.crimsonBorder, width: 1.5),
+                      backgroundColor: Colors.white,
+                      shape: RoundedRectangleBorder(borderRadius: BorderRadius.circular(16)),
+                    ),
+                    onPressed: () async {
+                      await Navigator.push(
+                        context,
+                        MaterialPageRoute(
+                          builder: (_) => RegisterKycScreen(
+                            api: widget.api,
+                            onRegistered: (newId) {
+                              Navigator.pop(context);
+                              widget.onLoggedIn(newId);
+                            },
+                          ),
                         ),
-                      ),
-                    );
-                  },
-                  icon: const Icon(Icons.person_add_alt_1),
-                  label: const Text('طيار جديد؟ إنشاء حساب ورفع المستندات'),
-                ),
-              ],
+                      );
+                    },
+                    icon: const Icon(Icons.person_add_alt_1_rounded),
+                    label: const Text(
+                      'تسجيل طيار جديد (إرسال البيانات للمراجعة)',
+                      style: TextStyle(fontWeight: FontWeight.w800, fontSize: 13),
+                    ),
+                  ),
+                ],
+              ),
             ),
           ),
-        ),
+        ],
       ),
     );
   }

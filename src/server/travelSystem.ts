@@ -162,6 +162,12 @@ function evaluateCustomerCancelEligibility(departureAt: unknown, bookingStatus: 
 
 export function getTravelCommissionRate(): number {
   try {
+    const cs = db
+      .prepare("SELECT travel_commission_pct FROM commission_settings WHERE id = 'default'")
+      .get() as { travel_commission_pct?: number } | undefined;
+    if (cs && Number.isFinite(Number(cs.travel_commission_pct))) {
+      return Math.max(0, Math.min(100, Number(cs.travel_commission_pct)));
+    }
     const rule = db
       .prepare("SELECT commission_rate FROM pricing_rules WHERE id = 'pr_travel' OR service_type = 'travel' ORDER BY updated_at DESC LIMIT 1")
       .get() as { commission_rate?: number } | undefined;
@@ -189,6 +195,16 @@ export function setTravelCommissionRate(
 ): number {
   const rate = Math.max(0, Math.min(100, Number(Number(rawRate).toFixed(2))));
   const captainShare = Math.max(0, Number((100 - rate).toFixed(2)));
+
+  try {
+    db.prepare(`
+      UPDATE commission_settings
+      SET travel_commission_pct = ?, updated_by = ?, updated_at = datetime('now')
+      WHERE id = 'default'
+    `).run(rate, actor?.name || 'admin');
+  } catch {
+    // ignore if commission_settings not initialized yet
+  }
 
   const existingRule = db
     .prepare("SELECT id FROM pricing_rules WHERE id = 'pr_travel' OR service_type = 'travel' LIMIT 1")

@@ -2,6 +2,7 @@ import crypto from 'crypto';
 import type { Express, Request, Response } from 'express';
 import { db, hashPassword, uid } from './db.ts';
 import { assertServiceEnabled } from './serviceControl.ts';
+import { getCommissionSettings } from './commissionSystem.ts';
 import { ALL_ADMIN_ROLES, isAdminAuth, requireAuth, requireRole } from './auth.ts';
 import { isObjectStoragePublicUrl } from './objectStorage.ts';
 import {
@@ -46,6 +47,17 @@ export interface HomeServicesDeps {
     details: string;
     reason?: string | null;
   }) => void;
+  postDoubleEntryLedger?: (params: {
+    idempotency_base: string;
+    reference_type: string;
+    reference_id: string;
+    description_ar: string;
+    debit_account_code: string;
+    debit_account_type: string;
+    credit_account_code: string;
+    credit_account_type: string;
+    amount: number;
+  }) => unknown;
 }
 
 const DEFAULT_HOME_SERVICE_CATEGORIES = [
@@ -1009,6 +1021,22 @@ export function registerHomeServicesRoutes(app: Express, deps: HomeServicesDeps 
         db.prepare(
           'UPDATE service_providers SET completed_jobs_count = completed_jobs_count + 1, updated_at = datetime(\'now\') WHERE id = ?'
         ).run(String(row.provider_id));
+        const serviceAmount = Number(nextFinal ?? nextQuoted ?? row.inspection_fee ?? 0);
+        const hsPct = getCommissionSettings().home_services_commission_pct;
+        const hsComm = Number(((serviceAmount * hsPct) / 100).toFixed(2));
+        if (hsComm > 0) {
+          deps.postDoubleEntryLedger?.({
+            idempotency_base: `home_service_completed_${id}`,
+            reference_type: 'home_service_request',
+            reference_id: id,
+            description_ar: `عمولة خدمة منزلية مكتملة #${String(row.request_number)} (${hsPct}% من كامل الخدمة ${serviceAmount} ج.م)`,
+            debit_account_code: `PROVIDER_SETTLEMENT_${String(row.provider_id)}`,
+            debit_account_type: 'merchant_payable',
+            credit_account_code: 'PLATFORM_REVENUE_HOME_SERVICES',
+            credit_account_type: 'platform_revenue',
+            amount: hsComm,
+          });
+        }
       }
 
       deps.recordAuditLog?.({
@@ -1084,6 +1112,22 @@ export function registerHomeServicesRoutes(app: Express, deps: HomeServicesDeps 
         const pid = String(row.provider_id);
         if (!wasCompleted) {
           db.prepare('UPDATE service_providers SET completed_jobs_count = completed_jobs_count + 1 WHERE id = ?').run(pid);
+          const serviceAmount = Number(row.final_price ?? row.quoted_price ?? row.inspection_fee ?? 0);
+          const hsPct = getCommissionSettings().home_services_commission_pct;
+          const hsComm = Number(((serviceAmount * hsPct) / 100).toFixed(2));
+          if (hsComm > 0) {
+            deps.postDoubleEntryLedger?.({
+              idempotency_base: `home_service_completed_${id}`,
+              reference_type: 'home_service_request',
+              reference_id: id,
+              description_ar: `عمولة خدمة منزلية مكتملة #${String(row.request_number)} (${hsPct}% من كامل الخدمة ${serviceAmount} ج.م)`,
+              debit_account_code: `PROVIDER_SETTLEMENT_${pid}`,
+              debit_account_type: 'merchant_payable',
+              credit_account_code: 'PLATFORM_REVENUE_HOME_SERVICES',
+              credit_account_type: 'platform_revenue',
+              amount: hsComm,
+            });
+          }
         }
         const stats = db
           .prepare('SELECT AVG(customer_rating) as avg_r, COUNT(customer_rating) as cnt FROM home_service_requests WHERE provider_id = ? AND customer_rating IS NOT NULL')

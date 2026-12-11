@@ -1,4 +1,5 @@
 import { db } from './db.ts';
+import { getCommissionSettings } from './commissionSystem.ts';
 import type { CaptainRecord, DispatchConfig, FinancialModelInput, PricingRule, ServiceZone } from '../shared/types.ts';
 import { isCaptainCompatibleWithService } from './vehicleCompatibility.ts';
 import { getCaptainWalletBalance } from './captainWalletSystem.ts';
@@ -47,12 +48,10 @@ export function calculateServicePrice(input: PriceSimulationInput) {
   const peakMultiplier = input.apply_peak_override && input.apply_peak_override > 0 ? input.apply_peak_override : ruleRow.peak_multiplier;
   const basket = Math.max(0, input.basket_or_item_amount ?? 0);
 
+  const commSettings = getCommissionSettings();
+
   if (input.service_type === 'market') {
-    const rawComm = (basket * ruleRow.commission_rate) / 100;
-    const clampedComm = Math.min(
-      Math.max(rawComm, ruleRow.min_commission),
-      ruleRow.max_commission > 0 ? ruleRow.max_commission : rawComm
-    );
+    const rawComm = (basket * commSettings.market_commission_pct) / 100;
     return {
       rule_used: ruleRow.title_ar,
       zone_name: zone?.name_ar ?? 'المنزلة',
@@ -62,9 +61,9 @@ export function calculateServicePrice(input: PriceSimulationInput) {
       express_fee: 0,
       peak_multiplier: 1,
       customer_total: basket,
-      platform_commission: Number(clampedComm.toFixed(2)),
+      platform_commission: Number(rawComm.toFixed(2)),
       captain_payout: 0,
-      merchant_or_seller_payout: Number((basket - clampedComm).toFixed(2)),
+      merchant_or_seller_payout: Number((basket - rawComm).toFixed(2)),
     };
   }
 
@@ -74,7 +73,7 @@ export function calculateServicePrice(input: PriceSimulationInput) {
     const rawFare =
       (ruleRow.base_fee + billableKm * ruleRow.per_km_rate + waitingMin * ruleRow.per_min_waiting_rate) * peakMultiplier;
     const finalFare = Math.max(ruleRow.min_fare, rawFare);
-    const platformCommission = (finalFare * ruleRow.commission_rate) / 100;
+    const platformCommission = (finalFare * commSettings.rides_commission_pct) / 100;
     const captainPayout = finalFare - platformCommission;
     return {
       rule_used: ruleRow.title_ar,
@@ -98,7 +97,7 @@ export function calculateServicePrice(input: PriceSimulationInput) {
   const deliveryFee = Math.max(ruleRow.min_fare, rawDelivery);
 
   if (input.service_type === 'parcels') {
-    const platformFee = (deliveryFee * ruleRow.commission_rate) / 100;
+    const platformFee = (deliveryFee * commSettings.parcels_commission_pct) / 100;
     const captainPayout = deliveryFee - platformFee;
     return {
       rule_used: ruleRow.title_ar,
@@ -115,10 +114,12 @@ export function calculateServicePrice(input: PriceSimulationInput) {
     };
   }
 
-  // Stores & Pharmacy
-  const merchantCommission = (basket * ruleRow.commission_rate) / 100;
-  const captainShare = (deliveryFee * ruleRow.captain_delivery_share_pct) / 100;
-  const platformDeliveryShare = deliveryFee - captainShare;
+  // Stores & Pharmacy:
+  // - Merchant commission applies ONLY to sold products (basket)
+  // - Captain commission applies ONLY to delivery fee
+  const merchantCommission = (basket * commSettings.default_merchant_commission_pct) / 100;
+  const platformDeliveryShare = (deliveryFee * commSettings.captain_delivery_commission_pct) / 100;
+  const captainShare = Math.max(0, deliveryFee - platformDeliveryShare);
   const totalPlatformRevenue = merchantCommission + platformDeliveryShare;
 
   return {

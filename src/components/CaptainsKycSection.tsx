@@ -49,6 +49,26 @@ export const CaptainsKycSection: React.FC<Props> = ({ lang, captains, onRefresh,
   const [refreshingGps, setRefreshingGps] = useState(false);
   const [deleteTarget, setDeleteTarget] = useState<CaptainRecord | null>(null);
   const [deletingCaptain, setDeletingCaptain] = useState(false);
+  const [confirmResetCashId, setConfirmResetCashId] = useState<string | null>(null);
+  const [resettingCash, setResettingCash] = useState(false);
+
+  const handleResetCaptainCashDue = async (cap: CaptainRecord) => {
+    setResettingCash(true);
+    try {
+      const res = await api.resetCaptainCashDue(cap.id);
+      setConfirmResetCashId(null);
+      await onRefresh();
+      onNotify(
+        isAr
+          ? `تم تصفير الكاش المستحق للطيار ${cap.full_name} (كان ${Number(res.previous_amount || 0).toFixed(2)} ج.م وأصبح 0.00 ج.م)`
+          : `Reset cash due for ${cap.full_name} (${Number(res.previous_amount || 0).toFixed(2)} -> 0.00 EGP)`
+      );
+    } catch (err) {
+      onNotify((err as Error).message || (isAr ? 'تعذر تصفير الكاش المستحق' : 'Failed to reset cash due'));
+    } finally {
+      setResettingCash(false);
+    }
+  };
 
   const filtered = filter === 'all' ? captains : captains.filter((c) => c.verification_status === filter);
 
@@ -468,9 +488,45 @@ export const CaptainsKycSection: React.FC<Props> = ({ lang, captains, onRefresh,
                     {selected.location_updated_at ? ` · ${selected.location_updated_at}` : ''}
                   </p>
                 </div>
-                <div className="text-xs text-slate-600 tabular-nums space-y-1.5 text-end">
-                  <div>
-                    {isAr ? 'مستحقات التطبيق على الكابتن:' : 'Cash:'} <strong>{selected.cash_on_hand}</strong> / {selected.cash_limit} ج.م
+                <div className="text-xs text-slate-600 tabular-nums space-y-2 text-end">
+                  <div className="p-2.5 rounded-xl bg-emerald-50/70 border border-emerald-200 space-y-1.5">
+                    <div>
+                      {isAr ? 'كاش مستحق للمنصة (من العملاء):' : 'Cash due to platform:'}{' '}
+                      <strong className="text-emerald-900 text-sm">
+                        {Number(selected.cash_on_hand || 0).toFixed(2)} ج.م
+                      </strong>{' '}
+                      <span className="text-slate-400">/ {selected.cash_limit}</span>
+                    </div>
+                    {confirmResetCashId === selected.id ? (
+                      <div className="flex items-center justify-end gap-1.5">
+                        <button
+                          type="button"
+                          disabled={resettingCash}
+                          onClick={() => handleResetCaptainCashDue(selected)}
+                          className="px-2.5 py-1 rounded-lg bg-emerald-700 hover:bg-emerald-800 text-white text-[11px] font-bold cursor-pointer disabled:opacity-50"
+                        >
+                          {resettingCash ? '...' : isAr ? 'تأكيد التصفير' : 'Confirm Reset'}
+                        </button>
+                        <button
+                          type="button"
+                          disabled={resettingCash}
+                          onClick={() => setConfirmResetCashId(null)}
+                          className="px-2.5 py-1 rounded-lg bg-white border border-slate-200 text-slate-600 text-[11px] font-semibold cursor-pointer"
+                        >
+                          {isAr ? 'إلغاء' : 'Cancel'}
+                        </button>
+                      </div>
+                    ) : (
+                      <button
+                        type="button"
+                        disabled={Number(selected.cash_on_hand || 0) <= 0}
+                        onClick={() => setConfirmResetCashId(selected.id)}
+                        className="inline-flex items-center gap-1.5 px-3 py-1.5 rounded-lg bg-emerald-600 hover:bg-emerald-700 disabled:bg-slate-200 disabled:text-slate-400 text-white text-[11px] font-bold transition-colors cursor-pointer disabled:cursor-not-allowed"
+                      >
+                        <RefreshCw className="w-3.5 h-3.5" />
+                        <span>{isAr ? 'تصفير الكاش المستحق' : 'Reset Cash Due'}</span>
+                      </button>
+                    )}
                   </div>
                   <div className="text-rose-700">
                     {isAr ? 'إجمالي غرامات الإلغاء (10%):' : 'Penalties:'} <strong>{selected.total_penalties ?? 0} ج.م</strong>

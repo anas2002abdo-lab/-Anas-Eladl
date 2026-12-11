@@ -195,6 +195,49 @@ export const api = {
   getPricing: () => request<any[]>('/api/pricing'),
   updatePricing: (id: string, body: Record<string, unknown>) =>
     request('/api/pricing/' + id, { method: 'PUT', body: JSON.stringify(body) }),
+  getCommissions: () =>
+    request<{
+      settings: {
+        captain_delivery_commission_pct: number;
+        default_merchant_commission_pct: number;
+        parcels_commission_pct: number;
+        rides_commission_pct: number;
+        travel_commission_pct: number;
+        cargo_commission_pct: number;
+        home_services_commission_pct: number;
+        market_commission_pct: number;
+        updated_by: string;
+        updated_at: string;
+      };
+      merchants: Array<{
+        id: string;
+        business_name_ar: string;
+        business_name_en: string;
+        merchant_type: string;
+        zone_name: string;
+        commission_rate: number;
+        verification_status: string;
+        orders_count: number;
+      }>;
+    }>('/api/admin/commissions'),
+  updateCommissions: (body: Record<string, unknown>) =>
+    request<{ ok: boolean; settings: Record<string, unknown> }>('/api/admin/commissions', {
+      method: 'PUT',
+      body: JSON.stringify(body),
+    }),
+  updateMerchantCommission: (merchantId: string, commission_rate: number) =>
+    request<{ ok: boolean; merchant_id: string; commission_rate: number }>(
+      `/api/admin/commissions/merchants/${encodeURIComponent(merchantId)}`,
+      {
+        method: 'PATCH',
+        body: JSON.stringify({ commission_rate }),
+      }
+    ),
+  bulkUpdateMerchantsCommission: (merchant_type: string, commission_rate: number) =>
+    request<{ ok: boolean; updated_count: number }>('/api/admin/commissions/merchants-bulk', {
+      method: 'PATCH',
+      body: JSON.stringify({ merchant_type, commission_rate }),
+    }),
   simulatePrice: (body: Record<string, unknown>) =>
     request<any>('/api/pricing/simulate', { method: 'POST', body: JSON.stringify(body) }),
   getDispatchConfig: () => request<any>('/api/dispatch-config'),
@@ -2932,6 +2975,18 @@ export const api = {
     request<{ ok: boolean; restored_count: number }>('/api/admin/rapid-pricing/undo', {
       method: 'POST',
       body: JSON.stringify(body),
+    }),
+  resetCaptainCashDue: (captainId: string, note?: string) =>
+    request<{
+      ok: boolean;
+      captain_id: string;
+      captain_name: string;
+      previous_amount: number;
+      cash_on_hand: number;
+      cash_due_to_platform: number;
+    }>(`/api/admin/captains/${encodeURIComponent(captainId)}/reset-cash-due`, {
+      method: 'POST',
+      body: JSON.stringify({ note: note || '' }),
     }),
 };
 

@@ -1,12 +1,17 @@
 import React, { useEffect, useState } from 'react';
 import {
   Banknote,
+  BarChart3,
   Bell,
+  Calendar,
   Camera,
   Car,
   CheckCircle2,
+  ChevronLeft,
   ClipboardCheck,
   ClipboardList,
+  Clock,
+  Coins,
   CreditCard,
   Eye,
   EyeOff,
@@ -20,11 +25,14 @@ import {
   Navigation,
   Package,
   Phone,
+  Play,
+  Power,
   Receipt,
   RefreshCw,
   Settings,
   ShieldAlert,
   Smartphone,
+  Star,
   Store,
   Trash2,
   Truck,
@@ -108,7 +116,8 @@ export const CaptainMobilePreview: React.FC<Props> = ({ lang, captains, orders, 
   const [gpsLng, setGpsLng] = useState<number>(31.9369);
   const [gpsUpdatedAt, setGpsUpdatedAt] = useState<string | null>(null);
   const [autoGps, setAutoGps] = useState<boolean>(true);
-  const [showGpsMap, setShowGpsMap] = useState<boolean>(true);
+  const [showGpsMap, setShowGpsMap] = useState<boolean>(false);
+  const [expandedHomeOrderId, setExpandedHomeOrderId] = useState<string | null>(null);
   const [locatingGps, setLocatingGps] = useState<boolean>(false);
   const [acceptingTripId, setAcceptingTripId] = useState<string | null>(null);
 
@@ -147,13 +156,19 @@ export const CaptainMobilePreview: React.FC<Props> = ({ lang, captains, orders, 
   const loadCaptainData = async (capId?: string) => {
     const targetId = capId || loggedCaptainId;
     if (!targetId) return;
-    const [allOrders, allParcels, allTrips, notifs, capSettlements] = await Promise.all([
+    const [meRes, allOrders, allParcels, allTrips, notifs, capSettlements] = await Promise.all([
+      api.getMe().catch(() => null),
       api.getOrders().catch(() => []),
       api.getParcels().catch(() => []),
       api.getTrips().catch(() => []),
       api.getMobileNotifications('captain', targetId).catch(() => []),
       api.getCaptainSettlements(targetId).catch(() => ({ settlements: [] })),
     ]);
+    if (meRes?.authenticated && meRes.user?.actorType === 'captain') {
+      setLoggedInCaptainProfile(meRes.user as CaptainRecord);
+      const wb = Number((meRes.user as any).wallet_balance);
+      if (Number.isFinite(wb)) setLiveWalletBalance(wb);
+    }
     setLocalOrders(allOrders || []);
     setParcels(allParcels || []);
     setTrips(allTrips || []);
@@ -440,7 +455,7 @@ export const CaptainMobilePreview: React.FC<Props> = ({ lang, captains, orders, 
     const next = activeCaptain.availability_status === 'available' ? 'offline' : 'available';
     try {
       await api.setCaptainAvailability(activeCaptain.id, next);
-      await onRefreshCore();
+      await Promise.all([loadCaptainData(activeCaptain.id), onRefreshCore()]);
       onNotify(
         next === 'available'
           ? isAr
@@ -710,14 +725,48 @@ export const CaptainMobilePreview: React.FC<Props> = ({ lang, captains, orders, 
   );
   const openOrders = captainOrders.filter((o) => o.status !== 'delivered' && o.status !== 'cancelled');
   const completedOrders = captainOrders.filter((o) => o.status === 'delivered');
-  const todayIso = new Date().toISOString().slice(0, 10);
-  const completedToday = completedOrders.filter((o) => String(o.created_at || '').slice(0, 10) === todayIso);
-  const todayDisplayedCompleted = completedToday.length > 0 ? completedToday : completedOrders;
+  const cairoTodayIso =
+    activeCaptain?.today_date_cairo ||
+    (() => {
+      try {
+        return new Intl.DateTimeFormat('en-CA', {
+          timeZone: 'Africa/Cairo',
+          year: 'numeric',
+          month: '2-digit',
+          day: '2-digit',
+        }).format(new Date());
+      } catch {
+        return new Date().toISOString().slice(0, 10);
+      }
+    })();
+  const completedToday = completedOrders.filter((o) => {
+    const rawTs = String((o as any).delivered_at || (o as any).updated_at || o.created_at || '');
+    if (!rawTs) return false;
+    const d = new Date(rawTs.includes('T') ? rawTs : `${rawTs.replace(' ', 'T')}Z`);
+    if (Number.isNaN(d.getTime())) return rawTs.slice(0, 10) === cairoTodayIso;
+    try {
+      const cairoStr = new Intl.DateTimeFormat('en-CA', {
+        timeZone: 'Africa/Cairo',
+        year: 'numeric',
+        month: '2-digit',
+        day: '2-digit',
+      }).format(d);
+      return cairoStr === cairoTodayIso;
+    } catch {
+      return rawTs.slice(0, 10) === cairoTodayIso;
+    }
+  });
+  const todayDisplayedCompleted = completedToday;
   const todayCompletedTotal = todayDisplayedCompleted.reduce((sum, o) => sum + Number(o.total_amount || 0), 0);
   const todayDeliveryFees = todayDisplayedCompleted.reduce((sum, o) => sum + Number(o.delivery_fee || 0), 0);
+  const todayOrdersCount = Number(activeCaptain?.today_orders_count ?? completedToday.length);
+  const todayEarningsAmount = Number(activeCaptain?.today_earnings ?? todayDeliveryFees);
+  const cashDueToPlatform = Number(activeCaptain?.cash_due_to_platform ?? activeCaptain?.cash_on_hand ?? 0);
+  const ratingCount = Number(activeCaptain?.rating_count ?? activeCaptain?.completed_count ?? 0);
+  const currentWalletBal = liveWalletBalance ?? Number((activeCaptain as any)?.wallet_balance ?? 0);
 
   const captainParcels = parcels.filter((p) => p.status !== 'delivered');
-  const cashPct = activeCaptain ? Math.min(100, Math.round((activeCaptain.cash_on_hand / activeCaptain.cash_limit) * 100)) : 0;
+  const cashPct = activeCaptain ? Math.min(100, Math.round((cashDueToPlatform / Math.max(1, activeCaptain.cash_limit || 1000)) * 100)) : 0;
   const captainSettlements = settlements.filter(
     (s) => s.beneficiary_type === 'captain' && (!activeCaptain || s.beneficiary_name === activeCaptain.full_name)
   );
@@ -739,10 +788,10 @@ export const CaptainMobilePreview: React.FC<Props> = ({ lang, captains, orders, 
     icon: React.FC<{ className?: string }>;
     badge?: number;
   }> = [
-    { id: 'home', label: isAr ? 'الرئيسية' : 'Home', icon: Home, badge: openOrders.length },
-    { id: 'orders', label: isAr ? 'أوردرات اليوم' : 'Today Orders', icon: ClipboardList, badge: todayDisplayedCompleted.length },
-    { id: 'wallet', label: isAr ? 'المحفظة' : 'Wallet', icon: Wallet },
-    { id: 'profile', label: isAr ? 'الملف الشخصي' : 'Profile', icon: User },
+    { id: 'home', label: isAr ? 'الرئيسية' : 'Home', icon: Home },
+    { id: 'orders', label: isAr ? 'الطلبات' : 'Orders', icon: ClipboardList, badge: openOrders.length },
+    { id: 'wallet', label: isAr ? 'الإحصائيات' : 'Stats', icon: BarChart3 },
+    { id: 'profile', label: isAr ? 'حسابي' : 'Account', icon: User },
     ...(canPublishTravel
       ? [{ id: 'travel' as CaptainTab, label: isAr ? 'السفر' : 'Travel', icon: Car }]
       : []),
@@ -1634,50 +1683,51 @@ export const CaptainMobilePreview: React.FC<Props> = ({ lang, captains, orders, 
   }
 
   return (
-    <div className="flex flex-col min-h-[calc(100vh-140px)]">
-      <div className="flex-1 space-y-5 pb-6">
-        {/* Top Captain Brand Strip (Logo-Inspired Crimson & Amber) */}
-        <header className="sticky top-0 z-30 bg-gradient-to-l from-[#9E1C1E] via-[#B52325] to-[#C8431D] text-white rounded-xl border-b-2 border-[#F5A623]/80 shadow-sm px-3.5 sm:px-4 py-2.5 flex items-center justify-between gap-3">
-          <div className="flex items-center gap-3 min-w-0">
-            <img
-              src="/assets/aistudio/Picsart_25-11-19_14-05-26-471_82d5a262.jpg"
-              alt={isAr ? 'شعار اطلبها' : 'Otlobha Logo'}
-              className="w-10 h-10 sm:w-11 sm:h-11 rounded-xl bg-white object-contain p-0.5 shrink-0 ring-1 ring-amber-200/80 shadow-sm"
-            />
-            <div className="min-w-0">
-              <p className="text-[11px] text-amber-200 font-semibold truncate">
-                {isAr ? 'اطلبها كابتن' : 'Otlobha Captain'} · {activeCaptain.full_name}
-              </p>
-              <h2 className="text-sm sm:text-base font-bold truncate leading-tight">
-                {tab === 'home' && (isAr ? 'الرئيسية — الطلبات المفتوحة والعمل' : 'Home & Active Orders')}
-                {tab === 'orders' && (isAr ? 'أوردرات اليوم (المفتوحة والتي تمت)' : 'Today Orders')}
-                {tab === 'wallet' && (isAr ? 'محفظة الطيار — الرصيد والعمولات وشات الشحن' : 'Captain Wallet')}
-                {tab === 'pos' && (isAr ? 'فواتير العملاء والطباعة بالبلوتوث' : 'Customer Invoices & Printer')}
-                {tab === 'settlement' && (isAr ? 'التسوية وحساب الكاش والأرباح' : 'Settlement & Earnings')}
-                {tab === 'profile' && (isAr ? 'الملف الشخصي والمركبة والمستندات' : 'Profile & KYC')}
-                {tab === 'travel' && (isAr ? 'نشر وإدارة إعلانات رحلات السفر' : 'Travel Announcements')}
-              </h2>
+    <div className="flex flex-col min-h-[calc(100vh-140px)] bg-[#F5F6FA] rounded-3xl">
+      <div className="flex-1 space-y-4 pb-6">
+        {/* Top Curved Otlobha Crimson Brand Header (Reference Design) */}
+        <header className="sticky top-0 z-30 bg-gradient-to-b from-[#A92224] to-[#86191B] text-white rounded-b-[28px] shadow-md px-4 sm:px-5 py-3.5 flex items-center justify-between gap-3">
+          {/* Right (RTL Start): Wallet Icon + Balance */}
+          <button
+            type="button"
+            onClick={() => {
+              setTab('wallet');
+              setShowInbox(false);
+              setShowSettings(false);
+            }}
+            className="flex items-center gap-3 text-start hover:opacity-95 transition-opacity min-w-0"
+          >
+            <div className="w-11 h-11 rounded-2xl bg-white/15 border border-white/20 flex items-center justify-center shrink-0">
+              <Wallet className="w-6 h-6 text-white" />
             </div>
-          </div>
+            <div className="min-w-0">
+              <p className="text-[11px] text-white/80 font-semibold leading-tight">
+                {isAr ? 'المحفظة' : 'Wallet'}
+              </p>
+              <p className="text-base sm:text-lg font-black tabular-nums leading-tight mt-0.5 truncate">
+                {currentWalletBal.toFixed(2)}{' '}
+                <span className="text-xs font-bold text-[#F5A623]">{isAr ? 'ج.م' : 'EGP'}</span>
+              </p>
+            </div>
+          </button>
 
+          {/* Left (RTL End): Divider + Settings Gear + Notifications Bell with Badge */}
           <div className="flex items-center gap-2 shrink-0">
+            <div className="h-7 w-px bg-white/25 mx-1 hidden sm:block" />
             <button
               type="button"
               onClick={() => {
-                setTab('wallet');
+                setShowSettings(!showSettings);
                 setShowInbox(false);
-                setShowSettings(false);
               }}
-              className={`flex items-center gap-1.5 px-3 py-2 rounded-xl text-xs font-extrabold min-h-[42px] whitespace-nowrap transition-colors border tabular-nums ${
-                tab === 'wallet'
-                  ? 'bg-emerald-400 text-slate-950 border-emerald-300'
-                  : 'bg-slate-950/75 hover:bg-slate-900 text-emerald-300 border-emerald-400/40'
+              aria-label={isAr ? 'الإعدادات' : 'Settings'}
+              className={`w-10 h-10 rounded-xl flex items-center justify-center transition-colors border ${
+                showSettings
+                  ? 'bg-white text-[#A92224] border-white'
+                  : 'bg-white/15 hover:bg-white/25 text-white border-white/20'
               }`}
             >
-              <Wallet className="w-4 h-4 shrink-0" />
-              <span>
-                {(liveWalletBalance ?? Number((activeCaptain as any).wallet_balance ?? 0)).toFixed(0)} ج.م
-              </span>
+              <Settings className="w-5 h-5" />
             </button>
 
             <button
@@ -1687,36 +1737,18 @@ export const CaptainMobilePreview: React.FC<Props> = ({ lang, captains, orders, 
                 setShowSettings(false);
               }}
               aria-label={isAr ? 'الإشعارات' : 'Notifications'}
-              className={`relative flex items-center gap-1.5 px-3 py-2 rounded-xl text-xs font-semibold min-h-[42px] whitespace-nowrap transition-colors border ${
+              className={`relative w-10 h-10 rounded-xl flex items-center justify-center transition-colors border ${
                 showInbox
                   ? 'bg-white text-[#A92224] border-white'
                   : 'bg-white/15 hover:bg-white/25 text-white border-white/20'
               }`}
             >
-              <Bell className={`w-4 h-4 ${showInbox ? 'text-[#A92224]' : 'text-amber-200'}`} />
-              <span className="hidden sm:inline">{isAr ? 'الإشعارات' : 'Alerts'}</span>
+              <Bell className="w-5 h-5" />
               {unreadCount > 0 && (
-                <span className="px-1.5 py-0.5 bg-[#F5A623] text-slate-950 rounded-full text-[10px] font-extrabold tabular-nums">
+                <span className="absolute -top-1.5 -end-1.5 min-w-[20px] h-5 px-1 bg-[#F5A623] text-slate-950 rounded-full text-[10px] font-black flex items-center justify-center tabular-nums ring-2 ring-[#86191B]">
                   {unreadCount}
                 </span>
               )}
-            </button>
-
-            <button
-              type="button"
-              onClick={() => {
-                setShowSettings(!showSettings);
-                setShowInbox(false);
-              }}
-              aria-label={isAr ? 'الإعدادات' : 'Settings'}
-              className={`flex items-center gap-1.5 px-3 py-2 rounded-xl text-xs font-semibold min-h-[42px] whitespace-nowrap transition-colors border ${
-                showSettings
-                  ? 'bg-white text-[#A92224] border-white'
-                  : 'bg-white/15 hover:bg-white/25 text-white border-white/20'
-              }`}
-            >
-              <Settings className={`w-4 h-4 ${showSettings ? 'text-[#A92224]' : 'text-amber-200'}`} />
-              <span className="hidden sm:inline">{isAr ? 'الإعدادات' : 'Settings'}</span>
             </button>
           </div>
         </header>
@@ -1863,150 +1895,312 @@ export const CaptainMobilePreview: React.FC<Props> = ({ lang, captains, orders, 
           </div>
         )}
 
-        {/* TAB 1: HOME (الرئيسية — حالة العمل + الأوردرات المفتوحة + الطرود) */}
+        {/* TAB 1: HOME (الرئيسية — التصميم الجديد بهوية اطلبها) */}
         {tab === 'home' && activeCaptain && (
-          <div className="space-y-5">
-            {canPublishTravel && (
-              <button
-                type="button"
-                onClick={() => setTab('travel')}
-                className="w-full text-right bg-gradient-to-l from-indigo-700 to-indigo-900 hover:from-indigo-800 hover:to-indigo-950 text-white rounded-2xl p-4 shadow-sm flex items-center justify-between gap-3 transition"
-              >
-                <div className="flex items-center gap-3">
-                  <div className="w-11 h-11 rounded-xl bg-white/15 flex items-center justify-center shrink-0">
-                    <Car className="w-6 h-6 text-white" />
+          <div className="space-y-4 px-2 sm:px-3">
+            {/* 1) Hero Profile & Shift Control Card */}
+            <div className="bg-white rounded-3xl p-4 sm:p-5 shadow-[0_6px_22px_rgba(15,23,42,0.07)] border border-slate-100 space-y-4">
+              <div className="flex items-center justify-between gap-4">
+                <div className="min-w-0 flex-1 space-y-1.5">
+                  <h3 className="text-lg sm:text-xl font-black text-slate-900 truncate">
+                    {activeCaptain.full_name}
+                  </h3>
+                  <div className="flex items-center gap-1.5 text-sm">
+                    <Star className="w-4 h-4 fill-[#F5A623] text-[#F5A623] shrink-0" />
+                    <span className="font-black text-slate-900 tabular-nums">
+                      {Number(activeCaptain.rating_avg || 5).toFixed(2)}
+                    </span>
+                    <span className="text-xs font-semibold text-slate-500 tabular-nums">
+                      ({ratingCount} {isAr ? 'تقييم' : 'ratings'})
+                    </span>
                   </div>
-                  <div>
-                    <div className="text-sm font-bold">نشر إعلان رحلة سفر (خاص / عام)</div>
-                    <div className="text-xs text-indigo-100 mt-0.5">
-                      حدد خط السير ومكان التواجد وموعد الانطلاق وعدد الركاب والأجرة
-                    </div>
+                  <div className="flex items-center gap-1.5 text-xs font-bold">
+                    <MapPin
+                      className={`w-4 h-4 shrink-0 ${
+                        activeCaptain.availability_status === 'available' ? 'text-emerald-600' : 'text-slate-400'
+                      }`}
+                    />
+                    {activeCaptain.availability_status === 'available' ? (
+                      <p className="truncate">
+                        <span className="text-emerald-600 font-extrabold">{isAr ? 'متصل الآن' : 'Online'}</span>
+                        <span className="text-slate-700"> • {isAr ? 'جاهز لاستقبال الطلبات' : 'Ready for orders'}</span>
+                      </p>
+                    ) : (
+                      <p className="truncate">
+                        <span className="text-[#A92224] font-extrabold">{isAr ? 'غير متصل' : 'Offline'}</span>
+                        <span className="text-slate-500"> • {isAr ? 'متوقف حالياً' : 'Paused'}</span>
+                      </p>
+                    )}
                   </div>
                 </div>
-                <span className="px-3 py-1.5 rounded-xl bg-white text-indigo-900 text-xs font-bold shrink-0">
-                  فتح النشر
-                </span>
-              </button>
-            )}
-            {/* Availability & Quick Today Strip */}
-            <div className="grid grid-cols-1 lg:grid-cols-12 gap-4">
-              <div className="lg:col-span-5 bg-white border border-slate-200 rounded-2xl p-5 space-y-3">
-                <div className="flex items-center justify-between">
-                  <div>
-                    <h3 className="text-base font-bold text-slate-900">{activeCaptain.full_name}</h3>
-                    <p className="text-xs text-slate-500">
-                      {activeCaptain.vehicle_model} · {activeCaptain.plate_number}
-                    </p>
+
+                {/* Circular Avatar with Crimson Border + Gold Star Badge */}
+                <div className="relative shrink-0">
+                  <div className="w-[74px] h-[74px] rounded-full p-1 bg-[#FDF2F2] ring-2 ring-[#A92224] shadow-sm overflow-hidden flex items-center justify-center">
+                    <img
+                      src="/assets/aistudio/Picsart_25-11-19_14-05-26-471_82d5a262.jpg"
+                      alt={activeCaptain.full_name}
+                      className="w-full h-full rounded-full object-contain bg-white"
+                    />
                   </div>
-                  <Truck className="w-5 h-5 text-orange-600" />
+                  <span className="absolute -bottom-0.5 -start-0.5 w-6 h-6 rounded-full bg-[#F5A623] border-2 border-white flex items-center justify-center shadow">
+                    <Star className="w-3.5 h-3.5 fill-white text-white" />
+                  </span>
                 </div>
-
-                {activeCaptain.verification_status !== 'approved' && (
-                  <div className="p-3 bg-amber-50 border border-amber-200 rounded-xl text-xs text-amber-900 flex items-start gap-2">
-                    <ShieldAlert className="w-4 h-4 shrink-0 mt-0.5" />
-                    <div>
-                      <p className="font-bold">حالة الحساب: {activeCaptain.verification_status}</p>
-                      <p>لا يمكنك تفعيل «متاح للعمل» قبل اعتماد المستندات من لوحة Super Admin.</p>
-                    </div>
-                  </div>
-                )}
-
-                <button
-                  type="button"
-                  onClick={handleToggleAvailability}
-                  className={`w-full py-3 rounded-xl text-sm font-bold min-h-[44px] transition-colors ${
-                    activeCaptain.availability_status === 'available'
-                      ? 'bg-teal-600 hover:bg-teal-700 text-white'
-                      : 'bg-slate-900 hover:bg-slate-800 text-white'
-                  }`}
-                >
-                  {activeCaptain.availability_status === 'available'
-                    ? isAr
-                      ? 'متاح لاستقبال الطلبات (اضغط للإيقاف)'
-                      : 'Online (Tap to go Offline)'
-                    : isAr
-                    ? 'غير متصل (اضغط للبدء)'
-                    : 'Offline (Tap to go Online)'}
-                </button>
               </div>
 
-              <div className="lg:col-span-7 grid grid-cols-3 gap-3">
-                <button
-                  type="button"
-                  onClick={() => {
-                    setOrderFilter('open');
-                    setTab('orders');
-                  }}
-                  className="bg-white border border-slate-200 hover:border-orange-400 rounded-2xl p-4 text-start flex flex-col justify-between"
-                >
-                  <span className="text-xs text-slate-500">{isAr ? 'أوردرات مفتوحة الآن' : 'Open Orders'}</span>
-                  <span className="text-2xl font-bold text-orange-600 tabular-nums mt-2">{openOrders.length}</span>
-                  <span className="text-[11px] text-slate-500 mt-1">{isAr ? 'بانتظار الاستلام/التسليم' : 'Active'}</span>
-                </button>
-                <button
-                  type="button"
-                  onClick={() => {
-                    setOrderFilter('completed');
-                    setTab('orders');
-                  }}
-                  className="bg-white border border-slate-200 hover:border-teal-400 rounded-2xl p-4 text-start flex flex-col justify-between"
-                >
-                  <span className="text-xs text-slate-500">{isAr ? 'تمت اليوم' : 'Completed Today'}</span>
-                  <span className="text-2xl font-bold text-teal-700 tabular-nums mt-2">{todayDisplayedCompleted.length}</span>
-                  <span className="text-[11px] text-slate-500 mt-1 tabular-nums">{todayCompletedTotal} ج.م</span>
-                </button>
-                <button
-                  type="button"
-                  onClick={() => setTab('wallet')}
-                  className={`border rounded-2xl p-4 text-start flex flex-col justify-between transition-colors ${
-                    (liveWalletBalance ?? Number((activeCaptain as any).wallet_balance ?? 0)) <= 0
-                      ? 'bg-rose-50 border-rose-300 hover:border-rose-500'
-                      : 'bg-slate-950 border-slate-800 hover:border-emerald-400 text-white'
-                  }`}
-                >
-                  <span
-                    className={`text-xs font-bold ${
-                      (liveWalletBalance ?? Number((activeCaptain as any).wallet_balance ?? 0)) <= 0
-                        ? 'text-rose-700'
-                        : 'text-slate-300'
+              {activeCaptain.verification_status !== 'approved' && (
+                <div className="p-3 bg-amber-50 border border-amber-200 rounded-2xl text-xs text-amber-900 flex items-start gap-2">
+                  <ShieldAlert className="w-4 h-4 shrink-0 mt-0.5" />
+                  <div>
+                    <p className="font-bold">حالة الحساب: {activeCaptain.verification_status}</p>
+                    <p>لا يمكنك تفعيل «متاح للعمل» قبل اعتماد المستندات من لوحة Super Admin.</p>
+                  </div>
+                </div>
+              )}
+
+              {/* Bottom Controls Row: Segmented تشغيل / إيقاف + GPS ✓ Pill */}
+              <div className="flex items-center gap-2.5">
+                <div className="flex-1 h-12 p-1 rounded-full bg-slate-100 border border-slate-200 grid grid-cols-2 gap-1">
+                  <button
+                    type="button"
+                    onClick={() => {
+                      if (activeCaptain.availability_status !== 'available') handleToggleAvailability();
+                    }}
+                    className={`rounded-full flex items-center justify-center gap-1.5 text-xs sm:text-sm font-black transition-all ${
+                      activeCaptain.availability_status === 'available'
+                        ? 'bg-gradient-to-l from-emerald-600 to-emerald-500 text-white shadow-md shadow-emerald-600/25'
+                        : 'text-slate-500 hover:text-slate-800'
                     }`}
                   >
-                    {isAr ? 'محفظة الطيار' : 'Captain Wallet'}
-                  </span>
-                  <span
-                    className={`text-2xl font-black tabular-nums mt-2 ${
-                      (liveWalletBalance ?? Number((activeCaptain as any).wallet_balance ?? 0)) <= 0
-                        ? 'text-rose-600'
-                        : 'text-emerald-400'
+                    <Play className="w-4 h-4 fill-current" />
+                    <span>{isAr ? 'تشغيل' : 'Start'}</span>
+                  </button>
+                  <button
+                    type="button"
+                    onClick={() => {
+                      if (activeCaptain.availability_status === 'available') handleToggleAvailability();
+                    }}
+                    className={`rounded-full flex items-center justify-center gap-1.5 text-xs sm:text-sm font-black transition-all ${
+                      activeCaptain.availability_status !== 'available'
+                        ? 'bg-[#A92224] text-white shadow-md shadow-[#A92224]/25'
+                        : 'text-slate-700 hover:text-slate-950'
                     }`}
                   >
-                    {(liveWalletBalance ?? Number((activeCaptain as any).wallet_balance ?? 0)).toFixed(2)}
-                  </span>
-                  <span
-                    className={`text-[11px] font-semibold mt-1 ${
-                      (liveWalletBalance ?? Number((activeCaptain as any).wallet_balance ?? 0)) <= 0
-                        ? 'text-rose-600'
-                        : 'text-amber-300'
-                    }`}
-                  >
-                    {(liveWalletBalance ?? Number((activeCaptain as any).wallet_balance ?? 0)) <= 0
-                      ? 'متوقف · اضغط للشحن'
-                      : 'افتح المحفظة والشات'}
-                  </span>
+                    <Power className="w-4 h-4" />
+                    <span>{isAr ? 'إيقاف' : 'Stop'}</span>
+                  </button>
+                </div>
+
+                <button
+                  type="button"
+                  onClick={handleSyncMyGpsNow}
+                  disabled={locatingGps}
+                  className="h-12 px-3.5 rounded-full bg-slate-100 hover:bg-slate-200/80 border border-slate-200 flex items-center gap-1.5 text-xs font-black text-slate-900 shrink-0 transition-colors"
+                >
+                  <CheckCircle2 className={`w-4 h-4 ${locatingGps ? 'text-amber-500 animate-spin' : 'text-emerald-600'}`} />
+                  <span>GPS</span>
+                  <Navigation className="w-4 h-4 text-[#A92224]" />
                 </button>
               </div>
             </div>
 
-            {/* Live Captain GPS Location Card (All Captains) */}
-            <div className="bg-white border border-slate-200 rounded-2xl p-5 space-y-3">
+            {/* 2) 4-Column KPI Metrics Strip Card (Exact Reference Order + Midnight Cairo Reset) */}
+            <div className="bg-white rounded-3xl py-4 px-2 shadow-[0_6px_22px_rgba(15,23,42,0.07)] border border-slate-100 grid grid-cols-4 divide-x divide-x-reverse divide-slate-200/80 text-center">
+              <button
+                type="button"
+                onClick={() => {
+                  setOrderFilter('open');
+                  setTab('orders');
+                }}
+                className="px-1.5 flex flex-col items-center justify-between gap-1.5 hover:bg-red-50/40 rounded-xl py-1 transition-colors"
+              >
+                <ClipboardList className="w-6 h-6 text-[#A92224]" />
+                <span className="text-[11px] font-bold text-slate-700 leading-tight">
+                  {isAr ? 'الأوردرات المفتوحة' : 'Open Orders'}
+                </span>
+                <span className="text-lg sm:text-xl font-black text-[#A92224] tabular-nums">{openOrders.length}</span>
+              </button>
+
+              <button
+                type="button"
+                onClick={() => {
+                  setOrderFilter('completed');
+                  setTab('orders');
+                }}
+                className="px-1.5 flex flex-col items-center justify-between gap-1.5 hover:bg-slate-50 rounded-xl py-1 transition-colors"
+              >
+                <Calendar className="w-6 h-6 text-[#A92224]" />
+                <span className="text-[11px] font-bold text-slate-700 leading-tight">
+                  {isAr ? 'أوردرات اليوم' : 'Today Orders'}
+                </span>
+                <span className="text-lg sm:text-xl font-black text-slate-900 tabular-nums">{todayOrdersCount}</span>
+              </button>
+
+              <button
+                type="button"
+                onClick={() => setTab('wallet')}
+                className="px-1.5 flex flex-col items-center justify-between gap-1.5 hover:bg-amber-50/40 rounded-xl py-1 transition-colors"
+              >
+                <Coins className="w-6 h-6 text-[#F5A623]" />
+                <span className="text-[11px] font-bold text-slate-700 leading-tight">
+                  {isAr ? 'أرباح اليوم' : 'Today Earnings'}
+                </span>
+                <div className="leading-tight">
+                  <span className="text-base sm:text-lg font-black text-slate-900 tabular-nums block">
+                    {todayEarningsAmount.toFixed(2)}
+                  </span>
+                  <span className="text-[10px] font-bold text-slate-500">{isAr ? 'ج.م' : 'EGP'}</span>
+                </div>
+              </button>
+
+              <button
+                type="button"
+                onClick={() => setTab('settlement')}
+                className="px-1.5 flex flex-col items-center justify-between gap-1.5 hover:bg-emerald-50/40 rounded-xl py-1 transition-colors"
+              >
+                <Banknote className="w-6 h-6 text-emerald-600" />
+                <span className="text-[11px] font-bold text-slate-700 leading-tight">
+                  {isAr ? 'كاش مستحق للمنصة' : 'Cash Due'}
+                </span>
+                <div className="leading-tight">
+                  <span
+                    className={`text-base sm:text-lg font-black tabular-nums block ${
+                      cashDueToPlatform > 0 ? 'text-[#86191B]' : 'text-emerald-700'
+                    }`}
+                  >
+                    {cashDueToPlatform.toFixed(2)}
+                  </span>
+                  <span className="text-[10px] font-bold text-slate-500">{isAr ? 'ج.م' : 'EGP'}</span>
+                </div>
+              </button>
+            </div>
+
+            {/* 3) Open Orders Section (Soft Crimson Sub-Cards + "اذهب للعمل") */}
+            <div className="bg-white rounded-3xl p-4 sm:p-5 shadow-[0_6px_22px_rgba(15,23,42,0.07)] border border-slate-100 space-y-3">
+              <div className="flex items-center justify-between">
+                <div className="flex items-center gap-2">
+                  <h3 className="text-base font-black text-[#A92224]">
+                    {isAr ? 'الأوردرات المفتوحة' : 'Open Orders'}
+                  </h3>
+                  <span className="w-6 h-6 rounded-full bg-[#A92224] text-white text-xs font-black flex items-center justify-center tabular-nums">
+                    {openOrders.length}
+                  </span>
+                </div>
+                <button
+                  type="button"
+                  onClick={() => {
+                    setOrderFilter('all_today');
+                    setTab('orders');
+                  }}
+                  className="inline-flex items-center gap-0.5 text-xs font-extrabold text-slate-800 hover:text-[#A92224]"
+                >
+                  <span>{isAr ? 'عرض الكل' : 'View All'}</span>
+                  <ChevronLeft className="w-4 h-4 text-[#A92224]" />
+                </button>
+              </div>
+
+              {openOrders.length === 0 ? (
+                <div className="rounded-2xl bg-[#F5F6FA] border border-slate-200/80 py-6 px-4 text-center space-y-1.5">
+                  <p className="text-sm font-bold text-slate-800">
+                    {isAr ? 'لا توجد أوردرات مفتوحة حالياً' : 'No open orders right now'}
+                  </p>
+                  <p className="text-xs text-slate-500">
+                    {isAr
+                      ? 'تُحسب أرباح وأوردرات اليوم تلقائياً يومياً وتبدأ من جديد الساعة 12 منتصف الليل.'
+                      : 'Daily orders and earnings automatically reset at 12:00 AM.'}
+                  </p>
+                </div>
+              ) : (
+                <div className="space-y-2.5">
+                  {openOrders.map((o) => {
+                    const isExpanded = expandedHomeOrderId === o.id;
+                    const locationLabel = o.zone_name || o.address_landmark || o.merchant_name || 'المنزلة';
+                    return (
+                      <div
+                        key={o.id}
+                        className="rounded-2xl bg-[#FDF2F2] border border-[#F7D4D5] p-3.5 space-y-3"
+                      >
+                        <div className="flex items-center justify-between gap-3">
+                          <div className="min-w-0 flex-1 space-y-1">
+                            <p className="text-sm sm:text-base font-black text-slate-900 truncate tabular-nums">
+                              {isAr ? `طلب رقم #${o.order_number}` : `Order #${o.order_number}`}
+                            </p>
+                            <p className="text-xs font-bold text-slate-700 flex items-center gap-1 truncate">
+                              <MapPin className="w-3.5 h-3.5 text-[#A92224] shrink-0" />
+                              <span className="truncate">{locationLabel}</span>
+                            </p>
+                            <p className="text-[11px] font-semibold text-slate-500 flex items-center gap-1">
+                              <Clock className="w-3.5 h-3.5 shrink-0" />
+                              <span>{o.total_amount} ج.م · {o.status}</span>
+                            </p>
+                          </div>
+
+                          <div className="w-12 h-12 rounded-full bg-white border border-[#F7D4D5] p-1 shrink-0 hidden sm:flex items-center justify-center">
+                            <img
+                              src="/assets/aistudio/Picsart_25-11-19_14-05-26-471_82d5a262.jpg"
+                              alt="Otlobha"
+                              className="w-full h-full rounded-full object-contain"
+                            />
+                          </div>
+
+                          <button
+                            type="button"
+                            onClick={() => setExpandedHomeOrderId(isExpanded ? null : o.id)}
+                            className="px-4 py-2.5 rounded-2xl bg-gradient-to-b from-[#C82427] to-[#A92224] hover:from-[#A92224] hover:to-[#86191B] text-white shadow-md shadow-[#A92224]/25 flex flex-col items-center justify-center gap-0.5 shrink-0 min-w-[92px] transition-all"
+                          >
+                            <Navigation className="w-4 h-4" />
+                            <span className="text-xs font-black">
+                              {isExpanded ? (isAr ? 'إخفاء' : 'Hide') : isAr ? 'اذهب للعمل' : 'Go to Work'}
+                            </span>
+                          </button>
+                        </div>
+
+                        {isExpanded && (
+                          <div className="bg-white rounded-xl border border-slate-200 px-3 pt-1 pb-2 text-xs">
+                            {renderOrderCard(o)}
+                          </div>
+                        )}
+                      </div>
+                    );
+                  })}
+                </div>
+              )}
+            </div>
+
+            {canPublishTravel && (
+              <button
+                type="button"
+                onClick={() => setTab('travel')}
+                className="w-full text-right bg-gradient-to-l from-[#86191B] to-[#A92224] hover:opacity-95 text-white rounded-2xl p-4 shadow-sm flex items-center justify-between gap-3 transition"
+              >
+                <div className="flex items-center gap-3">
+                  <div className="w-11 h-11 rounded-xl bg-white/15 flex items-center justify-center shrink-0">
+                    <Car className="w-6 h-6 text-[#F5A623]" />
+                  </div>
+                  <div>
+                    <div className="text-sm font-bold">نشر إعلان رحلة سفر (خاص / عام)</div>
+                    <div className="text-xs text-white/80 mt-0.5">
+                      حدد خط السير ومكان التواجد وموعد الانطلاق وعدد الركاب والأجرة
+                    </div>
+                  </div>
+                </div>
+                <span className="px-3 py-1.5 rounded-xl bg-white text-[#A92224] text-xs font-black shrink-0">
+                  فتح النشر
+                </span>
+              </button>
+            )}
+
+            {/* Collapsible Live Captain GPS Location Card */}
+            <div className="bg-white border border-slate-200/80 rounded-2xl p-4 space-y-3 shadow-sm">
               <div className="flex flex-wrap items-center justify-between gap-3">
                 <div className="flex items-center gap-2.5">
-                  <div className="w-10 h-10 rounded-xl bg-indigo-50 text-indigo-700 flex items-center justify-center shrink-0">
+                  <div className="w-10 h-10 rounded-xl bg-[#FDF2F2] text-[#A92224] flex items-center justify-center shrink-0">
                     <Navigation className="w-5 h-5" />
                   </div>
                   <div>
                     <h3 className="text-sm font-bold text-slate-900">
-                      {isAr ? 'تتبع موقعك المباشر (GPS) في برنامج الطيارين' : 'Captain Live GPS Tracking'}
+                      {isAr ? 'خريطة الموقع والمسار المباشر (GPS)' : 'Captain Live GPS Map'}
                     </h3>
                     <p className="text-[11px] text-slate-500 font-mono-num" dir="ltr">
                       {gpsLat.toFixed(5)}, {gpsLng.toFixed(5)}
@@ -2022,29 +2216,20 @@ export const CaptainMobilePreview: React.FC<Props> = ({ lang, captains, orders, 
                   </label>
                   <button
                     type="button"
-                    onClick={handleSyncMyGpsNow}
-                    disabled={locatingGps}
-                    className="inline-flex items-center gap-1.5 px-3 py-1.5 bg-indigo-600 hover:bg-indigo-700 text-white rounded-lg text-xs font-bold"
-                  >
-                    <MapPin className="w-3.5 h-3.5" />
-                    <span>{locatingGps ? 'جاري التحديد...' : isAr ? 'تحديث موقعي GPS الآن' : 'Update My GPS'}</span>
-                  </button>
-                  <button
-                    type="button"
                     onClick={() => setShowGpsMap((v) => !v)}
-                    className="px-3 py-1.5 border border-slate-200 hover:bg-slate-50 rounded-lg text-xs font-semibold text-slate-700"
+                    className="px-3 py-1.5 border border-[#F7D4D5] bg-[#FDF2F2] hover:bg-red-100/70 rounded-lg text-xs font-bold text-[#A92224]"
                   >
-                    {showGpsMap ? (isAr ? 'إخفاء الخريطة' : 'Hide Map') : isAr ? 'ضبط على الخريطة' : 'Pick on Map'}
+                    {showGpsMap ? (isAr ? 'إخفاء الخريطة' : 'Hide Map') : isAr ? 'عرض الخريطة' : 'Show Map'}
                   </button>
                 </div>
               </div>
 
               {showGpsMap && (
                 <div className="space-y-2">
-                  <p className="text-xs text-indigo-800 bg-indigo-50 border border-indigo-200 rounded-lg px-3 py-2">
+                  <p className="text-xs text-[#86191B] bg-[#FDF2F2] border border-[#F7D4D5] rounded-lg px-3 py-2">
                     {isAr
-                      ? 'خريطة مسار التوصيل المباشر (Google Maps Route) — اضغط في أي مكان على الخريطة لتحديث إحداثيات الـ GPS الخاصة بك فورًا.'
-                      : 'Live Google Maps delivery route — click anywhere on the map to update your GPS coordinates.'}
+                      ? 'اضغط في أي مكان على الخريطة لتحديث إحداثيات الـ GPS الخاصة بك فوراً.'
+                      : 'Click anywhere on the map to update your GPS coordinates.'}
                   </p>
                   {(() => {
                     const activeRouteOrder =
@@ -2092,7 +2277,7 @@ export const CaptainMobilePreview: React.FC<Props> = ({ lang, captains, orders, 
               )}
             </div>
 
-            {/* Integrated Ride-Hailing Control Panel (اطلبها كابتن - نظام المشاوير) */}
+            {/* Integrated Ride-Hailing Control Panel */}
             <CaptainRidesPanel
               captain={activeCaptain}
               lang={lang}
@@ -2100,33 +2285,6 @@ export const CaptainMobilePreview: React.FC<Props> = ({ lang, captains, orders, 
               onRefreshCore={onRefreshCore}
               notify={onNotify}
             />
-
-            {/* Open Orders on Home */}
-            <div className="bg-white border border-slate-200 rounded-2xl p-5 space-y-3">
-              <div className="flex items-center justify-between">
-                <h3 className="text-base font-bold text-slate-900">
-                  {isAr ? 'الأوردرات المفتوحة والمتاحة للعمل الآن' : 'Open & Active Orders'}
-                </h3>
-                <button
-                  type="button"
-                  onClick={() => {
-                    setOrderFilter('all_today');
-                    setTab('orders');
-                  }}
-                  className="text-xs font-bold text-orange-600 hover:underline"
-                >
-                  {isAr ? 'عرض سجل أوردرات اليوم ←' : 'All Today Orders'}
-                </button>
-              </div>
-
-              {openOrders.length === 0 ? (
-                <p className="text-xs text-slate-500 py-3">
-                  {isAr ? 'لا توجد أوردرات مفتوحة حاليًا — يمكنك مراجعة أوردرات اليوم المكتملة من تبويب أوردرات اليوم.' : 'No open orders right now.'}
-                </p>
-              ) : (
-                <div className="divide-y divide-slate-100 text-xs">{openOrders.map(renderOrderCard)}</div>
-              )}
-            </div>
 
             {/* Active Parcels (OTP) */}
             <div className="bg-white border border-slate-200 rounded-2xl p-5 space-y-3">
@@ -2246,15 +2404,57 @@ export const CaptainMobilePreview: React.FC<Props> = ({ lang, captains, orders, 
           />
         )}
 
-        {/* TAB: STANDALONE GAME-STYLE CAPTAIN WALLET (المحفظة المستقلة وشات الشحن) */}
+        {/* TAB: STATS & WALLET (الإحصائيات اليومية + الكاش المستحق للمنصة + المحفظة) */}
         {tab === 'wallet' && activeCaptain && (
-          <CaptainWalletArcadePage
-            captainId={activeCaptain.id}
-            captainName={activeCaptain.full_name}
-            lang={lang}
-            onNotify={onNotify}
-            onBalanceChange={(bal) => setLiveWalletBalance(bal)}
-          />
+          <div className="space-y-4 px-2 sm:px-3">
+            <div className="bg-white border border-slate-200 rounded-3xl p-4 sm:p-5 shadow-sm space-y-3">
+              <div className="flex flex-wrap items-center justify-between gap-2">
+                <div>
+                  <h3 className="text-sm sm:text-base font-black text-slate-900">
+                    {isAr ? 'ملخص اليوم والكاش المستحق للمنصة' : 'Daily Stats & Cash Due'}
+                  </h3>
+                  <p className="text-[11px] text-slate-500 font-semibold">
+                    {isAr
+                      ? `يوم العمل الحالي (${cairoTodayIso}) — تبدأ أرباح وأوردرات اليوم من الصفر تلقائياً الساعة 12:00 منتصف الليل`
+                      : `Current day (${cairoTodayIso}) — resets automatically at 12:00 AM Cairo time`}
+                  </p>
+                </div>
+                <button
+                  type="button"
+                  onClick={() => setTab('settlement')}
+                  className="px-3 py-1.5 rounded-xl bg-[#FDF2F2] border border-[#F7D4D5] text-[#A92224] text-xs font-bold"
+                >
+                  {isAr ? 'سجل التسويات' : 'Settlements'}
+                </button>
+              </div>
+              <div className="grid grid-cols-3 gap-2.5 text-center">
+                <div className="rounded-2xl bg-[#FDF2F2] border border-[#F7D4D5] p-3">
+                  <p className="text-[11px] font-bold text-[#86191B]">{isAr ? 'أوردرات اليوم' : 'Today Orders'}</p>
+                  <p className="text-lg font-black text-[#A92224] tabular-nums mt-0.5">{todayOrdersCount}</p>
+                </div>
+                <div className="rounded-2xl bg-amber-50 border border-amber-200 p-3">
+                  <p className="text-[11px] font-bold text-amber-800">{isAr ? 'أرباح اليوم' : 'Today Earnings'}</p>
+                  <p className="text-lg font-black text-slate-900 tabular-nums mt-0.5">
+                    {todayEarningsAmount.toFixed(2)} <span className="text-[10px]">ج.م</span>
+                  </p>
+                </div>
+                <div className="rounded-2xl bg-emerald-50 border border-emerald-200 p-3">
+                  <p className="text-[11px] font-bold text-emerald-800">{isAr ? 'كاش مستحق للمنصة' : 'Cash Due'}</p>
+                  <p className="text-lg font-black text-emerald-700 tabular-nums mt-0.5">
+                    {cashDueToPlatform.toFixed(2)} <span className="text-[10px]">ج.م</span>
+                  </p>
+                </div>
+              </div>
+            </div>
+
+            <CaptainWalletArcadePage
+              captainId={activeCaptain.id}
+              captainName={activeCaptain.full_name}
+              lang={lang}
+              onNotify={onNotify}
+              onBalanceChange={(bal) => setLiveWalletBalance(bal)}
+            />
+          </div>
         )}
 
         {/* TAB 3: SETTLEMENT (التسوية وحساب الكاش والأرباح) */}
@@ -2503,33 +2703,38 @@ export const CaptainMobilePreview: React.FC<Props> = ({ lang, captains, orders, 
         )}
       </div>
 
-      {/* STICKY BOTTOM NAVIGATION BAR */}
+      {/* STICKY FLOATING 4-TAB BOTTOM NAVIGATION BAR (Reference Style) */}
       <nav
         aria-label={isAr ? 'شريط التنقل السفلي لتطبيق الطيار' : 'Captain Bottom Navigation'}
-        className="sticky bottom-0 z-30 bg-white/95 backdrop-blur border-t border-slate-200 rounded-t-2xl shadow-[0_-4px_20px_rgba(15,23,42,0.06)] px-2 sm:px-6 py-1.5"
+        className="sticky bottom-0 z-30 bg-white border-t border-slate-200/80 rounded-t-[26px] shadow-[0_-8px_24px_rgba(15,23,42,0.08)] px-2 sm:px-5 pt-1.5 pb-1"
       >
-        <div className={`grid gap-1 ${bottomNavItems.length === 6 ? 'grid-cols-6' : 'grid-cols-5'}`}>
+        <div className={`grid gap-1 ${bottomNavItems.length === 5 ? 'grid-cols-5' : 'grid-cols-4'}`}>
           {bottomNavItems.map((item) => {
             const Icon = item.icon;
-            const active = tab === item.id;
+            const active = tab === item.id || (item.id === 'wallet' && tab === 'settlement');
             return (
               <button
                 key={item.id}
                 type="button"
                 onClick={() => setTab(item.id)}
-                className={`relative flex flex-col items-center justify-center gap-1 py-2 px-1 rounded-xl min-h-[54px] transition-colors ${
-                  active ? 'text-[#A92224] bg-red-50/70 font-bold' : 'text-slate-600 hover:bg-slate-50 font-medium'
+                className={`relative flex flex-col items-center justify-center gap-1 pt-2 pb-1.5 px-1 rounded-t-2xl min-h-[56px] transition-all ${
+                  active ? 'text-[#A92224] bg-[#FDF2F2] font-black' : 'text-slate-600 hover:bg-slate-50 font-semibold'
                 }`}
               >
                 <div className="relative">
                   <Icon className="w-5 h-5" />
                   {typeof item.badge === 'number' && item.badge > 0 && (
-                    <span className="absolute -top-2 -end-2.5 min-w-[18px] h-[18px] px-1 bg-[#A92224] text-white rounded-full text-[10px] font-bold flex items-center justify-center tabular-nums">
+                    <span className="absolute -top-2 -end-2.5 min-w-[18px] h-[18px] px-1 bg-[#A92224] text-white rounded-full text-[10px] font-black flex items-center justify-center tabular-nums">
                       {item.badge}
                     </span>
                   )}
                 </div>
                 <span className="text-[11px] sm:text-xs whitespace-nowrap leading-none">{item.label}</span>
+                <span
+                  className={`h-[3px] w-10 rounded-full mt-0.5 transition-all ${
+                    active ? 'bg-[#A92224]' : 'bg-transparent'
+                  }`}
+                />
               </button>
             );
           })}

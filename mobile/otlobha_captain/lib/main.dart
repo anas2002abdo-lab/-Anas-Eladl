@@ -11,6 +11,7 @@ import 'package:shared_preferences/shared_preferences.dart';
 import 'package:web_socket_channel/io.dart';
 import 'package:web_socket_channel/web_socket_channel.dart';
 import 'core/api_client.dart';
+import 'core/captain_theme.dart';
 import 'core/push_notification_service.dart';
 import 'core/ws_backoff.dart';
 import 'screens/captain_home_screen.dart';
@@ -18,6 +19,7 @@ import 'screens/captain_login_screen.dart';
 import 'screens/captain_orders_screen.dart';
 import 'screens/captain_order_chat_screen.dart';
 import 'screens/captain_profile_screen.dart';
+import 'screens/captain_stats_screen.dart';
 import 'screens/captain_travel_screen.dart';
 import 'screens/captain_trip_chat_screen.dart';
 import 'screens/captain_wallet_chat_screen.dart';
@@ -65,20 +67,7 @@ class OtlobhaCaptainApp extends StatelessWidget {
         GlobalWidgetsLocalizations.delegate,
         GlobalCupertinoLocalizations.delegate,
       ],
-      theme: ThemeData(
-        useMaterial3: true,
-        colorScheme: ColorScheme.fromSeed(
-          seedColor: const Color(0xFFA92224),
-          primary: const Color(0xFFA92224),
-          secondary: const Color(0xFFF5A623),
-        ),
-        scaffoldBackgroundColor: const Color(0xFFF8FAFC),
-        appBarTheme: const AppBarTheme(
-          backgroundColor: Color(0xFFA92224),
-          foregroundColor: Colors.white,
-          elevation: 0,
-        ),
-      ),
+      theme: CaptainBrand.buildTheme(),
       home: const CaptainShell(),
     );
   }
@@ -96,8 +85,9 @@ class _CaptainShellState extends State<CaptainShell> with WidgetsBindingObserver
   final GlobalKey<ScaffoldState> _scaffoldKey = GlobalKey<ScaffoldState>();
   final List<int> _tabHistory = <int>[];
   DateTime? _lastBackPressAt;
-  int _index = 0; // 0: الرئيسية | 1: أوردرات اليوم | 2: الفواتير | 3: التسوية | 4: الملف الشخصي | (5: إعلانات السفر عند التفعيل)
+  int _index = 0; // 0: الرئيسية | 1: الطلبات | 2: الإحصائيات والمحفظة | 3: حسابي
   String _ordersInitialFilter = 'all';
+  int _statsInitialSection = 0;
 
   bool _isTruthyFlag(dynamic v) => v == true || v == 1 || v == '1' || v == 'true';
 
@@ -304,7 +294,7 @@ class _CaptainShellState extends State<CaptainShell> with WidgetsBindingObserver
             _activeCaptain = cachedCap;
             _loading = false;
           }
-          _index = savedTab.clamp(0, 4);
+          _index = savedTab.clamp(0, 3).toInt();
         });
         _connectRidesWs();
         unawaited(_loadAll());
@@ -1178,7 +1168,7 @@ class _CaptainShellState extends State<CaptainShell> with WidgetsBindingObserver
                       title: const Text('نشر وإدارة إعلانات السفر', style: TextStyle(fontWeight: FontWeight.bold)),
                       onTap: () {
                         Navigator.pop(ctx);
-                        _switchTab(4);
+                        _openTravelScreen();
                       },
                     ),
                   ListTile(
@@ -1186,7 +1176,7 @@ class _CaptainShellState extends State<CaptainShell> with WidgetsBindingObserver
                     title: const Text('الملف الشخصي والمركبة والمستندات'),
                     onTap: () {
                       Navigator.pop(ctx);
-                      setState(() => _index = 3);
+                      _switchTab(3);
                     },
                   ),
                   ListTile(
@@ -1217,6 +1207,246 @@ class _CaptainShellState extends State<CaptainShell> with WidgetsBindingObserver
     );
   }
 
+  Future<void> _openTravelScreen() async {
+    final cap = _activeCaptain;
+    if (cap == null) return;
+    await Navigator.push(
+      context,
+      MaterialPageRoute(
+        builder: (_) => Directionality(
+          textDirection: TextDirection.rtl,
+          child: Scaffold(
+            appBar: AppBar(
+              title: const Text('إعلانات رحلات السفر', style: TextStyle(fontWeight: FontWeight.w800)),
+            ),
+            body: CaptainTravelScreen(
+              api: api,
+              captain: cap,
+              onRefresh: _loadAll,
+            ),
+          ),
+        ),
+      ),
+    );
+    await _loadAll();
+  }
+
+  Widget _buildCurvedBrandHeader(Map<String, dynamic>? cap, int unread) {
+    final walletBal = (cap?['wallet_balance'] is num)
+        ? (cap!['wallet_balance'] as num).toDouble()
+        : (double.tryParse('${cap?['wallet_balance'] ?? 0}') ?? 0.0);
+
+    return Container(
+      decoration: const BoxDecoration(
+        gradient: LinearGradient(
+          begin: Alignment.topRight,
+          end: Alignment.bottomLeft,
+          colors: [CaptainBrand.crimsonBright, CaptainBrand.crimson, CaptainBrand.crimsonDark],
+        ),
+      ),
+      child: SafeArea(
+        bottom: false,
+        child: Column(
+          mainAxisSize: MainAxisSize.min,
+          children: [
+            Padding(
+              padding: const EdgeInsets.fromLTRB(14, 10, 14, 14),
+              child: Row(
+                children: [
+                  // Right side (RTL start): Wallet balance + icon
+                  Expanded(
+                    child: InkWell(
+                      onTap: () {
+                        setState(() => _statsInitialSection = 1);
+                        _switchTab(2);
+                      },
+                      borderRadius: BorderRadius.circular(14),
+                      child: Padding(
+                        padding: const EdgeInsets.symmetric(vertical: 2, horizontal: 4),
+                        child: Row(
+                          mainAxisSize: MainAxisSize.min,
+                          children: [
+                            Container(
+                              width: 40,
+                              height: 40,
+                              decoration: BoxDecoration(
+                                color: Colors.white.withValues(alpha: 0.16),
+                                borderRadius: BorderRadius.circular(13),
+                              ),
+                              child: const Icon(Icons.account_balance_wallet_rounded, color: Colors.white, size: 22),
+                            ),
+                            const SizedBox(width: 10),
+                            Flexible(
+                              child: Column(
+                                crossAxisAlignment: CrossAxisAlignment.start,
+                                mainAxisSize: MainAxisSize.min,
+                                children: [
+                                  const Text(
+                                    'المحفظة',
+                                    style: TextStyle(
+                                      color: Colors.white70,
+                                      fontSize: 11.5,
+                                      fontWeight: FontWeight.w700,
+                                    ),
+                                  ),
+                                  Text(
+                                    '${walletBal.toStringAsFixed(2)} ج.م',
+                                    maxLines: 1,
+                                    overflow: TextOverflow.ellipsis,
+                                    style: const TextStyle(
+                                      color: Colors.white,
+                                      fontSize: 17.5,
+                                      fontWeight: FontWeight.w900,
+                                      height: 1.15,
+                                    ),
+                                  ),
+                                ],
+                              ),
+                            ),
+                          ],
+                        ),
+                      ),
+                    ),
+                  ),
+                  // Subtle vertical divider
+                  Container(width: 1, height: 28, color: Colors.white24),
+                  const SizedBox(width: 6),
+                  // Settings gear
+                  IconButton(
+                    onPressed: _showCaptainSettingsSheet,
+                    tooltip: 'الإعدادات',
+                    icon: const Icon(Icons.settings_outlined, color: Colors.white, size: 24),
+                  ),
+                  Container(width: 1, height: 24, color: Colors.white24),
+                  const SizedBox(width: 4),
+                  // Notifications bell with unread badge
+                  IconButton(
+                    onPressed: _showNotificationsSheet,
+                    tooltip: 'الإشعارات',
+                    icon: Badge(
+                      backgroundColor: CaptainBrand.gold,
+                      textColor: const Color(0xFF1E293B),
+                      isLabelVisible: unread > 0,
+                      label: Text(
+                        '$unread',
+                        style: const TextStyle(fontWeight: FontWeight.w900, fontSize: 10.5),
+                      ),
+                      child: const Icon(Icons.notifications_none_rounded, color: Colors.white, size: 25),
+                    ),
+                  ),
+                ],
+              ),
+            ),
+            // Curved white/canvas lip creating the reference rounded header silhouette
+            Container(
+              height: 16,
+              decoration: const BoxDecoration(
+                color: CaptainBrand.canvas,
+                borderRadius: BorderRadius.vertical(top: Radius.circular(24)),
+              ),
+            ),
+          ],
+        ),
+      ),
+    );
+  }
+
+  Widget _buildFloatingBottomNav(int safeIndex, int openCount) {
+    final items = <({IconData icon, String label, int badge})>[
+      (icon: Icons.home_rounded, label: 'الرئيسية', badge: 0),
+      (icon: Icons.shopping_bag_rounded, label: 'الطلبات', badge: openCount),
+      (icon: Icons.bar_chart_rounded, label: 'الإحصائيات', badge: 0),
+      (icon: Icons.person_rounded, label: 'حسابي', badge: 0),
+    ];
+
+    return Container(
+      decoration: const BoxDecoration(
+        color: Colors.white,
+        borderRadius: BorderRadius.vertical(top: Radius.circular(26)),
+        boxShadow: [
+          BoxShadow(
+            color: Color(0x180F172A),
+            blurRadius: 20,
+            offset: Offset(0, -4),
+          ),
+        ],
+      ),
+      child: SafeArea(
+        top: false,
+        child: SizedBox(
+          height: 70,
+          child: Row(
+            children: List.generate(items.length, (i) {
+              final item = items[i];
+              final selected = safeIndex == i;
+              return Expanded(
+                child: InkWell(
+                  onTap: () {
+                    if (i == 2) setState(() => _statsInitialSection = 0);
+                    _switchTab(i);
+                  },
+                  child: AnimatedContainer(
+                    duration: const Duration(milliseconds: 180),
+                    margin: const EdgeInsets.symmetric(horizontal: 4),
+                    decoration: BoxDecoration(
+                      color: selected ? CaptainBrand.crimsonSoft : Colors.transparent,
+                      borderRadius: const BorderRadius.vertical(top: Radius.circular(18)),
+                      border: selected
+                          ? const Border(
+                              top: BorderSide(color: CaptainBrand.crimson, width: 1.2),
+                              left: BorderSide(color: CaptainBrand.crimsonBorder, width: 0.8),
+                              right: BorderSide(color: CaptainBrand.crimsonBorder, width: 0.8),
+                            )
+                          : null,
+                    ),
+                    child: Column(
+                      mainAxisAlignment: MainAxisAlignment.center,
+                      children: [
+                        const Spacer(),
+                        Badge(
+                          isLabelVisible: item.badge > 0,
+                          backgroundColor: CaptainBrand.crimson,
+                          textColor: Colors.white,
+                          label: Text('${item.badge}', style: const TextStyle(fontSize: 10, fontWeight: FontWeight.w800)),
+                          child: Icon(
+                            item.icon,
+                            size: 25,
+                            color: selected ? CaptainBrand.crimson : const Color(0xFF334155),
+                          ),
+                        ),
+                        const SizedBox(height: 3),
+                        Text(
+                          item.label,
+                          maxLines: 1,
+                          overflow: TextOverflow.ellipsis,
+                          style: TextStyle(
+                            fontSize: 11.5,
+                            fontWeight: selected ? FontWeight.w900 : FontWeight.w700,
+                            color: selected ? CaptainBrand.crimson : const Color(0xFF334155),
+                          ),
+                        ),
+                        const Spacer(),
+                        AnimatedContainer(
+                          duration: const Duration(milliseconds: 180),
+                          height: 3.5,
+                          width: selected ? 44 : 0,
+                          decoration: BoxDecoration(
+                            color: CaptainBrand.crimson,
+                            borderRadius: BorderRadius.circular(4),
+                          ),
+                        ),
+                      ],
+                    ),
+                  ),
+                ),
+              );
+            }),
+          ),
+        ),
+      ),
+    );
+  }
+
   @override
   Widget build(BuildContext context) {
     if (_activeCaptainId == null) {
@@ -1231,8 +1461,7 @@ class _CaptainShellState extends State<CaptainShell> with WidgetsBindingObserver
 
     final Map<String, dynamic>? cap = _activeCaptain;
     final bool canPublishTravel = _canPublishTravel(cap);
-    final int maxTabIndex = canPublishTravel ? 4 : 3;
-    final int safeIndex = _index.clamp(0, maxTabIndex);
+    final int safeIndex = _index.clamp(0, 3).toInt();
     final unread = _notifications.where((n) => n['is_read'] != true).length;
 
     final openCount = cap == null
@@ -1254,201 +1483,114 @@ class _CaptainShellState extends State<CaptainShell> with WidgetsBindingObserver
         textDirection: TextDirection.rtl,
         child: Scaffold(
           key: _scaffoldKey,
-          appBar: AppBar(
-          flexibleSpace: Container(
-            decoration: const BoxDecoration(
-              gradient: LinearGradient(
-                begin: Alignment.centerRight,
-                end: Alignment.centerLeft,
-                colors: [Color(0xFF9E1C1E), Color(0xFFB52325), Color(0xFFC8431D)],
-              ),
-              border: Border(
-                bottom: BorderSide(color: Color(0xFFF5A623), width: 2),
-              ),
-            ),
-          ),
-          title: Row(
+          backgroundColor: CaptainBrand.canvas,
+          body: Column(
             children: [
-              ClipRRect(
-                borderRadius: BorderRadius.circular(10),
-                child: Container(
-                  color: Colors.white,
-                  padding: const EdgeInsets.all(2),
-                  child: Image.asset('assets/images/otlobha_logo.jpg', width: 34, height: 34, fit: BoxFit.contain),
-                ),
-              ),
-              const SizedBox(width: 10),
-              const Expanded(
-                child: Text(
-                  'اطلبها كابتن – المنزلة',
-                  overflow: TextOverflow.ellipsis,
-                  style: TextStyle(fontWeight: FontWeight.bold, fontSize: 16),
-                ),
+              _buildCurvedBrandHeader(cap, unread),
+              Expanded(
+                child: (_loading && cap == null)
+                    ? Center(
+                        child: Column(
+                          mainAxisSize: MainAxisSize.min,
+                          children: [
+                            const CircularProgressIndicator(color: CaptainBrand.crimson),
+                            const SizedBox(height: 16),
+                            TextButton.icon(
+                              onPressed: () {
+                                api.resetConnectionPool();
+                                _loadAll();
+                              },
+                              icon: const Icon(Icons.refresh_rounded, size: 18),
+                              label: const Text('إعادة المحاولة'),
+                            ),
+                          ],
+                        ),
+                      )
+                    : cap == null
+                        ? Center(
+                            child: Padding(
+                              padding: const EdgeInsets.all(24),
+                              child: Column(
+                                mainAxisSize: MainAxisSize.min,
+                                children: [
+                                  const Icon(Icons.wifi_off_rounded, size: 48, color: Color(0xFF94A3B8)),
+                                  const SizedBox(height: 12),
+                                  const Text(
+                                    'تعذّر تحميل بيانات الطيار، تحقق من الاتصال بالإنترنت',
+                                    textAlign: TextAlign.center,
+                                    style: TextStyle(fontWeight: FontWeight.w700, color: Color(0xFF334155)),
+                                  ),
+                                  const SizedBox(height: 16),
+                                  ElevatedButton.icon(
+                                    onPressed: () {
+                                      api.resetConnectionPool();
+                                      _loadAll();
+                                    },
+                                    icon: const Icon(Icons.refresh_rounded),
+                                    label: const Text('إعادة المحاولة'),
+                                    style: ElevatedButton.styleFrom(
+                                      backgroundColor: CaptainBrand.crimson,
+                                      foregroundColor: Colors.white,
+                                    ),
+                                  ),
+                                ],
+                              ),
+                            ),
+                          )
+                        : IndexedStack(
+                            index: safeIndex,
+                            children: [
+                              CaptainHomeScreen(
+                                api: api,
+                                captain: cap,
+                                orders: _orders,
+                                parcels: _parcels,
+                                trips: _trips,
+                                onRefresh: _loadAll,
+                                onOpenOrdersTab: (filter) => _switchTab(1, ordersFilter: filter),
+                                onOpenSettlementTab: () {
+                                  setState(() => _statsInitialSection = 0);
+                                  _switchTab(2);
+                                },
+                                onOpenTravelTab: canPublishTravel ? _openTravelScreen : null,
+                                onOpenWalletChat: () {
+                                  setState(() => _statsInitialSection = 1);
+                                  _switchTab(2);
+                                },
+                              ),
+                              CaptainOrdersScreen(
+                                api: api,
+                                captain: cap,
+                                orders: _orders,
+                                onRefresh: _loadAll,
+                                initialFilter: _ordersInitialFilter,
+                              ),
+                              CaptainStatsScreen(
+                                api: api,
+                                captain: cap,
+                                orders: _orders,
+                                onRefresh: _loadAll,
+                                initialSection: _statsInitialSection,
+                              ),
+                              CaptainProfileScreen(
+                                api: api,
+                                captain: cap,
+                                onCaptainSelected: (id) {
+                                  setState(() => _activeCaptainId = id);
+                                  _loadAll();
+                                },
+                                onRefresh: _loadAll,
+                                onLogout: _logout,
+                                onDeleteAccount: _showDeleteAccountSheet,
+                                onOpenTravelScreen: canPublishTravel ? _openTravelScreen : null,
+                              ),
+                            ],
+                          ),
               ),
             ],
           ),
-          actions: [
-            if (cap != null)
-              IconButton(
-                onPressed: _openWalletChat,
-                tooltip: 'محفظة الطيار وشات الشحن',
-                icon: const Icon(Icons.account_balance_wallet_rounded),
-              ),
-            IconButton(
-              onPressed: _showNotificationsSheet,
-              tooltip: 'الإشعارات',
-              icon: Badge(
-                backgroundColor: const Color(0xFFF5A623),
-                textColor: Colors.black,
-                isLabelVisible: unread > 0,
-                label: Text('$unread'),
-                child: const Icon(Icons.notifications_outlined),
-              ),
-            ),
-            IconButton(
-              onPressed: _showCaptainSettingsSheet,
-              tooltip: 'الإعدادات',
-              icon: const Icon(Icons.settings_outlined),
-            ),
-          ],
+          bottomNavigationBar: _buildFloatingBottomNav(safeIndex, openCount),
         ),
-        body: (_loading && cap == null)
-            ? Center(
-                child: Column(
-                  mainAxisSize: MainAxisSize.min,
-                  children: [
-                    const CircularProgressIndicator(),
-                    const SizedBox(height: 16),
-                    TextButton.icon(
-                      onPressed: () {
-                        api.resetConnectionPool();
-                        _loadAll();
-                      },
-                      icon: const Icon(Icons.refresh_rounded, size: 18),
-                      label: const Text('إعادة المحاولة'),
-                    ),
-                  ],
-                ),
-              )
-            : cap == null
-                ? Center(
-                    child: Padding(
-                      padding: const EdgeInsets.all(24),
-                      child: Column(
-                        mainAxisSize: MainAxisSize.min,
-                        children: [
-                          const Icon(Icons.wifi_off_rounded, size: 48, color: Color(0xFF94A3B8)),
-                          const SizedBox(height: 12),
-                          const Text(
-                            'تعذّر تحميل بيانات الطيار، تحقق من الاتصال بالإنترنت',
-                            textAlign: TextAlign.center,
-                            style: TextStyle(fontWeight: FontWeight.w700, color: Color(0xFF334155)),
-                          ),
-                          const SizedBox(height: 16),
-                          ElevatedButton.icon(
-                            onPressed: () {
-                              api.resetConnectionPool();
-                              _loadAll();
-                            },
-                            icon: const Icon(Icons.refresh_rounded),
-                            label: const Text('إعادة المحاولة'),
-                            style: ElevatedButton.styleFrom(
-                              backgroundColor: const Color(0xFFA92224),
-                              foregroundColor: Colors.white,
-                            ),
-                          ),
-                        ],
-                      ),
-                    ),
-                  )
-                : IndexedStack(
-                    index: safeIndex,
-                    children: [
-                      CaptainHomeScreen(
-                        api: api,
-                        captain: cap,
-                        orders: _orders,
-                        parcels: _parcels,
-                        trips: _trips,
-                        onRefresh: _loadAll,
-                        onOpenOrdersTab: (filter) => _switchTab(1, ordersFilter: filter),
-                        onOpenSettlementTab: () => _switchTab(2),
-                        onOpenTravelTab: canPublishTravel ? () => _switchTab(4) : null,
-                        onOpenWalletChat: _openWalletChat,
-                      ),
-                      CaptainOrdersScreen(
-                        api: api,
-                        captain: cap,
-                        orders: _orders,
-                        onRefresh: _loadAll,
-                        initialFilter: _ordersInitialFilter,
-                      ),
-                      CaptainWalletChatScreen(
-                        api: api,
-                        captainId: cap['id'].toString(),
-                        captainName: (cap['full_name'] ?? 'الكابتن').toString(),
-                        embedded: true,
-                      ),
-                      CaptainProfileScreen(
-                        api: api,
-                        captain: cap,
-                        onCaptainSelected: (id) {
-                          setState(() => _activeCaptainId = id);
-                          _loadAll();
-                        },
-                        onRefresh: _loadAll,
-                        onLogout: _logout,
-                        onDeleteAccount: _showDeleteAccountSheet,
-                      ),
-                      if (canPublishTravel)
-                        CaptainTravelScreen(
-                          api: api,
-                          captain: cap,
-                          onRefresh: _loadAll,
-                        ),
-                    ],
-                  ),
-        bottomNavigationBar: NavigationBar(
-          selectedIndex: safeIndex,
-          onDestinationSelected: (i) => _switchTab(i),
-          destinations: [
-            NavigationDestination(
-              icon: Badge(
-                isLabelVisible: openCount > 0,
-                label: Text('$openCount'),
-                child: const Icon(Icons.home_outlined),
-              ),
-              selectedIcon: Badge(
-                isLabelVisible: openCount > 0,
-                label: Text('$openCount'),
-                child: const Icon(Icons.home),
-              ),
-              label: 'الرئيسية',
-            ),
-            const NavigationDestination(
-              icon: Icon(Icons.list_alt_outlined),
-              selectedIcon: Icon(Icons.list_alt),
-              label: 'الأوردرات',
-            ),
-            const NavigationDestination(
-              icon: Icon(Icons.account_balance_wallet_outlined),
-              selectedIcon: Icon(Icons.account_balance_wallet),
-              label: 'المحفظة',
-            ),
-            const NavigationDestination(
-              icon: Icon(Icons.person_outline),
-              selectedIcon: Icon(Icons.person),
-              label: 'حسابي',
-            ),
-            if (canPublishTravel)
-              const NavigationDestination(
-                icon: Icon(Icons.commute_outlined),
-                selectedIcon: Icon(Icons.commute_rounded),
-                label: 'السفر',
-              ),
-          ],
-        ),
-      ),
       ),
     );
   }

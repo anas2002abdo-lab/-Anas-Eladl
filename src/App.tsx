@@ -110,6 +110,11 @@ function isAdminSecretRoute(pathname: string): boolean {
   return norm === ADMIN_SECRET_PATH || norm.startsWith(`${ADMIN_SECRET_PATH}/`);
 }
 
+function isCaptainRoute(pathname: string): boolean {
+  const norm = normalizePathname(pathname);
+  return norm === '/captain' || norm.startsWith('/captain/');
+}
+
 function extractPublicStoreSlug(pathname: string, search: string): string | null {
   const storeMatch = pathname.match(/^\/store\/([^/?#]+)/);
   if (storeMatch?.[1]) return decodeURIComponent(storeMatch[1]);
@@ -124,7 +129,11 @@ export default function App() {
   const [publicStoreSlug, setPublicStoreSlug] = useState<string | null>(() =>
     extractPublicStoreSlug(initialPathname, initialSearch)
   );
-  const initialPortal: PortalMode = isAdminSecretRoute(initialPathname) ? 'admin' : 'customer';
+  const initialPortal: PortalMode = isAdminSecretRoute(initialPathname)
+    ? 'admin'
+    : isCaptainRoute(initialPathname)
+    ? 'captain'
+    : 'customer';
   const [lang, setLang] = useState<Language>('ar');
   const [portalMode, setPortalMode] = useState<PortalMode>(initialPortal);
   const portalModeRef = useRef<PortalMode>(initialPortal);
@@ -207,6 +216,10 @@ export default function App() {
         setPortalMode('admin');
         return;
       }
+      if (isCaptainRoute(path)) {
+        setPortalMode('captain');
+        return;
+      }
       setPortalMode('customer');
       if (path !== '/' || search !== '' || hash !== '') {
         window.history.replaceState({}, '', '/');
@@ -223,9 +236,19 @@ export default function App() {
   }, [lang, isAr]);
 
   useEffect(() => {
+    if (portalMode !== 'captain') return;
+    api.getZones().then((z) => setZones(z || [])).catch(() => {});
+  }, [portalMode]);
+
+  useEffect(() => {
     if (typeof document === 'undefined') return;
     const isMerchantApp = portalMode === 'merchant';
-    document.title = isMerchantApp ? 'اطلبها للتجار – Otlobha Merchant' : 'اطلبها – Otlobha';
+    const isCaptainApp = portalMode === 'captain';
+    document.title = isCaptainApp
+      ? 'اطلبها كابتن – Otlobha Captain'
+      : isMerchantApp
+      ? 'اطلبها للتجار – Otlobha Merchant'
+      : 'اطلبها – Otlobha';
     const manifestLink = document.querySelector<HTMLLinkElement>('link[rel="manifest"]');
     if (manifestLink) {
       const targetHref = isMerchantApp ? '/manifest-merchant.webmanifest' : '/manifest.webmanifest';
@@ -646,6 +669,34 @@ export default function App() {
           }
         }}
       />
+    );
+  }
+
+  // Dedicated Captain Web App (/captain)
+  if (portalMode === 'captain') {
+    return (
+      <div className="min-h-screen bg-[#F5F6FA] text-slate-900">
+        <OfflineIndicator lang={lang} />
+        {toast && (
+          <div className="fixed top-3 inset-x-4 z-50 max-w-md mx-auto px-4 py-2.5 bg-teal-50 border border-teal-200 text-teal-900 rounded-xl text-xs font-semibold shadow-md flex items-center gap-2">
+            <CheckCircle2 className="w-4 h-4 text-teal-700 shrink-0" />
+            <span>{toast}</span>
+          </div>
+        )}
+        <main className="max-w-2xl w-full mx-auto px-1 sm:px-3 pt-1 sm:pt-3">
+          <CaptainMobilePreview
+            lang={lang}
+            captains={captains}
+            orders={orders}
+            zones={zones}
+            onRefreshCore={async () => {
+              const z = await api.getZones().catch(() => []);
+              if (Array.isArray(z) && z.length > 0) setZones(z);
+            }}
+            onNotify={notify}
+          />
+        </main>
+      </div>
     );
   }
 

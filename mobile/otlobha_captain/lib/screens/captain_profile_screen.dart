@@ -1,6 +1,7 @@
 import 'dart:convert';
 import 'package:flutter/material.dart';
 import '../core/api_client.dart';
+import '../core/captain_theme.dart';
 import 'register_kyc_screen.dart';
 
 class CaptainProfileScreen extends StatelessWidget {
@@ -10,6 +11,7 @@ class CaptainProfileScreen extends StatelessWidget {
   final Future<void> Function() onRefresh;
   final VoidCallback onLogout;
   final VoidCallback onDeleteAccount;
+  final VoidCallback? onOpenTravelScreen;
 
   const CaptainProfileScreen({
     super.key,
@@ -19,23 +21,29 @@ class CaptainProfileScreen extends StatelessWidget {
     required this.onRefresh,
     required this.onLogout,
     required this.onDeleteAccount,
+    this.onOpenTravelScreen,
   });
 
   Widget _docPreview(String? imageUrl) {
     if (imageUrl != null && imageUrl.startsWith('data:image')) {
       final idx = imageUrl.indexOf(',');
       if (idx != -1) {
-        return ClipRRect(
-          borderRadius: BorderRadius.circular(8),
-          child: Image.memory(base64Decode(imageUrl.substring(idx + 1)), width: 48, height: 42, fit: BoxFit.cover),
-        );
+        try {
+          return ClipRRect(
+            borderRadius: BorderRadius.circular(10),
+            child: Image.memory(base64Decode(imageUrl.substring(idx + 1)), width: 52, height: 46, fit: BoxFit.cover),
+          );
+        } catch (_) {}
       }
     }
     return Container(
-      width: 48,
-      height: 42,
-      decoration: BoxDecoration(color: Colors.grey.shade200, borderRadius: BorderRadius.circular(8)),
-      child: const Icon(Icons.description_outlined, color: Colors.black54),
+      width: 52,
+      height: 46,
+      decoration: BoxDecoration(
+        color: CaptainBrand.crimsonSoft,
+        borderRadius: BorderRadius.circular(10),
+      ),
+      child: const Icon(Icons.description_outlined, color: CaptainBrand.crimson),
     );
   }
 
@@ -43,130 +51,237 @@ class CaptainProfileScreen extends StatelessWidget {
   Widget build(BuildContext context) {
     final docs = (captain['documents'] as List?) ?? [];
     final username = captain['username']?.toString() ?? '';
+    final ratingAvg = (captain['rating_avg'] is num) ? (captain['rating_avg'] as num).toDouble() : 5.0;
+    final ratingCount = (captain['rating_count'] is num) ? (captain['rating_count'] as num).toInt() : 0;
 
-    return ListView(
-      padding: const EdgeInsets.all(16),
-      children: [
-        Card(
-          child: Padding(
-            padding: const EdgeInsets.all(14),
+    return RefreshIndicator(
+      color: CaptainBrand.crimson,
+      onRefresh: onRefresh,
+      child: ListView(
+        padding: const EdgeInsets.fromLTRB(16, 12, 16, 28),
+        children: [
+          // Profile Identity Card
+          Container(
+            padding: const EdgeInsets.all(18),
+            decoration: CaptainBrand.elevatedCard(radius: 24),
             child: Column(
               crossAxisAlignment: CrossAxisAlignment.start,
               children: [
                 Row(
                   children: [
-                    const CircleAvatar(
-                      backgroundColor: Color(0xFF0F172A),
-                      foregroundColor: Colors.white,
-                      child: Icon(Icons.person),
+                    Stack(
+                      clipBehavior: Clip.none,
+                      children: [
+                        Container(
+                          width: 68,
+                          height: 68,
+                          padding: const EdgeInsets.all(3),
+                          decoration: BoxDecoration(
+                            shape: BoxShape.circle,
+                            border: Border.all(color: CaptainBrand.crimson, width: 2.5),
+                            color: Colors.white,
+                          ),
+                          child: ClipOval(
+                            child: Image.asset('assets/images/otlobha_logo.jpg', fit: BoxFit.contain),
+                          ),
+                        ),
+                        Positioned(
+                          bottom: -2,
+                          left: -2,
+                          child: Container(
+                            width: 24,
+                            height: 24,
+                            decoration: BoxDecoration(
+                              color: CaptainBrand.gold,
+                              shape: BoxShape.circle,
+                              border: Border.all(color: Colors.white, width: 2),
+                            ),
+                            child: const Icon(Icons.star_rounded, color: Colors.white, size: 14),
+                          ),
+                        ),
+                      ],
                     ),
-                    const SizedBox(width: 10),
+                    const SizedBox(width: 14),
                     Expanded(
                       child: Column(
                         crossAxisAlignment: CrossAxisAlignment.start,
                         children: [
-                          Text('${captain['full_name']}', style: const TextStyle(fontWeight: FontWeight.bold, fontSize: 15)),
+                          Text(
+                            '${captain['full_name'] ?? 'كابتن اطلبها'}',
+                            style: const TextStyle(fontWeight: FontWeight.w900, fontSize: 17, color: CaptainBrand.ink),
+                          ),
                           if (username.isNotEmpty)
                             Text(
                               '@$username',
                               textDirection: TextDirection.ltr,
-                              style: const TextStyle(fontSize: 12, fontWeight: FontWeight.bold, color: Color(0xFFEA580C)),
+                              style: const TextStyle(fontSize: 12, fontWeight: FontWeight.w800, color: CaptainBrand.crimson),
                             ),
-                          Text('${captain['phone']} · ${captain['zone_name']}', style: const TextStyle(fontSize: 12, color: Colors.black54)),
+                          const SizedBox(height: 2),
+                          Text(
+                            '${captain['phone'] ?? ''} · ${captain['zone_name'] ?? 'المنزلة'}',
+                            style: const TextStyle(fontSize: 12, color: CaptainBrand.muted),
+                          ),
                         ],
                       ),
                     ),
                   ],
                 ),
-                const Divider(height: 20),
-                Text('المركبة: ${captain['vehicle_model']} · اللوحة: ${captain['plate_number']}', style: const TextStyle(fontSize: 13)),
-                const SizedBox(height: 4),
-                Text(
-                  'حالة التوثيق: ${captain['verification_status']}',
-                  style: const TextStyle(fontSize: 12, color: Color(0xFF0D9488), fontWeight: FontWeight.bold),
-                ),
-                const SizedBox(height: 12),
+                const Divider(height: 24, color: CaptainBrand.hairline),
                 Row(
-                  mainAxisAlignment: MainAxisAlignment.spaceAround,
                   children: [
-                    _StatCell(label: 'التقييم', value: '${captain['rating_avg']}'),
-                    _StatCell(label: 'القبول', value: '${captain['acceptance_rate']}%'),
-                    _StatCell(label: 'المكتملة', value: '${captain['completed_count']}'),
+                    const Icon(Icons.two_wheeler_rounded, size: 18, color: CaptainBrand.crimson),
+                    const SizedBox(width: 8),
+                    Expanded(
+                      child: Text(
+                        'المركبة: ${captain['vehicle_model'] ?? '—'} · اللوحة: ${captain['plate_number'] ?? '—'}',
+                        style: const TextStyle(fontSize: 13, fontWeight: FontWeight.w700, color: CaptainBrand.ink),
+                      ),
+                    ),
                   ],
+                ),
+                const SizedBox(height: 6),
+                Row(
+                  children: [
+                    const Icon(Icons.verified_user_rounded, size: 18, color: CaptainBrand.onlineGreen),
+                    const SizedBox(width: 8),
+                    Text(
+                      'حالة التوثيق: ${captain['verification_status'] == 'approved' ? 'معتمد ونشط' : captain['verification_status']}',
+                      style: const TextStyle(fontSize: 12.5, color: CaptainBrand.onlineGreenDark, fontWeight: FontWeight.w800),
+                    ),
+                  ],
+                ),
+                const SizedBox(height: 16),
+                Container(
+                  padding: const EdgeInsets.symmetric(vertical: 12),
+                  decoration: BoxDecoration(
+                    color: CaptainBrand.canvas,
+                    borderRadius: BorderRadius.circular(16),
+                  ),
+                  child: Row(
+                    mainAxisAlignment: MainAxisAlignment.spaceAround,
+                    children: [
+                      _StatCell(
+                        label: ratingCount > 0 ? 'التقييم ($ratingCount)' : 'التقييم',
+                        value: '★ ${ratingAvg.toStringAsFixed(2)}',
+                        valueColor: CaptainBrand.goldDark,
+                      ),
+                      Container(width: 1, height: 32, color: CaptainBrand.hairline),
+                      _StatCell(
+                        label: 'القبول',
+                        value: '${captain['acceptance_rate'] ?? 100}%',
+                        valueColor: CaptainBrand.onlineGreenDark,
+                      ),
+                      Container(width: 1, height: 32, color: CaptainBrand.hairline),
+                      _StatCell(
+                        label: 'المكتملة',
+                        value: '${captain['completed_count'] ?? 0}',
+                        valueColor: CaptainBrand.crimson,
+                      ),
+                    ],
+                  ),
                 ),
               ],
             ),
           ),
-        ),
-        const SizedBox(height: 10),
-        SizedBox(
-          width: double.infinity,
-          child: ElevatedButton.icon(
-            style: ElevatedButton.styleFrom(
-              backgroundColor: const Color(0xFFEA580C),
-              foregroundColor: Colors.white,
-              minimumSize: const Size.fromHeight(46),
+          const SizedBox(height: 12),
+
+          if (onOpenTravelScreen != null) ...[
+            SizedBox(
+              width: double.infinity,
+              child: ElevatedButton.icon(
+                style: ElevatedButton.styleFrom(
+                  backgroundColor: const Color(0xFF3730A3),
+                  foregroundColor: Colors.white,
+                  minimumSize: const Size.fromHeight(48),
+                  elevation: 0,
+                  shape: RoundedRectangleBorder(borderRadius: BorderRadius.circular(16)),
+                ),
+                onPressed: onOpenTravelScreen,
+                icon: const Icon(Icons.commute_rounded),
+                label: const Text('نشر وإدارة إعلانات رحلات السفر', style: TextStyle(fontWeight: FontWeight.w800)),
+              ),
             ),
-            onPressed: () async {
-              await Navigator.push(
-                context,
-                MaterialPageRoute(
-                  builder: (_) => RegisterKycScreen(
-                    api: api,
-                    onRegistered: (newId) {
-                      Navigator.pop(context);
-                      onCaptainSelected(newId);
-                      onRefresh();
-                    },
+            const SizedBox(height: 10),
+          ],
+
+          SizedBox(
+            width: double.infinity,
+            child: ElevatedButton.icon(
+              style: ElevatedButton.styleFrom(
+                backgroundColor: CaptainBrand.crimson,
+                foregroundColor: Colors.white,
+                minimumSize: const Size.fromHeight(48),
+                elevation: 0,
+                shape: RoundedRectangleBorder(borderRadius: BorderRadius.circular(16)),
+              ),
+              onPressed: () async {
+                await Navigator.push(
+                  context,
+                  MaterialPageRoute(
+                    builder: (_) => RegisterKycScreen(
+                      api: api,
+                      onRegistered: (newId) {
+                        Navigator.pop(context);
+                        onCaptainSelected(newId);
+                        onRefresh();
+                      },
+                    ),
+                  ),
+                );
+              },
+              icon: const Icon(Icons.person_add_alt_1_rounded),
+              label: const Text('تسجيل كابتن جديد ورفع صور المركبة (9 مستندات)', style: TextStyle(fontWeight: FontWeight.w800)),
+            ),
+          ),
+          const SizedBox(height: 10),
+          SizedBox(
+            width: double.infinity,
+            child: OutlinedButton.icon(
+              style: OutlinedButton.styleFrom(
+                foregroundColor: CaptainBrand.crimson,
+                side: const BorderSide(color: CaptainBrand.crimsonBorder, width: 1.4),
+                backgroundColor: Colors.white,
+                minimumSize: const Size.fromHeight(46),
+                shape: RoundedRectangleBorder(borderRadius: BorderRadius.circular(16)),
+              ),
+              onPressed: onLogout,
+              icon: const Icon(Icons.logout_rounded),
+              label: const Text('تسجيل الخروج', style: TextStyle(fontWeight: FontWeight.w800)),
+            ),
+          ),
+          const SizedBox(height: 6),
+          SizedBox(
+            width: double.infinity,
+            child: TextButton.icon(
+              style: TextButton.styleFrom(
+                foregroundColor: const Color(0xFF991B1B),
+                minimumSize: const Size.fromHeight(42),
+              ),
+              onPressed: onDeleteAccount,
+              icon: const Icon(Icons.delete_forever_outlined, size: 19),
+              label: const Text('حذف الحساب نهائيًا', style: TextStyle(fontWeight: FontWeight.w700)),
+            ),
+          ),
+          const SizedBox(height: 16),
+          Text(
+            'مستندات التوثيق وصور المركبة (${docs.length})',
+            style: const TextStyle(fontWeight: FontWeight.w900, fontSize: 15, color: CaptainBrand.ink),
+          ),
+          const SizedBox(height: 8),
+          ...docs.map((d) => Container(
+                margin: const EdgeInsets.only(bottom: 8),
+                decoration: CaptainBrand.elevatedCard(radius: 16),
+                child: ListTile(
+                  leading: _docPreview(d['image_url']?.toString()),
+                  title: Text('${d['label_ar']}', style: const TextStyle(fontSize: 13, fontWeight: FontWeight.w700)),
+                  subtitle: Text(
+                    'الحالة: ${d['review_status']}',
+                    style: const TextStyle(fontSize: 11.5, color: CaptainBrand.onlineGreenDark, fontWeight: FontWeight.w700),
                   ),
                 ),
-              );
-            },
-            icon: const Icon(Icons.person_add_alt_1),
-            label: const Text('تسجيل كابتن جديد ورفع صور المركبة (9 مستندات)'),
-          ),
-        ),
-        const SizedBox(height: 8),
-        SizedBox(
-          width: double.infinity,
-          child: OutlinedButton.icon(
-            style: OutlinedButton.styleFrom(
-              foregroundColor: Colors.red.shade700,
-              side: BorderSide(color: Colors.red.shade200),
-              minimumSize: const Size.fromHeight(44),
-            ),
-            onPressed: onLogout,
-            icon: const Icon(Icons.logout),
-            label: const Text('تسجيل الخروج'),
-          ),
-        ),
-        const SizedBox(height: 6),
-        SizedBox(
-          width: double.infinity,
-          child: TextButton.icon(
-            style: TextButton.styleFrom(
-              foregroundColor: const Color(0xFF991B1B),
-              minimumSize: const Size.fromHeight(42),
-            ),
-            onPressed: onDeleteAccount,
-            icon: const Icon(Icons.delete_forever_outlined, size: 19),
-            label: const Text(
-              'حذف الحساب نهائيًا',
-              style: TextStyle(fontWeight: FontWeight.w700),
-            ),
-          ),
-        ),
-        const SizedBox(height: 14),
-        Text('مستندات التوثيق وصور المركبة (${docs.length})', style: const TextStyle(fontWeight: FontWeight.bold, fontSize: 15)),
-        const SizedBox(height: 6),
-        ...docs.map((d) => Card(
-              child: ListTile(
-                leading: _docPreview(d['image_url']?.toString()),
-                title: Text('${d['label_ar']}', style: const TextStyle(fontSize: 13, fontWeight: FontWeight.w600)),
-                subtitle: Text('الحالة: ${d['review_status']}', style: const TextStyle(fontSize: 11, color: Color(0xFF0D9488))),
-              ),
-            )),
-      ],
+              )),
+        ],
+      ),
     );
   }
 }
@@ -174,16 +289,17 @@ class CaptainProfileScreen extends StatelessWidget {
 class _StatCell extends StatelessWidget {
   final String label;
   final String value;
+  final Color valueColor;
 
-  const _StatCell({required this.label, required this.value});
+  const _StatCell({required this.label, required this.value, required this.valueColor});
 
   @override
   Widget build(BuildContext context) {
     return Column(
       children: [
-        Text(label, style: const TextStyle(fontSize: 11, color: Colors.black54)),
-        const SizedBox(height: 2),
-        Text(value, style: const TextStyle(fontWeight: FontWeight.bold, fontSize: 15)),
+        Text(label, style: const TextStyle(fontSize: 11, color: CaptainBrand.muted, fontWeight: FontWeight.w600)),
+        const SizedBox(height: 3),
+        Text(value, style: TextStyle(fontWeight: FontWeight.w900, fontSize: 15.5, color: valueColor)),
       ],
     );
   }

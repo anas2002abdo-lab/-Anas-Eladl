@@ -216,6 +216,7 @@ class _CaptainWalletChatAdminScreenState extends State<_CaptainWalletChatAdminSc
   bool _loading = true;
   bool _busy = false;
   double _balance = 0;
+  double _cashOnHand = 0;
   List<Map<String, dynamic>> _messages = [];
   List<Map<String, dynamic>> _transactions = [];
 
@@ -236,8 +237,10 @@ class _CaptainWalletChatAdminScreenState extends State<_CaptainWalletChatAdminSc
     try {
       final data = await widget.api.fetchCaptainWalletDetail(widget.captainId);
       if (!mounted) return;
+      final capMap = data['captain'] is Map ? Map<String, dynamic>.from(data['captain'] as Map) : <String, dynamic>{};
       setState(() {
         _balance = (data['balance'] as num?)?.toDouble() ?? 0.0;
+        _cashOnHand = (capMap['cash_on_hand'] as num?)?.toDouble() ?? 0.0;
         _messages = ((data['messages'] as List?) ?? [])
             .whereType<Map>()
             .map((e) => Map<String, dynamic>.from(e))
@@ -251,6 +254,37 @@ class _CaptainWalletChatAdminScreenState extends State<_CaptainWalletChatAdminSc
       if (mounted) showAdminSnack(context, e.toString(), isError: true);
     } finally {
       if (mounted) setState(() => _loading = false);
+    }
+  }
+
+  Future<void> _confirmResetCashDue() async {
+    final ok = await showDialog<bool>(
+      context: context,
+      builder: (ctx) => Directionality(
+        textDirection: TextDirection.rtl,
+        child: AlertDialog(
+          title: const Text('تصفير الكاش المستحق للمنصة', style: TextStyle(fontWeight: FontWeight.w900, fontSize: 15)),
+          content: Text(
+            'هل تريد تصفير خانة الكاش المستحق للمنصة للطيار ${widget.captainName} من ${_cashOnHand.toStringAsFixed(2)} ج.م إلى 0.00 ج.م؟',
+          ),
+          actions: [
+            TextButton(onPressed: () => Navigator.pop(ctx, false), child: const Text('إلغاء')),
+            FilledButton(
+              style: FilledButton.styleFrom(backgroundColor: AdminPalette.emerald),
+              onPressed: () => Navigator.pop(ctx, true),
+              child: const Text('تأكيد التصفير'),
+            ),
+          ],
+        ),
+      ),
+    );
+    if (ok != true) return;
+    try {
+      await widget.api.resetCaptainCashDue(widget.captainId);
+      if (mounted) showAdminSnack(context, 'تم تصفير الكاش المستحق للمنصة بنجاح');
+      await _load();
+    } catch (e) {
+      if (mounted) showAdminSnack(context, e.toString(), isError: true);
     }
   }
 
@@ -424,6 +458,23 @@ class _CaptainWalletChatAdminScreenState extends State<_CaptainWalletChatAdminSc
                                     'الطيار متوقف تلقائياً عن استقبال الطلبات حتى شحن المحفظة',
                                     style: TextStyle(color: AdminPalette.danger, fontSize: 11, fontWeight: FontWeight.bold),
                                   ),
+                                const SizedBox(height: 6),
+                                Row(
+                                  children: [
+                                    Expanded(
+                                      child: Text(
+                                        'كاش مستحق للمنصة: ${_cashOnHand.toStringAsFixed(2)} ج.م',
+                                        style: TextStyle(color: p.ink, fontSize: 12, fontWeight: FontWeight.w800),
+                                      ),
+                                    ),
+                                    if (widget.user.hasAnyPermission(['captains.monitor', 'captains.review', 'settlements.approve', 'wallet.adjust_with_reason']))
+                                      TextButton.icon(
+                                        onPressed: _cashOnHand > 0 ? _confirmResetCashDue : null,
+                                        icon: const Icon(Icons.restart_alt_rounded, size: 15),
+                                        label: const Text('تصفير', style: TextStyle(fontSize: 12, fontWeight: FontWeight.w800)),
+                                      ),
+                                  ],
+                                ),
                               ],
                             ),
                           ),

@@ -97,12 +97,14 @@ import {
 import {
   creditOrAdjustCaptainWallet,
   deductCaptainWalletForCompletedWork,
+  getCaptainDailyStats,
   getCaptainWalletBalance,
   initCaptainWalletTables,
   isCaptainWalletEligibleForOrders,
   registerCaptainWalletRoutes,
 } from './src/server/captainWalletSystem.ts';
 import { registerRapidPricingRoutes } from './src/server/rapidPricingSystem.ts';
+import { getCommissionSettings, registerCommissionRoutes } from './src/server/commissionSystem.ts';
 import {
   type ProductAddonOption,
   formatOrderItemSummaryLine,
@@ -2333,11 +2335,21 @@ app.post('/api/dispatch/test', requireAuth, requirePermission('dispatch.manage')
 
 function sanitizeCaptain(c: Record<string, unknown>, docs?: Array<Record<string, unknown>>) {
   const { password_hash: _pw, ...rest } = c;
-  const walletBalance = getCaptainWalletBalance(String(c.id || ''));
+  const capId = String(c.id || '');
+  const walletBalance = getCaptainWalletBalance(capId);
+  const daily = getCaptainDailyStats(capId);
+  const cashDue = Number(Number(c.cash_on_hand || 0).toFixed(2));
   return {
     ...rest,
+    cash_on_hand: cashDue,
+    cash_due_to_platform: cashDue,
     wallet_balance: walletBalance,
     wallet_zero_blocked: walletBalance <= 0,
+    today_date_cairo: daily.today_date_cairo,
+    today_orders_count: daily.today_orders_count,
+    today_earnings: daily.today_earnings,
+    open_orders_count: daily.open_orders_count,
+    rating_count: daily.rating_count,
     total_penalties: Number(c.total_penalties ?? 0),
     is_eligible_for_rides: Boolean(c.is_eligible_for_rides),
     can_publish_private_travel: Boolean(Number(c.can_publish_private_travel || 0)),
@@ -2425,7 +2437,7 @@ function finishTripTransaction(params: {
     updated = true;
 
     db.prepare('UPDATE captains SET cash_on_hand = ROUND(cash_on_hand + ?, 2), completed_count = completed_count + 1 WHERE id = ?').run(
-      fee10,
+      fare,
       capId
     );
     if (fee10 > 0) {
@@ -5492,21 +5504,21 @@ app.patch(
       });
     }
 
+    const commCfg = getCommissionSettings();
     const activeSections = sections.filter((s) => s.prep_status !== 'cancelled');
-    let totalOrderComm = 0;
+    // 1) Merchant commission: applied ONLY to sold products subtotal (away from delivery fee), per-merchant custom rate
     if (activeSections.length > 0) {
       for (const sec of activeSections) {
         if (sec.subtotal > 0) {
           const commAmt = Number(((sec.subtotal * sec.commission_rate) / 100).toFixed(2));
           if (commAmt > 0) {
-            totalOrderComm += commAmt;
             postDoubleEntryLedger({
               idempotency_base: `order_delivered_comm_${id}_${sec.merchant_id}`,
               reference_type: 'order',
               reference_id: id,
-              description_ar: `تحصيل عمولة طلب مكتمل #${String(order.order_number)} (${sec.merchant_name} - ${sec.commission_rate}%)`,
-              debit_account_code: `CASH_CAPTAIN_${nextCaptainId ?? 'UNASSIGNED'}`,
-              debit_account_type: 'cash_clearing',
+              description_ar: `عمولة التاجر على المنتجات المباعة فقط — طلب #${String(order.order_number)} (${sec.merchant_name} - ${sec.commission_rate}%)`,
+              debit_account_code: `MERCHANT_SETTLEMENT_${sec.merchant_id}`,
+              debit_account_type: 'merchant_payable',
               credit_account_code: 'PLATFORM_REVENUE_STORES',
               credit_account_type: 'platform_revenue',
               amount: commAmt,
@@ -5516,35 +5528,55 @@ app.patch(
       }
     } else if (Number(order.subtotal || 0) > 0) {
       const merchant = db.prepare('SELECT * FROM merchants WHERE id = ?').get(order.merchant_id) as Record<string, unknown>;
-      const commRate = Number(merchant?.commission_rate ?? 5);
+      const commRate = Number(merchant?.commission_rate ?? commCfg.default_merchant_commission_pct);
       const commAmt = Number(((Number(order.subtotal || 0) * commRate) / 100).toFixed(2));
       if (commAmt > 0) {
-        totalOrderComm += commAmt;
         postDoubleEntryLedger({
           idempotency_base: `order_delivered_comm_${id}`,
           reference_type: 'order',
           reference_id: id,
-          description_ar: `تحصيل عمولة طلب مكتمل #${String(order.order_number)} (${commRate}%)`,
-          debit_account_code: `CASH_CAPTAIN_${nextCaptainId ?? 'UNASSIGNED'}`,
-          debit_account_type: 'cash_clearing',
+          description_ar: `عمولة التاجر على المنتجات المباعة فقط — طلب #${String(order.order_number)} (${commRate}%)`,
+          debit_account_code: `MERCHANT_SETTLEMENT_${String(order.merchant_id || 'UNKNOWN')}`,
+          debit_account_type: 'merchant_payable',
           credit_account_code: 'PLATFORM_REVENUE_STORES',
           credit_account_type: 'platform_revenue',
           amount: commAmt,
         });
       }
     }
+    // 2) Captain commission: applied ONLY to delivery_fee (never merchant products subtotal)
     if (nextCaptainId) {
-      const fallbackFee = Number(((Number(order.delivery_fee || 0) * 15) / 100).toFixed(2));
-      const deductAmt = Number((totalOrderComm > 0 ? totalOrderComm : fallbackFee).toFixed(2));
-      if (deductAmt > 0) {
+      if (String(order.payment_method || 'cash') === 'cash' && orderTotal > 0) {
+        db.prepare('UPDATE captains SET cash_on_hand = ROUND(cash_on_hand + ?, 2), completed_count = completed_count + 1 WHERE id = ?').run(
+          orderTotal,
+          nextCaptainId
+        );
+      } else {
+        db.prepare('UPDATE captains SET completed_count = completed_count + 1 WHERE id = ?').run(nextCaptainId);
+      }
+      const delFee = Number(order.delivery_fee || 0);
+      const capDeliveryPct = commCfg.captain_delivery_commission_pct;
+      const capDeliveryComm = Number(((delFee * capDeliveryPct) / 100).toFixed(2));
+      if (capDeliveryComm > 0) {
+        postDoubleEntryLedger({
+          idempotency_base: `order_delivered_captain_comm_${id}`,
+          reference_type: 'order',
+          reference_id: id,
+          description_ar: `عمولة الطيار على رسوم التوصيل فقط (${capDeliveryPct}% من ${delFee} ج.م) — طلب #${String(order.order_number)}`,
+          debit_account_code: `CASH_CAPTAIN_${nextCaptainId}`,
+          debit_account_type: 'cash_clearing',
+          credit_account_code: 'PLATFORM_REVENUE_DELIVERY',
+          credit_account_type: 'platform_revenue',
+          amount: capDeliveryComm,
+        });
         deductCaptainWalletForCompletedWork({
           captainId: nextCaptainId,
-          amount: deductAmt,
+          amount: capDeliveryComm,
           txType: 'order_deduction',
           referenceType: 'order',
           referenceId: id,
           referenceNumber: String(order.order_number || id),
-          noteAr: `خصم عمولة أوردر مكتمل #${String(order.order_number || id)}`,
+          noteAr: `خصم عمولة توصيل أوردر #${String(order.order_number || id)} (${capDeliveryPct}% من رسوم التوصيل ${delFee} ج.م)`,
         });
       }
     }
@@ -6287,21 +6319,21 @@ app.patch(
         final_amount: nextTotal,
       });
     }
+    const commCfg = getCommissionSettings();
     const activeSecs = getOrderStoreSections(id).filter((s) => s.prep_status !== 'cancelled');
-    let totalAdminOrderComm = 0;
+    // 1) Merchant commission: applied ONLY to sold products subtotal (away from delivery fee)
     if (activeSecs.length > 0) {
       for (const sec of activeSecs) {
         if (sec.subtotal > 0) {
           const commAmt = Number(((sec.subtotal * sec.commission_rate) / 100).toFixed(2));
           if (commAmt > 0) {
-            totalAdminOrderComm += commAmt;
             postDoubleEntryLedger({
               idempotency_base: `order_delivered_comm_${id}_${sec.merchant_id}`,
               reference_type: 'order',
               reference_id: id,
-              description_ar: `تحصيل عمولة طلب مكتمل #${String(order.order_number)} (${sec.merchant_name} - ${sec.commission_rate}%)`,
-              debit_account_code: `CASH_CAPTAIN_${nextCaptainId ?? 'UNASSIGNED'}`,
-              debit_account_type: 'cash_clearing',
+              description_ar: `عمولة التاجر على المنتجات المباعة فقط — طلب #${String(order.order_number)} (${sec.merchant_name} - ${sec.commission_rate}%)`,
+              debit_account_code: `MERCHANT_SETTLEMENT_${sec.merchant_id}`,
+              debit_account_type: 'merchant_payable',
               credit_account_code: 'PLATFORM_REVENUE_STORES',
               credit_account_type: 'platform_revenue',
               amount: commAmt,
@@ -6311,35 +6343,55 @@ app.patch(
       }
     } else if (nextSubtotal > 0) {
       const merchant = db.prepare('SELECT * FROM merchants WHERE id = ?').get(order.merchant_id) as Record<string, unknown>;
-      const commRate = Number(merchant?.commission_rate ?? 10);
+      const commRate = Number(merchant?.commission_rate ?? commCfg.default_merchant_commission_pct);
       const commAmt = Number(((nextSubtotal * commRate) / 100).toFixed(2));
       if (commAmt > 0) {
-        totalAdminOrderComm += commAmt;
         postDoubleEntryLedger({
           idempotency_base: `order_delivered_comm_${id}`,
           reference_type: 'order',
           reference_id: id,
-          description_ar: `تحصيل عمولة طلب مكتمل #${String(order.order_number)} (${commRate}%)`,
-          debit_account_code: `CASH_CAPTAIN_${nextCaptainId ?? 'UNASSIGNED'}`,
-          debit_account_type: 'cash_clearing',
+          description_ar: `عمولة التاجر على المنتجات المباعة فقط — طلب #${String(order.order_number)} (${commRate}%)`,
+          debit_account_code: `MERCHANT_SETTLEMENT_${String(order.merchant_id || 'UNKNOWN')}`,
+          debit_account_type: 'merchant_payable',
           credit_account_code: 'PLATFORM_REVENUE_STORES',
           credit_account_type: 'platform_revenue',
           amount: commAmt,
         });
       }
     }
+    // 2) Captain commission: applied ONLY to delivery_fee (never merchant products subtotal)
     if (nextCaptainId) {
-      const fallbackFee = Number(((Number(order.delivery_fee || 0) * 15) / 100).toFixed(2));
-      const deductAmt = Number((totalAdminOrderComm > 0 ? totalAdminOrderComm : fallbackFee).toFixed(2));
-      if (deductAmt > 0) {
+      if (String(order.payment_method || 'cash') === 'cash' && nextTotal > 0) {
+        db.prepare('UPDATE captains SET cash_on_hand = ROUND(cash_on_hand + ?, 2), completed_count = completed_count + 1 WHERE id = ?').run(
+          nextTotal,
+          nextCaptainId
+        );
+      } else {
+        db.prepare('UPDATE captains SET completed_count = completed_count + 1 WHERE id = ?').run(nextCaptainId);
+      }
+      const delFee = Number(order.delivery_fee || 0);
+      const capDeliveryPct = commCfg.captain_delivery_commission_pct;
+      const capDeliveryComm = Number(((delFee * capDeliveryPct) / 100).toFixed(2));
+      if (capDeliveryComm > 0) {
+        postDoubleEntryLedger({
+          idempotency_base: `order_delivered_captain_comm_${id}`,
+          reference_type: 'order',
+          reference_id: id,
+          description_ar: `عمولة الطيار على رسوم التوصيل فقط (${capDeliveryPct}% من ${delFee} ج.م) — طلب #${String(order.order_number)}`,
+          debit_account_code: `CASH_CAPTAIN_${nextCaptainId}`,
+          debit_account_type: 'cash_clearing',
+          credit_account_code: 'PLATFORM_REVENUE_DELIVERY',
+          credit_account_type: 'platform_revenue',
+          amount: capDeliveryComm,
+        });
         deductCaptainWalletForCompletedWork({
           captainId: nextCaptainId,
-          amount: deductAmt,
+          amount: capDeliveryComm,
           txType: 'order_deduction',
           referenceType: 'order',
           referenceId: id,
           referenceNumber: String(order.order_number || id),
-          noteAr: `خصم عمولة أوردر مكتمل #${String(order.order_number || id)}`,
+          noteAr: `خصم عمولة توصيل أوردر #${String(order.order_number || id)} (${capDeliveryPct}% من رسوم التوصيل ${delFee} ج.م)`,
         });
       }
     }
@@ -8304,8 +8356,8 @@ app.patch('/api/market/:id/moderate', requireAuth, requirePermission('market.app
   db.prepare('UPDATE market_listings SET moderation_status = ? WHERE id = ?').run(moderation_status, id);
 
   if (moderation_status === 'sold' && Number(item.escrow_held_amount) > 0) {
-    const rule = db.prepare("SELECT commission_rate FROM pricing_rules WHERE service_type = 'market' LIMIT 1").get() as { commission_rate: number };
-    const comm = Number(((Number(item.price) * (rule?.commission_rate ?? 5)) / 100).toFixed(2));
+    const marketPct = getCommissionSettings().market_commission_pct;
+    const comm = Number(((Number(item.price) * marketPct) / 100).toFixed(2));
     postDoubleEntryLedger({
       idempotency_base: `market_sold_${id}`,
       reference_type: 'market_listing',
@@ -14719,11 +14771,15 @@ app.post(
   let changed = false;
   const tx = db.transaction(() => {
     const info = db
-      .prepare("UPDATE deliveries SET status = 'delivered', captain_id = ?, captain_name = COALESCE(?, captain_name) WHERE id = ? AND status NOT IN ('delivered', 'cancelled')")
+      .prepare("UPDATE deliveries SET status = 'delivered', captain_id = ?, captain_name = COALESCE(?, captain_name), delivered_at = COALESCE(delivered_at, datetime('now')) WHERE id = ? AND status NOT IN ('delivered', 'cancelled')")
       .run(id, cap.full_name, delivery_id);
     if (info.changes !== 1) return;
     changed = true;
-    db.prepare('UPDATE captains SET completed_count = completed_count + 1 WHERE id = ?').run(id);
+    const parcelCash = Number(del.delivery_fee || 0);
+    db.prepare('UPDATE captains SET completed_count = completed_count + 1, cash_on_hand = ROUND(cash_on_hand + ?, 2) WHERE id = ?').run(
+      parcelCash > 0 ? parcelCash : 0,
+      id
+    );
   });
   tx();
   if (!changed) {
@@ -14731,8 +14787,8 @@ app.post(
   }
 
   const fee = Number(del.delivery_fee || 0);
-  const rule = db.prepare("SELECT commission_rate FROM pricing_rules WHERE service_type = 'parcels' LIMIT 1").get() as { commission_rate: number };
-  const comm = Number(((fee * (rule?.commission_rate ?? 20)) / 100).toFixed(2));
+  const parcelsPct = getCommissionSettings().parcels_commission_pct;
+  const comm = Number(((fee * parcelsPct) / 100).toFixed(2));
   if (comm > 0) {
     postDoubleEntryLedger({
       idempotency_base: `parcel_delivered_${delivery_id}`,
@@ -15080,20 +15136,20 @@ app.patch(
       final_amount: Number(order.total_amount || 0),
     });
 
-    let totalCapOrderComm = 0;
+    const commCfg = getCommissionSettings();
+    // 1) Merchant commission: applied ONLY to sold products subtotal (away from delivery fee)
     if (activeSections.length > 0) {
       for (const sec of activeSections) {
         if (sec.subtotal > 0) {
           const commAmt = Number(((sec.subtotal * sec.commission_rate) / 100).toFixed(2));
           if (commAmt > 0) {
-            totalCapOrderComm += commAmt;
             postDoubleEntryLedger({
               idempotency_base: `order_delivered_comm_${order_id}_${sec.merchant_id}`,
               reference_type: 'order',
               reference_id: order_id,
-              description_ar: `تحصيل عمولة طلب مكتمل عبر الكابتن #${String(order.order_number)} (${sec.merchant_name})`,
-              debit_account_code: `CASH_CAPTAIN_${id}`,
-              debit_account_type: 'cash_clearing',
+              description_ar: `عمولة التاجر على المنتجات المباعة فقط — طلب #${String(order.order_number)} (${sec.merchant_name} - ${sec.commission_rate}%)`,
+              debit_account_code: `MERCHANT_SETTLEMENT_${sec.merchant_id}`,
+              debit_account_type: 'merchant_payable',
               credit_account_code: 'PLATFORM_REVENUE_STORES',
               credit_account_type: 'platform_revenue',
               amount: commAmt,
@@ -15105,17 +15161,16 @@ app.patch(
       const subtotal = Number(order.subtotal || 0);
       if (subtotal > 0) {
         const merchant = db.prepare('SELECT commission_rate FROM merchants WHERE id = ?').get(order.merchant_id) as { commission_rate: number } | undefined;
-        const commRate = Number(merchant?.commission_rate ?? 10);
+        const commRate = Number(merchant?.commission_rate ?? commCfg.default_merchant_commission_pct);
         const commAmt = Number(((subtotal * commRate) / 100).toFixed(2));
         if (commAmt > 0) {
-          totalCapOrderComm += commAmt;
           postDoubleEntryLedger({
             idempotency_base: `order_delivered_comm_${order_id}`,
             reference_type: 'order',
             reference_id: order_id,
-            description_ar: `تحصيل عمولة طلب مكتمل عبر الكابتن #${String(order.order_number)}`,
-            debit_account_code: `CASH_CAPTAIN_${id}`,
-            debit_account_type: 'cash_clearing',
+            description_ar: `عمولة التاجر على المنتجات المباعة فقط — طلب #${String(order.order_number)} (${commRate}%)`,
+            debit_account_code: `MERCHANT_SETTLEMENT_${String(order.merchant_id || 'UNKNOWN')}`,
+            debit_account_type: 'merchant_payable',
             credit_account_code: 'PLATFORM_REVENUE_STORES',
             credit_account_type: 'platform_revenue',
             amount: commAmt,
@@ -15123,17 +15178,30 @@ app.patch(
         }
       }
     }
-    const fallbackFee = Number(((Number(order.delivery_fee || 0) * 15) / 100).toFixed(2));
-    const deductAmt = Number((totalCapOrderComm > 0 ? totalCapOrderComm : fallbackFee).toFixed(2));
-    if (deductAmt > 0) {
+    // 2) Captain commission: applied ONLY to delivery_fee (never merchant products subtotal)
+    const delFee = Number(order.delivery_fee || 0);
+    const capDeliveryPct = commCfg.captain_delivery_commission_pct;
+    const capDeliveryComm = Number(((delFee * capDeliveryPct) / 100).toFixed(2));
+    if (capDeliveryComm > 0) {
+      postDoubleEntryLedger({
+        idempotency_base: `order_delivered_captain_comm_${order_id}`,
+        reference_type: 'order',
+        reference_id: order_id,
+        description_ar: `عمولة الطيار على رسوم التوصيل فقط (${capDeliveryPct}% من ${delFee} ج.م) — طلب #${String(order.order_number)}`,
+        debit_account_code: `CASH_CAPTAIN_${id}`,
+        debit_account_type: 'cash_clearing',
+        credit_account_code: 'PLATFORM_REVENUE_DELIVERY',
+        credit_account_type: 'platform_revenue',
+        amount: capDeliveryComm,
+      });
       deductCaptainWalletForCompletedWork({
         captainId: id,
-        amount: deductAmt,
+        amount: capDeliveryComm,
         txType: 'order_deduction',
         referenceType: 'order',
         referenceId: order_id,
         referenceNumber: String(order.order_number || order_id),
-        noteAr: `خصم عمولة أوردر مكتمل #${String(order.order_number || order_id)}`,
+        noteAr: `خصم عمولة توصيل أوردر #${String(order.order_number || order_id)} (${capDeliveryPct}% من رسوم التوصيل ${delFee} ج.م)`,
       });
     }
   }
@@ -16130,7 +16198,7 @@ app.post('/api/auth/merchant/register', (req, res) => {
 
   const merId = uid('mer');
   const pwHash = hashPassword(cleanPw);
-  const commissionRate = 5;
+  const commissionRate = getCommissionSettings().default_merchant_commission_pct;
 
   const regTx = db.transaction(() => {
     db.prepare(`
@@ -16419,6 +16487,12 @@ registerCargoMovingRoutes(app, {
 registerHomeServicesRoutes(app, {
   broadcastToRooms,
   enqueueSystemPushNotification,
+  recordAuditLog,
+  postDoubleEntryLedger,
+});
+
+// Register Unified Platform Commission System
+registerCommissionRoutes(app, {
   recordAuditLog,
 });
 

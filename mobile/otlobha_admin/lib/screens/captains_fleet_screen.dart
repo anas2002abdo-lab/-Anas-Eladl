@@ -173,6 +173,57 @@ class _CaptainsFleetScreenState extends State<CaptainsFleetScreen> {
     }
   }
 
+  Future<void> _confirmAndResetCashDue(Map<String, dynamic> cap) async {
+    final currentCash = (cap['cash_on_hand'] is num)
+        ? (cap['cash_on_hand'] as num).toDouble()
+        : (double.tryParse('${cap['cash_on_hand']}') ?? 0.0);
+    final name = (cap['full_name'] ?? 'الكابتن').toString();
+    final noteCtrl = TextEditingController();
+
+    final ok = await showDialog<bool>(
+      context: context,
+      builder: (ctx) => Directionality(
+        textDirection: TextDirection.rtl,
+        child: AlertDialog(
+          title: const Text('تصفير الكاش المستحق للمنصة', style: TextStyle(fontWeight: FontWeight.w900, fontSize: 15)),
+          content: Column(
+            mainAxisSize: MainAxisSize.min,
+            crossAxisAlignment: CrossAxisAlignment.start,
+            children: [
+              Text(
+                'هل تريد تصفير عهدة الكاش للطيار $name من ${currentCash.toStringAsFixed(2)} ج.م إلى 0.00 ج.م؟',
+                style: const TextStyle(fontSize: 13),
+              ),
+              const SizedBox(height: 10),
+              TextField(
+                controller: noteCtrl,
+                decoration: const InputDecoration(labelText: 'ملاحظة التوريد (اختياري)'),
+              ),
+            ],
+          ),
+          actions: [
+            TextButton(onPressed: () => Navigator.pop(ctx, false), child: const Text('إلغاء')),
+            FilledButton(
+              style: FilledButton.styleFrom(backgroundColor: AdminPalette.emerald),
+              onPressed: () => Navigator.pop(ctx, true),
+              child: const Text('تأكيد التصفير'),
+            ),
+          ],
+        ),
+      ),
+    );
+    final note = noteCtrl.text.trim();
+    noteCtrl.dispose();
+    if (ok != true) return;
+    try {
+      await widget.api.resetCaptainCashDue(cap['id'].toString(), note: note);
+      if (mounted) showAdminSnack(context, 'تم تصفير الكاش المستحق للطيار $name بنجاح');
+      await _load();
+    } catch (e) {
+      if (mounted) showAdminSnack(context, e.toString(), isError: true);
+    }
+  }
+
   void _openCaptainDetailSheet(Map<String, dynamic> cap) {
     final st = _effectiveState(cap);
     final ver = (cap['verification_status'] ?? '').toString();
@@ -225,13 +276,30 @@ class _CaptainsFleetScreenState extends State<CaptainsFleetScreen> {
                       _RowStat('رقم الهاتف', phone.isEmpty ? '—' : phone),
                       _RowStat('المركبة واللوحة', '${_vehicleLabelAr((cap['vehicle_type'] ?? '').toString())} • ${cap['plate_number'] ?? '—'}'),
                       _RowStat('الطلبات النشطة / المكتملة', '${cap['active_orders_count'] ?? 0} نشط • ${cap['completed_count'] ?? 0} مكتمل'),
-                      _RowStat('العهدة النقدية (الكاش)', formatMoney(cap['cash_on_hand'])),
+                      _RowStat('كاش مستحق للمنصة (من العملاء)', formatMoney(cap['cash_on_hand'])),
                       _RowStat('التقييم', '⭐ ${cap['rating_avg'] ?? 5.0}'),
                       _RowStat('آخر تحديث موقع', formatRelativeAr(cap['last_location_at'] ?? cap['updated_at'])),
                     ],
                   ),
                 ),
-                const SizedBox(height: 12),
+                const SizedBox(height: 10),
+                if (widget.user.hasAnyPermission(['captains.monitor', 'captains.review', 'settlements.approve', 'wallet.adjust_with_reason']))
+                  FilledButton.icon(
+                    style: FilledButton.styleFrom(
+                      backgroundColor: AdminPalette.emerald,
+                      minimumSize: const Size.fromHeight(44),
+                    ),
+                    onPressed: () {
+                      Navigator.pop(ctx);
+                      _confirmAndResetCashDue(cap);
+                    },
+                    icon: const Icon(Icons.restart_alt_rounded, size: 18),
+                    label: Text(
+                      'تصفير الكاش المستحق (${formatMoney(cap['cash_on_hand'])})',
+                      style: const TextStyle(fontWeight: FontWeight.w800),
+                    ),
+                  ),
+                const SizedBox(height: 10),
                 Row(
                   children: [
                     if (phone.isNotEmpty)

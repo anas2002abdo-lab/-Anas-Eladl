@@ -1977,14 +1977,19 @@ export function registerAdminOpsRoutes(app: Express, deps: AdminOpsDeps): void {
       )
       .all() as Array<Record<string, unknown>>;
 
+    const enriched: Array<Record<string, unknown>> = rows.map((r) => ({
+      ...r,
+      cash_on_hand: Number(Number(r.cash_on_hand || 0).toFixed(2)),
+      cash_due_to_platform: Number(Number(r.cash_on_hand || 0).toFixed(2)),
+    }));
     const summary = {
-      total: rows.length,
-      available: rows.filter((r) => r.verification_status === 'approved' && r.availability_status === 'available').length,
-      busy: rows.filter((r) => r.verification_status === 'approved' && r.availability_status === 'busy').length,
-      offline: rows.filter((r) => r.availability_status === 'offline').length,
-      under_review: rows.filter((r) => ['new', 'under_review', 'incomplete_data', 'needs_correction'].includes(String(r.verification_status))).length,
+      total: enriched.length,
+      available: enriched.filter((r) => r.verification_status === 'approved' && r.availability_status === 'available').length,
+      busy: enriched.filter((r) => r.verification_status === 'approved' && r.availability_status === 'busy').length,
+      offline: enriched.filter((r) => r.availability_status === 'offline').length,
+      under_review: enriched.filter((r) => ['new', 'under_review', 'incomplete_data', 'needs_correction'].includes(String(r.verification_status))).length,
     };
-    res.json({ ok: true, summary, captains: rows });
+    res.json({ ok: true, summary, captains: enriched });
   });
 
   app.get('/api/admin/merchants/overview', requireAuth, requirePermission('merchants.verify', 'orders.view'), (_req, res) => {

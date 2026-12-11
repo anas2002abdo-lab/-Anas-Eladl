@@ -8,12 +8,54 @@ interface Props {
   onNotify: (msg: string) => void;
 }
 
+interface CommissionSettingsState {
+  captain_delivery_commission_pct: number;
+  default_merchant_commission_pct: number;
+  parcels_commission_pct: number;
+  rides_commission_pct: number;
+  travel_commission_pct: number;
+  cargo_commission_pct: number;
+  home_services_commission_pct: number;
+  market_commission_pct: number;
+  updated_by?: string;
+  updated_at?: string;
+}
+
+interface MerchantCommissionItem {
+  id: string;
+  business_name_ar: string;
+  business_name_en: string;
+  merchant_type: string;
+  zone_name: string;
+  commission_rate: number;
+  verification_status: string;
+  orders_count: number;
+}
+
 export const PricingDispatchSection: React.FC<Props> = ({ lang, zones, onNotify }) => {
   const isAr = lang === 'ar';
-  const [subTab, setSubTab] = useState<'pricing' | 'dispatch' | 'simulator' | 'financial'>('pricing');
+  const [subTab, setSubTab] = useState<'commissions' | 'pricing' | 'dispatch' | 'simulator' | 'financial'>('commissions');
   const [rules, setRules] = useState<PricingRule[]>([]);
   const [selectedRule, setSelectedRule] = useState<PricingRule | null>(null);
   const [dispatchCfg, setDispatchCfg] = useState<DispatchConfig | null>(null);
+
+  // Unified Commission System State
+  const [commSettings, setCommSettings] = useState<CommissionSettingsState>({
+    captain_delivery_commission_pct: 15,
+    default_merchant_commission_pct: 5,
+    parcels_commission_pct: 20,
+    rides_commission_pct: 12,
+    travel_commission_pct: 10,
+    cargo_commission_pct: 15,
+    home_services_commission_pct: 10,
+    market_commission_pct: 5,
+  });
+  const [savingComm, setSavingComm] = useState(false);
+  const [merchantCommList, setMerchantCommList] = useState<MerchantCommissionItem[]>([]);
+  const [merchantRateDrafts, setMerchantRateDrafts] = useState<Record<string, string>>({});
+  const [savingMerchantId, setSavingMerchantId] = useState<string | null>(null);
+  const [merchantSearch, setMerchantSearch] = useState('');
+  const [merchantTypeFilter, setMerchantTypeFilter] = useState('all');
 
   // Simulator state
   const [simInput, setSimInput] = useState({
@@ -34,7 +76,23 @@ export const PricingDispatchSection: React.FC<Props> = ({ lang, zones, onNotify 
   const [finOutput, setFinOutput] = useState<any>(null);
 
   const loadAll = async () => {
-    const [r, d, fm] = await Promise.all([api.getPricing(), api.getDispatchConfig(), api.getFinancialModel()]);
+    const [c, r, d, fm] = await Promise.all([
+      api.getCommissions(),
+      api.getPricing(),
+      api.getDispatchConfig(),
+      api.getFinancialModel(),
+    ]);
+    if (c?.settings) {
+      setCommSettings(c.settings);
+    }
+    if (Array.isArray(c?.merchants)) {
+      setMerchantCommList(c.merchants);
+      const drafts: Record<string, string> = {};
+      for (const m of c.merchants) {
+        drafts[m.id] = String(m.commission_rate);
+      }
+      setMerchantRateDrafts(drafts);
+    }
     setRules(r);
     if (!selectedRule && r.length > 0) setSelectedRule(r[0]);
     setDispatchCfg(d);
@@ -46,12 +104,59 @@ export const PricingDispatchSection: React.FC<Props> = ({ lang, zones, onNotify 
     loadAll();
   }, []);
 
+  const handleSaveCommissions = async (e: React.FormEvent) => {
+    e.preventDefault();
+    setSavingComm(true);
+    try {
+      await api.updateCommissions({
+        captain_delivery_commission_pct: commSettings.captain_delivery_commission_pct,
+        default_merchant_commission_pct: commSettings.default_merchant_commission_pct,
+        parcels_commission_pct: commSettings.parcels_commission_pct,
+        rides_commission_pct: commSettings.rides_commission_pct,
+        travel_commission_pct: commSettings.travel_commission_pct,
+        cargo_commission_pct: commSettings.cargo_commission_pct,
+        home_services_commission_pct: commSettings.home_services_commission_pct,
+        market_commission_pct: commSettings.market_commission_pct,
+      });
+      await loadAll();
+      onNotify(isAr ? 'تم حفظ نظام العمولات وتطبيقه فورًا على جميع الخدمات' : 'Commission system saved & applied');
+    } catch (err) {
+      onNotify((err as Error).message);
+    } finally {
+      setSavingComm(false);
+    }
+  };
+
+  const handleSaveMerchantCommission = async (merchant: MerchantCommissionItem) => {
+    const raw = Number(merchantRateDrafts[merchant.id] ?? merchant.commission_rate);
+    if (!Number.isFinite(raw) || raw < 0 || raw > 100) {
+      onNotify(isAr ? 'أدخل نسبة عمولة صحيحة بين 0 و 100%' : 'Enter a valid percentage (0-100%)');
+      return;
+    }
+    setSavingMerchantId(merchant.id);
+    try {
+      await api.updateMerchantCommission(merchant.id, raw);
+      setMerchantCommList((prev) =>
+        prev.map((m) => (m.id === merchant.id ? { ...m, commission_rate: Number(raw.toFixed(2)) } : m))
+      );
+      onNotify(
+        isAr
+          ? `تم حفظ عمولة ${merchant.business_name_ar}: ${raw}% على المنتجات المباعة فقط`
+          : `Saved ${merchant.business_name_en || merchant.business_name_ar}: ${raw}%`
+      );
+    } catch (err) {
+      onNotify((err as Error).message);
+    } finally {
+      setSavingMerchantId(null);
+    }
+  };
+
   const handleSaveRule = async (e: React.FormEvent) => {
     e.preventDefault();
     if (!selectedRule) return;
-    await api.updatePricing(selectedRule.id, { ...selectedRule, reason: 'تعديل قاعدة التسعير من لوحة التحكم' });
+    await api.updatePricing(selectedRule.id, { ...selectedRule, reason: 'تعديل تسعيرة التوصيل والمسافات من لوحة التحكم' });
     await loadAll();
-    onNotify(isAr ? 'تم حفظ قاعدة التسعير والعمولة بنجاح' : 'Pricing rule saved');
+    onNotify(isAr ? 'تم حفظ تسعيرة التوصيل بنجاح' : 'Delivery fare rule saved');
   };
 
   const handleSaveDispatch = async (e: React.FormEvent) => {
@@ -91,11 +196,41 @@ export const PricingDispatchSection: React.FC<Props> = ({ lang, zones, onNotify 
     onNotify(isAr ? 'تم تحديث وحفظ حسابات النموذج المالي للسيناريوهات الثلاثة' : 'Financial model recalculated & saved');
   };
 
+  const filteredMerchants = merchantCommList.filter((m) => {
+    if (merchantTypeFilter !== 'all' && m.merchant_type !== merchantTypeFilter) return false;
+    const q = merchantSearch.trim().toLowerCase();
+    if (!q) return true;
+    return (
+      m.business_name_ar.toLowerCase().includes(q) ||
+      m.business_name_en.toLowerCase().includes(q) ||
+      m.zone_name.toLowerCase().includes(q)
+    );
+  });
+
+  const merchantTypeLabel = (t: string) => {
+    switch (t) {
+      case 'restaurant':
+        return 'مطعم';
+      case 'pharmacy':
+        return 'صيدلية';
+      case 'supermarket':
+      case 'grocery':
+        return 'سوبر ماركت';
+      default:
+        return 'متجر';
+    }
+  };
+
+  const sampleDeliveryFee = 20;
+  const sampleCaptainComm = Number(((sampleDeliveryFee * commSettings.captain_delivery_commission_pct) / 100).toFixed(2));
+  const sampleCaptainNet = Number((sampleDeliveryFee - sampleCaptainComm).toFixed(2));
+
   return (
     <div className="space-y-6">
       <div className="flex flex-wrap items-center gap-1 p-1 bg-slate-200/70 rounded-lg w-fit">
         {[
-          { id: 'pricing', label: isAr ? 'أسعار التوصيل والرحلات والعمولات' : 'Pricing & Commissions' },
+          { id: 'commissions', label: isAr ? 'نظام العمولات الرسمي' : 'Commission System' },
+          { id: 'pricing', label: isAr ? 'تسعيرة التوصيل والمسافات' : 'Delivery & Fare Pricing' },
           { id: 'dispatch', label: isAr ? 'خوارزمية التوزيع وسقف الكاش' : 'Dispatch Weights & Cash Cap' },
           { id: 'simulator', label: isAr ? 'مختبر حساب الطلب والتوزيع' : 'Live Price & Dispatch Tester' },
           { id: 'financial', label: isAr ? 'النموذج المالي (3 سيناريوهات)' : '3-Scenario Financial Model' },
@@ -104,7 +239,7 @@ export const PricingDispatchSection: React.FC<Props> = ({ lang, zones, onNotify 
             key={t.id}
             onClick={() => setSubTab(t.id as typeof subTab)}
             className={`px-3.5 py-1.5 text-xs font-medium rounded-md transition-colors whitespace-nowrap ${
-              subTab === t.id ? 'bg-white text-slate-900 shadow-sm' : 'text-slate-600 hover:text-slate-900'
+              subTab === t.id ? 'bg-white text-slate-900 shadow-sm font-bold' : 'text-slate-600 hover:text-slate-900'
             }`}
           >
             {t.label}
@@ -112,11 +247,294 @@ export const PricingDispatchSection: React.FC<Props> = ({ lang, zones, onNotify 
         ))}
       </div>
 
+      {subTab === 'commissions' && (
+        <div className="space-y-6">
+          <form onSubmit={handleSaveCommissions} className="space-y-5">
+            {/* 1. Captain Delivery Commission (ONLY on delivery_fee) */}
+            <div className="bg-white border border-slate-200 rounded-xl p-5 space-y-4">
+              <div className="flex flex-wrap items-start justify-between gap-3 pb-3 border-b border-slate-100">
+                <div>
+                  <h3 className="text-base font-bold text-slate-900">
+                    {isAr ? '1) عمولة الطيار (الدليفري) — على رسوم التوصيل فقط' : '1) Captain Commission — Delivery Fee Only'}
+                  </h3>
+                  <p className="text-xs text-slate-500 mt-1">
+                    {isAr
+                      ? 'تُخصم من محفظة الطيار عند تسليم طلبات المطاعم والمتاجر والصيدليات كنسبة من رسوم التوصيل فقط (لا علاقة لها بسعر المنتجات نهائيًا).'
+                      : 'Deducted from captain wallet on order delivery as % of delivery fee only (never product subtotal).'}
+                  </p>
+                </div>
+                <span className="px-3 py-1 rounded-lg bg-emerald-50 border border-emerald-200 text-xs font-bold text-emerald-800 tabular-nums">
+                  {isAr
+                    ? `صافي الطيار من التوصيل: ${Math.max(0, 100 - commSettings.captain_delivery_commission_pct).toFixed(1)}%`
+                    : `Captain Keeps: ${Math.max(0, 100 - commSettings.captain_delivery_commission_pct).toFixed(1)}%`}
+                </span>
+              </div>
+
+              <div className="grid grid-cols-1 md:grid-cols-12 gap-4 items-end">
+                <div className="md:col-span-4">
+                  <label className="block text-xs font-bold text-slate-700 mb-1.5">
+                    {isAr ? 'نسبة عمولة المنصة من رسوم التوصيل (%)' : 'Platform % of Delivery Fee'}
+                  </label>
+                  <div className="relative">
+                    <input
+                      type="number"
+                      min={0}
+                      max={100}
+                      step="0.5"
+                      value={commSettings.captain_delivery_commission_pct}
+                      onChange={(e) =>
+                        setCommSettings({
+                          ...commSettings,
+                          captain_delivery_commission_pct: Math.max(0, Math.min(100, Number(e.target.value) || 0)),
+                        })
+                      }
+                      className="w-full px-3.5 py-2.5 border border-slate-300 rounded-lg text-base font-bold text-slate-900 tabular-nums"
+                    />
+                    <span className="absolute left-3 top-1/2 -translate-y-1/2 text-xs font-bold text-slate-400">%</span>
+                  </div>
+                </div>
+
+                <div className="md:col-span-8 bg-slate-50 border border-slate-200 rounded-lg px-4 py-3 text-xs text-slate-700 flex flex-wrap items-center justify-between gap-2">
+                  <span>
+                    {isAr ? `مثال توضيحي: لو رسوم التوصيل ${sampleDeliveryFee} ج.م` : `Example (${sampleDeliveryFee} EGP delivery):`}
+                  </span>
+                  <div className="flex items-center gap-4 tabular-nums font-bold">
+                    <span className="text-red-700">
+                      {isAr ? `يُخصم من الطيار: ${sampleCaptainComm} ج.م` : `Platform: ${sampleCaptainComm} EGP`}
+                    </span>
+                    <span className="text-emerald-700">
+                      {isAr ? `صافي الطيار: ${sampleCaptainNet} ج.م` : `Captain Net: ${sampleCaptainNet} EGP`}
+                    </span>
+                  </div>
+                </div>
+              </div>
+            </div>
+
+            {/* 2. Parcels, Rides & All Other Services (Full Service Commission) */}
+            <div className="bg-white border border-slate-200 rounded-xl p-5 space-y-4">
+              <div className="pb-3 border-b border-slate-100">
+                <h3 className="text-base font-bold text-slate-900">
+                  {isAr ? '2) عمولة الطرود والمشاوير وباقي الخدمات — على كامل قيمة الخدمة' : '2) Parcels, Rides & Other Services — Full Service Value'}
+                </h3>
+                <p className="text-xs text-slate-500 mt-1">
+                  {isAr
+                    ? 'حدد النسبة المئوية للمنصة على كامل قيمة كل خدمة (تُطبّق فورًا وتُحدّث جميع شاشات التطبيقات تلقائيًا).'
+                    : 'Set platform commission percentage applied to the full value of each service.'}
+                </p>
+              </div>
+
+              <div className="grid grid-cols-1 sm:grid-cols-2 lg:grid-cols-3 gap-4">
+                {[
+                  {
+                    key: 'parcels_commission_pct' as const,
+                    title: isAr ? 'الطرود (اطلبها أي حاجة)' : 'Parcels',
+                    hint: isAr ? 'على كامل رسوم توصيل الطرد' : 'On full parcel delivery fee',
+                  },
+                  {
+                    key: 'rides_commission_pct' as const,
+                    title: isAr ? 'المشاوير (توكتوك / موتوسيكل / ملاكي)' : 'Rides',
+                    hint: isAr ? 'على كامل أجرة المشوار' : 'On full ride fare',
+                  },
+                  {
+                    key: 'travel_commission_pct' as const,
+                    title: isAr ? 'السفر بين المدن (حجز للسفر)' : 'Intercity Travel',
+                    hint: isAr ? 'على كامل قيمة المقاعد المحجوزة' : 'On full booking amount',
+                  },
+                  {
+                    key: 'cargo_commission_pct' as const,
+                    title: isAr ? 'نقل الأثاث والبضائع (انقل أشيائك)' : 'Cargo Moving',
+                    hint: isAr ? 'على كامل تكلفة خدمة النقل' : 'On full cargo move fee',
+                  },
+                  {
+                    key: 'home_services_commission_pct' as const,
+                    title: isAr ? 'الخدمات المنزلية (الصنايعية)' : 'Home Services',
+                    hint: isAr ? 'على كامل قيمة الخدمة المنفذة' : 'On full service price',
+                  },
+                  {
+                    key: 'market_commission_pct' as const,
+                    title: isAr ? 'السوق المحلي (Market)' : 'Local Market',
+                    hint: isAr ? 'على كامل سعر المنتج المباع' : 'On full sold listing price',
+                  },
+                ].map((svc) => (
+                  <div key={svc.key} className="p-3.5 rounded-lg border border-slate-200 bg-slate-50/50 space-y-2">
+                    <div>
+                      <label className="block text-xs font-bold text-slate-800">{svc.title}</label>
+                      <p className="text-[11px] text-slate-500">{svc.hint}</p>
+                    </div>
+                    <div className="relative">
+                      <input
+                        type="number"
+                        min={0}
+                        max={100}
+                        step="0.5"
+                        value={commSettings[svc.key]}
+                        onChange={(e) =>
+                          setCommSettings({
+                            ...commSettings,
+                            [svc.key]: Math.max(0, Math.min(100, Number(e.target.value) || 0)),
+                          })
+                        }
+                        className="w-full px-3 py-2 bg-white border border-slate-300 rounded-lg text-sm font-bold text-slate-900 tabular-nums"
+                      />
+                      <span className="absolute left-3 top-1/2 -translate-y-1/2 text-xs font-bold text-slate-400">%</span>
+                    </div>
+                  </div>
+                ))}
+              </div>
+
+              <div className="pt-3 border-t border-slate-100 flex flex-wrap items-center justify-between gap-4">
+                <div className="flex items-center gap-3">
+                  <label className="text-xs font-bold text-slate-700 whitespace-nowrap">
+                    {isAr ? 'النسبة الافتراضية لأي تاجر جديد (%):' : 'Default % for New Merchants:'}
+                  </label>
+                  <input
+                    type="number"
+                    min={0}
+                    max={100}
+                    step="0.5"
+                    value={commSettings.default_merchant_commission_pct}
+                    onChange={(e) =>
+                      setCommSettings({
+                        ...commSettings,
+                        default_merchant_commission_pct: Math.max(0, Math.min(100, Number(e.target.value) || 0)),
+                      })
+                    }
+                    className="w-24 px-3 py-1.5 border border-slate-300 rounded-lg text-sm font-bold text-slate-900 tabular-nums"
+                  />
+                </div>
+
+                <button
+                  type="submit"
+                  disabled={savingComm}
+                  className="px-6 py-2.5 bg-slate-900 hover:bg-slate-800 disabled:opacity-50 text-white text-sm font-bold rounded-lg whitespace-nowrap"
+                >
+                  {savingComm
+                    ? isAr
+                      ? 'جاري الحفظ...'
+                      : 'Saving...'
+                    : isAr
+                    ? 'حفظ نسب العمولات'
+                    : 'Save Commission Rates'}
+                </button>
+              </div>
+            </div>
+          </form>
+
+          {/* 3. Per-Merchant Custom Commissions (Products Subtotal ONLY, away from delivery) */}
+          <div className="bg-white border border-slate-200 rounded-xl p-5 space-y-4">
+            <div className="flex flex-wrap items-start justify-between gap-3 pb-3 border-b border-slate-100">
+              <div>
+                <h3 className="text-base font-bold text-slate-900">
+                  {isAr
+                    ? '3) عمولة التجار (المطاعم والمتاجر والصيدليات) — على المنتجات المباعة فقط'
+                    : '3) Per-Merchant Commission — Sold Products Only'}
+                </h3>
+                <p className="text-xs text-slate-500 mt-1">
+                  {isAr
+                    ? 'تُحسب على قيمة المنتجات المباعة فقط بعيدًا عن رسوم التوصيل، وتُقيد على حساب تسوية التاجر (لا تُخصم من الطيار) ومخصصة لكل تاجر.'
+                    : 'Calculated strictly on sold products subtotal (excluding delivery), booked to merchant settlement, customized per merchant.'}
+                </p>
+              </div>
+
+              <div className="flex flex-wrap items-center gap-2">
+                <input
+                  type="text"
+                  value={merchantSearch}
+                  onChange={(e) => setMerchantSearch(e.target.value)}
+                  placeholder={isAr ? 'ابحث باسم المطعم أو المتجر...' : 'Search merchant...'}
+                  className="px-3 py-1.5 border border-slate-200 rounded-lg text-xs w-52"
+                />
+                <select
+                  value={merchantTypeFilter}
+                  onChange={(e) => setMerchantTypeFilter(e.target.value)}
+                  className="px-3 py-1.5 border border-slate-200 rounded-lg text-xs bg-white"
+                >
+                  <option value="all">{isAr ? 'كل الأنشطة' : 'All Types'}</option>
+                  <option value="restaurant">{isAr ? 'المطاعم' : 'Restaurants'}</option>
+                  <option value="pharmacy">{isAr ? 'الصيدليات' : 'Pharmacies'}</option>
+                  <option value="supermarket">{isAr ? 'السوبر ماركت' : 'Supermarkets'}</option>
+                  <option value="store">{isAr ? 'المتاجر' : 'Stores'}</option>
+                </select>
+              </div>
+            </div>
+
+            {filteredMerchants.length === 0 ? (
+              <p className="text-sm text-slate-500 py-6 text-center">
+                {isAr ? 'لا يوجد تجار مطابقون للبحث' : 'No matching merchants'}
+              </p>
+            ) : (
+              <div className="overflow-x-auto">
+                <table className="w-full text-sm">
+                  <thead>
+                    <tr className="border-b border-slate-200 text-xs text-slate-500">
+                      <th className="py-2.5 text-start">{isAr ? 'التاجر / المطعم' : 'Merchant'}</th>
+                      <th className="py-2.5 text-start">{isAr ? 'النشاط' : 'Type'}</th>
+                      <th className="py-2.5 text-start">{isAr ? 'المنطقة' : 'Zone'}</th>
+                      <th className="py-2.5 text-start">{isAr ? 'عمولة المنتجات (%)' : 'Products Comm (%)'}</th>
+                      <th className="py-2.5 text-end">{isAr ? 'حفظ' : 'Save'}</th>
+                    </tr>
+                  </thead>
+                  <tbody className="divide-y divide-slate-100">
+                    {filteredMerchants.map((m) => {
+                      const draftVal = merchantRateDrafts[m.id] ?? String(m.commission_rate);
+                      const isDirty = Number(draftVal) !== Number(m.commission_rate);
+                      return (
+                        <tr key={m.id} className="hover:bg-slate-50/70">
+                          <td className="py-2.5 font-bold text-slate-900">{m.business_name_ar || m.business_name_en}</td>
+                          <td className="py-2.5 text-xs text-slate-600">{merchantTypeLabel(m.merchant_type)}</td>
+                          <td className="py-2.5 text-xs text-slate-600">{m.zone_name || '—'}</td>
+                          <td className="py-2.5">
+                            <div className="flex items-center gap-1.5">
+                              <input
+                                type="number"
+                                min={0}
+                                max={100}
+                                step="0.5"
+                                value={draftVal}
+                                onChange={(e) =>
+                                  setMerchantRateDrafts((prev) => ({ ...prev, [m.id]: e.target.value }))
+                                }
+                                onKeyDown={(e) => {
+                                  if (e.key === 'Enter') {
+                                    e.preventDefault();
+                                    handleSaveMerchantCommission(m);
+                                  }
+                                }}
+                                className="w-24 px-2.5 py-1.5 border border-slate-300 rounded-lg text-sm font-bold text-slate-900 tabular-nums"
+                              />
+                              <span className="text-xs font-bold text-slate-500">%</span>
+                            </div>
+                          </td>
+                          <td className="py-2.5 text-end">
+                            <button
+                              type="button"
+                              disabled={savingMerchantId === m.id}
+                              onClick={() => handleSaveMerchantCommission(m)}
+                              className={`px-3.5 py-1.5 rounded-lg text-xs font-bold transition-colors ${
+                                isDirty
+                                  ? 'bg-emerald-600 hover:bg-emerald-700 text-white'
+                                  : 'bg-slate-100 hover:bg-slate-200 text-slate-700'
+                              }`}
+                            >
+                              {savingMerchantId === m.id ? '...' : isAr ? 'حفظ' : 'Save'}
+                            </button>
+                          </td>
+                        </tr>
+                      );
+                    })}
+                  </tbody>
+                </table>
+              </div>
+            )}
+          </div>
+        </div>
+      )}
+
       {subTab === 'pricing' && (
         <div className="grid grid-cols-1 lg:grid-cols-12 gap-6">
           <div className="lg:col-span-5 bg-white border border-slate-200 rounded-lg p-4">
             <h3 className="text-sm font-bold text-slate-900 mb-3">
-              {isAr ? 'اختر القاعدة للتعديل' : 'Select Pricing Rule'}
+              {isAr ? 'اختر تسعيرة التوصيل / المسافة' : 'Select Delivery / Fare Rule'}
             </h3>
             <div className="divide-y divide-slate-100">
               {rules.map((r) => (
@@ -131,8 +549,8 @@ export const PricingDispatchSection: React.FC<Props> = ({ lang, zones, onNotify 
                     <p className="text-sm font-semibold">{isAr ? r.title_ar : r.title_en}</p>
                     <p className="text-xs text-slate-500 mt-0.5 tabular-nums">
                       {isAr
-                        ? `عمولة: ${r.commission_rate}% · أساسي: ${r.base_fee} ج.م · كم: ${r.per_km_rate} ج.م`
-                        : `Comm: ${r.commission_rate}% · Base: ${r.base_fee} EGP · Km: ${r.per_km_rate}`}
+                        ? `أساسي: ${r.base_fee} ج.م · لكل كم: ${r.per_km_rate} ج.م · حد أدنى: ${r.min_fare} ج.م`
+                        : `Base: ${r.base_fee} EGP · Km: ${r.per_km_rate} · Min: ${r.min_fare}`}
                     </p>
                   </div>
                   <span className="text-xs text-slate-500 shrink-0">{r.vehicle_type}</span>
@@ -147,7 +565,9 @@ export const PricingDispatchSection: React.FC<Props> = ({ lang, zones, onNotify 
                 <div className="flex items-center justify-between pb-3 border-b border-slate-200">
                   <div>
                     <h3 className="text-base font-bold text-slate-900">{isAr ? selectedRule.title_ar : selectedRule.title_en}</h3>
-                    <p className="text-xs text-slate-500 mt-0.5">{selectedRule.rule_code}</p>
+                    <p className="text-xs text-slate-500 mt-0.5">
+                      {isAr ? 'لتعديل نسب العمولات استخدم تبويب «نظام العمولات الرسمي».' : 'Use Commission System tab to adjust commissions.'}
+                    </p>
                   </div>
                   <label className="flex items-center gap-2 text-xs font-medium text-slate-700 cursor-pointer">
                     <input
@@ -171,10 +591,6 @@ export const PricingDispatchSection: React.FC<Props> = ({ lang, zones, onNotify 
                     ['per_min_waiting_rate', isAr ? 'رسوم دقيقة الانتظار' : 'Waiting / Min (EGP)'],
                     ['waiting_grace_min', isAr ? 'دقائق سماح الانتظار' : 'Waiting Grace (min)'],
                     ['cancellation_fee', isAr ? 'رسوم الإلغاء (ج.م)' : 'Cancellation Fee (EGP)'],
-                    ['commission_rate', isAr ? 'نسبة عمولة المنصة (%)' : 'Platform Commission (%)'],
-                    ['captain_delivery_share_pct', isAr ? 'حصة الكابتن من التوصيل (%)' : 'Captain Delivery Share (%)'],
-                    ['min_commission', isAr ? 'الحد الأدنى للعمولة (ج.م)' : 'Min Commission (EGP)'],
-                    ['max_commission', isAr ? 'الحد الأقصى للعمولة (ج.م)' : 'Max Commission (EGP)'],
                   ].map(([field, label]) => (
                     <div key={field}>
                       <label className="block text-xs font-medium text-slate-600 mb-1">{label}</label>
@@ -194,7 +610,7 @@ export const PricingDispatchSection: React.FC<Props> = ({ lang, zones, onNotify 
                     type="submit"
                     className="px-5 py-2 bg-orange-600 hover:bg-orange-700 text-white text-sm font-medium rounded-lg whitespace-nowrap"
                   >
-                    {isAr ? 'حفظ تعديلات التسعير' : 'Save Pricing Changes'}
+                    {isAr ? 'حفظ تسعيرة التوصيل' : 'Save Delivery Fare'}
                   </button>
                 </div>
               </form>
