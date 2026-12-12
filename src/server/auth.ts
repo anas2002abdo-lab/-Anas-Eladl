@@ -20,6 +20,12 @@ export const ALL_ADMIN_ROLES = [
   'market_moderator',
   'customer_support',
   'pharmacy_supervisor',
+  'ai_office_manager',
+  'ai_orders_captains',
+  'ai_customer_support',
+  'ai_marketing',
+  'ai_finance',
+  'ai_partnerships',
 ] as const;
 
 export const CANONICAL_ADMIN_ROLES = [
@@ -27,7 +33,112 @@ export const CANONICAL_ADMIN_ROLES = [
   'customer_support',
   'finance_manager',
   'super_admin',
+  'ai_office_manager',
+  'ai_orders_captains',
+  'ai_customer_support',
+  'ai_marketing',
+  'ai_finance',
+  'ai_partnerships',
 ] as const;
+
+// AI office daily-operations roles: one platform account per AI employee so
+// audit_logs show who did what. Full operational visibility for the manager,
+// scoped reads for the rest, and direct execution of an explicit allowlist
+// of daily-ops writes per role (see AI_OFFICE_OPERATOR_ALLOWED_WRITES).
+// Enforcement lives in enforceAiOfficeOperatorGuard() (central,
+// method+path+body based), not only in these permission lists, because
+// several write endpoints are gated by role membership alone
+// (requireRole(...ALL_ADMIN_ROLES)) and some permissions below (e.g.
+// captains.review, merchants.verify) also unlock sensitive endpoints that
+// must stay blocked for these roles. Offers/coupons/deals, price/discount
+// changes and promotional broadcasts are owner-order-only and are NOT
+// allowlisted for any AI role, including marketing.
+export const AI_OFFICE_ROLES = [
+  'ai_office_manager',
+  'ai_orders_captains',
+  'ai_customer_support',
+  'ai_marketing',
+  'ai_finance',
+  'ai_partnerships',
+] as const;
+
+export type AiOfficeRole = (typeof AI_OFFICE_ROLES)[number];
+
+export function isAiOfficeRole(role?: string | null): role is AiOfficeRole {
+  return Boolean(role) && (AI_OFFICE_ROLES as readonly string[]).includes(String(role));
+}
+
+export const AI_OFFICE_ROLE_PERMISSIONS: Record<AiOfficeRole, readonly string[]> = {
+  ai_office_manager: [
+    'orders.view',
+    'customers.view',
+    'captains.monitor',
+    'reports.view',
+    'ledger.view',
+    'chat.view',
+    'alerts.view',
+    'audit.view',
+    'orders.reassign',
+    'complaints.resolve',
+    'chat.intervene',
+    'alerts.ack',
+    'alerts.resolve',
+    'alerts.escalate',
+    'captains.review',
+    'merchants.verify',
+    'market.approve',
+  ],
+  ai_orders_captains: [
+    'orders.view',
+    'customers.view',
+    'captains.monitor',
+    'chat.view',
+    'alerts.view',
+    'orders.reassign',
+    'captains.review',
+    'alerts.ack',
+    'alerts.resolve',
+    'alerts.escalate',
+  ],
+  ai_customer_support: [
+    'orders.view',
+    'customers.view',
+    'chat.view',
+    'alerts.view',
+    'complaints.resolve',
+    'chat.intervene',
+    'alerts.ack',
+    'alerts.resolve',
+    'alerts.escalate',
+    'market.approve',
+  ],
+  ai_marketing: [
+    'orders.view',
+    'reports.view',
+    'alerts.view',
+  ],
+  ai_finance: [
+    'orders.view',
+    'captains.monitor',
+    'reports.view',
+    'ledger.view',
+    'alerts.view',
+  ],
+  ai_partnerships: [
+    'orders.view',
+    'reports.view',
+    'alerts.view',
+    'merchants.verify',
+  ],
+};
+
+export function aiOfficeRolePermissions(role?: string | null): readonly string[] {
+  return isAiOfficeRole(role) ? AI_OFFICE_ROLE_PERMISSIONS[role] : [];
+}
+
+// Manager permissions (full daily-ops set), kept as a named export.
+export const AI_OFFICE_OPERATOR_PERMISSIONS: readonly string[] =
+  AI_OFFICE_ROLE_PERMISSIONS.ai_office_manager;
 
 export type CanonicalAdminRole = (typeof CANONICAL_ADMIN_ROLES)[number];
 
@@ -111,6 +222,48 @@ export const ADMIN_RBAC_ROLE_DEFINITIONS: Record<
     name_en: 'Super Admin (Owner)',
     description_ar: 'صلاحيات كاملة غير مقيدة لإدارة النظام والموظفين والتنبيهات والأمان',
     permissions: ['*'],
+  },
+  ai_office_manager: {
+    code: 'ai_office_manager',
+    name_ar: 'جمعة – مدير العمليات (AI)',
+    name_en: 'AI Office Manager (Gomaa)',
+    description_ar: 'يشرف على التشغيل اليومي كله: يرى كل البيانات والتقارير وسجل الأحداث وينفذ كل مهام التشغيل المسموحة للفريق',
+    permissions: [...AI_OFFICE_ROLE_PERMISSIONS.ai_office_manager],
+  },
+  ai_orders_captains: {
+    code: 'ai_orders_captains',
+    name_ar: 'محمود – طلبات وكباتن (AI)',
+    name_en: 'AI Orders & Captains (Mahmoud)',
+    description_ar: 'يدير الطلبات والإسناد وحالة الكباتن والمشاوير؛ لا أسعار ولا عروض ولا فلوس ولا حذف',
+    permissions: [...AI_OFFICE_ROLE_PERMISSIONS.ai_orders_captains],
+  },
+  ai_customer_support: {
+    code: 'ai_customer_support',
+    name_ar: 'سارة – خدمة العملاء (AI)',
+    name_en: 'AI Customer Support (Sara)',
+    description_ar: 'يرد على العملاء ويحل الشكاوى وتذاكر الدعم؛ لا أسعار ولا عروض ولا فلوس ولا حذف',
+    permissions: [...AI_OFFICE_ROLE_PERMISSIONS.ai_customer_support],
+  },
+  ai_marketing: {
+    code: 'ai_marketing',
+    name_ar: 'كريم – تسويق (AI)',
+    name_en: 'AI Marketing (Karim)',
+    description_ar: 'يقرأ بيانات التسويق والتقارير ويقترح العروض والكوبونات؛ تنفيذ العروض والكوبونات والإشعارات الترويجية بأمر المالك فقط',
+    permissions: [...AI_OFFICE_ROLE_PERMISSIONS.ai_marketing],
+  },
+  ai_finance: {
+    code: 'ai_finance',
+    name_ar: 'منى – حسابات (AI)',
+    name_en: 'AI Finance (Mona)',
+    description_ar: 'يرى الحسابات والدفتر والتسويات والتقارير ويرد في شات محفظة الكباتن؛ لا أي حركة فلوس',
+    permissions: [...AI_OFFICE_ROLE_PERMISSIONS.ai_finance],
+  },
+  ai_partnerships: {
+    code: 'ai_partnerships',
+    name_ar: 'عمر – شراكات ومحلات (AI)',
+    name_en: 'AI Partnerships (Omar)',
+    description_ar: 'يتابع المحلات والمنتجات: فتح/قفل محل وتوفر ومخزون المنتجات؛ لا أسعار ولا عروض ولا عمولات ولا اعتماد محلات',
+    permissions: [...AI_OFFICE_ROLE_PERMISSIONS.ai_partnerships],
   },
 };
 
@@ -345,6 +498,13 @@ export const DEFAULT_SERVICES_BY_ROLE: Record<CanonicalAdminRole, string[]> = {
     'finance_ledger',
     'notifications_campaigns',
   ],
+  // Visibility only: every section is shown, but the method guard blocks writes.
+  ai_office_manager: [...ALL_ADMIN_SERVICE_KEYS],
+  ai_orders_captains: [...ALL_ADMIN_SERVICE_KEYS],
+  ai_customer_support: [...ALL_ADMIN_SERVICE_KEYS],
+  ai_marketing: [...ALL_ADMIN_SERVICE_KEYS],
+  ai_finance: [...ALL_ADMIN_SERVICE_KEYS],
+  ai_partnerships: [...ALL_ADMIN_SERVICE_KEYS],
 };
 
 export function getDefaultServicesForRole(roleCode: string): string[] {
@@ -353,6 +513,9 @@ export function getDefaultServicesForRole(roleCode: string): string[] {
 }
 
 export function extractDelegatedServices(roleCode: string, permissions: string[]): string[] {
+  if (isAiOfficeRole(roleCode)) {
+    return [...ALL_ADMIN_SERVICE_KEYS];
+  }
   if (roleCode === 'super_admin' || permissions.includes('*')) {
     return [...ALL_ADMIN_SERVICE_KEYS];
   }
@@ -392,6 +555,15 @@ export function compileDelegatedServicesToPermissions(
   // Never strip core read-only reports/alerts when empty
   if (baseRoleCode === 'super_admin') {
     permSet.add('*');
+  }
+  if (isAiOfficeRole(baseRoleCode)) {
+    // Delegated-service selection must never widen this role beyond its fixed
+    // permission set; keep only the svc: markers plus the operator perms.
+    const svcMarkers = Array.from(permSet).filter((perm) => perm.startsWith('svc:'));
+    return {
+      validServices,
+      compiledPermissions: Array.from(new Set([...svcMarkers, ...aiOfficeRolePermissions(baseRoleCode)])),
+    };
   }
   return {
     validServices,
@@ -712,6 +884,11 @@ export function loadLiveActor(userId: string, userRole: string): LoadedActor | n
       } catch {
         permissions = [];
       }
+    }
+
+    if (isAiOfficeRole(String(row.role_code))) {
+      // Custom permissions can never widen the AI office operator role.
+      permissions = [...aiOfficeRolePermissions(String(row.role_code))];
     }
 
     const delegatedServices = extractDelegatedServices(String(row.role_code), permissions);
@@ -1070,6 +1247,10 @@ export function isAdminAuth(auth?: AuthContext | null): boolean {
 
 export function hasAuthPermission(auth: AuthContext | null | undefined, ...requiredPermissions: string[]): boolean {
   if (!auth) return false;
+  if (isAiOfficeRole(auth.role)) {
+    const allowed = aiOfficeRolePermissions(auth.role);
+    return requiredPermissions.some((perm) => allowed.includes(perm));
+  }
   const perms = auth.permissions || [];
   if (perms.includes('*')) return true;
   return requiredPermissions.some((p) => perms.includes(p));
@@ -1157,6 +1338,298 @@ export function optionalAuth(req: Request): AuthContext | null {
   return null;
 }
 
+// ---------- AI office daily-operations guard ----------
+// Central enforcement for the six AI office roles. Reads are open within
+// each role's scope (see AI_OFFICE_READ_RESTRICTIONS)
+// (except bulk export / cloud vault / system settings below). Writes are
+// default-deny: only the explicit method+path allowlist passes, some entries
+// with body restrictions so a shared endpoint cannot be used for the
+// sensitive fields it also accepts (prices, commission, verification, money).
+// Offers/coupons/deals, price/discount changes and promotional broadcasts are
+// owner-order-only and deliberately absent from the allowlist.
+// Any authenticated route that resolves the actor through requireAuth /
+// requireStrictAdminAuth is covered here; the two optionalAuth-based gates
+// (allowAnyUserOrGuest in server.ts, attachOptionalAuth in
+// merchantOnboarding.ts) call enforceAiOfficeOperatorGuard explicitly.
+// Login/refresh/logout do not use requireAuth, so the office account can
+// still sign in and out.
+
+const AI_OFFICE_READ_RESTRICTIONS: Array<{ prefix: string; roles: readonly AiOfficeRole[] }> = [
+  { prefix: '/api/admin/activity', roles: ['ai_office_manager'] },
+  { prefix: '/api/finance', roles: ['ai_office_manager', 'ai_finance'] },
+  { prefix: '/api/admin/captain-wallets', roles: ['ai_office_manager', 'ai_finance'] },
+  { prefix: '/api/admin/customers', roles: ['ai_office_manager', 'ai_orders_captains', 'ai_customer_support'] },
+  { prefix: '/api/support', roles: ['ai_office_manager', 'ai_customer_support'] },
+  { prefix: '/api/complaints', roles: ['ai_office_manager', 'ai_customer_support'] },
+];
+
+const AI_OFFICE_OPERATOR_SAFE_METHODS = new Set(['GET', 'HEAD', 'OPTIONS']);
+
+// GET endpoints that stay blocked even though they are reads: bulk export and
+// the cloud vault / system settings. requireStrictAdminAuth already rejects
+// the operator for cloud-sync; this list also covers the optionalAuth-based
+// report export download.
+const AI_OFFICE_OPERATOR_BLOCKED_GET_PREFIXES = [
+  '/api/admin/cloud-sync',
+  '/api/admin/reports/export.xlsx',
+  '/api/admin/reports/export-link',
+  '/api/admin/system/settings',
+];
+
+// Keys stripped from every JSON response served to the operator, wherever
+// they appear (captain/merchant rows are returned with SELECT * in several
+// places, so national IDs and payout accounts would otherwise leak).
+const AI_OFFICE_OPERATOR_SENSITIVE_KEYS = new Set([
+  'password_hash',
+  'passwordhash',
+  'national_id',
+  'owner_national_id',
+  'residence_id',
+  'payout_account',
+  'refresh_token_hash',
+  'custom_permissions_json',
+]);
+
+function isSensitiveOperatorKey(key: string): boolean {
+  const normalized = key.toLowerCase();
+  return (
+    AI_OFFICE_OPERATOR_SENSITIVE_KEYS.has(normalized) ||
+    normalized.endsWith('_secret') ||
+    normalized.includes('service_account')
+  );
+}
+
+export function scrubAiOfficeOperatorPayload(value: unknown): unknown {
+  if (Array.isArray(value)) {
+    return value.map((item) => scrubAiOfficeOperatorPayload(item));
+  }
+  if (value && typeof value === 'object') {
+    const out: Record<string, unknown> = {};
+    for (const [key, entry] of Object.entries(value as Record<string, unknown>)) {
+      if (isSensitiveOperatorKey(key)) continue;
+      out[key] = scrubAiOfficeOperatorPayload(entry);
+    }
+    return out;
+  }
+  return value;
+}
+
+export function isAiOfficeOperator(auth?: AuthContext | null): boolean {
+  return Boolean(auth) && isAiOfficeRole(auth!.role);
+}
+
+type AiOfficeOperatorBodyRule = (body: Record<string, unknown>) => boolean;
+
+interface AiOfficeOperatorAllowedWrite {
+  method: string;
+  // Which AI employee roles may execute this write (manager is in every list).
+  roles: readonly AiOfficeRole[];
+  // Express-style pattern; ':param' matches exactly one path segment.
+  pattern: string;
+  bodyRule?: AiOfficeOperatorBodyRule;
+}
+
+function bodyKeysSubset(allowedKeys: string[]): AiOfficeOperatorBodyRule {
+  return (body) => {
+    const keys = Object.keys(body);
+    return keys.length > 0 && keys.every((key) => allowedKeys.includes(key));
+  };
+}
+
+function bodyStatusNotIn(blockedStatuses: string[]): AiOfficeOperatorBodyRule {
+  return (body) =>
+    body.status === undefined || !blockedStatuses.includes(String(body.status).trim().toLowerCase());
+}
+
+function bodyStatusIn(allowedStatuses: string[]): AiOfficeOperatorBodyRule {
+  return (body) => allowedStatuses.includes(String(body.status || '').trim().toLowerCase());
+}
+
+function chatAsAdminOnly(body: Record<string, unknown>): boolean {
+  // The office replies as admin/support, never impersonating customer/captain.
+  const senderRole = String(body.sender_role || '').trim().toLowerCase();
+  return senderRole === '' || senderRole === 'admin';
+}
+
+export const AI_OFFICE_OPERATOR_ALLOWED_WRITES: AiOfficeOperatorAllowedWrite[] = [
+  // Orders & dispatch (محمود): assign/reassign, normal status flow, notes.
+  // No subtotal (money) edits; no delivered/completed/cancelled/refunded/
+  // rejected transitions (those trigger commissions/refunds — owner/human).
+  { method: 'POST', pattern: '/api/admin/orders/:id/assign', roles: ['ai_office_manager', 'ai_orders_captains'], },
+  {
+    method: 'PATCH',
+    pattern: '/api/admin/orders/:id',
+    roles: ['ai_office_manager', 'ai_orders_captains'],
+    bodyRule: (body) =>
+      !('subtotal' in body) &&
+      bodyStatusNotIn(['delivered', 'completed', 'cancelled', 'refunded', 'rejected'])(body),
+  },
+  // Captains: availability only — never verification, eligibility, services
+  // or cash limit, which share this endpoint.
+  {
+    method: 'PATCH',
+    pattern: '/api/captains/:id/status',
+    roles: ['ai_office_manager', 'ai_orders_captains'],
+    bodyRule: (body) =>
+      bodyKeysSubset(['availability_status'])(body) &&
+      ['available', 'offline', 'busy'].includes(String(body.availability_status || '').trim()),
+  },
+  // Trips/rides daily ops: assign preferred captain, cancel with reason,
+  // reply in trip chat. Finishing a trip / fare edits stay blocked (money).
+  { method: 'PATCH', pattern: '/api/trips/:id/captain', roles: ['ai_office_manager', 'ai_orders_captains'], },
+  { method: 'POST', pattern: '/api/trips/:id/cancel', roles: ['ai_office_manager', 'ai_orders_captains'], },
+  { method: 'POST', pattern: '/api/rides/:id/chat', roles: ['ai_office_manager', 'ai_orders_captains', 'ai_customer_support'], bodyRule: chatAsAdminOnly },
+  // Cargo moves: progress statuses only. 'delivered' deducts the captain
+  // wallet commission and 'cancelled' ends the job — both stay human/owner.
+  // Captain assignment for cargo is owner-reserved in the handler itself.
+  {
+    method: 'PATCH',
+    pattern: '/api/cargo-moves/:id/status',
+    roles: ['ai_office_manager', 'ai_orders_captains'],
+    bodyRule: bodyStatusIn(['pending', 'captain_assigned', 'driver_on_the_way', 'loading', 'in_transit']),
+  },
+  // Home services: assign provider, progress statuses. No quoted/final price
+  // edits; completed/cancelled stay human (final price + commission).
+  { method: 'PATCH', pattern: '/api/admin/home-services/requests/:id/assign', roles: ['ai_office_manager', 'ai_orders_captains'], },
+  {
+    method: 'PATCH',
+    pattern: '/api/home-services/requests/:id/status',
+    roles: ['ai_office_manager', 'ai_orders_captains'],
+    bodyRule: (body) =>
+      !('quoted_price' in body) &&
+      !('final_price' in body) &&
+      bodyStatusNotIn(['completed', 'cancelled'])(body),
+  },
+  // Support & complaints (سارة): reply, resolve/close, escalate.
+  { method: 'POST', pattern: '/api/orders/:id/chat', roles: ['ai_office_manager', 'ai_customer_support'], bodyRule: chatAsAdminOnly },
+  { method: 'PATCH', pattern: '/api/complaints/:id', roles: ['ai_office_manager', 'ai_customer_support'], },
+  { method: 'POST', pattern: '/api/admin/support/complaints/:id/escalate', roles: ['ai_office_manager', 'ai_customer_support'], },
+  { method: 'POST', pattern: '/api/support/tickets', roles: ['ai_office_manager', 'ai_customer_support'], },
+  { method: 'PATCH', pattern: '/api/support/tickets/:id', roles: ['ai_office_manager', 'ai_customer_support'], },
+  { method: 'POST', pattern: '/api/support/tickets/:id/messages', roles: ['ai_office_manager', 'ai_customer_support'], },
+  { method: 'PATCH', pattern: '/api/admin/rides/disputes/:id', roles: ['ai_office_manager', 'ai_customer_support'], },
+  { method: 'PATCH', pattern: '/api/admin/review-reports/:id', roles: ['ai_office_manager', 'ai_customer_support'], },
+  { method: 'PATCH', pattern: '/api/admin/store-reviews/:type/:id/moderate', roles: ['ai_office_manager', 'ai_customer_support'], },
+  { method: 'PATCH', pattern: '/api/market/:id/moderate', roles: ['ai_office_manager', 'ai_customer_support'], },
+  // Reply to a captain in wallet chat (message only; credit/reject/settle
+  // endpoints stay blocked).
+  { method: 'POST', pattern: '/api/admin/captain-wallets/:captainId/chat', roles: ['ai_office_manager', 'ai_finance'], },
+  // Merchants & products (عمر): open/closed toggle, availability and stock
+  // only — never prices, sale prices, offers, commission or verification,
+  // which share these endpoints. Offers/coupons are owner-order-only.
+  {
+    method: 'PATCH',
+    pattern: '/api/products/:id',
+    roles: ['ai_office_manager', 'ai_partnerships'],
+    bodyRule: bodyKeysSubset(['is_available', 'stock_quantity', 'low_stock_threshold']),
+  },
+  {
+    method: 'PATCH',
+    pattern: '/api/merchants/:id',
+    roles: ['ai_office_manager', 'ai_partnerships'],
+    bodyRule: bodyKeysSubset(['is_open_now', 'is_open']),
+  },
+  // Notifications: targeted operational/service messages to one recipient
+  // only. Promotional category and any broadcast stay owner-order-only.
+  {
+    method: 'POST',
+    pattern: '/api/notifications',
+    roles: ['ai_office_manager', 'ai_customer_support'],
+    bodyRule: (body) => {
+      const recipient = body.recipient_id;
+      const category = String(body.category || 'operational').trim().toLowerCase();
+      return (
+        (typeof recipient === 'string' ? recipient.trim() !== '' : Boolean(recipient)) &&
+        ['operational', 'alert', 'compliance'].includes(category)
+      );
+    },
+  },
+  // Admin tasks & alerts (جمعة): create/update/complete tasks, ack/resolve/
+  // escalate alerts. Task reassignment stays super-admin (handler-enforced).
+  { method: 'POST', pattern: '/api/admin/tasks', roles: ['ai_office_manager', 'ai_orders_captains', 'ai_customer_support', 'ai_marketing', 'ai_finance', 'ai_partnerships'], },
+  { method: 'PATCH', pattern: '/api/admin/tasks/:id', roles: ['ai_office_manager', 'ai_orders_captains', 'ai_customer_support', 'ai_marketing', 'ai_finance', 'ai_partnerships'], },
+  { method: 'POST', pattern: '/api/admin/alerts/:id/ack', roles: ['ai_office_manager', 'ai_orders_captains', 'ai_customer_support'], },
+  { method: 'POST', pattern: '/api/admin/alerts/:id/resolve', roles: ['ai_office_manager', 'ai_orders_captains', 'ai_customer_support'], },
+  { method: 'POST', pattern: '/api/admin/alerts/:id/escalate', roles: ['ai_office_manager', 'ai_orders_captains', 'ai_customer_support'], },
+];
+
+function aiOfficeOperatorPatternMatches(pattern: string, path: string): boolean {
+  const patternParts = pattern.split('/').filter(Boolean);
+  const pathParts = path.split('/').filter(Boolean);
+  if (patternParts.length !== pathParts.length) return false;
+  return patternParts.every((part, index) => part.startsWith(':') || part === pathParts[index]);
+}
+
+export function isAiOfficeOperatorWriteAllowed(
+  method: string,
+  path: string,
+  body?: unknown,
+  role?: string | null
+): boolean {
+  const normalizedMethod = String(method || '').toUpperCase();
+  const normalizedPath = String(path || '').split('?')[0];
+  const safeBody =
+    body && typeof body === 'object' && !Array.isArray(body)
+      ? (body as Record<string, unknown>)
+      : {};
+  return AI_OFFICE_OPERATOR_ALLOWED_WRITES.some(
+    (entry) =>
+      entry.method === normalizedMethod &&
+      isAiOfficeRole(role) &&
+      entry.roles.includes(role) &&
+      aiOfficeOperatorPatternMatches(entry.pattern, normalizedPath) &&
+      (!entry.bodyRule || entry.bodyRule(safeBody))
+  );
+}
+
+export function isAiOfficeOperatorRequestBlocked(
+  auth: AuthContext | null | undefined,
+  method: string,
+  path: string,
+  body?: unknown
+): boolean {
+  if (!isAiOfficeOperator(auth)) return false;
+  const normalizedMethod = String(method || 'GET').toUpperCase();
+  const normalizedPath = String(path || '').split('?')[0];
+  if (AI_OFFICE_OPERATOR_SAFE_METHODS.has(normalizedMethod)) {
+    if (
+      AI_OFFICE_OPERATOR_BLOCKED_GET_PREFIXES.some(
+        (prefix) => normalizedPath === prefix || normalizedPath.startsWith(`${prefix}/`)
+      )
+    ) {
+      return true;
+    }
+    // Scoped reads: sensitive areas stay with the employees who need them.
+    // (Many other admin GETs are role-membership gated in the platform
+    // itself; writes remain the strictly allowlisted part.)
+    return AI_OFFICE_READ_RESTRICTIONS.some(
+      (restriction) =>
+        (normalizedPath === restriction.prefix ||
+          normalizedPath.startsWith(`${restriction.prefix}/`)) &&
+        !(restriction.roles as readonly string[]).includes(auth!.role)
+    );
+  }
+  // Default-deny: DELETE and every non-allowlisted write are blocked.
+  return !isAiOfficeOperatorWriteAllowed(normalizedMethod, normalizedPath, body, auth!.role);
+}
+
+// Returns true when the request was blocked and the response already sent.
+export function enforceAiOfficeOperatorGuard(req: Request, res: Response): boolean {
+  const auth = req.auth;
+  if (!isAiOfficeOperator(auth)) return false;
+  if (isAiOfficeOperatorRequestBlocked(auth, req.method, req.path || req.url, req.body)) {
+    res.status(403).json({
+      error: 'حساب فريق AI صلاحياته تشغيل يومي محددة، وهذا الإجراء خارج صلاحياته أو بأمر المالك فقط',
+      code: 'AI_OFFICE_OPERATOR_FORBIDDEN',
+    });
+    return true;
+  }
+  // Strip sensitive fields from JSON responses for this role.
+  const originalJson = res.json.bind(res);
+  res.json = ((body: unknown) => originalJson(scrubAiOfficeOperatorPayload(body))) as Response['json'];
+  return false;
+}
+
 export function requireAuth(req: Request, res: Response, next: NextFunction) {
   const token = extractAccessToken(req);
   const resolved = resolveAuthFromToken(token);
@@ -1167,6 +1640,7 @@ export function requireAuth(req: Request, res: Response, next: NextFunction) {
     return res.status(403).json({ error: 'تم رفض الطلب لعدم تطابق مصدر الجلسة' });
   }
   req.auth = resolved.auth;
+  if (enforceAiOfficeOperatorGuard(req, res)) return;
   return next();
 }
 
@@ -1176,7 +1650,11 @@ export function requireStrictAdminAuth(req: Request, res: Response, next: NextFu
   if (!resolved) {
     return res.status(401).json({ error: 'يجب تسجيل الدخول بحساب الإدارة للوصول إلى الخزنة السحابية' });
   }
-  if (resolved.auth.actorType !== 'admin' || !(ALL_ADMIN_ROLES as readonly string[]).includes(resolved.auth.role)) {
+  if (
+    resolved.auth.actorType !== 'admin' ||
+    !(ALL_ADMIN_ROLES as readonly string[]).includes(resolved.auth.role) ||
+    isAiOfficeRole(resolved.auth.role)
+  ) {
     return res.status(403).json({ error: 'ليس لديك صلاحية الإدارة للوصول إلى الخزنة السحابية' });
   }
   if (!verifyCookieCsrf(req)) {
