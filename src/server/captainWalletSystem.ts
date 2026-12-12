@@ -1355,6 +1355,14 @@ export function registerCaptainWalletRoutes(app: Express, deps: CaptainWalletDep
       `).run(msgId, captainId, auth.id, auth.fullName, messageText);
 
       const saved = db.prepare('SELECT * FROM captain_wallet_chat_messages WHERE id = ?').get(msgId);
+      deps.recordAuditLog({
+        actor_name: auth.fullName,
+        actor_role: auth.role,
+        action: 'CAPTAIN_WALLET_CHAT_ADMIN_REPLY',
+        entity_type: 'captains',
+        entity_id: captainId,
+        details: `رد إدارة في شات محفظة الكابتن ${String(cap.full_name || captainId)}: ${messageText.slice(0, 140)}`,
+      });
       deps.broadcastToRooms([`captain:${captainId}`, 'admin:all'], {
         type: 'captain:wallet_chat_message',
         captain_id: captainId,

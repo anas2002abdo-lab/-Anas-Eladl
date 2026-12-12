@@ -130,6 +130,7 @@ import {
   closeSocketsForSession,
   compileDelegatedServicesToPermissions,
   DEDICATED_CAPTAINS_MERCHANT_EMAIL,
+  enforceAiOfficeOperatorGuard,
   extractDelegatedServices,
   extractRefreshToken,
   hasAuthPermission,
@@ -4046,6 +4047,11 @@ function allowAnyUserOrGuest(req: any, res: any, next: any) {
   if (!auth) {
     return res.status(401).json({ error: 'يرجى تسجيل الدخول أولاً للمتابعة' });
   }
+  // This gate bypasses requireAuth, so enforce the AI office operator
+  // allowlist here too (order/rides chat are allowlisted POSTs behind this
+  // gate; order creation is not and stays blocked for the office account).
+  req.auth = auth;
+  if (enforceAiOfficeOperatorGuard(req, res)) return;
   const headerCustId = String(req.headers['x-otlobha-customer-id'] || req.body?.customer_id || '').trim();
   if (headerCustId && (auth.role !== 'customer' || auth.id !== headerCustId)) {
     try {
@@ -11427,6 +11433,15 @@ app.post('/api/trips/:id/cancel', requireAuth, (req, res) => {
   if ('conflict' in result && result.conflict) {
     return res.status(409).json({ error: result.error });
   }
+  recordAuditLog({
+    actor_name: auth.fullName,
+    actor_role: auth.role,
+    action: 'TRIP_CANCELLED',
+    entity_type: 'trips',
+    entity_id: id,
+    reason: reason ? String(reason) : null,
+    details: `إلغاء مشوار بواسطة ${actorRole}${reason ? `: ${String(reason)}` : ''}`,
+  });
   res.json(result);
 });
 
@@ -11813,6 +11828,17 @@ app.post('/api/rides/:id/chat', allowAnyUserOrGuest, (req, res) => {
     cleanText || 'صورة مرفقة',
     cleanImg
   );
+
+  if (isAdmin) {
+    recordAuditLog({
+      actor_name: auth.fullName,
+      actor_role: auth.role,
+      action: 'TRIP_CHAT_ADMIN_MESSAGE',
+      entity_type: 'trips',
+      entity_id: id,
+      details: `رسالة إدارة في شات المشوار: ${(cleanText || 'صورة مرفقة').slice(0, 140)}`,
+    });
+  }
 
   const saved = db.prepare('SELECT * FROM trip_chat_messages WHERE id = ?').get(msgId) as Record<string, unknown>;
   broadcastTripChat(id, {

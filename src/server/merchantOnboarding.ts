@@ -2,6 +2,7 @@ import crypto from 'crypto';
 import type { Express, NextFunction, Request, Response } from 'express';
 import {
   ALL_ADMIN_ROLES,
+  enforceAiOfficeOperatorGuard,
   isAdminAuth,
   isDedicatedCaptainsMerchantEmail,
   optionalAuth,
@@ -9,10 +10,13 @@ import {
   requireRole,
 } from './auth.ts';
 
-function attachOptionalAuth(req: Request, _res: Response, next: NextFunction): void {
+function attachOptionalAuth(req: Request, res: Response, next: NextFunction): void {
   const ctx = optionalAuth(req);
   if (ctx) {
     req.auth = ctx;
+    // Onboarding document/application writes sit behind this optional gate;
+    // they are not on the AI office operator allowlist and stay blocked.
+    if (enforceAiOfficeOperatorGuard(req, res)) return;
   }
   next();
 }

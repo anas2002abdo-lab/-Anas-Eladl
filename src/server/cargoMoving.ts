@@ -1,7 +1,7 @@
 import crypto from 'crypto';
 import type { Express, Request, Response } from 'express';
 import { GoogleGenAI, ThinkingLevel, Type } from '@google/genai';
-import { db, uid } from './db.ts';
+import { db, recordAuditLog, uid } from './db.ts';
 import { assertServiceEnabled } from './serviceControl.ts';
 import { deductCaptainWalletForCompletedWork } from './captainWalletSystem.ts';
 import { getCommissionSettings } from './commissionSystem.ts';
@@ -1202,6 +1202,14 @@ export function registerCargoMovingRoutes(app: Express, deps: CargoMovingDeps = 
           });
         }
       }
+      recordAuditLog({
+        actor_name: auth.fullName,
+        actor_role: auth.role,
+        action: 'CARGO_MOVE_STATUS_UPDATED',
+        entity_type: 'cargo_move_requests',
+        entity_id: id,
+        details: `تحديث حالة طلب النقل ${String(updated.request_number || id)} إلى ${nextStatus}`,
+      });
       const serialized = serializeCargoMoveRow(updated, { includeOtp: auth.actorType === 'admin' });
 
       const rooms = ['admin'];

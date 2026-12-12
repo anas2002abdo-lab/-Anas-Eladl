@@ -12,6 +12,8 @@ import {
   canAssignOrReassignOrders,
   extractDelegatedServices,
   hasAuthPermission,
+  AI_OFFICE_ROLES,
+  isAiOfficeOperator,
   isAdminAuth,
   optionalAuth,
   requireAuth,
@@ -2305,6 +2307,9 @@ export function registerAdminOpsRoutes(app: Express, deps: AdminOpsDeps): void {
 
     const auth = optionalAuth(req);
     if (auth) {
+      if (isAiOfficeOperator(auth)) {
+        return res.status(403).json({ error: 'حساب فريق AI لا يمكنه تصدير التقارير' });
+      }
       const hasAnyExportPerm = hasAuthPermission(auth, 'reports.export', 'ledger.view', 'reports.view');
       if (!hasAnyExportPerm) {
         return res.status(403).json({ error: 'صلاحيات دورك لا تسمح بتصدير التقارير' });
@@ -2744,7 +2749,7 @@ export function registerAdminOpsRoutes(app: Express, deps: AdminOpsDeps): void {
   });
 
   // 11. Super Admin Activity Logs & System Settings
-  app.get('/api/admin/activity', requireAuth, requireRole('super_admin', 'operations_manager'), (req, res) => {
+  app.get('/api/admin/activity', requireAuth, requireRole('super_admin', 'operations_manager', 'ai_office_manager'), (req, res) => {
     const actor = String(req.query.actor || '').trim();
     const role = String(req.query.role || '').trim();
     const clauses: string[] = [];
@@ -2941,7 +2946,7 @@ export function registerAdminOpsRoutes(app: Express, deps: AdminOpsDeps): void {
     res.json({ ok: true, task, events });
   });
 
-  app.post('/api/admin/tasks', requireAuth, requireRole('super_admin'), async (req, res) => {
+  app.post('/api/admin/tasks', requireAuth, requireRole('super_admin', ...AI_OFFICE_ROLES), async (req, res) => {
     const auth = req.auth!;
     const scope = 'admin_task_create';
     if (sendIdemReplay(req, res, scope, auth.id)) return;
@@ -3126,7 +3131,7 @@ export function registerAdminOpsRoutes(app: Express, deps: AdminOpsDeps): void {
       return res.status(404).json({ error: 'المهمة غير موجودة' });
     }
     const isAssignee = String(existing.assigned_to_id) === auth.id;
-    if (!isSuper && !isAssignee) {
+    if (!isSuper && !isAssignee && !isAiOfficeOperator(auth)) {
       return res.status(403).json({ error: 'لا يمكنك تعديل مهمة مسندة لموظف آخر' });
     }
 

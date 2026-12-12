@@ -945,7 +945,8 @@ export function initDatabase(): void {
     seedInitialData();
   }
 
-  // Ensure the 4 canonical Otlobha Admin RBAC roles exist with merged operational/support/finance/owner permissions
+  // Ensure the canonical Otlobha Admin RBAC roles exist with merged operational/support/finance/owner permissions,
+  // plus the AI office daily-operations role (read everything operational, execute allowlisted daily ops only)
   const canonicalRoles: Array<[string, string, string, string]> = [
     [
       'super_admin',
@@ -1013,6 +1014,42 @@ export function initDatabase(): void {
         'alerts.ack',
         'alerts.resolve',
       ]),
+    ],
+    [
+      'ai_office_manager',
+      'جمعة – مدير العمليات (AI)',
+      'AI Office Manager (Gomaa)',
+      JSON.stringify(["orders.view", "customers.view", "captains.monitor", "reports.view", "ledger.view", "chat.view", "alerts.view", "audit.view", "orders.reassign", "complaints.resolve", "chat.intervene", "alerts.ack", "alerts.resolve", "alerts.escalate", "captains.review", "merchants.verify", "market.approve"]),
+    ],
+    [
+      'ai_orders_captains',
+      'محمود – طلبات وكباتن (AI)',
+      'AI Orders & Captains (Mahmoud)',
+      JSON.stringify(["orders.view", "customers.view", "captains.monitor", "chat.view", "alerts.view", "orders.reassign", "captains.review", "alerts.ack", "alerts.resolve", "alerts.escalate"]),
+    ],
+    [
+      'ai_customer_support',
+      'سارة – خدمة العملاء (AI)',
+      'AI Customer Support (Sara)',
+      JSON.stringify(["orders.view", "customers.view", "chat.view", "alerts.view", "complaints.resolve", "chat.intervene", "alerts.ack", "alerts.resolve", "alerts.escalate", "market.approve"]),
+    ],
+    [
+      'ai_marketing',
+      'كريم – تسويق (AI)',
+      'AI Marketing (Karim)',
+      JSON.stringify(["orders.view", "reports.view", "alerts.view"]),
+    ],
+    [
+      'ai_finance',
+      'منى – حسابات (AI)',
+      'AI Finance (Mona)',
+      JSON.stringify(["orders.view", "captains.monitor", "reports.view", "ledger.view", "alerts.view"]),
+    ],
+    [
+      'ai_partnerships',
+      'عمر – شراكات ومحلات (AI)',
+      'AI Partnerships (Omar)',
+      JSON.stringify(["orders.view", "reports.view", "alerts.view", "merchants.verify"]),
     ],
   ];
   const upsertCanonicalRole = db.prepare(`
@@ -1902,6 +1939,12 @@ function seedInitialData(): void {
       ['market_moderator', 'مشرف السوق', 'Market Moderator', JSON.stringify(['market.approve', 'market.delete', 'market.disputes'])],
       ['customer_support', 'موظف الدعم الفني', 'Support Agent', JSON.stringify(['orders.view', 'complaints.resolve', 'complaints.pharmacy', 'support.manage', 'chat.view', 'chat.intervene', 'alerts.view', 'alerts.ack', 'alerts.escalate', 'customers.view', 'refunds.request'])],
       ['pharmacy_supervisor', 'مشرف الصيدليات', 'Pharmacy Supervisor', JSON.stringify(['pharmacy.verify_license', 'prescriptions.audit', 'complaints.pharmacy'])],
+      ['ai_office_manager', 'جمعة – مدير العمليات (AI)', 'AI Office Manager (Gomaa)', JSON.stringify(["orders.view", "customers.view", "captains.monitor", "reports.view", "ledger.view", "chat.view", "alerts.view", "audit.view", "orders.reassign", "complaints.resolve", "chat.intervene", "alerts.ack", "alerts.resolve", "alerts.escalate", "captains.review", "merchants.verify", "market.approve"])],
+      ['ai_orders_captains', 'محمود – طلبات وكباتن (AI)', 'AI Orders & Captains (Mahmoud)', JSON.stringify(["orders.view", "customers.view", "captains.monitor", "chat.view", "alerts.view", "orders.reassign", "captains.review", "alerts.ack", "alerts.resolve", "alerts.escalate"])],
+      ['ai_customer_support', 'سارة – خدمة العملاء (AI)', 'AI Customer Support (Sara)', JSON.stringify(["orders.view", "customers.view", "chat.view", "alerts.view", "complaints.resolve", "chat.intervene", "alerts.ack", "alerts.resolve", "alerts.escalate", "market.approve"])],
+      ['ai_marketing', 'كريم – تسويق (AI)', 'AI Marketing (Karim)', JSON.stringify(["orders.view", "reports.view", "alerts.view"])],
+      ['ai_finance', 'منى – حسابات (AI)', 'AI Finance (Mona)', JSON.stringify(["orders.view", "captains.monitor", "reports.view", "ledger.view", "alerts.view"])],
+      ['ai_partnerships', 'عمر – شراكات ومحلات (AI)', 'AI Partnerships (Omar)', JSON.stringify(["orders.view", "reports.view", "alerts.view", "merchants.verify"])],
     ];
     const insertRole = db.prepare('INSERT INTO roles (code, name_ar, name_en, permissions_json) VALUES (?, ?, ?, ?)');
     for (const role of roles) insertRole.run(...role);
