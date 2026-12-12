@@ -188,6 +188,7 @@ import {
   resolveChannelId,
   setNotificationCreatedListener,
   unregisterDeviceToken,
+  verifyGoogleAccessToken,
   verifyGoogleOrFirebaseToken,
   type PushUserRole,
 } from './src/server/pushService.ts';
@@ -12613,12 +12614,21 @@ const handleCustomerGoogleAuth = async (req: express.Request, res: express.Respo
     return res.status(429).json({ error: 'تم تجاوز عدد محاولات تسجيل الدخول، يرجى الانتظار قليلًا' });
   }
 
-  const { id_token } = (req.body || {}) as { id_token?: string };
-  if (!id_token || !String(id_token).trim()) {
+  const { id_token, access_token } = (req.body || {}) as { id_token?: string; access_token?: string };
+  const cleanIdToken = String(id_token || '').trim();
+  const cleanAccessToken = String(access_token || '').trim();
+  if (!cleanIdToken && !cleanAccessToken) {
     return res.status(400).json({ error: 'رمز مصادقة جوجل غير موجود، يرجى المحاولة مرة أخرى' });
   }
 
-  const identity = await verifyGoogleOrFirebaseToken(String(id_token));
+  let identity = cleanIdToken ? await verifyGoogleOrFirebaseToken(cleanIdToken) : null;
+  if (!identity && cleanAccessToken) {
+    identity = await verifyGoogleAccessToken(cleanAccessToken);
+  }
+  if (!identity && cleanIdToken && !cleanAccessToken) {
+    // Safety fallback if a client passed a Google OAuth2 access_token inside id_token
+    identity = await verifyGoogleAccessToken(cleanIdToken);
+  }
   if (!identity || !identity.email) {
     return res.status(401).json({ error: 'تعذر التحقق من حساب جوجل، يرجى إعادة المحاولة' });
   }

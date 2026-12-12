@@ -1221,6 +1221,43 @@ export async function verifyGoogleOrFirebaseToken(idToken: string): Promise<Veri
   }
 }
 
+/**
+ * Verifies a Google OAuth2 access token directly via Google's official OIDC UserInfo endpoint.
+ * Used as a secure fallback when Android Google Sign-In returns an accessToken without an idToken
+ * (e.g. when google-services.json does not include a Web client_type:3 default_web_client_id).
+ */
+export async function verifyGoogleAccessToken(accessToken: string): Promise<VerifiedGoogleIdentity | null> {
+  const cleanToken = String(accessToken || '').trim();
+  if (!cleanToken || cleanToken.length < 20) return null;
+
+  try {
+    const controller = new AbortController();
+    const timer = setTimeout(() => controller.abort(), 8000);
+    const resp = await fetch('https://www.googleapis.com/oauth2/v3/userinfo', {
+      headers: { Authorization: `Bearer ${cleanToken}` },
+      signal: controller.signal,
+    });
+    clearTimeout(timer);
+    if (!resp.ok) return null;
+
+    const payload = (await resp.json()) as Record<string, unknown>;
+    const email = String(payload.email || '').trim().toLowerCase();
+    const sub = String(payload.sub || '').trim();
+    const emailVerified = payload.email_verified === true || payload.email_verified === 'true';
+    if (!email || !sub || !emailVerified) return null;
+
+    return {
+      uid: `google_${sub}`,
+      email,
+      emailVerified: true,
+      name: String(payload.name || '').trim(),
+      picture: typeof payload.picture === 'string' ? payload.picture : undefined,
+    };
+  } catch {
+    return null;
+  }
+}
+
 export interface FirebaseAuthDeletionResult {
   attempted: boolean;
   deleted: boolean;

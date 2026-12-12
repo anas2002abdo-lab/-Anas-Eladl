@@ -14,6 +14,7 @@ import {
   deleteCloudStorageObjects,
   deleteFirebaseAuthUserGuaranteed,
   extractCloudStorageTarget,
+  verifyGoogleAccessToken,
   verifyGoogleOrFirebaseToken,
   type CloudStorageDeletionResult,
   type CloudStorageObjectTarget,
@@ -2402,7 +2403,9 @@ export function registerAccountDeletionRoutes(app: Express, deps: AccountDeletio
 
       let identityVerified = false;
       if (googleIdToken) {
-        const verified = await verifyGoogleOrFirebaseToken(googleIdToken);
+        const verified =
+          (await verifyGoogleOrFirebaseToken(googleIdToken)) ||
+          (await verifyGoogleAccessToken(googleIdToken));
         const uidMatched = Boolean(
           verified &&
             rawGoogleUid &&

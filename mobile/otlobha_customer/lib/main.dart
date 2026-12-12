@@ -2219,7 +2219,9 @@ class _CustomerShellState extends State<CustomerShell> with WidgetsBindingObserv
                                       final gUser = await GoogleSignIn(scopes: const ['email']).signIn();
                                       if (gUser != null) {
                                         final gAuth = await gUser.authentication;
-                                        token = gAuth.idToken;
+                                        token = (gAuth.idToken != null && gAuth.idToken!.trim().isNotEmpty)
+                                            ? gAuth.idToken
+                                            : gAuth.accessToken;
                                       }
                                     }
                                     if (token != null && token.trim().isNotEmpty) {

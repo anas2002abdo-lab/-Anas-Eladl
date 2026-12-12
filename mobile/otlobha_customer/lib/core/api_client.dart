@@ -558,12 +558,20 @@ class OtlobhaCustomerApi {
     return _decode(res, endpointHint: '/api/mobile/customer/location');
   }
 
-  Future<Map<String, dynamic>> signInWithGoogle(String idToken) async {
+  Future<Map<String, dynamic>> signInWithGoogle(
+    String? idToken, {
+    String? accessToken,
+  }) async {
+    final cleanId = (idToken ?? '').trim();
+    final cleanAccess = (accessToken ?? '').trim();
     final res = await _execute(
       () => http.post(
         _apiUri('/api/mobile/customer/auth/google'),
         headers: _headers(json: true, includeAuth: false),
-        body: jsonEncode({'id_token': idToken}),
+        body: jsonEncode({
+          if (cleanId.isNotEmpty) 'id_token': cleanId,
+          if (cleanAccess.isNotEmpty) 'access_token': cleanAccess,
+        }),
       ),
     );
     final data = _decode(res, endpointHint: '/api/mobile/customer/auth/google');

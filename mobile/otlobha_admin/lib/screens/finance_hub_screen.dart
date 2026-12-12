@@ -66,7 +66,7 @@ class _FinanceHubScreenState extends State<FinanceHubScreen>
       if (!mounted) return;
       final isOps = reportType == 'operations';
       final fileName = ReportFileSaver.buildDatedFileName(
-        isOps ? 'otlobha_operations_report' : 'otlobha_finance_report',
+        isOps ? 'تقرير_التشغيل_اطلبها' : 'التقرير_المالي_اطلبها',
       );
       await ReportFileSaver.saveAndPresentExcel(
         context: context,

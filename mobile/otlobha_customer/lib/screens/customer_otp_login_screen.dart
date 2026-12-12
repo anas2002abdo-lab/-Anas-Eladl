@@ -66,7 +66,11 @@ class _CustomerOtpLoginScreenState extends State<CustomerOtpLoginScreen> {
     if (_loading || _googleLoading) return;
     setState(() => _googleLoading = true);
     try {
-      final googleSignIn = GoogleSignIn(scopes: const ['email', 'profile']);
+      const configuredWebClientId = String.fromEnvironment('GOOGLE_WEB_CLIENT_ID', defaultValue: '');
+      final googleSignIn = GoogleSignIn(
+        scopes: const ['email', 'profile'],
+        serverClientId: configuredWebClientId.trim().isNotEmpty ? configuredWebClientId.trim() : null,
+      );
       // Clear stale cached account selection so the Google account chooser always opens cleanly
       try {
         await googleSignIn.signOut();
@@ -78,33 +82,41 @@ class _CustomerOtpLoginScreenState extends State<CustomerOtpLoginScreen> {
         return;
       }
       final googleAuth = await account.authentication;
-      String? tokenToVerify = googleAuth.idToken;
+      String? tokenToVerify = googleAuth.idToken?.trim();
+      final accessToken = googleAuth.accessToken?.trim();
 
-      // Fall back to Firebase Auth ID token only if Google OAuth idToken is absent
+      // Fall back to Firebase Auth ID token if Google OAuth idToken is absent
       if ((tokenToVerify == null || tokenToVerify.isEmpty) &&
           Firebase.apps.isNotEmpty &&
-          (googleAuth.idToken != null || googleAuth.accessToken != null)) {
+          ((googleAuth.idToken != null && googleAuth.idToken!.isNotEmpty) ||
+              (accessToken != null && accessToken.isNotEmpty))) {
         try {
           final cred = GoogleAuthProvider.credential(
-            accessToken: googleAuth.accessToken,
+            accessToken: accessToken,
             idToken: googleAuth.idToken,
           );
           final userCred = await FirebaseAuth.instance.signInWithCredential(cred);
           final fbToken = await userCred.user?.getIdToken();
-          if (fbToken != null && fbToken.isNotEmpty) {
-            tokenToVerify = fbToken;
+          if (fbToken != null && fbToken.trim().isNotEmpty) {
+            tokenToVerify = fbToken.trim();
           }
         } catch (fbErr) {
           debugPrint('[GoogleSignIn] FirebaseAuth exchange fallback: $fbErr');
         }
       }
 
-      if (tokenToVerify == null || tokenToVerify.isEmpty) {
-        _showMessage('تعذر الحصول على رمز التحقق من جوجل، تأكد من تفعيل Google Sign-In في إعدادات Firebase');
+      // If idToken is still absent (e.g. google-services.json has no Web client_type:3 yet),
+      // authenticate securely using the verified Google OAuth2 accessToken directly on the backend.
+      if ((tokenToVerify == null || tokenToVerify.isEmpty) &&
+          (accessToken == null || accessToken.isEmpty)) {
+        _showMessage('تعذر الحصول على رمز التحقق من جوجل، يرجى التأكد من اتصال الإنترنت والمحاولة مرة أخرى');
         return;
       }
 
-      final res = await widget.api.signInWithGoogle(tokenToVerify);
+      final res = await widget.api.signInWithGoogle(
+        tokenToVerify,
+        accessToken: accessToken,
+      );
       final user = res['user'] is Map
           ? Map<String, dynamic>.from(res['user'] as Map)
           : <String, dynamic>{};
@@ -119,7 +131,12 @@ class _CustomerOtpLoginScreenState extends State<CustomerOtpLoginScreen> {
       );
       widget.onVerified(user);
     } catch (e) {
-      _showMessage('تعذر تسجيل الدخول بجوجل: ${_cleanError(e)}');
+      final msg = _cleanError(e);
+      if (msg.contains('ApiException: 10') || msg.contains('sign_in_failed')) {
+        _showMessage('تعذر التحقق من توقيع التطبيق مع جوجل (SHA-1)، يرجى تحديث إعدادات Firebase وإعادة المحاولة');
+      } else {
+        _showMessage('تعذر تسجيل الدخول بجوجل: $msg');
+      }
     } finally {
       if (mounted) setState(() => _googleLoading = false);
     }

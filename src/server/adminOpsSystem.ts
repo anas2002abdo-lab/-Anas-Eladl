@@ -2274,7 +2274,10 @@ export function registerAdminOpsRoutes(app: Express, deps: AdminOpsDeps): void {
       }
 
       const dateStamp = new Date().toISOString().slice(0, 10);
-      const filename = `otlobha_${reportType}_report_${dateStamp}.xlsx`;
+      const filename =
+        reportType === 'operations'
+          ? `تقرير_التشغيل_اطلبها_${dateStamp}.xlsx`
+          : `التقرير_المالي_اطلبها_${dateStamp}.xlsx`;
       const token = signReportDownloadToken({
         rt: reportType,
         fn: auth.fullName,
@@ -2327,39 +2330,391 @@ export function registerAdminOpsRoutes(app: Express, deps: AdminOpsDeps): void {
       return res.status(401).json({ error: 'يجب تسجيل الدخول أولاً' });
     }
 
+    const fmtDateTimeAr = (raw: unknown): string => {
+      const str = String(raw ?? '').trim();
+      if (!str) return '-';
+      const parsed = new Date(str.includes('T') ? str : `${str.replace(' ', 'T')}Z`);
+      if (Number.isNaN(parsed.getTime())) return str;
+      try {
+        return new Intl.DateTimeFormat('ar-EG', {
+          timeZone: 'Africa/Cairo',
+          year: 'numeric',
+          month: '2-digit',
+          day: '2-digit',
+          hour: '2-digit',
+          minute: '2-digit',
+        }).format(parsed);
+      } catch {
+        return str;
+      }
+    };
+
+    const numVal = (v: unknown): number => {
+      const n = Number(v ?? 0);
+      return Number.isFinite(n) ? Number(n.toFixed(2)) : 0;
+    };
+
+    const orderStatusAr = (raw: unknown): string => {
+      const s = String(raw ?? '').trim().toLowerCase();
+      const map: Record<string, string> = {
+        pending: 'قيد الانتظار',
+        new: 'طلب جديد',
+        placed: 'تم الطلب',
+        confirmed: 'مؤكد',
+        accepted: 'تم القبول',
+        assigned: 'تم تعيين كابتن',
+        preparing: 'جاري التجهيز',
+        ready: 'جاهز للاستلام',
+        ready_for_pickup: 'جاهز للاستلام',
+        picked_up: 'تم الاستلام من المتجر',
+        on_the_way: 'في الطريق للعميل',
+        out_for_delivery: 'في الطريق للعميل',
+        arrived: 'وصل الكابتن',
+        delivered: 'تم التسليم',
+        completed: 'مكتمل',
+        cancelled: 'ملغي',
+        canceled: 'ملغي',
+        rejected: 'مرفوض',
+        failed: 'فشل التوصيل',
+        refunded: 'مسترد',
+      };
+      return map[s] || (s ? s : 'غير محدد');
+    };
+
+    const paymentMethodAr = (raw: unknown): string => {
+      const s = String(raw ?? '').trim().toLowerCase();
+      const map: Record<string, string> = {
+        cash: 'كاش عند الاستلام',
+        cod: 'كاش عند الاستلام',
+        instapay: 'إنستا باي',
+        vodafone_cash: 'فودافون كاش',
+        wallet: 'المحفظة',
+        card: 'بطاقة بنكية',
+        bank_transfer: 'تحويل بنكي',
+        online: 'دفع إلكتروني',
+      };
+      return map[s] || (s || 'كاش عند الاستلام');
+    };
+
+    const merchantTypeAr = (raw: unknown): string => {
+      const s = String(raw ?? '').trim().toLowerCase();
+      const map: Record<string, string> = {
+        supermarket: 'سوبر ماركت',
+        grocery: 'بقالة',
+        restaurant: 'مطعم',
+        pharmacy: 'صيدلية',
+        bakery: 'مخبز وحلويات',
+        produce: 'خضار وفاكهة',
+        meat: 'لحوم ودواجن',
+        fish: 'أسماك',
+        detergents: 'منظفات',
+        electronics: 'إلكترونيات',
+        clothing: 'ملابس',
+        perfumes: 'عطور',
+        general: 'متجر عام',
+      };
+      return map[s] || (s || 'متجر');
+    };
+
+    const accountTypeAr = (raw: unknown): string => {
+      const s = String(raw ?? '').trim().toLowerCase();
+      const map: Record<string, string> = {
+        asset: 'أصول',
+        assets: 'أصول',
+        liability: 'التزامات',
+        liabilities: 'التزامات',
+        revenue: 'إيرادات',
+        income: 'إيرادات',
+        expense: 'مصروفات',
+        expenses: 'مصروفات',
+        equity: 'حقوق ملكية',
+        commission: 'عمولات',
+        wallet: 'محافظ',
+        cash: 'نقدية',
+        settlement: 'تسويات',
+      };
+      return map[s] || (s || 'حساب');
+    };
+
+    const refTypeAr = (raw: unknown): string => {
+      const s = String(raw ?? '').trim().toLowerCase();
+      const map: Record<string, string> = {
+        order: 'طلب توصيل',
+        orders: 'طلب توصيل',
+        settlement: 'تسوية مستحقات',
+        wallet_adjust: 'تسوية يدوية للمحفظة',
+        wallet_topup: 'شحن محفظة',
+        wallet_recharge: 'شحن محفظة',
+        trip: 'رحلة توصيل ركاب',
+        ride: 'رحلة توصيل ركاب',
+        parcel: 'شحنة / طرد',
+        commission: 'عمولة منصة',
+        refund: 'استرداد',
+        manual: 'قيد يدوي',
+      };
+      return map[s] || (s || 'مرجع');
+    };
+
+    const beneficiaryTypeAr = (raw: unknown): string => {
+      const s = String(raw ?? '').trim().toLowerCase();
+      const map: Record<string, string> = {
+        captain: 'كابتن / طيار',
+        driver: 'كابتن / طيار',
+        merchant: 'تاجر / متجر',
+        store: 'تاجر / متجر',
+        platform: 'المنصة',
+        customer: 'عميل',
+      };
+      return map[s] || (s || 'مستفيد');
+    };
+
+    const settlementStatusAr = (raw: unknown): string => {
+      const s = String(raw ?? '').trim().toLowerCase();
+      const map: Record<string, string> = {
+        requested: 'قيد المراجعة',
+        pending: 'قيد المراجعة',
+        approved: 'معتمد للصرف',
+        paid: 'تم الصرف',
+        rejected: 'مرفوض',
+        cancelled: 'ملغي',
+      };
+      return map[s] || (s || 'قيد المراجعة');
+    };
+
+    const buildArabicSheet = (
+      headers: string[],
+      rows: Array<Array<string | number>>,
+      colWidths: number[]
+    ): XLSX.WorkSheet => {
+      const ws = XLSX.utils.aoa_to_sheet([headers, ...rows]);
+      ws['!cols'] = colWidths.map((wch) => ({ wch }));
+      (ws as Record<string, unknown>)['!views'] = [{ rightToLeft: true }];
+      return ws;
+    };
+
     const wb = XLSX.utils.book_new();
+    wb.Workbook = { Views: [{ RTL: true }] };
+    const exportedAtAr = fmtDateTimeAr(new Date().toISOString());
+
     if (reportType === 'operations') {
       const orders = db
-        .prepare('SELECT order_number, customer_name, merchant_name, captain_name, zone_name, status, total_amount, created_at FROM orders ORDER BY created_at DESC LIMIT 500')
+        .prepare(
+          `SELECT order_number, customer_name, customer_phone, merchant_name, merchant_type,
+                  captain_name, zone_name, status, payment_method, subtotal, delivery_fee,
+                  discount_amount, total_amount, created_at
+           FROM orders
+           ORDER BY created_at DESC
+           LIMIT 500`
+        )
         .all() as Array<Record<string, unknown>>;
-      const opsSheet =
-        orders.length > 0
-          ? XLSX.utils.json_to_sheet(orders)
-          : XLSX.utils.aoa_to_sheet([
-              ['order_number', 'customer_name', 'merchant_name', 'captain_name', 'zone_name', 'status', 'total_amount', 'created_at'],
-            ]);
-      XLSX.utils.book_append_sheet(wb, opsSheet, 'Orders');
+
+      const statusCounts = new Map<string, { count: number; total: number }>();
+      let totalGmv = 0;
+      let totalDeliveryFees = 0;
+      let deliveredCount = 0;
+      let cancelledCount = 0;
+
+      for (const o of orders) {
+        const stRaw = String(o.status ?? '').trim().toLowerCase();
+        const stLabel = orderStatusAr(stRaw);
+        const amt = numVal(o.total_amount);
+        const fee = numVal(o.delivery_fee);
+        totalGmv += amt;
+        totalDeliveryFees += fee;
+        if (stRaw === 'delivered' || stRaw === 'completed') deliveredCount += 1;
+        if (stRaw === 'cancelled' || stRaw === 'canceled' || stRaw === 'rejected') cancelledCount += 1;
+        const cur = statusCounts.get(stLabel) || { count: 0, total: 0 };
+        cur.count += 1;
+        cur.total += amt;
+        statusCounts.set(stLabel, cur);
+      }
+
+      const summaryRows: Array<Array<string | number>> = [
+        ['اسم التقرير', 'تقرير التشغيل الشامل - منصة اطلبها'],
+        ['تاريخ ووقت التصدير', exportedAtAr],
+        ['تم التصدير بواسطة', actorName],
+        ['إجمالي عدد الطلبات بالتقرير', orders.length],
+        ['الطلبات المكتملة / المسلمة', deliveredCount],
+        ['الطلبات الملغاة / المرفوضة', cancelledCount],
+        ['الطلبات الجارية', Math.max(0, orders.length - deliveredCount - cancelledCount)],
+        ['إجمالي قيمة الطلبات (ج.م)', numVal(totalGmv)],
+        ['إجمالي رسوم التوصيل (ج.م)', numVal(totalDeliveryFees)],
+        ['', ''],
+        ['توزيع الطلبات حسب الحالة', 'العدد / الإجمالي (ج.م)'],
+        ...Array.from(statusCounts.entries()).map(([label, stat]) => [
+          label,
+          `${stat.count} طلب — ${numVal(stat.total)} ج.م`,
+        ]),
+      ];
+
+      const summarySheet = buildArabicSheet(['البند', 'القيمة'], summaryRows, [32, 42]);
+      XLSX.utils.book_append_sheet(wb, summarySheet, 'ملخص التشغيل');
+
+      const orderRows = orders.map((o) => [
+        String(o.order_number ?? '-'),
+        String(o.customer_name ?? '-'),
+        String(o.customer_phone ?? '-'),
+        String(o.merchant_name ?? '-'),
+        merchantTypeAr(o.merchant_type),
+        String(o.captain_name ?? '').trim() || 'غير معين',
+        String(o.zone_name ?? '-'),
+        orderStatusAr(o.status),
+        paymentMethodAr(o.payment_method),
+        numVal(o.subtotal),
+        numVal(o.delivery_fee),
+        numVal(o.discount_amount),
+        numVal(o.total_amount),
+        fmtDateTimeAr(o.created_at),
+      ]);
+
+      const opsSheet = buildArabicSheet(
+        [
+          'رقم الطلب',
+          'اسم العميل',
+          'هاتف العميل',
+          'اسم المتجر',
+          'نوع النشاط',
+          'الكابتن',
+          'المنطقة',
+          'حالة الطلب',
+          'طريقة الدفع',
+          'قيمة الطلب (ج.م)',
+          'رسوم التوصيل (ج.م)',
+          'الخصم (ج.م)',
+          'الإجمالي (ج.م)',
+          'تاريخ الطلب',
+        ],
+        orderRows,
+        [18, 22, 16, 24, 16, 20, 16, 18, 18, 16, 16, 14, 16, 22]
+      );
+      XLSX.utils.book_append_sheet(wb, opsSheet, 'الطلبات');
     } else {
       const ledger = db
-        .prepare('SELECT id, account_code, account_type, debit, credit, reference_type, reference_id, description_ar, created_at FROM ledger_entries ORDER BY created_at DESC LIMIT 500')
+        .prepare(
+          `SELECT id, account_code, account_type, debit, credit, reference_type, reference_id, description_ar, created_at
+           FROM ledger_entries
+           ORDER BY created_at DESC
+           LIMIT 500`
+        )
         .all() as Array<Record<string, unknown>>;
       const settlements = db
-        .prepare('SELECT id, beneficiary_name, beneficiary_type, gross_earnings, deducted_commissions, net_payout, payout_method, status, created_at FROM settlements ORDER BY created_at DESC LIMIT 300')
+        .prepare(
+          `SELECT id, beneficiary_name, beneficiary_type, gross_earnings, deducted_commissions, net_payout, payout_method, status, created_at
+           FROM settlements
+           ORDER BY created_at DESC
+           LIMIT 300`
+        )
         .all() as Array<Record<string, unknown>>;
-      const ledgerSheet =
-        ledger.length > 0
-          ? XLSX.utils.json_to_sheet(ledger)
-          : XLSX.utils.aoa_to_sheet([
-              ['id', 'account_code', 'account_type', 'debit', 'credit', 'reference_type', 'reference_id', 'description_ar', 'created_at'],
-            ]);
-      const settlementsSheet =
-        settlements.length > 0
-          ? XLSX.utils.json_to_sheet(settlements)
-          : XLSX.utils.aoa_to_sheet([
-              ['id', 'beneficiary_name', 'beneficiary_type', 'gross_earnings', 'deducted_commissions', 'net_payout', 'payout_method', 'status', 'created_at'],
-            ]);
-      XLSX.utils.book_append_sheet(wb, ledgerSheet, 'Ledger');
-      XLSX.utils.book_append_sheet(wb, settlementsSheet, 'Settlements');
+
+      let totalDebit = 0;
+      let totalCredit = 0;
+      const byAccountType = new Map<string, { debit: number; credit: number }>();
+      for (const row of ledger) {
+        const d = numVal(row.debit);
+        const c = numVal(row.credit);
+        totalDebit += d;
+        totalCredit += c;
+        const label = accountTypeAr(row.account_type);
+        const cur = byAccountType.get(label) || { debit: 0, credit: 0 };
+        cur.debit += d;
+        cur.credit += c;
+        byAccountType.set(label, cur);
+      }
+
+      let totalGross = 0;
+      let totalCommissions = 0;
+      let totalNetPayout = 0;
+      let paidSettlements = 0;
+      for (const s of settlements) {
+        totalGross += numVal(s.gross_earnings);
+        totalCommissions += numVal(s.deducted_commissions);
+        totalNetPayout += numVal(s.net_payout);
+        if (String(s.status ?? '').trim().toLowerCase() === 'paid') paidSettlements += 1;
+      }
+
+      const diff = numVal(Math.abs(totalDebit - totalCredit));
+      const financeSummaryRows: Array<Array<string | number>> = [
+        ['اسم التقرير', 'التقرير المالي الشامل - منصة اطلبها'],
+        ['تاريخ ووقت التصدير', exportedAtAr],
+        ['تم التصدير بواسطة', actorName],
+        ['عدد القيود المحاسبية بالتقرير', ledger.length],
+        ['إجمالي المدين (ج.م)', numVal(totalDebit)],
+        ['إجمالي الدائن (ج.م)', numVal(totalCredit)],
+        ['حالة توازن الدفتر', diff <= 0.01 ? 'متوازن' : `يوجد فرق (${diff} ج.م)`],
+        ['عدد التسويات بالتقرير', settlements.length],
+        ['التسويات المصروفة', paidSettlements],
+        ['إجمالي الأرباح قبل العمولة (ج.م)', numVal(totalGross)],
+        ['إجمالي العمولات المخصومة (ج.م)', numVal(totalCommissions)],
+        ['إجمالي صافي المستحقات (ج.م)', numVal(totalNetPayout)],
+        ['', ''],
+        ['ملخص الحسابات المحاسبية', 'المدين / الدائن (ج.م)'],
+        ...Array.from(byAccountType.entries()).map(([label, vals]) => [
+          label,
+          `مدين: ${numVal(vals.debit)} ج.م | دائن: ${numVal(vals.credit)} ج.م`,
+        ]),
+      ];
+
+      const summarySheet = buildArabicSheet(['البند', 'القيمة'], financeSummaryRows, [34, 46]);
+      XLSX.utils.book_append_sheet(wb, summarySheet, 'الملخص المالي');
+
+      const ledgerRows = ledger.map((l) => [
+        String(l.id ?? '-'),
+        String(l.account_code ?? '-'),
+        accountTypeAr(l.account_type),
+        numVal(l.debit),
+        numVal(l.credit),
+        refTypeAr(l.reference_type),
+        String(l.reference_id ?? '-'),
+        String(l.description_ar ?? '-'),
+        fmtDateTimeAr(l.created_at),
+      ]);
+
+      const ledgerSheet = buildArabicSheet(
+        [
+          'رقم القيد',
+          'كود الحساب',
+          'نوع الحساب',
+          'المدين (ج.م)',
+          'الدائن (ج.م)',
+          'نوع المرجع',
+          'رقم المرجع',
+          'البيان',
+          'التاريخ والوقت',
+        ],
+        ledgerRows,
+        [20, 16, 16, 15, 15, 20, 20, 38, 22]
+      );
+
+      const settlementRows = settlements.map((s) => [
+        String(s.id ?? '-'),
+        String(s.beneficiary_name ?? '-'),
+        beneficiaryTypeAr(s.beneficiary_type),
+        numVal(s.gross_earnings),
+        numVal(s.deducted_commissions),
+        numVal(s.net_payout),
+        paymentMethodAr(s.payout_method),
+        settlementStatusAr(s.status),
+        fmtDateTimeAr(s.created_at),
+      ]);
+
+      const settlementsSheet = buildArabicSheet(
+        [
+          'رقم التسوية',
+          'اسم المستفيد',
+          'نوع المستفيد',
+          'إجمالي الأرباح (ج.م)',
+          'العمولات المخصومة (ج.م)',
+          'صافي المستحق (ج.م)',
+          'طريقة الصرف',
+          'الحالة',
+          'التاريخ والوقت',
+        ],
+        settlementRows,
+        [20, 24, 16, 18, 20, 18, 18, 16, 22]
+      );
+
+      XLSX.utils.book_append_sheet(wb, ledgerSheet, 'دفتر القيود المحاسبية');
+      XLSX.utils.book_append_sheet(wb, settlementsSheet, 'التسويات والمستحقات');
     }
 
     const buffer = XLSX.write(wb, { type: 'buffer', bookType: 'xlsx' }) as Buffer;
@@ -2369,13 +2724,20 @@ export function registerAdminOpsRoutes(app: Express, deps: AdminOpsDeps): void {
       action: 'ADMIN_REPORT_EXPORTED',
       entity_type: 'reports',
       entity_id: reportType,
-      details: `تصدير تقرير Excel (${reportType}) بواسطة ${actorName}`,
+      details: `تصدير تقرير Excel عربي (${reportType === 'operations' ? 'التشغيل' : 'المالي'}) بواسطة ${actorName}`,
     });
 
     const dateStamp = new Date().toISOString().slice(0, 10);
-    const filename = `otlobha_${reportType}_report_${dateStamp}.xlsx`;
+    const asciiFilename = `otlobha_${reportType}_report_${dateStamp}.xlsx`;
+    const arabicFilename =
+      reportType === 'operations'
+        ? `تقرير_التشغيل_اطلبها_${dateStamp}.xlsx`
+        : `التقرير_المالي_اطلبها_${dateStamp}.xlsx`;
     res.setHeader('Content-Type', 'application/vnd.openxmlformats-officedocument.spreadsheetml.sheet');
-    res.setHeader('Content-Disposition', `attachment; filename="${filename}"`);
+    res.setHeader(
+      'Content-Disposition',
+      `attachment; filename="${asciiFilename}"; filename*=UTF-8''${encodeURIComponent(arabicFilename)}`
+    );
     res.setHeader('Content-Length', String(buffer.length));
     res.setHeader('Cache-Control', 'no-store');
     res.send(buffer);
