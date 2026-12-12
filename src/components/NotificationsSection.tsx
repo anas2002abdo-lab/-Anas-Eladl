@@ -16,6 +16,7 @@ import {
   RefreshCw,
   UserCheck,
   History,
+  Trash2,
 } from 'lucide-react';
 import { api } from '../lib/api.ts';
 import type {
@@ -91,6 +92,9 @@ export const NotificationsSection: React.FC<Props> = ({ lang, zones, captains, o
   const isAr = lang === 'ar';
   const [history, setHistory] = useState<NotificationRecord[]>([]);
   const [filterApp, setFilterApp] = useState<string>('all_filter');
+  const [deletingId, setDeletingId] = useState<string | null>(null);
+  const [clearingAll, setClearingAll] = useState<boolean>(false);
+  const [confirmClearAll, setConfirmClearAll] = useState<boolean>(false);
 
   const [targetApp, setTargetApp] = useState<NotificationTargetApp>('customer');
   const [targetZone, setTargetZone] = useState<string>('all');
@@ -198,7 +202,40 @@ export const NotificationsSection: React.FC<Props> = ({ lang, zones, captains, o
     if (Array.isArray(custRows)) setCustomers(custRows);
   };
 
+  const handleDeleteNotification = async (id: string) => {
+    setDeletingId(id);
+    try {
+      await api.deleteNotification(id);
+      setHistory((prev) => prev.filter((item) => item.id !== id));
+      onNotify(isAr ? 'تم حذف الإشعار بنجاح' : 'Notification deleted');
+    } catch (err) {
+      onNotify(err instanceof Error ? err.message : isAr ? 'تعذر حذف الإشعار' : 'Failed to delete notification');
+    } finally {
+      setDeletingId(null);
+    }
+  };
+
+  const handleClearAllNotifications = async () => {
+    setClearingAll(true);
+    try {
+      const targetApp = filterApp === 'all_filter' ? undefined : filterApp;
+      const res = await api.clearNotifications({ targetApp, keep: 0 });
+      setConfirmClearAll(false);
+      await loadHistory();
+      onNotify(
+        isAr
+          ? `تم مسح ${res.deleted} إشعار بنجاح`
+          : `Cleared ${res.deleted} notifications`
+      );
+    } catch (err) {
+      onNotify(err instanceof Error ? err.message : isAr ? 'تعذر مسح الإشعارات' : 'Failed to clear notifications');
+    } finally {
+      setClearingAll(false);
+    }
+  };
+
   useEffect(() => {
+    setConfirmClearAll(false);
     loadHistory();
   }, [filterApp]);
 
@@ -1347,21 +1384,64 @@ export const NotificationsSection: React.FC<Props> = ({ lang, zones, captains, o
 
         <div className="lg:col-span-7 bg-white border border-slate-200 rounded-lg p-5 space-y-4">
           <div className="flex flex-wrap items-center justify-between gap-3">
-            <h3 className="text-base font-bold text-slate-900">
-              {isAr ? 'سجل الإشعارات والحملات المرسلة' : 'Broadcast History'}
-            </h3>
-            <select
-              value={filterApp}
-              onChange={(e) => setFilterApp(e.target.value)}
-              className="px-3 py-1.5 border border-slate-200 rounded-lg text-xs bg-white"
-            >
-              <option value="all_filter">{isAr ? 'كل التطبيقات' : 'All Apps'}</option>
-              <option value="customer">{isAr ? 'تطبيق العملاء فقط' : 'Customer App'}</option>
-              <option value="captain">{isAr ? 'تطبيق الطيارين فقط' : 'Captain App'}</option>
-              <option value="merchant">{isAr ? 'بوابة التجار' : 'Merchant Portal'}</option>
-              <option value="admin">{isAr ? 'تطبيق الإدارة (الموظفون)' : 'Otlobha Admin App'}</option>
-              <option value="all">{isAr ? 'إشعارات عامة للجميع' : 'Broadcast to All'}</option>
-            </select>
+            <div>
+              <h3 className="text-base font-bold text-slate-900">
+                {isAr ? 'سجل الإشعارات والحملات المرسلة' : 'Broadcast History'}
+              </h3>
+              <p className="text-[11px] text-slate-500 mt-0.5">
+                {isAr
+                  ? 'الحذف التلقائي مفعّل: يحتفظ النظام بآخر 20 إشعاراً فقط على مستوى المنظومة ويمسح الأقدم تلقائياً'
+                  : 'Auto-cleanup active: keeps only the latest 20 notifications platform-wide'}
+              </p>
+            </div>
+            <div className="flex flex-wrap items-center gap-2">
+              <select
+                value={filterApp}
+                onChange={(e) => setFilterApp(e.target.value)}
+                className="px-3 py-1.5 border border-slate-200 rounded-lg text-xs bg-white"
+              >
+                <option value="all_filter">{isAr ? 'كل التطبيقات' : 'All Apps'}</option>
+                <option value="customer">{isAr ? 'تطبيق العملاء فقط' : 'Customer App'}</option>
+                <option value="captain">{isAr ? 'تطبيق الطيارين فقط' : 'Captain App'}</option>
+                <option value="merchant">{isAr ? 'بوابة التجار' : 'Merchant Portal'}</option>
+                <option value="admin">{isAr ? 'تطبيق الإدارة (الموظفون)' : 'Otlobha Admin App'}</option>
+                <option value="all">{isAr ? 'إشعارات عامة للجميع' : 'Broadcast to All'}</option>
+              </select>
+              {history.length > 0 && !confirmClearAll && (
+                <button
+                  type="button"
+                  onClick={() => setConfirmClearAll(true)}
+                  disabled={clearingAll}
+                  className="inline-flex items-center gap-1.5 px-3 py-1.5 rounded-lg border border-red-200 bg-red-50 text-red-700 hover:bg-red-100 text-xs font-semibold transition-colors disabled:opacity-50"
+                >
+                  <Trash2 className="w-3.5 h-3.5" />
+                  <span>{isAr ? 'مسح الكل' : 'Clear All'}</span>
+                </button>
+              )}
+              {confirmClearAll && (
+                <div className="inline-flex items-center gap-1.5 bg-red-50 border border-red-200 rounded-lg px-2 py-1">
+                  <span className="text-[11px] font-bold text-red-800">
+                    {isAr ? 'تأكيد مسح الإشعارات؟' : 'Delete all?'}
+                  </span>
+                  <button
+                    type="button"
+                    onClick={handleClearAllNotifications}
+                    disabled={clearingAll}
+                    className="px-2 py-0.5 rounded bg-red-600 hover:bg-red-700 text-white text-[11px] font-bold disabled:opacity-50"
+                  >
+                    {clearingAll ? (isAr ? 'جاري المسح...' : 'Clearing...') : isAr ? 'نعم، امسح' : 'Confirm'}
+                  </button>
+                  <button
+                    type="button"
+                    onClick={() => setConfirmClearAll(false)}
+                    disabled={clearingAll}
+                    className="px-2 py-0.5 rounded bg-white border border-slate-200 text-slate-700 text-[11px] font-semibold"
+                  >
+                    {isAr ? 'إلغاء' : 'Cancel'}
+                  </button>
+                </div>
+              )}
+            </div>
           </div>
 
           {history.length === 0 ? (
@@ -1380,7 +1460,18 @@ export const NotificationsSection: React.FC<Props> = ({ lang, zones, captains, o
                       <span className="text-slate-400">·</span>
                       <span className="font-mono-num text-slate-500">{item.fcm_topic}</span>
                     </div>
-                    <span className="text-xs font-mono-num text-slate-500">{item.created_at}</span>
+                    <div className="flex items-center gap-2">
+                      <span className="text-xs font-mono-num text-slate-500">{item.created_at}</span>
+                      <button
+                        type="button"
+                        onClick={() => handleDeleteNotification(item.id)}
+                        disabled={deletingId === item.id || clearingAll}
+                        title={isAr ? 'حذف هذا الإشعار' : 'Delete notification'}
+                        className="p-1 rounded-md text-slate-400 hover:text-red-600 hover:bg-red-50 transition-colors disabled:opacity-40"
+                      >
+                        <Trash2 className="w-3.5 h-3.5" />
+                      </button>
+                    </div>
                   </div>
                   <p className="text-sm font-bold text-slate-900">{item.title_ar}</p>
                   <p className="text-xs text-slate-600 leading-relaxed">{item.body_ar}</p>

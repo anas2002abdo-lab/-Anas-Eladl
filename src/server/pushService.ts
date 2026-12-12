@@ -906,6 +906,39 @@ export function setNotificationCreatedListener(listener: NotificationCreatedList
   notificationCreatedListener = listener;
 }
 
+export const MAX_NOTIFICATIONS_KEEP = Math.max(
+  5,
+  Math.min(100, Math.floor(Number(process.env.MAX_NOTIFICATIONS_KEEP || 20)) || 20)
+);
+
+/**
+ * Automatically enforces the platform-wide notification cap across the entire `notifications` table,
+ * keeping only the newest `maxKeep` notifications (default 20) and deleting all older rows.
+ */
+export function pruneNotificationsToLimit(maxKeep = MAX_NOTIFICATIONS_KEEP): number {
+  const safeKeep = Number.isFinite(Number(maxKeep)) ? Math.max(0, Math.min(100, Math.floor(Number(maxKeep)))) : MAX_NOTIFICATIONS_KEEP;
+  try {
+    if (safeKeep === 0) {
+      const res = db.prepare('DELETE FROM notifications').run();
+      return Number(res.changes || 0);
+    }
+    const res = db
+      .prepare(
+        `DELETE FROM notifications
+         WHERE id NOT IN (
+           SELECT id FROM notifications
+           ORDER BY datetime(created_at) DESC, rowid DESC
+           LIMIT ?
+         )`
+      )
+      .run(safeKeep);
+    return Number(res.changes || 0);
+  } catch (err) {
+    console.warn('[Notifications] Auto-prune warning:', err instanceof Error ? err.message : err);
+    return 0;
+  }
+}
+
 export async function createAndSendNotification(params: {
   targetApp: 'customer' | 'captain' | 'merchant' | 'admin' | 'all';
   targetZone?: string | null;
@@ -968,6 +1001,9 @@ export async function createAndSendNotification(params: {
     audienceCount,
     params.sentBy || 'النظام'
   );
+
+  // Enforce platform-wide cap: automatically keep only the latest N notifications (default 20)
+  pruneNotificationsToLimit();
 
   try {
     notificationCreatedListener?.({

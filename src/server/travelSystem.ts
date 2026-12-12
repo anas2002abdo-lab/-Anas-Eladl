@@ -8,6 +8,7 @@ import {
   saveIdempotentResponse,
   sendIdempotentReplayIfExists,
 } from './idempotency.ts';
+import { pruneNotificationsToLimit } from './pushService.ts';
 
 const MAX_SEATS_PER_CUSTOMER_PER_TRIP = 3;
 const MIN_CANCEL_BEFORE_DEPARTURE_HOURS = 3;
@@ -853,6 +854,7 @@ export function registerTravelRoutes(app: Express): void {
             `قام السائق بإلغاء حجزك (${row.ticket_number || ''}) على رحلة ${row.from_city} ← ${row.to_city}. السبب: ${cancelReason}`,
             req.auth?.fullName || 'سائق اطلبها'
           );
+          pruneNotificationsToLimit();
         } catch {
           // ignore notification table error
         }
@@ -1053,6 +1055,7 @@ export function registerTravelRoutes(app: Express): void {
             `قام ${customerName} بحجز ${seatsRequested} فرد على رحلة ${trip.from_city} ← ${trip.to_city} (${getPaymentMethodLabelAr(paymentMethod)}) — رقم التذكرة: ${ticketNumber}`,
             customerName
           );
+          pruneNotificationsToLimit();
         } catch {
           // ignore notification error
         }
@@ -1277,6 +1280,7 @@ export function registerTravelRoutes(app: Express): void {
             `قام العميل ${row.customer_name || ''} بإلغاء حجزه (${seatsToRestore} فرد — تذكرة ${row.ticket_number || ''}) على رحلة ${row.from_city} ← ${row.to_city} قبل الموعد بـ 3 ساعات، وعادت المقاعد متاحة للحجز.`,
             row.customer_name || 'عميل اطلبها'
           );
+          pruneNotificationsToLimit();
         } catch {
           // ignore notification error
         }

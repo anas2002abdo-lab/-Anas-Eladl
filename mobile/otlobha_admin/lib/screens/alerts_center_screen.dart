@@ -471,20 +471,72 @@ class _AlertsCenterScreenState extends State<AlertsCenterScreen>
         if (_inbox.isNotEmpty)
           Padding(
             padding: const EdgeInsets.fromLTRB(14, 8, 14, 2),
-            child: Row(
+            child: Wrap(
+              alignment: WrapAlignment.spaceBetween,
+              crossAxisAlignment: WrapCrossAlignment.center,
+              spacing: 4,
               children: [
                 Text(
-                  'الإشعارات الواردة من الإدارة',
+                  'الإشعارات الواردة (${_inbox.length})',
                   style: TextStyle(color: p.muted, fontSize: 12, fontWeight: FontWeight.w700),
                 ),
-                const Spacer(),
-                TextButton.icon(
-                  onPressed: () async {
-                    await widget.api.markAllAdminNotificationsRead();
-                    await _load();
-                  },
-                  icon: const Icon(Icons.done_all_rounded, size: 16),
-                  label: const Text('تحديد الكل كمقروء'),
+                Row(
+                  mainAxisSize: MainAxisSize.min,
+                  children: [
+                    TextButton.icon(
+                      onPressed: () async {
+                        await widget.api.markAllAdminNotificationsRead();
+                        await _load();
+                      },
+                      icon: const Icon(Icons.done_all_rounded, size: 16),
+                      label: const Text('كمقروء', style: TextStyle(fontSize: 12)),
+                    ),
+                    TextButton.icon(
+                      onPressed: _busy
+                          ? null
+                          : () async {
+                              final ok = await showDialog<bool>(
+                                context: context,
+                                builder: (ctx) => Directionality(
+                                  textDirection: TextDirection.rtl,
+                                  child: AlertDialog(
+                                    title: const Text('مسح إشعارات الإدارة؟'),
+                                    content: const Text('سيتم مسح جميع الإشعارات الواردة للإدارة نهائياً.'),
+                                    actions: [
+                                      TextButton(
+                                        onPressed: () => Navigator.pop(ctx, false),
+                                        child: const Text('إلغاء'),
+                                      ),
+                                      FilledButton(
+                                        onPressed: () => Navigator.pop(ctx, true),
+                                        style: FilledButton.styleFrom(backgroundColor: AdminPalette.danger),
+                                        child: const Text('مسح الكل'),
+                                      ),
+                                    ],
+                                  ),
+                                ),
+                              );
+                              if (ok != true || !mounted) return;
+                              setState(() => _busy = true);
+                              try {
+                                final res = await widget.api.clearNotifications(targetApp: 'admin', keep: 0);
+                                if (mounted) {
+                                  showAdminSnack(context, 'تم مسح ${res['deleted'] ?? 0} إشعار');
+                                }
+                                await _load();
+                              } catch (e) {
+                                if (mounted) showAdminSnack(context, e.toString(), isError: true);
+                              } finally {
+                                if (mounted) setState(() => _busy = false);
+                              }
+                            },
+                      icon: const Icon(Icons.delete_sweep_rounded, size: 16, color: AdminPalette.danger),
+                      label: const Text(
+                        'مسح الكل',
+                        style: TextStyle(fontSize: 12, color: AdminPalette.danger, fontWeight: FontWeight.w700),
+                      ),
+                    ),
+                  ],
                 ),
               ],
             ),
@@ -507,11 +559,12 @@ class _AlertsCenterScreenState extends State<AlertsCenterScreen>
                         itemBuilder: (_, idx) {
                           final item = _inbox[idx];
                           final isRead = item['is_read'] == true || item['is_read'] == 1;
+                          final itemId = '${item['id'] ?? ''}';
                           return AdminSurfaceCard(
                             borderColor: !isRead ? AdminPalette.purpleGlow : null,
                             onTap: () async {
                               if (!isRead) {
-                                await widget.api.markAdminNotificationRead('${item['id']}');
+                                await widget.api.markAdminNotificationRead(itemId);
                                 _load();
                               }
                             },
@@ -553,10 +606,38 @@ class _AlertsCenterScreenState extends State<AlertsCenterScreen>
                                             Container(
                                               width: 8,
                                               height: 8,
+                                              margin: const EdgeInsets.only(left: 6),
                                               decoration: const BoxDecoration(
                                                 color: AdminPalette.orange,
                                                 shape: BoxShape.circle,
                                               ),
+                                            ),
+                                          if (itemId.isNotEmpty)
+                                            IconButton(
+                                              onPressed: _busy
+                                                  ? null
+                                                  : () async {
+                                                      try {
+                                                        await widget.api.deleteNotification(itemId);
+                                                        if (!mounted) return;
+                                                        setState(() {
+                                                          _inbox.removeWhere((n) => '${n['id']}' == itemId);
+                                                        });
+                                                        showAdminSnack(context, 'تم حذف الإشعار');
+                                                      } catch (e) {
+                                                        if (mounted) {
+                                                          showAdminSnack(context, e.toString(), isError: true);
+                                                        }
+                                                      }
+                                                    },
+                                              icon: const Icon(
+                                                Icons.delete_outline_rounded,
+                                                size: 18,
+                                                color: AdminPalette.danger,
+                                              ),
+                                              tooltip: 'حذف الإشعار',
+                                              constraints: const BoxConstraints(minWidth: 30, minHeight: 30),
+                                              padding: EdgeInsets.zero,
                                             ),
                                         ],
                                       ),

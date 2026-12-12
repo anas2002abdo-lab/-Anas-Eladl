@@ -183,7 +183,9 @@ import {
   createAndSendNotification,
   enqueueSystemPushNotification,
   getFcmStatus,
+  MAX_NOTIFICATIONS_KEEP,
   probeFcmAuth,
+  pruneNotificationsToLimit,
   registerDeviceToken,
   registerGuestDeviceToken,
   resolveChannelId,
@@ -633,7 +635,6 @@ function restoreInventoryForOrderItems(
 
 function runRetentionCleanup(): { deletedTotal: number } {
   const gpsDays = Math.max(1, Math.min(90, Math.floor(Number(process.env.RETENTION_GPS_LOGS_DAYS || 7)) || 7));
-  const notifDays = Math.max(7, Math.min(365, Math.floor(Number(process.env.RETENTION_READ_NOTIFICATIONS_DAYS || 30)) || 30));
   let deletedTotal = 0;
 
   const safeDelete = (sqlText: string, ...params: unknown[]) => {
@@ -649,10 +650,7 @@ function runRetentionCleanup(): { deletedTotal: number } {
   safeDelete(`DELETE FROM api_idempotency_keys WHERE expires_at <= datetime('now')`);
   safeDelete(`DELETE FROM email_otp_codes WHERE expires_at <= datetime('now', '-1 day')`);
   safeDelete(`DELETE FROM email_action_tokens WHERE expires_at <= datetime('now', '-1 day')`);
-  safeDelete(
-    `DELETE FROM notifications WHERE is_read = 1 AND created_at < datetime('now', '-' || ? || ' days')`,
-    notifDays
-  );
+  deletedTotal += pruneNotificationsToLimit(MAX_NOTIFICATIONS_KEEP);
   safeDelete(
     `DELETE FROM user_sessions WHERE (revoked_at IS NOT NULL AND revoked_at < datetime('now', '-14 days')) OR expires_at < datetime('now', '-14 days')`
   );
@@ -10548,14 +10546,28 @@ app.get('/api/notifications', requireAuth, requireRole(...ALL_ADMIN_ROLES), (req
 });
 
 app.post('/api/notifications', requireAuth, requireRole(...ALL_ADMIN_ROLES), async (req, res) => {
-  const { target_app, target_zone, recipient_id, target_segment, category, title_ar, body_ar, deep_link } = req.body;
+  const {
+    target_app,
+    target_audience,
+    target_zone,
+    recipient_id,
+    target_recipient_id,
+    target_segment,
+    category,
+    title_ar,
+    body_ar,
+    deep_link,
+  } = req.body;
   if (!title_ar || !body_ar) {
     return res.status(400).json({ error: 'عنوان الإشعار ونص الرسالة مطلوبان' });
   }
-  const appTarget = (['customer', 'captain', 'merchant', 'admin', 'all'].includes(String(target_app))
-    ? String(target_app)
+  const rawTargetApp = target_app ?? target_audience;
+  const resolvedRecipientId = recipient_id ?? target_recipient_id ?? null;
+  const appTarget = (['customer', 'captain', 'merchant', 'admin', 'all'].includes(String(rawTargetApp))
+    ? String(rawTargetApp)
     : 'customer') as 'customer' | 'captain' | 'merchant' | 'admin' | 'all';
-  const zoneTarget = String(target_zone || 'all');
+  const rawZone = String(target_zone || 'all').trim();
+  const zoneTarget = !rawZone || rawZone === 'الكل' ? 'all' : rawZone;
   const cleanDeepLink = String(deep_link || 'notifications').trim() || 'notifications';
   const cleanSegment = String(target_segment || 'all').trim().toLowerCase();
 
@@ -10675,7 +10687,7 @@ app.post('/api/notifications', requireAuth, requireRole(...ALL_ADMIN_ROLES), asy
   const result = await createAndSendNotification({
     targetApp: appTarget,
     targetZone: zoneTarget,
-    recipientId: recipient_id || null,
+    recipientId: resolvedRecipientId || null,
     category: validCategory,
     titleAr: String(title_ar).trim(),
     bodyAr: String(body_ar).trim(),
@@ -10693,6 +10705,90 @@ app.post('/api/notifications', requireAuth, requireRole(...ALL_ADMIN_ROLES), asy
   });
 
   res.status(201).json(result);
+});
+
+app.delete('/api/notifications/:id', requireAuth, requireRole(...ALL_ADMIN_ROLES), (req, res) => {
+  const id = String(req.params.id || '').trim();
+  if (!id) {
+    return res.status(400).json({ error: 'معرف الإشعار مطلوب' });
+  }
+  const existing = db
+    .prepare('SELECT id, target_app, title_ar FROM notifications WHERE id = ?')
+    .get(id) as { id: string; target_app: string; title_ar: string } | undefined;
+  if (!existing) {
+    return res.status(404).json({ error: 'الإشعار غير موجود أو تم حذفه مسبقاً' });
+  }
+  const info = db.prepare('DELETE FROM notifications WHERE id = ?').run(id);
+  const remaining = Number((db.prepare('SELECT COUNT(*) as c FROM notifications').get() as { c: number })?.c || 0);
+
+  recordAuditLog({
+    action: 'NOTIFICATION_DELETED',
+    entity_type: 'notifications',
+    entity_id: id,
+    details: `حذف إشعار (${existing.target_app}): ${existing.title_ar} بواسطة ${req.auth?.fullName || 'الإدارة'}`,
+  });
+
+  return res.json({
+    ok: true,
+    id,
+    deleted: Number(info.changes || 0),
+    remaining,
+    max_auto_keep: MAX_NOTIFICATIONS_KEEP,
+  });
+});
+
+app.delete('/api/notifications', requireAuth, requireRole(...ALL_ADMIN_ROLES), (req, res) => {
+  const rawTargetApp = String(req.query.target_app || req.body?.target_app || '').trim();
+  const validTargetApp = ['customer', 'captain', 'merchant', 'admin', 'all'].includes(rawTargetApp)
+    ? rawTargetApp
+    : '';
+  const rawKeep = req.query.keep ?? req.body?.keep;
+  const keepCount =
+    rawKeep !== undefined && rawKeep !== null && String(rawKeep).trim() !== ''
+      ? Math.max(0, Math.min(100, Math.floor(Number(rawKeep)) || 0))
+      : 0;
+
+  let deleted = 0;
+  if (validTargetApp) {
+    if (keepCount > 0) {
+      const info = db
+        .prepare(
+          `DELETE FROM notifications
+           WHERE target_app = ?
+             AND id NOT IN (
+               SELECT id FROM notifications
+               WHERE target_app = ?
+               ORDER BY datetime(created_at) DESC, rowid DESC
+               LIMIT ?
+             )`
+        )
+        .run(validTargetApp, validTargetApp, keepCount);
+      deleted = Number(info.changes || 0);
+    } else {
+      const info = db.prepare('DELETE FROM notifications WHERE target_app = ?').run(validTargetApp);
+      deleted = Number(info.changes || 0);
+    }
+  } else {
+    deleted = pruneNotificationsToLimit(keepCount);
+  }
+
+  const remaining = Number((db.prepare('SELECT COUNT(*) as c FROM notifications').get() as { c: number })?.c || 0);
+
+  recordAuditLog({
+    action: 'NOTIFICATIONS_CLEARED',
+    entity_type: 'notifications',
+    entity_id: validTargetApp || 'all_notifications',
+    details: `مسح ${deleted} إشعار (${validTargetApp ? `نطاق ${validTargetApp}` : 'المنظومة بالكامل'}${keepCount > 0 ? ` — الإبقاء على آخر ${keepCount}` : ''}) بواسطة ${req.auth?.fullName || 'الإدارة'}`,
+  });
+
+  return res.json({
+    ok: true,
+    deleted,
+    remaining,
+    target_app: validTargetApp || 'all',
+    kept: keepCount,
+    max_auto_keep: MAX_NOTIFICATIONS_KEEP,
+  });
 });
 
 app.get('/api/mobile/notifications/background-poll', (req, res) => {
@@ -17020,6 +17116,13 @@ export class ErrorOverlay extends HTMLElement {}
         },
       });
       purgeExpiredAccountDeletionRecords(accountDeletionMaintenanceDeps).catch(() => undefined);
+      const startupPrunedNotifications = pruneNotificationsToLimit(MAX_NOTIFICATIONS_KEEP);
+      if (startupPrunedNotifications > 0) {
+        console.log(`[Notifications] Auto-pruned ${startupPrunedNotifications} older notifications on startup (keeping latest ${MAX_NOTIFICATIONS_KEEP})`);
+        if (isCloudSqlConfigured()) {
+          void syncIfSqliteMutated(db, 'startup:prune_notifications', rebuildProductsFtsIndex);
+        }
+      }
     }
   });
 

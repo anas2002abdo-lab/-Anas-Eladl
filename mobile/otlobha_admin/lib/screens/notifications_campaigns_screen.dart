@@ -36,6 +36,8 @@ class _NotificationsCampaignsScreenState extends State<NotificationsCampaignsScr
   bool _loading = true;
   bool _sending = false;
   bool _probingFcm = false;
+  bool _clearingAll = false;
+  String? _deletingId;
   Map<String, dynamic>? _fcmStatus;
   List<Map<String, dynamic>> _history = [];
   List<Map<String, dynamic>> _zones = [];
@@ -94,6 +96,61 @@ class _NotificationsCampaignsScreenState extends State<NotificationsCampaignsScr
       if (mounted) showAdminSnack(context, e.toString(), isError: true);
     } finally {
       if (mounted) setState(() => _loading = false);
+    }
+  }
+
+  Future<void> _deleteSingleNotification(String id) async {
+    setState(() => _deletingId = id);
+    try {
+      await widget.api.deleteNotification(id);
+      if (!mounted) return;
+      setState(() {
+        _history.removeWhere((item) => '${item['id']}' == id);
+      });
+      showAdminSnack(context, 'تم حذف الإشعار بنجاح');
+    } catch (e) {
+      if (mounted) showAdminSnack(context, e.toString(), isError: true);
+    } finally {
+      if (mounted) setState(() => _deletingId = null);
+    }
+  }
+
+  Future<void> _confirmAndClearAllNotifications() async {
+    final confirmed = await showDialog<bool>(
+      context: context,
+      builder: (ctx) => Directionality(
+        textDirection: TextDirection.rtl,
+        child: AlertDialog(
+          title: const Text('مسح كل الإشعارات؟'),
+          content: const Text(
+            'سيتم مسح جميع الإشعارات المحفوظة في المنظومة بالكامل بشكل نهائي.',
+          ),
+          actions: [
+            TextButton(
+              onPressed: () => Navigator.pop(ctx, false),
+              child: const Text('إلغاء'),
+            ),
+            FilledButton(
+              onPressed: () => Navigator.pop(ctx, true),
+              style: FilledButton.styleFrom(backgroundColor: AdminPalette.danger),
+              child: const Text('مسح الكل'),
+            ),
+          ],
+        ),
+      ),
+    );
+    if (confirmed != true || !mounted) return;
+
+    setState(() => _clearingAll = true);
+    try {
+      final res = await widget.api.clearNotifications(keep: 0);
+      if (!mounted) return;
+      setState(() => _history = []);
+      showAdminSnack(context, 'تم مسح ${res['deleted'] ?? 0} إشعار بنجاح');
+    } catch (e) {
+      if (mounted) showAdminSnack(context, e.toString(), isError: true);
+    } finally {
+      if (mounted) setState(() => _clearingAll = false);
     }
   }
 
@@ -450,10 +507,30 @@ class _NotificationsCampaignsScreenState extends State<NotificationsCampaignsScr
             children: [
               const Icon(Icons.history_rounded, color: AdminPalette.purpleGlow, size: 19),
               const SizedBox(width: 6),
-              Text(
-                'سجل الحملات والإشعارات المرسلة (${_history.length})',
-                style: TextStyle(color: p.ink, fontSize: 14.5, fontWeight: FontWeight.w900),
+              Expanded(
+                child: Column(
+                  crossAxisAlignment: CrossAxisAlignment.start,
+                  children: [
+                    Text(
+                      'سجل الحملات والإشعارات (${_history.length})',
+                      style: TextStyle(color: p.ink, fontSize: 14.5, fontWeight: FontWeight.w900),
+                    ),
+                    Text(
+                      'حذف تلقائي: يحتفظ النظام بآخر 20 إشعاراً فقط ويمسح الأقدم',
+                      style: TextStyle(color: p.muted, fontSize: 11),
+                    ),
+                  ],
+                ),
               ),
+              if (_history.isNotEmpty)
+                TextButton.icon(
+                  onPressed: _clearingAll ? null : _confirmAndClearAllNotifications,
+                  icon: const Icon(Icons.delete_sweep_rounded, size: 18, color: AdminPalette.danger),
+                  label: Text(
+                    _clearingAll ? 'جارٍ المسح...' : 'مسح الكل',
+                    style: const TextStyle(color: AdminPalette.danger, fontWeight: FontWeight.w800, fontSize: 12),
+                  ),
+                ),
             ],
           ),
           const SizedBox(height: 8),
@@ -461,11 +538,13 @@ class _NotificationsCampaignsScreenState extends State<NotificationsCampaignsScr
             const AdminEmptyState(
               icon: Icons.notifications_none_rounded,
               title: 'لا توجد حملات مرسلة بعد',
-              subtitle: 'ستظهر كل الإشعارات المرسلة للعملاء والعاملين هنا',
+              subtitle: 'ستظهر كل الإشعارات المرسلة للعملاء والعاملين هنا (بحد أقصى آخر 20 إشعاراً)',
             )
           else
             ..._history.take(30).map((n) {
-              final aud = (n['target_audience'] ?? 'all').toString();
+              final aud = (n['target_app'] ?? n['target_audience'] ?? 'all').toString();
+              final notifId = '${n['id'] ?? ''}';
+              final isDeleting = _deletingId == notifId;
               return Padding(
                 padding: const EdgeInsets.only(bottom: 8),
                 child: StatusAccentCard(
@@ -488,6 +567,20 @@ class _NotificationsCampaignsScreenState extends State<NotificationsCampaignsScr
                             text: _audienceLabelAr(aud),
                             color: AdminPalette.purpleGlow,
                           ),
+                          if (notifId.isNotEmpty)
+                            IconButton(
+                              onPressed: isDeleting || _clearingAll
+                                  ? null
+                                  : () => _deleteSingleNotification(notifId),
+                              icon: Icon(
+                                Icons.delete_outline_rounded,
+                                size: 18,
+                                color: isDeleting ? p.muted : AdminPalette.danger,
+                              ),
+                              tooltip: 'حذف الإشعار',
+                              constraints: const BoxConstraints(minWidth: 32, minHeight: 32),
+                              padding: const EdgeInsets.only(right: 4),
+                            ),
                         ],
                       ),
                       const SizedBox(height: 4),

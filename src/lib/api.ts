@@ -728,6 +728,25 @@ export const api = {
       method: 'POST',
       body: JSON.stringify(body),
     }),
+  deleteNotification: (id: string) =>
+    request<{ ok: boolean; id: string; deleted: number; remaining: number; max_auto_keep: number }>(
+      `/api/notifications/${encodeURIComponent(id)}`,
+      { method: 'DELETE' }
+    ),
+  clearNotifications: (opts?: { targetApp?: string; keep?: number }) => {
+    const params = new URLSearchParams();
+    if (opts?.targetApp && opts.targetApp !== 'all_filter') params.set('target_app', opts.targetApp);
+    if (opts?.keep !== undefined) params.set('keep', String(opts.keep));
+    const qs = params.toString();
+    return request<{
+      ok: boolean;
+      deleted: number;
+      remaining: number;
+      target_app: string;
+      kept: number;
+      max_auto_keep: number;
+    }>(`/api/notifications${qs ? `?${qs}` : ''}`, { method: 'DELETE' });
+  },
   getAdminTaskAssignees: (taskType: string) =>
     request<{
       ok: boolean;

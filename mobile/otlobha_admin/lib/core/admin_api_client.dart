@@ -869,6 +869,23 @@ class OtlobhaAdminApi {
     );
   }
 
+  Future<Map<String, dynamic>> deleteNotification(String id) async {
+    return Map<String, dynamic>.from(
+      await _request('DELETE', '/api/notifications/${Uri.encodeComponent(id)}') as Map,
+    );
+  }
+
+  Future<Map<String, dynamic>> clearNotifications({String? targetApp, int keep = 0}) async {
+    final q = <String>[];
+    if (targetApp != null && targetApp.trim().isNotEmpty) {
+      q.add('target_app=${Uri.encodeQueryComponent(targetApp.trim())}');
+    }
+    q.add('keep=$keep');
+    return Map<String, dynamic>.from(
+      await _request('DELETE', '/api/notifications?${q.join('&')}') as Map,
+    );
+  }
+
   // ---- Services & Manzala Zones ----
   Future<List<Map<String, dynamic>>> fetchServices() async {
     final res = await _request('GET', '/api/services');

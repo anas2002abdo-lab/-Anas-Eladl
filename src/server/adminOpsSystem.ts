@@ -25,6 +25,7 @@ import {
 import {
   createAndSendNotification,
   enqueueSystemPushNotification,
+  pruneNotificationsToLimit,
   sendPushToTokens,
   sendPushToTopic,
 } from './pushService.ts';
@@ -286,6 +287,7 @@ function dispatchAdminAlertPushAndWs(
       `otlobha_admin_role_${targetRole}`,
       Math.max(tokens.length, 1)
     );
+    pruneNotificationsToLimit();
   } catch (err) {
     console.warn('[AdminAlerts] Failed to persist inbox notification:', err instanceof Error ? err.message : err);
   }
