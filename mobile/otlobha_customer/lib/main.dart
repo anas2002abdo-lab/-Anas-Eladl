@@ -1676,13 +1676,29 @@ class _CustomerShellState extends State<CustomerShell> with WidgetsBindingObserv
               final rawProd = item['product'];
               if (rawProd is! Map) continue;
               final prod = Map<String, dynamic>.from(rawProd);
-              final qty = (item['qty'] is int)
-                  ? item['qty'] as int
-                  : (int.tryParse('${item['qty'] ?? 1}') ?? 1);
+              final rawQty = (item['qty'] is num)
+                  ? (item['qty'] as num).toDouble()
+                  : (double.tryParse('${item['qty'] ?? 1}') ?? 1.0);
               final pid = (prod['product_id'] ?? prod['id'] ?? '').toString().trim();
-              if (pid.isEmpty || qty <= 0) continue;
+              if (pid.isEmpty || rawQty <= 0) continue;
               final mid = (prod['merchant_id'] ?? '').toString().trim();
               if (mid.isNotEmpty) storeIds.add(mid);
+              final isWeighted = prod['is_weighted'] == true || prod['is_weighted'] == 1;
+              final parsedStep = prod['weight_step'] is num
+                  ? (prod['weight_step'] as num).toDouble()
+                  : (double.tryParse('${prod['weight_step'] ?? ''}') ?? 0.25);
+              double effectiveStep = isWeighted
+                  ? (parsedStep > 0 && parsedStep <= 0.25 ? parsedStep : 0.25)
+                  : 1.0;
+              if (isWeighted) {
+                final ratio = rawQty / effectiveStep;
+                if ((ratio - ratio.round()).abs() > 0.02) {
+                  effectiveStep = 0.25;
+                }
+              }
+              final cartDelta = isWeighted
+                  ? (rawQty / effectiveStep).round().clamp(1, 99)
+                  : rawQty.round().clamp(1, 99);
               _onQuickAdd(
                 {
                   'id': pid,
@@ -1695,12 +1711,12 @@ class _CustomerShellState extends State<CustomerShell> with WidgetsBindingObserv
                   'base_price': prod['base_price'] ?? prod['effective_price'] ?? 0,
                   'sale_price': prod['sale_price'],
                   'is_offer': prod['is_offer'] == true,
-                  'is_weighted': prod['is_weighted'] == true,
-                  'weight_step': prod['weight_step'] ?? 0.25,
+                  'is_weighted': isWeighted,
+                  'weight_step': effectiveStep,
                   'weight_unit': (prod['weight_unit'] ?? 'كجم').toString(),
                   'is_available': true,
                 },
-                qty,
+                cartDelta,
               );
             }
             if (mounted) {

@@ -465,7 +465,7 @@ class _RecipesHubScreenState extends State<RecipesHubScreen> {
 
 class _IngredientSelection {
   final String? productId;
-  final int qty;
+  final double qty;
   final bool haveAtHome;
   final bool removed;
 
@@ -478,7 +478,7 @@ class _IngredientSelection {
 
   _IngredientSelection copyWith({
     String? productId,
-    int? qty,
+    double? qty,
     bool? haveAtHome,
     bool? removed,
   }) {
@@ -615,8 +615,15 @@ class _RecipeDetailScreenState extends State<RecipeDetailScreen> {
               );
           picked ??= alts.isNotEmpty ? alts.first : null;
 
-          final defaultQtyRaw = double.tryParse('${picked?['default_qty'] ?? picked?['default_quantity'] ?? 1}') ?? 1;
-          final defaultQty = defaultQtyRaw.ceil().clamp(1, 20).toInt();
+          final isWeighted = _isWeightedProduct(picked);
+          final step = _weightStepFor(picked);
+          final defaultQtyRaw = double.tryParse(
+                '${picked?['default_qty'] ?? picked?['default_quantity'] ?? (isWeighted ? step : 1)}',
+              ) ??
+              (isWeighted ? step : 1.0);
+          final defaultQty = isWeighted
+              ? double.parse((defaultQtyRaw >= step ? defaultQtyRaw : step).clamp(step, 20.0).toStringAsFixed(3))
+              : defaultQtyRaw.round().clamp(1, 50).toDouble();
           _selections[ingId] = _IngredientSelection(
             productId: picked != null ? (picked['product_id'] ?? '').toString() : null,
             qty: defaultQty,
@@ -646,6 +653,33 @@ class _RecipeDetailScreenState extends State<RecipeDetailScreen> {
         _loading = false;
       });
     }
+  }
+
+  bool _isWeightedProduct(Map<String, dynamic>? prod) {
+    if (prod == null) return false;
+    return prod['is_weighted'] == true || prod['is_weighted'] == 1;
+  }
+
+  double _weightStepFor(Map<String, dynamic>? prod) {
+    if (!_isWeightedProduct(prod)) return 1.0;
+    final raw = prod?['weight_step'];
+    final parsed = raw is num ? raw.toDouble() : (double.tryParse('${raw ?? ''}') ?? 0.25);
+    if (parsed <= 0) return 0.25;
+    return parsed < 0.25 ? parsed.clamp(0.05, 0.25).toDouble() : 0.25;
+  }
+
+  String _weightUnitFor(Map<String, dynamic>? prod) {
+    final u = (prod?['weight_unit'] ?? '').toString().trim();
+    return u.isNotEmpty ? u : 'كجم';
+  }
+
+  String _formatQtyLabel(double qty, bool isWeighted, String unit) {
+    final clean = double.parse(qty.toStringAsFixed(3));
+    if (!isWeighted) return '${clean.round()}';
+    final numStr = clean == clean.roundToDouble()
+        ? '${clean.round()}'
+        : clean.toStringAsFixed(2).replaceFirst(RegExp(r'0+$'), '').replaceFirst(RegExp(r'\.$'), '');
+    return '$numStr $unit';
   }
 
   List<Map<String, dynamic>> _allOptionsForIngredient(Map<String, dynamic> ing) {
@@ -718,7 +752,8 @@ class _RecipeDetailScreenState extends State<RecipeDetailScreen> {
     final storeIds = <String>{};
     for (final item in selectedItems) {
       final prod = item['product'] as Map<String, dynamic>;
-      final qty = (item['qty'] as int?) ?? 1;
+      final rawQty = item['qty'];
+      final qty = rawQty is num ? rawQty.toDouble() : (double.tryParse('$rawQty') ?? 1.0);
       final effPrice = double.tryParse('${prod['effective_price'] ?? prod['base_price'] ?? 0}') ?? 0;
       totalPrice += effPrice * qty;
       final mid = (prod['merchant_id'] ?? '').toString();
@@ -1008,7 +1043,7 @@ class _RecipeDetailScreenState extends State<RecipeDetailScreen> {
     final primaryUnavailable = ing['primary_unavailable'] == true;
     final options = _allOptionsForIngredient(ing);
     final sel = _selections[ingId] ??
-        const _IngredientSelection(productId: null, qty: 1, haveAtHome: false, removed: false);
+        const _IngredientSelection(productId: null, qty: 1.0, haveAtHome: false, removed: false);
 
     return Container(
       margin: const EdgeInsets.only(bottom: 12),
@@ -1178,6 +1213,10 @@ class _RecipeDetailScreenState extends State<RecipeDetailScreen> {
     final imgUrl = OtlobhaCustomerApi.resolveMediaUrl((prod['image_url'] ?? '').toString());
     final storeName = (prod['merchant_name'] ?? '').toString();
     final sizeLabel = (prod['size_label'] ?? '').toString();
+    final isWeighted = _isWeightedProduct(prod);
+    final weightStep = _weightStepFor(prod);
+    final weightUnit = _weightUnitFor(prod);
+    final lineSubtotal = double.parse((effPrice * sel.qty).toStringAsFixed(2));
 
     return Container(
       margin: const EdgeInsets.only(bottom: 8),
@@ -1193,7 +1232,21 @@ class _RecipeDetailScreenState extends State<RecipeDetailScreen> {
         onTap: available
             ? () {
                 setState(() {
-                  _selections[ingId] = sel.copyWith(productId: pid, removed: false, haveAtHome: false);
+                  final switching = sel.productId != pid;
+                  double nextQty = sel.qty;
+                  if (switching) {
+                    final defRaw = double.tryParse('${prod['default_qty'] ?? prod['default_quantity'] ?? (isWeighted ? weightStep : 1)}') ??
+                        (isWeighted ? weightStep : 1.0);
+                    nextQty = isWeighted
+                        ? double.parse((defRaw >= weightStep ? defRaw : weightStep).clamp(weightStep, 20.0).toStringAsFixed(3))
+                        : defRaw.round().clamp(1, 50).toDouble();
+                  }
+                  _selections[ingId] = sel.copyWith(
+                    productId: pid,
+                    qty: nextQty,
+                    removed: false,
+                    haveAtHome: false,
+                  );
                 });
               }
             : null,
@@ -1271,6 +1324,11 @@ class _RecipeDetailScreenState extends State<RecipeDetailScreen> {
                                 '• بديل مقترح',
                                 style: TextStyle(fontSize: 11, fontWeight: FontWeight.w900, color: Color(0xFFB45309)),
                               ),
+                            if (isWeighted && available)
+                              const Text(
+                                '• بالوزن (ربع / نص / كيلو)',
+                                style: TextStyle(fontSize: 11, fontWeight: FontWeight.w800, color: Color(0xFF0F766E)),
+                              ),
                             if (!available)
                               const Text(
                                 '• غير متوفر حاليًا',
@@ -1279,18 +1337,20 @@ class _RecipeDetailScreenState extends State<RecipeDetailScreen> {
                           ],
                         ),
                         const SizedBox(height: 6),
-                        Row(
+                        Wrap(
+                          spacing: 6,
+                          runSpacing: 4,
+                          crossAxisAlignment: WrapCrossAlignment.center,
                           children: [
                             Text(
-                              '${effPrice.toStringAsFixed(effPrice.truncateToDouble() == effPrice ? 0 : 2)} ج.م',
+                              '${effPrice.toStringAsFixed(effPrice.truncateToDouble() == effPrice ? 0 : 2)} ج.م${isWeighted ? ' / $weightUnit' : ''}',
                               style: const TextStyle(
                                 fontSize: 13.5,
                                 fontWeight: FontWeight.w900,
                                 color: _brandCrimson,
                               ),
                             ),
-                            if (isOffer && basePrice > effPrice) ...[
-                              const SizedBox(width: 6),
+                            if (isOffer && basePrice > effPrice)
                               Text(
                                 '${basePrice.toStringAsFixed(basePrice.truncateToDouble() == basePrice ? 0 : 2)} ج.م',
                                 style: const TextStyle(
@@ -1299,7 +1359,22 @@ class _RecipeDetailScreenState extends State<RecipeDetailScreen> {
                                   decoration: TextDecoration.lineThrough,
                                 ),
                               ),
-                            ],
+                            if (selected && isWeighted)
+                              Container(
+                                padding: const EdgeInsets.symmetric(horizontal: 6, vertical: 2),
+                                decoration: BoxDecoration(
+                                  color: const Color(0xFFF1F5F9),
+                                  borderRadius: BorderRadius.circular(6),
+                                ),
+                                child: Text(
+                                  '= ${lineSubtotal.toStringAsFixed(lineSubtotal.truncateToDouble() == lineSubtotal ? 0 : 2)} ج.م',
+                                  style: const TextStyle(
+                                    fontSize: 11,
+                                    fontWeight: FontWeight.w900,
+                                    color: Color(0xFF0F172A),
+                                  ),
+                                ),
+                              ),
                           ],
                         ),
                       ],
@@ -1311,6 +1386,63 @@ class _RecipeDetailScreenState extends State<RecipeDetailScreen> {
                 const SizedBox(height: 8),
                 const Divider(height: 1, color: Color(0xFFE2E8F0)),
                 const SizedBox(height: 8),
+                if (isWeighted) ...[
+                  Align(
+                    alignment: AlignmentDirectional.centerStart,
+                    child: Wrap(
+                      spacing: 6,
+                      runSpacing: 6,
+                      crossAxisAlignment: WrapCrossAlignment.center,
+                      children: [
+                        const Text(
+                          'اختر الوزن:',
+                          style: TextStyle(fontSize: 11, fontWeight: FontWeight.w800, color: Color(0xFF475569)),
+                        ),
+                        for (final preset in <(String, double)>[
+                          ('ربع', 0.25),
+                          ('نص', 0.5),
+                          ('¾', 0.75),
+                          ('1 $weightUnit', 1.0),
+                        ])
+                          InkWell(
+                            onTap: () {
+                              setState(() {
+                                _selections[ingId] = sel.copyWith(
+                                  qty: preset.$2,
+                                  removed: false,
+                                  haveAtHome: false,
+                                );
+                              });
+                            },
+                            borderRadius: BorderRadius.circular(8),
+                            child: Container(
+                              padding: const EdgeInsets.symmetric(horizontal: 10, vertical: 5),
+                              decoration: BoxDecoration(
+                                color: (sel.qty - preset.$2).abs() < 0.01 ? _brandCrimson : Colors.white,
+                                borderRadius: BorderRadius.circular(8),
+                                border: Border.all(
+                                  color: (sel.qty - preset.$2).abs() < 0.01
+                                      ? _brandCrimson
+                                      : const Color(0xFFCBD5E1),
+                                ),
+                              ),
+                              child: Text(
+                                preset.$1,
+                                style: TextStyle(
+                                  fontSize: 11.5,
+                                  fontWeight: FontWeight.w800,
+                                  color: (sel.qty - preset.$2).abs() < 0.01
+                                      ? Colors.white
+                                      : const Color(0xFF334155),
+                                ),
+                              ),
+                            ),
+                          ),
+                      ],
+                    ),
+                  ),
+                  const SizedBox(height: 8),
+                ],
                 Row(
                   mainAxisAlignment: MainAxisAlignment.spaceBetween,
                   children: [
@@ -1320,26 +1452,31 @@ class _RecipeDetailScreenState extends State<RecipeDetailScreen> {
                           icon: Icons.remove_rounded,
                           onTap: () {
                             setState(() {
-                              if (sel.qty <= 1) {
+                              final next = double.parse((sel.qty - weightStep).toStringAsFixed(3));
+                              if (next < 0.01) {
                                 _selections[ingId] = sel.copyWith(removed: true);
                               } else {
-                                _selections[ingId] = sel.copyWith(qty: sel.qty - 1);
+                                _selections[ingId] = sel.copyWith(qty: next);
                               }
                             });
                           },
                         ),
                         Padding(
-                          padding: const EdgeInsets.symmetric(horizontal: 14),
+                          padding: const EdgeInsets.symmetric(horizontal: 12),
                           child: Text(
-                            '${sel.qty}',
-                            style: const TextStyle(fontSize: 14, fontWeight: FontWeight.w900),
+                            _formatQtyLabel(sel.qty, isWeighted, weightUnit),
+                            style: const TextStyle(fontSize: 13.5, fontWeight: FontWeight.w900),
                           ),
                         ),
                         _qtyBtn(
                           icon: Icons.add_rounded,
                           onTap: () {
                             setState(() {
-                              _selections[ingId] = sel.copyWith(qty: (sel.qty + 1).clamp(1, 20).toInt());
+                              final maxVal = isWeighted ? 20.0 : 50.0;
+                              final next = double.parse(
+                                (sel.qty + weightStep).clamp(weightStep, maxVal).toStringAsFixed(3),
+                              );
+                              _selections[ingId] = sel.copyWith(qty: next);
                             });
                           },
                         ),

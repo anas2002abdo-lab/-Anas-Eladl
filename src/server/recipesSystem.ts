@@ -69,19 +69,49 @@ function effectiveUnitPrice(basePrice: number, salePrice: number | null, isOffer
   return base;
 }
 
+function isKiloWeightUnit(unitAr?: string | null): boolean {
+  const u = String(unitAr || '').trim().toLowerCase();
+  return u === 'كجم' || u === 'كيلو' || u === 'كيلوجرام' || u === 'kg' || u === 'kilogram';
+}
+
+function hasSealedPackSize(sizeLabel?: string | null, nameAr?: string | null): boolean {
+  if (String(sizeLabel || '').trim().length > 0) return true;
+  return /\b\d+(?:\.\d+)?\s*(?:جم|جرام|مل|لتر|كجم|كيلو|ك|g|gm|ml|l|kg)\b/i.test(String(nameAr || ''));
+}
+
 function serializeLinkedProduct(
   row: RawProductJoin,
-  opts: { isSuggestedAlternative?: boolean; suggestionSource?: 'admin' | 'auto_match' | null } = {}
+  opts: {
+    isSuggestedAlternative?: boolean;
+    suggestionSource?: 'admin' | 'auto_match' | null;
+    ingredientUnitAr?: string | null;
+  } = {}
 ) {
   const basePrice = Number(row.base_price || 0);
   const salePrice = row.sale_price !== null && row.sale_price !== undefined ? Number(row.sale_price) : null;
   const isOffer = Boolean(row.is_offer) || (salePrice !== null && salePrice > 0 && salePrice < basePrice);
   const effPrice = effectiveUnitPrice(basePrice, salePrice, row.is_offer ? 1 : 0);
   const available = isProductCurrentlyAvailable(row);
-  const isWeighted = Boolean(row.is_weighted);
-  const weightStep = Number(row.weight_step || (isWeighted ? 0.25 : 1));
+  const rawDefaultQty = Number(row.default_qty || 0);
+  const hasFractionalDefault = rawDefaultQty > 0 && rawDefaultQty < 1;
+  const inferredWeightedFromRecipe =
+    !hasSealedPackSize(row.size_label, row.name_ar) &&
+    (hasFractionalDefault || isKiloWeightUnit(opts.ingredientUnitAr));
+  const isWeighted = Boolean(row.is_weighted) || inferredWeightedFromRecipe;
+  const parsedStep = Number(row.weight_step || 0);
+  const weightStep = isWeighted
+    ? parsedStep > 0 && parsedStep <= 0.5
+      ? parsedStep
+      : 0.25
+    : 1;
   const weightUnit = String(row.weight_unit || (isWeighted ? 'كجم' : ''));
   const sizeLabel = String(row.size_label || weightUnit || '').trim();
+  const resolvedDefaultQty =
+    rawDefaultQty > 0
+      ? Math.round(rawDefaultQty * 1000) / 1000
+      : isWeighted
+      ? weightStep
+      : 1;
 
   return {
     link_id: row.link_id || null,
@@ -110,7 +140,7 @@ function serializeLinkedProduct(
     is_alternative: Boolean(row.is_alternative) || Boolean(opts.isSuggestedAlternative),
     is_suggested_alternative: Boolean(opts.isSuggestedAlternative),
     suggestion_source: opts.suggestionSource || null,
-    default_qty: Number(row.default_qty || (isWeighted ? weightStep : 1)),
+    default_qty: resolvedDefaultQty,
     sort_order: Number(row.sort_order || 0),
   };
 }
@@ -881,6 +911,7 @@ function hydrateRecipeDetail(recipeRow: Record<string, any>, includeHiddenCheck 
           serializeLinkedProduct(rl, {
             isSuggestedAlternative: Boolean(rl.is_alternative),
             suggestionSource: rl.is_alternative ? 'admin' : null,
+            ingredientUnitAr: String(ing.unit_ar || ''),
           })
         );
 

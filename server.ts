@@ -4315,9 +4315,30 @@ app.post('/api/orders', allowAnyUserOrGuest, (req, res) => {
         if (!Boolean(product.is_available)) {
           return res.status(400).json({ error: `المنتج "${String(product.name_ar)}" غير متوفر حاليًا` });
         }
-        const isWeighted = Boolean(product.is_weighted);
-        const weightStep = Math.max(0.05, Number(product.weight_step || 0.25));
-        const minOrderQty = Math.max(isWeighted ? weightStep : 1, Number(product.min_order_qty || (isWeighted ? weightStep : 1)));
+        const hasFractionalQty =
+          Number.isFinite(rawQtyNum) && rawQtyNum > 0 && Math.abs(rawQtyNum - Math.round(rawQtyNum)) > 0.001;
+        const isWeightedInRecipes =
+          !Boolean(product.is_weighted) &&
+          hasFractionalQty &&
+          Boolean(
+            db
+              .prepare(
+                `SELECT 1 FROM recipe_ingredient_products rip
+                 INNER JOIN recipe_ingredients ri ON ri.id = rip.ingredient_id
+                 WHERE rip.product_id = ?
+                   AND (rip.default_qty < 1 OR LOWER(TRIM(COALESCE(ri.unit_ar, ''))) IN ('كجم', 'كيلو', 'كيلوجرام', 'kg'))
+                 LIMIT 1`
+              )
+              .get(productId)
+          );
+        const isWeighted = Boolean(product.is_weighted) || isWeightedInRecipes;
+        const weightStep = Math.max(0.05, Math.min(0.25, Number(product.weight_step || 0.25)));
+        const rawMinQty = Number(product.min_order_qty || 0);
+        const minOrderQty = isWeighted
+          ? rawMinQty > 0 && rawMinQty < 1
+            ? Math.max(weightStep, rawMinQty)
+            : weightStep
+          : Math.max(1, rawMinQty || 1);
         const qty = isWeighted
           ? Math.max(minOrderQty, Math.round((Number.isFinite(rawQtyNum) && rawQtyNum > 0 ? rawQtyNum : weightStep) * 1000) / 1000)
           : Math.max(1, Math.floor(Number.isFinite(rawQtyNum) ? rawQtyNum : 1));
@@ -4901,9 +4922,30 @@ function handleBundleOrder(req: express.Request, res: express.Response) {
           if (!Boolean(product.is_available)) {
             return res.status(400).json({ error: `المنتج "${String(product.name_ar)}" غير متوفر حاليًا` });
           }
-          const isWeighted = Boolean(product.is_weighted);
-          const weightStep = Math.max(0.05, Number(product.weight_step || 0.25));
-          const minOrderQty = Math.max(isWeighted ? weightStep : 1, Number(product.min_order_qty || (isWeighted ? weightStep : 1)));
+          const hasFractionalQty =
+            Number.isFinite(rawQtyNum) && rawQtyNum > 0 && Math.abs(rawQtyNum - Math.round(rawQtyNum)) > 0.001;
+          const isWeightedInRecipes =
+            !Boolean(product.is_weighted) &&
+            hasFractionalQty &&
+            Boolean(
+              db
+                .prepare(
+                  `SELECT 1 FROM recipe_ingredient_products rip
+                   INNER JOIN recipe_ingredients ri ON ri.id = rip.ingredient_id
+                   WHERE rip.product_id = ?
+                     AND (rip.default_qty < 1 OR LOWER(TRIM(COALESCE(ri.unit_ar, ''))) IN ('كجم', 'كيلو', 'كيلوجرام', 'kg'))
+                   LIMIT 1`
+                )
+                .get(productId)
+            );
+          const isWeighted = Boolean(product.is_weighted) || isWeightedInRecipes;
+          const weightStep = Math.max(0.05, Math.min(0.25, Number(product.weight_step || 0.25)));
+          const rawMinQty = Number(product.min_order_qty || 0);
+          const minOrderQty = isWeighted
+            ? rawMinQty > 0 && rawMinQty < 1
+              ? Math.max(weightStep, rawMinQty)
+              : weightStep
+            : Math.max(1, rawMinQty || 1);
           const qty = isWeighted
             ? Math.max(minOrderQty, Math.round((Number.isFinite(rawQtyNum) && rawQtyNum > 0 ? rawQtyNum : weightStep) * 1000) / 1000)
             : Math.max(1, Math.floor(Number.isFinite(rawQtyNum) ? rawQtyNum : 1));

@@ -1179,9 +1179,22 @@ export const CustomerMobilePreview: React.FC<Props> = ({ lang, onNotify, onRefre
     setProducts((prev) => {
       const idx = prev.findIndex((x) => x.id === p.id);
       if (idx >= 0) {
-        if (p.addons && p.addons.length > 0 && !(prev[idx].addons && prev[idx].addons!.length > 0)) {
+        const needsAddons =
+          p.addons && p.addons.length > 0 && !(prev[idx].addons && prev[idx].addons!.length > 0);
+        const needsWeighted = Boolean(p.is_weighted) && !prev[idx].is_weighted;
+        if (needsAddons || needsWeighted) {
           const next = [...prev];
-          next[idx] = { ...next[idx], addons: p.addons, addons_text: p.addons_text ?? next[idx].addons_text };
+          next[idx] = {
+            ...next[idx],
+            ...(needsAddons ? { addons: p.addons, addons_text: p.addons_text ?? next[idx].addons_text } : {}),
+            ...(needsWeighted
+              ? {
+                  is_weighted: true,
+                  weight_step: Number(p.weight_step || 0.25),
+                  weight_unit: p.weight_unit || 'كجم',
+                }
+              : {}),
+          };
           return next;
         }
         return prev;

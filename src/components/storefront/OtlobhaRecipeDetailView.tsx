@@ -58,6 +58,28 @@ function getEmbedVideoUrl(url: string): { kind: 'iframe' | 'video'; src: string 
   return { kind: 'video', src: clean };
 }
 
+function resolveWeightedStep(prod: RecipeLinkedProduct): number {
+  if (!prod.is_weighted) return 1;
+  const raw = Number(prod.weight_step || 0.25);
+  if (!Number.isFinite(raw) || raw <= 0) return 0.25;
+  return Math.min(0.25, Math.max(0.05, raw));
+}
+
+function formatRecipeQty(qty: number, isWeighted: boolean, weightUnit?: string): string {
+  const clean = Math.round(qty * 1000) / 1000;
+  if (!isWeighted) return `${Math.max(1, Math.round(clean))}`;
+  const numText = Number.isInteger(clean) ? `${clean}` : `${clean}`;
+  const unit = (weightUnit || 'كجم').trim() || 'كجم';
+  return `${numText} ${unit}`;
+}
+
+const WEIGHT_QUICK_PRESETS: Array<{ label: string; value: number }> = [
+  { label: 'ربع', value: 0.25 },
+  { label: 'نص', value: 0.5 },
+  { label: '¾', value: 0.75 },
+  { label: '1 كجم', value: 1 },
+];
+
 export const OtlobhaRecipeDetailView: React.FC<Props> = ({
   recipeId,
   onBack,
@@ -250,17 +272,31 @@ export const OtlobhaRecipeDetailView: React.FC<Props> = ({
 
   const handleSelectProductForIng = (ingId: string, prod: RecipeLinkedProduct) => {
     if (!prod.is_available) return;
+    const isSameProduct = selectedProductByIng[ingId] === prod.product_id;
     setSelectedProductByIng((prev) => ({ ...prev, [ingId]: prod.product_id }));
     setRemovedIngs((prev) => ({ ...prev, [ingId]: false }));
     setHaveAtHome((prev) => ({ ...prev, [ingId]: false }));
-    setQtyByIng((prev) => ({
-      ...prev,
-      [ingId]: prev[ingId] && prev[ingId] > 0 ? prev[ingId] : prod.default_qty || (prod.is_weighted ? prod.weight_step : 1),
-    }));
+    setQtyByIng((prev) => {
+      if (isSameProduct && prev[ingId] && prev[ingId] > 0) return prev;
+      const step = resolveWeightedStep(prod);
+      const fallback = prod.default_qty && prod.default_qty > 0 ? prod.default_qty : step;
+      return {
+        ...prev,
+        [ingId]: Math.round(fallback * 1000) / 1000,
+      };
+    });
+  };
+
+  const handleSetExactQty = (ingId: string, nextQty: number) => {
+    const clean = Math.round(nextQty * 1000) / 1000;
+    if (clean <= 0.001) return;
+    setRemovedIngs((prev) => ({ ...prev, [ingId]: false }));
+    setHaveAtHome((prev) => ({ ...prev, [ingId]: false }));
+    setQtyByIng((prev) => ({ ...prev, [ingId]: clean }));
   };
 
   const handleStepQty = (ingId: string, prod: RecipeLinkedProduct, dir: 1 | -1) => {
-    const step = prod.is_weighted ? Number(prod.weight_step || 0.25) : 1;
+    const step = resolveWeightedStep(prod);
     setQtyByIng((prev) => {
       const cur = Number(prev[ingId] ?? prod.default_qty ?? step);
       const next = Math.round((cur + dir * step) * 1000) / 1000;
@@ -268,7 +304,7 @@ export const OtlobhaRecipeDetailView: React.FC<Props> = ({
         setRemovedIngs((r) => ({ ...r, [ingId]: true }));
         return { ...prev, [ingId]: step };
       }
-      return { ...prev, [ingId]: next };
+      return { ...prev, [ingId]: Math.min(20, next) };
     });
   };
 
@@ -595,11 +631,14 @@ export const OtlobhaRecipeDetailView: React.FC<Props> = ({
                             const isSelected = activeProd?.product_id === prod.product_id;
                             const hasDiscount = prod.is_offer && prod.sale_price !== null && prod.sale_price < prod.base_price;
 
+                            const lineSubtotal = Math.round(prod.effective_price * currentQty * 100) / 100;
+                            const weightUnitLabel = (prod.weight_unit || 'كجم').trim() || 'كجم';
+
                             return (
                               <div
                                 key={prod.product_id}
                                 onClick={() => prod.is_available && handleSelectProductForIng(ing.id, prod)}
-                                className={`rounded-xl border p-2.5 flex items-center gap-3 transition ${
+                                className={`rounded-xl border p-2.5 space-y-2 transition ${
                                   !prod.is_available
                                     ? 'bg-slate-50/80 border-slate-200/70 opacity-60 cursor-not-allowed'
                                     : isSelected
@@ -607,123 +646,163 @@ export const OtlobhaRecipeDetailView: React.FC<Props> = ({
                                     : 'bg-white border-slate-200 hover:border-slate-300 cursor-pointer'
                                 }`}
                               >
-                                {/* Selection Radio Indicator */}
-                                <div
-                                  className={`w-5 h-5 rounded-full border-2 flex items-center justify-center shrink-0 ${
-                                    !prod.is_available
-                                      ? 'border-slate-300 bg-slate-100'
-                                      : isSelected
-                                      ? 'border-[#A92224] bg-[#A92224] text-white'
-                                      : 'border-slate-300 bg-white'
-                                  }`}
-                                >
-                                  {isSelected && prod.is_available && <Check className="w-3 h-3 stroke-[3]" />}
-                                </div>
+                                <div className="flex items-center gap-3">
+                                  {/* Selection Radio Indicator */}
+                                  <div
+                                    className={`w-5 h-5 rounded-full border-2 flex items-center justify-center shrink-0 ${
+                                      !prod.is_available
+                                        ? 'border-slate-300 bg-slate-100'
+                                        : isSelected
+                                        ? 'border-[#A92224] bg-[#A92224] text-white'
+                                        : 'border-slate-300 bg-white'
+                                    }`}
+                                  >
+                                    {isSelected && prod.is_available && <Check className="w-3 h-3 stroke-[3]" />}
+                                  </div>
 
-                                {/* Real Product Thumbnail */}
-                                <div className="w-14 h-14 rounded-xl bg-slate-50 border border-slate-100 overflow-hidden shrink-0 flex items-center justify-center">
-                                  {prod.image_url ? (
-                                    <img
-                                      src={prod.image_url}
-                                      alt={prod.name_ar}
-                                      referrerPolicy="no-referrer"
-                                      className="w-full h-full object-contain p-1"
-                                    />
-                                  ) : (
-                                    <ShoppingCart className="w-5 h-5 text-slate-300" />
+                                  {/* Real Product Thumbnail */}
+                                  <div className="w-14 h-14 rounded-xl bg-slate-50 border border-slate-100 overflow-hidden shrink-0 flex items-center justify-center">
+                                    {prod.image_url ? (
+                                      <img
+                                        src={prod.image_url}
+                                        alt={prod.name_ar}
+                                        referrerPolicy="no-referrer"
+                                        className="w-full h-full object-contain p-1"
+                                      />
+                                    ) : (
+                                      <ShoppingCart className="w-5 h-5 text-slate-300" />
+                                    )}
+                                  </div>
+
+                                  {/* Product Real Metadata */}
+                                  <div className="flex-1 min-w-0 space-y-0.5">
+                                    <div className="flex items-center gap-1.5 flex-wrap text-[11px] font-extrabold">
+                                      {prod.is_recommended && hasMultipleChoices && prod.is_available && (
+                                        <span className="text-[#A92224] flex items-center gap-0.5">
+                                          <Sparkles className="w-3 h-3" />
+                                          <span>موصى به</span>
+                                        </span>
+                                      )}
+                                      {prod.is_suggested_alternative && prod.is_available && (
+                                        <span className="text-amber-700">بديل مقترح</span>
+                                      )}
+                                      {prod.is_weighted && prod.is_available && (
+                                        <span className="text-teal-700">يباع بالوزن (ربع / نص / كيلو)</span>
+                                      )}
+                                      {!prod.is_available && (
+                                        <span className="text-rose-600">غير متوفر حاليًا</span>
+                                      )}
+                                    </div>
+
+                                    <div className="text-xs sm:text-sm font-bold text-slate-900 truncate">
+                                      {prod.name_ar}
+                                    </div>
+
+                                    <div className="text-[11px] text-slate-500 flex items-center gap-1.5 flex-wrap">
+                                      <span className="inline-flex items-center gap-0.5 font-semibold text-slate-600">
+                                        <Store className="w-3 h-3 text-slate-400" />
+                                        <span>{prod.merchant_name}</span>
+                                      </span>
+                                      {prod.size_label && (
+                                        <>
+                                          <span aria-hidden="true">·</span>
+                                          <span>{prod.size_label}</span>
+                                        </>
+                                      )}
+                                      {!prod.merchant_is_open && (
+                                        <>
+                                          <span aria-hidden="true">·</span>
+                                          <span className="text-rose-600 font-bold">المتجر مغلق حاليًا</span>
+                                        </>
+                                      )}
+                                    </div>
+
+                                    <div className="flex items-center gap-2 flex-wrap pt-0.5 tabular-nums">
+                                      <span className="text-sm font-black text-[#A92224]">
+                                        {prod.effective_price.toFixed(2)} ج.م
+                                        {prod.is_weighted ? ` / ${weightUnitLabel}` : ''}
+                                      </span>
+                                      {hasDiscount && (
+                                        <span className="text-[11px] text-slate-400 line-through font-semibold">
+                                          {prod.base_price.toFixed(2)} ج.م
+                                        </span>
+                                      )}
+                                      {hasDiscount && (
+                                        <span className="text-[10.5px] font-extrabold text-emerald-700">عرض</span>
+                                      )}
+                                      {isSelected && prod.is_weighted && (
+                                        <span className="text-[11px] font-extrabold text-slate-700 bg-slate-100 rounded-md px-1.5 py-0.5">
+                                          = {lineSubtotal.toFixed(2)} ج.م
+                                        </span>
+                                      )}
+                                    </div>
+                                  </div>
+
+                                  {/* Active Quantity Stepper & Delete */}
+                                  {isSelected && prod.is_available && (
+                                    <div
+                                      className="flex flex-col items-end gap-1.5 shrink-0"
+                                      onClick={(e) => e.stopPropagation()}
+                                    >
+                                      <div className="flex items-center gap-1 bg-white border border-slate-200 rounded-xl p-0.5">
+                                        <button
+                                          type="button"
+                                          onClick={() => handleStepQty(ing.id, prod, 1)}
+                                          className="w-7 h-7 rounded-lg bg-[#A92224] text-white flex items-center justify-center cursor-pointer"
+                                          aria-label="زيادة الكمية"
+                                        >
+                                          <Plus className="w-3.5 h-3.5" />
+                                        </button>
+                                        <span className="min-w-[44px] text-center text-xs font-black text-slate-900 tabular-nums px-1 whitespace-nowrap">
+                                          {formatRecipeQty(currentQty, prod.is_weighted, prod.weight_unit)}
+                                        </span>
+                                        <button
+                                          type="button"
+                                          onClick={() => handleStepQty(ing.id, prod, -1)}
+                                          className="w-7 h-7 rounded-lg bg-slate-100 hover:bg-slate-200 text-slate-700 flex items-center justify-center cursor-pointer"
+                                          aria-label="تقليل الكمية"
+                                        >
+                                          <Minus className="w-3.5 h-3.5" />
+                                        </button>
+                                      </div>
+                                      <button
+                                        type="button"
+                                        onClick={() => setRemovedIngs((prev) => ({ ...prev, [ing.id]: true }))}
+                                        className="text-[10.5px] font-bold text-slate-400 hover:text-rose-600 flex items-center gap-0.5 cursor-pointer"
+                                      >
+                                        <Trash2 className="w-3 h-3" />
+                                        <span>حذف</span>
+                                      </button>
+                                    </div>
                                   )}
                                 </div>
 
-                                {/* Product Real Metadata */}
-                                <div className="flex-1 min-w-0 space-y-0.5">
-                                  <div className="flex items-center gap-1.5 flex-wrap text-[11px] font-extrabold">
-                                    {prod.is_recommended && hasMultipleChoices && prod.is_available && (
-                                      <span className="text-[#A92224] flex items-center gap-0.5">
-                                        <Sparkles className="w-3 h-3" />
-                                        <span>موصى به</span>
-                                      </span>
-                                    )}
-                                    {prod.is_suggested_alternative && prod.is_available && (
-                                      <span className="text-amber-700">بديل مقترح</span>
-                                    )}
-                                    {!prod.is_available && (
-                                      <span className="text-rose-600">غير متوفر حاليًا</span>
-                                    )}
-                                  </div>
-
-                                  <div className="text-xs sm:text-sm font-bold text-slate-900 truncate">
-                                    {prod.name_ar}
-                                  </div>
-
-                                  <div className="text-[11px] text-slate-500 flex items-center gap-1.5 flex-wrap">
-                                    <span className="inline-flex items-center gap-0.5 font-semibold text-slate-600">
-                                      <Store className="w-3 h-3 text-slate-400" />
-                                      <span>{prod.merchant_name}</span>
-                                    </span>
-                                    {prod.size_label && (
-                                      <>
-                                        <span aria-hidden="true">·</span>
-                                        <span>{prod.size_label}</span>
-                                      </>
-                                    )}
-                                    {!prod.merchant_is_open && (
-                                      <>
-                                        <span aria-hidden="true">·</span>
-                                        <span className="text-rose-600 font-bold">المتجر مغلق حاليًا</span>
-                                      </>
-                                    )}
-                                  </div>
-
-                                  <div className="flex items-center gap-2 pt-0.5 tabular-nums">
-                                    <span className="text-sm font-black text-[#A92224]">
-                                      {prod.effective_price.toFixed(2)} ج.م
-                                    </span>
-                                    {hasDiscount && (
-                                      <span className="text-[11px] text-slate-400 line-through font-semibold">
-                                        {prod.base_price.toFixed(2)} ج.م
-                                      </span>
-                                    )}
-                                    {hasDiscount && (
-                                      <span className="text-[10.5px] font-extrabold text-emerald-700">عرض</span>
-                                    )}
-                                  </div>
-                                </div>
-
-                                {/* Active Quantity Stepper & Delete */}
-                                {isSelected && prod.is_available && (
+                                {/* Quick-pick weight selector (ربع / نص / ¾ / 1 كجم) for weighted products */}
+                                {isSelected && prod.is_available && prod.is_weighted && (
                                   <div
-                                    className="flex flex-col items-end gap-1.5 shrink-0"
+                                    className="flex items-center gap-1.5 flex-wrap pt-2 border-t border-slate-200/70"
                                     onClick={(e) => e.stopPropagation()}
                                   >
-                                    <div className="flex items-center gap-1 bg-white border border-slate-200 rounded-xl p-0.5">
-                                      <button
-                                        type="button"
-                                        onClick={() => handleStepQty(ing.id, prod, 1)}
-                                        className="w-7 h-7 rounded-lg bg-[#A92224] text-white flex items-center justify-center cursor-pointer"
-                                        aria-label="زيادة الكمية"
-                                      >
-                                        <Plus className="w-3.5 h-3.5" />
-                                      </button>
-                                      <span className="min-w-[28px] text-center text-xs font-black text-slate-900 tabular-nums px-1">
-                                        {currentQty}
-                                      </span>
-                                      <button
-                                        type="button"
-                                        onClick={() => handleStepQty(ing.id, prod, -1)}
-                                        className="w-7 h-7 rounded-lg bg-slate-100 hover:bg-slate-200 text-slate-700 flex items-center justify-center cursor-pointer"
-                                        aria-label="تقليل الكمية"
-                                      >
-                                        <Minus className="w-3.5 h-3.5" />
-                                      </button>
-                                    </div>
-                                    <button
-                                      type="button"
-                                      onClick={() => setRemovedIngs((prev) => ({ ...prev, [ing.id]: true }))}
-                                      className="text-[10.5px] font-bold text-slate-400 hover:text-rose-600 flex items-center gap-0.5 cursor-pointer"
-                                    >
-                                      <Trash2 className="w-3 h-3" />
-                                      <span>حذف</span>
-                                    </button>
+                                    <span className="text-[11px] font-bold text-slate-500 ml-1">اختر الوزن:</span>
+                                    {WEIGHT_QUICK_PRESETS.map((preset) => {
+                                      const activePreset = Math.abs(currentQty - preset.value) < 0.01;
+                                      const presetLabel =
+                                        preset.value === 1 ? `1 ${weightUnitLabel}` : preset.label;
+                                      return (
+                                        <button
+                                          key={preset.value}
+                                          type="button"
+                                          onClick={() => handleSetExactQty(ing.id, preset.value)}
+                                          className={`px-2.5 py-1 rounded-lg text-[11px] font-extrabold border transition cursor-pointer ${
+                                            activePreset
+                                              ? 'bg-[#A92224] border-[#A92224] text-white'
+                                              : 'bg-white border-slate-200 text-slate-700 hover:border-[#A92224]/50'
+                                          }`}
+                                        >
+                                          {presetLabel}
+                                        </button>
+                                      );
+                                    })}
                                   </div>
                                 )}
                               </div>
