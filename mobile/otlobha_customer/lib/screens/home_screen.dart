@@ -46,6 +46,8 @@ class HomeScreen extends StatefulWidget {
   final VoidCallback? onOpenNotifications;
   final VoidCallback? onOpenDrawer;
   final VoidCallback? onOpenRecipes;
+  final VoidCallback? onOpenRewards;
+  final Map<String, dynamic>? rewardsConfig;
 
   const HomeScreen({
     super.key,
@@ -83,6 +85,8 @@ class HomeScreen extends StatefulWidget {
     this.onOpenNotifications,
     this.onOpenDrawer,
     this.onOpenRecipes,
+    this.onOpenRewards,
+    this.rewardsConfig,
   });
 
   @override
@@ -1289,7 +1293,29 @@ class _HomeScreenState extends State<HomeScreen> with WidgetsBindingObserver {
     }
     bool isEnabled(String key) => serviceEnabledMap[key] ?? true;
 
+    final rewardsEnabled = widget.rewardsConfig != null &&
+        widget.rewardsConfig!['enabled'] == true &&
+        widget.rewardsConfig!['show_on_home'] != false;
+    final rewardsCust = (widget.rewardsConfig?['customer'] is Map)
+        ? Map<String, dynamic>.from(widget.rewardsConfig!['customer'] as Map)
+        : null;
+    final readyBoxes = (rewardsCust?['ready_boxes_count'] is num)
+        ? (rewardsCust!['ready_boxes_count'] as num).toInt()
+        : 0;
+
     final services = [
+      if (widget.onOpenRewards != null && rewardsEnabled)
+        (
+          label: '${widget.rewardsConfig?['system_name_ar'] ?? 'افتحها من اطلبها'}',
+          subtitle: readyBoxes > 0
+              ? '🎁 صندوقك جاهز للفتح!'
+              : (rewardsCust != null
+                  ? '🔑 ${rewardsCust['available_keys'] ?? 0} مفاتيح'
+                  : 'مفاتيح وهدايا حقيقية'),
+          icon: Icons.card_giftcard_rounded,
+          color: const Color(0xFFD97706),
+          onTap: widget.onOpenRewards!,
+        ),
       if (widget.onOpenRecipes != null && isEnabled('recipes'))
         (
           label: 'الوصفات الذكية',

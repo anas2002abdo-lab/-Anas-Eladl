@@ -2680,6 +2680,81 @@ class OtlobhaCustomerApi {
     }
     return states;
   }
+
+  // =========================================================================
+  // Otlobha Rewards («افتحها من اطلبها») APIs
+  // =========================================================================
+  Future<Map<String, dynamic>> getRewardsPublicConfig() async {
+    final res = await _sendWithAuth(
+      (h) => http.get(_apiUri('/api/rewards/public-config'), headers: h),
+    );
+    return _decode(res, endpointHint: '/api/rewards/public-config');
+  }
+
+  Future<Map<String, dynamic>> getMyRewards() async {
+    final res = await _sendWithAuth(
+      (h) => http.get(_apiUri('/api/rewards/me'), headers: h),
+    );
+    return _decode(res, endpointHint: '/api/rewards/me');
+  }
+
+  Future<Map<String, dynamic>> openRewardBox(
+    String boxId, {
+    String? idempotencyKey,
+  }) async {
+    final enc = Uri.encodeComponent(boxId);
+    final key = idempotencyKey ?? _resolveIdempotencyKey({'boxId': boxId}, prefix: 'rwbox');
+    final res = await _sendWithAuth(
+      (h) => http.post(
+        _apiUri('/api/rewards/boxes/$enc/open'),
+        headers: {...h, 'Idempotency-Key': key},
+        body: jsonEncode({'idempotency_key': key}),
+      ),
+      json: true,
+    );
+    return _decode(res, endpointHint: '/api/rewards/boxes/$boxId/open');
+  }
+
+  Future<Map<String, dynamic>> acknowledgeRewardOpening(String openingId) async {
+    final enc = Uri.encodeComponent(openingId);
+    final res = await _sendWithAuth(
+      (h) => http.post(
+        _apiUri('/api/rewards/openings/$enc/acknowledge'),
+        headers: h,
+        body: jsonEncode({}),
+      ),
+      json: true,
+    );
+    return _decode(res, endpointHint: '/api/rewards/openings/$openingId/acknowledge');
+  }
+
+  Future<Map<String, dynamic>> evaluateCartRewards({
+    required double subtotal,
+    required double deliveryFee,
+    required List<String> merchantIds,
+    List<String> categoryIds = const [],
+    List<String> productIds = const [],
+    String? couponCode,
+    String serviceKey = 'stores',
+  }) async {
+    final res = await _sendWithAuth(
+      (h) => http.post(
+        _apiUri('/api/rewards/cart/evaluate'),
+        headers: h,
+        body: jsonEncode({
+          'subtotal': subtotal,
+          'delivery_fee': deliveryFee,
+          'merchant_ids': merchantIds,
+          'category_ids': categoryIds,
+          'product_ids': productIds,
+          if (couponCode != null && couponCode.trim().isNotEmpty) 'coupon_code': couponCode.trim(),
+          'service_key': serviceKey,
+        }),
+      ),
+      json: true,
+    );
+    return _decode(res, endpointHint: '/api/rewards/cart/evaluate');
+  }
 }
 
 

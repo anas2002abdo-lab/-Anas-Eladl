@@ -37,6 +37,7 @@ import 'screens/storefront_assistant_sheet.dart';
 import 'screens/store_page_screen.dart';
 import 'screens/followed_stores_screen.dart';
 import 'screens/recipes_screen.dart';
+import 'screens/rewards_screen.dart';
 import 'screens/splash_screen.dart';
 
 class _OtlobhaHttpOverrides extends HttpOverrides {
@@ -144,6 +145,8 @@ class _CustomerShellState extends State<CustomerShell> with WidgetsBindingObserv
   String _orderChannel = 'catalog';
   String _couponCode = '';
   double _appliedDiscount = 0;
+  Map<String, dynamic>? _rewardsConfig;
+  String _selectedRewardId = '';
   String _customerName = '';
   String _customerEmail = '';
   String _customerPhone = '';
@@ -1520,6 +1523,7 @@ class _CustomerShellState extends State<CustomerShell> with WidgetsBindingObserv
         _syncRidesWsConnection();
       }
       _refreshStorefrontCategories();
+      _refreshRewardsConfig();
     } catch (e) {
       if (!mounted || seq != _loadSeq) return;
       setState(() => _loading = false);
@@ -1661,6 +1665,53 @@ class _CustomerShellState extends State<CustomerShell> with WidgetsBindingObserv
         }
       }
     });
+  }
+
+  Future<void> _refreshRewardsConfig() async {
+    try {
+      final cfg = await api.getRewardsPublicConfig();
+      if (!mounted) return;
+      setState(() {
+        _rewardsConfig = cfg['enabled'] == true ? cfg : const {'enabled': false};
+        if (cfg['enabled'] != true) {
+          _selectedRewardId = '';
+        }
+      });
+    } catch (_) {
+      if (mounted) {
+        setState(() => _rewardsConfig = const {'enabled': false});
+      }
+    }
+  }
+
+  void _openRewards() {
+    if (_rewardsConfig == null || _rewardsConfig!['enabled'] != true) return;
+    Navigator.of(context).push(
+      MaterialPageRoute(
+        builder: (_) => RewardsScreen(
+          api: api,
+          isGuest: _isGuest,
+          onRequireAuth: _openAuthFromGuest,
+          onDataChanged: _refreshRewardsConfig,
+          onUseRewardNow: (reward) {
+            final rid = '${reward['id'] ?? ''}';
+            if (rid.isNotEmpty) {
+              setState(() => _selectedRewardId = rid);
+            }
+            if (_quickCart.isNotEmpty) {
+              _switchTab(3);
+            } else {
+              _switchTab(0);
+              ScaffoldMessenger.of(context).showSnackBar(
+                const SnackBar(
+                  content: Text('تم تجهيز مكافأتك — أضف منتجات للسلة وستجدها جاهزة في قسم «مكافآتي»'),
+                ),
+              );
+            }
+          },
+        ),
+      ),
+    );
   }
 
   void _openRecipes() {
@@ -2974,6 +3025,8 @@ class _CustomerShellState extends State<CustomerShell> with WidgetsBindingObserv
         onOpenNotifications: _openNotifications,
         onOpenDrawer: () => _scaffoldKey.currentState?.openDrawer(),
         onOpenRecipes: _openRecipes,
+        onOpenRewards: _openRewards,
+        rewardsConfig: _rewardsConfig,
       ),
       StorefrontCategoriesScreen(
         key: _categoriesKey,
@@ -3064,6 +3117,10 @@ class _CustomerShellState extends State<CustomerShell> with WidgetsBindingObserv
         onBrowseHome: () => _switchTab(0),
         isGuest: _isGuest,
         onRequireAuth: _openAuthFromGuest,
+        rewardsEnabled: _rewardsConfig?['enabled'] == true,
+        selectedRewardId: _selectedRewardId,
+        onSelectRewardId: (id) => setState(() => _selectedRewardId = id),
+        onOpenRewards: _openRewards,
       ),
       ProfileScreen(
         bootstrap: _bootstrap,

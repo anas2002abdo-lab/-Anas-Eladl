@@ -73,6 +73,13 @@ import {
 } from './src/server/merchantOnboarding.ts';
 import { registerRecipesRoutes } from './src/server/recipesSystem.ts';
 import {
+  registerRewardsRoutes,
+  evaluateCustomerRewardForCart,
+  reserveCustomerRewardInTx,
+  handleOrderDeliveredForRewards,
+  handleOrderCancelledForRewards,
+} from './src/server/rewardsSystem.ts';
+import {
   linkMerchantOffersToMainCategory,
   registerMainCategoriesRoutes,
 } from './src/server/mainCategoriesSystem.ts';
@@ -233,7 +240,7 @@ const READ_ONLY_POST_PATHS = new Set([
 ]);
 
 const HIGH_FREQ_GPS_PATH_RE = /^\/(?:mobile\/captain\/[^/]+\/location|rides\/[^/]+\/location)$/;
-const CATALOG_CACHE_MUTATION_RE = /^\/(?:products|categories|merchants|banners|storefront|main-categories|master-catalog|merchant\/|stores|services|zones|coupons|recipes|home-services|travel|cargo|deals|market|payment-settings|pricing|rides|notifications)/i;
+const CATALOG_CACHE_MUTATION_RE = /^\/(?:products|categories|merchants|banners|storefront|main-categories|master-catalog|merchant\/|stores|services|zones|coupons|recipes|rewards|home-services|travel|cargo|deals|market|payment-settings|pricing|rides|notifications)/i;
 const PUBLIC_CACHEABLE_GET_RE = /^\/(?:storefront\/(?:home|search|main-categories|banners|products|merchants)|public\/(?:merchant-media|service-media)\/)/i;
 
 let gpsCloudSyncTimer: ReturnType<typeof setTimeout> | null = null;
@@ -1265,6 +1272,7 @@ function reconcileAndDispatchSingleOrder(orderId: string): {
 
   if (sections.length > 0 && activeSections.length === 0) {
     db.prepare("UPDATE orders SET status = 'cancelled', subtotal = 0, total_amount = 0 WHERE id = ?").run(orderId);
+    handleOrderCancelledForRewards(orderId, 'إلغاء جميع أقسام الطلب');
     broadcastOrderChat(orderId, { type: 'order:status', order_id: orderId, status: 'cancelled' });
     return { dispatched: false, cancelled: true };
   }
@@ -4448,13 +4456,63 @@ app.post('/api/orders', allowAnyUserOrGuest, (req, res) => {
     discountAmt = Math.max(0, Math.min(rawTotal, Number(req.body.discount_amount || 0)));
   }
 
+  const explicitCustId = String(req.body.customer_id || req.headers['x-otlobha-customer-id'] || '').trim();
+  const rawCustId = explicitCustId || (auth.role === 'customer' ? auth.id : null);
+
+  // Server-authoritative Customer Reward evaluation (discounts, free delivery, free gift, upgrade)
+  const rawRewardId = typeof req.body.reward_id === 'string' ? req.body.reward_id.trim() : '';
+  const rawRewardProductId =
+    typeof req.body.reward_selected_product_id === 'string' ? req.body.reward_selected_product_id.trim() : '';
+  let appliedReward: ReturnType<typeof evaluateCustomerRewardForCart>['applied'] | undefined;
+  let rewardNoteSuffix = '';
+  if (rawRewardId) {
+    const rwCheck = evaluateCustomerRewardForCart({
+      customerId: rawCustId,
+      customerRewardId: rawRewardId,
+      selectedProductId: rawRewardProductId || null,
+      subtotal: resolvedSubtotal,
+      deliveryFee: effectiveDeliveryFee,
+      merchantIds: [String(merchant_id)],
+      productIds: sanitizedItems.map((it) => String(it.product_id || '')).filter(Boolean),
+      serviceKey: serviceType,
+      hasCouponCode: Boolean(cleanCouponCode),
+    });
+    if (!rwCheck.ok) {
+      return res.status(400).json({ error: rwCheck.error || 'تعذر تطبيق المكافأة على هذا الطلب' });
+    }
+    appliedReward = rwCheck.applied;
+    if (appliedReward) {
+      if (appliedReward.discountAmount > 0) {
+        discountAmt = Math.min(rawTotal, Number((discountAmt + appliedReward.discountAmount).toFixed(2)));
+      }
+      if (appliedReward.giftItem) {
+        sanitizedItems.push({
+          id: uid('oi_gift'),
+          product_id: appliedReward.giftItem.product_id,
+          name_ar: appliedReward.giftItem.name_ar,
+          quantity: 1,
+          unit_price: 0,
+          total_price: 0,
+          status: 'accepted',
+          rejection_reason: null,
+        });
+      }
+      if (appliedReward.upgradeNoteAr) {
+        rewardNoteSuffix = ` | 🎁 ${appliedReward.upgradeNoteAr}`;
+      } else if (appliedReward.freeDeliveryApplied) {
+        rewardNoteSuffix = ` | 🎁 مكافأة توصيل مجاني (${appliedReward.rewardNameAr})`;
+      } else if (appliedReward.giftItem) {
+        rewardNoteSuffix = ` | 🎁 ${appliedReward.giftItem.name_ar}`;
+      } else if (appliedReward.discountAmount > 0) {
+        rewardNoteSuffix = ` | 🎁 مكافأة (${appliedReward.rewardNameAr})`;
+      }
+    }
+  }
+
   const finalTotal = Math.max(0, Number((rawTotal - discountAmt).toFixed(2)));
   const id = uid('ord');
   const orderNum = generateUniqueOrderNumber();
   const initialStatus = resolvedChannel === 'free_text' || resolvedChannel === 'prescription' ? 'awaiting_quote' : 'pending_merchant';
-
-  const explicitCustId = String(req.body.customer_id || req.headers['x-otlobha-customer-id'] || '').trim();
-  const rawCustId = explicitCustId || (auth.role === 'customer' ? auth.id : null);
   let resolvedCustName = customer_name ? String(customer_name).trim() : '';
   let resolvedCustPhone = customer_phone ? String(customer_phone).trim() : '';
   let resolvedAddressLandmark = address_landmark ? String(address_landmark).trim() : '';
@@ -4552,9 +4610,28 @@ app.post('/api/orders', allowAnyUserOrGuest, (req, res) => {
       }
     }
 
+    if (appliedReward && rawCustId) {
+      reserveCustomerRewardInTx({
+        customerRewardId: appliedReward.customerRewardId,
+        customerId: rawCustId,
+        orderId: id,
+        orderNumber: orderNum,
+        appliedDiscountAmount: appliedReward.discountAmount,
+        actorName: resolvedCustName,
+      });
+    }
+
     if (resolvedChannel === 'catalog' && sanitizedItems.length > 0) {
       deductInventoryForOrderItems(sanitizedItems);
     }
+
+    const baseFreeTextSingle =
+      resolvedChannel === 'catalog' && sanitizedItems.length > 0
+        ? (free_order_text || sanitizedItems.map(formatOrderItemSummaryLine).join(' + '))
+        : (free_order_text || null);
+    const finalFreeTextSingle = rewardNoteSuffix
+      ? `${baseFreeTextSingle || ''}${rewardNoteSuffix}`.trim()
+      : baseFreeTextSingle;
 
     db.prepare(`
       INSERT INTO orders (
@@ -4576,9 +4653,7 @@ app.post('/api/orders', allowAnyUserOrGuest, (req, res) => {
       resolvedLat,
       resolvedLng,
       resolvedChannel,
-      resolvedChannel === 'catalog' && sanitizedItems.length > 0
-        ? (free_order_text || sanitizedItems.map(formatOrderItemSummaryLine).join(' + '))
-        : (free_order_text || null),
+      finalFreeTextSingle,
       JSON.stringify(sanitizedItems),
       is_express ? 1 : 0,
       initialStatus,
@@ -4644,6 +4719,9 @@ app.post('/api/orders', allowAnyUserOrGuest, (req, res) => {
     }
     if (err instanceof Error && err.message === 'COUPON_EXHAUSTED') {
       return res.status(409).json({ error: 'تم استنفاد الحد الأقصى لاستخدام كود الخصم' });
+    }
+    if (err instanceof Error && err.message === 'REWARD_ALREADY_USED') {
+      return res.status(409).json({ error: 'تم استخدام هذه المكافأة بالفعل ولا يمكن استخدامها مرتين' });
     }
     throw err;
   }
@@ -5068,6 +5146,70 @@ function handleBundleOrder(req: express.Request, res: express.Response) {
 
   const isMultiStore = preparedStores.length > 1;
   const combinedDeliveryFee = Number(preparedStores.reduce((s, p) => s + p.deliveryFee, 0).toFixed(2));
+
+  // Server-authoritative Customer Reward evaluation for bundle/catalog checkout
+  const rawBundleRewardId = typeof req.body.reward_id === 'string' ? req.body.reward_id.trim() : '';
+  const rawBundleRewardProductId =
+    typeof req.body.reward_selected_product_id === 'string' ? req.body.reward_selected_product_id.trim() : '';
+  let appliedBundleReward: ReturnType<typeof evaluateCustomerRewardForCart>['applied'] | undefined;
+  let bundleRewardNoteSuffix = '';
+  if (rawBundleRewardId) {
+    const rwCheck = evaluateCustomerRewardForCart({
+      customerId: rawCustId,
+      customerRewardId: rawBundleRewardId,
+      selectedProductId: rawBundleRewardProductId || null,
+      subtotal: combinedSubtotal,
+      deliveryFee: combinedDeliveryFee,
+      merchantIds: preparedStores.map((p) => String(p.merchant.id)),
+      productIds: preparedStores.flatMap((p) =>
+        p.sanitizedItems.map((it) => String(it.product_id || '')).filter(Boolean)
+      ),
+      serviceKey: 'stores',
+      hasCouponCode: Boolean(cleanCouponCode),
+    });
+    if (!rwCheck.ok) {
+      return res.status(400).json({ error: rwCheck.error || 'تعذر تطبيق المكافأة على هذا الطلب' });
+    }
+    appliedBundleReward = rwCheck.applied;
+    if (appliedBundleReward) {
+      if (appliedBundleReward.discountAmount > 0) {
+        totalDiscount = Math.min(
+          combinedRawTotal,
+          Number((totalDiscount + appliedBundleReward.discountAmount).toFixed(2))
+        );
+      }
+      if (appliedBundleReward.giftItem) {
+        const targetStore =
+          preparedStores.find(
+            (p) =>
+              appliedBundleReward?.giftItem?.merchant_id &&
+              String(p.merchant.id) === String(appliedBundleReward.giftItem.merchant_id)
+          ) || preparedStores[0];
+        if (targetStore) {
+          targetStore.sanitizedItems.push({
+            id: uid('oi_gift'),
+            product_id: appliedBundleReward.giftItem.product_id,
+            name_ar: appliedBundleReward.giftItem.name_ar,
+            quantity: 1,
+            unit_price: 0,
+            total_price: 0,
+            status: 'accepted',
+            rejection_reason: null,
+          });
+        }
+      }
+      if (appliedBundleReward.upgradeNoteAr) {
+        bundleRewardNoteSuffix = ` | 🎁 ${appliedBundleReward.upgradeNoteAr}`;
+      } else if (appliedBundleReward.freeDeliveryApplied) {
+        bundleRewardNoteSuffix = ` | 🎁 مكافأة توصيل مجاني (${appliedBundleReward.rewardNameAr})`;
+      } else if (appliedBundleReward.giftItem) {
+        bundleRewardNoteSuffix = ` | 🎁 ${appliedBundleReward.giftItem.name_ar}`;
+      } else if (appliedBundleReward.discountAmount > 0) {
+        bundleRewardNoteSuffix = ` | 🎁 مكافأة (${appliedBundleReward.rewardNameAr})`;
+      }
+    }
+  }
+
   const combinedFinalTotal = Math.max(0, Number((combinedRawTotal - totalDiscount).toFixed(2)));
 
   // Pick anchor store (most item quantities, tie-break max subtotal)
@@ -5095,12 +5237,15 @@ function handleBundleOrder(req: express.Request, res: express.Response) {
       merchant_name: String(p.merchant.business_name_ar),
     }))
   );
-  const combinedFreeText = isMultiStore
+  const baseCombinedFreeText = isMultiStore
     ? preparedStores
         .map((p) => `${String(p.merchant.business_name_ar)}: ${p.freeOrderText || ''}`)
         .filter(Boolean)
         .join(' | ')
     : preparedStores[0].freeOrderText;
+  const combinedFreeText = bundleRewardNoteSuffix
+    ? `${baseCombinedFreeText || ''}${bundleRewardNoteSuffix}`.trim()
+    : baseCombinedFreeText;
   const unifiedStatus = preparedStores.some((p) => p.initialStatus === 'awaiting_quote')
     ? 'awaiting_quote'
     : 'pending_merchant';
@@ -5158,6 +5303,17 @@ function handleBundleOrder(req: express.Request, res: express.Response) {
       if (couponRes.changes === 0) {
         throw new Error('COUPON_EXHAUSTED');
       }
+    }
+
+    if (appliedBundleReward && rawCustId) {
+      reserveCustomerRewardInTx({
+        customerRewardId: appliedBundleReward.customerRewardId,
+        customerId: rawCustId,
+        orderId,
+        orderNumber: orderNum,
+        appliedDiscountAmount: appliedBundleReward.discountAmount,
+        actorName: resolvedCustName,
+      });
     }
 
     for (const p of preparedStores) {
@@ -5286,6 +5442,9 @@ function handleBundleOrder(req: express.Request, res: express.Response) {
     }
     if (err instanceof Error && err.message === 'COUPON_EXHAUSTED') {
       return res.status(409).json({ error: 'تم استنفاد الحد الأقصى لاستخدام كود الخصم' });
+    }
+    if (err instanceof Error && err.message === 'REWARD_ALREADY_USED') {
+      return res.status(409).json({ error: 'تم استخدام هذه المكافأة بالفعل ولا يمكن استخدامها مرتين' });
     }
     throw err;
   }
@@ -5609,6 +5768,7 @@ app.patch(
     }
 
     broadcastOrderChat(id, { type: 'order:status', order_id: id, status: 'delivered' });
+    handleOrderDeliveredForRewards(id);
     recordAuditLog({
       actor_name: auth.fullName,
       actor_role: auth.role,
@@ -6089,6 +6249,12 @@ app.patch(
     );
   })();
 
+  if (nextStatus === 'cancelled') {
+    handleOrderCancelledForRewards(id, 'إلغاء الطلب');
+  } else if (nextStatus === 'delivered') {
+    handleOrderDeliveredForRewards(id);
+  }
+
   if (notifyTitle && notifyBody) {
     enqueueSystemPushNotification({
       targetApp: 'customer',
@@ -6330,6 +6496,11 @@ app.patch(
       resolvedByName: req.auth!.fullName,
       actionTaken: `order_${nextStatus}`,
     });
+    if (nextStatus === 'cancelled') {
+      handleOrderCancelledForRewards(id, 'إلغاء الطلب من الإدارة');
+    } else if (nextStatus === 'delivered') {
+      handleOrderDeliveredForRewards(id);
+    }
   }
 
   if (nextStatus === 'delivered') {
@@ -15290,6 +15461,7 @@ app.patch(
   }
 
   if (effectiveStatus === 'delivered') {
+    handleOrderDeliveredForRewards(order_id);
     createPendingCaptainRating({
       captain_id: id,
       captain_name: String(cap.full_name),
@@ -16637,6 +16809,9 @@ app.use('/brand-assets', express.static(path.join(process.cwd(), 'mobile', 'otlo
 
 // Register Otlobha Smart Recipes & Shop-by-Ingredients System
 registerRecipesRoutes(app);
+
+// Register Otlobha Rewards System («افتحها من اطلبها»)
+registerRewardsRoutes(app, { enqueueSystemPushNotification });
 
 // Register Platform Main Categories & Store Internal Categories System
 registerMainCategoriesRoutes(app);

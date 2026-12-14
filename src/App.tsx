@@ -7,6 +7,7 @@ import {
   ChefHat,
   Cloud,
   FileSpreadsheet,
+  Gift,
   ImagePlus,
   Languages,
   Layers,
@@ -68,6 +69,7 @@ import { CloudDatabaseSection } from './components/CloudDatabaseSection.tsx';
 import { PublicStoreWebPage } from './components/PublicStoreWebPage.tsx';
 import { StoreReviewsAdminSection } from './components/StoreReviewsAdminSection.tsx';
 import { AdminRecipesSection } from './components/AdminRecipesSection.tsx';
+import { AdminRewardsSection } from './components/AdminRewardsSection.tsx';
 import { AdminAutoChatConfigSection } from './components/AdminAutoChatConfigSection.tsx';
 import { AdminMainCategoriesSection } from './components/AdminMainCategoriesSection.tsx';
 import { PWAInstallButton, OfflineIndicator } from './components/PWAInstallButton.tsx';
@@ -593,6 +595,7 @@ export default function App() {
               { id: 'catalog', label: isAr ? 'منتجات المتاجر والأقسام' : 'Store Products & Categories', icon: Package },
               { id: 'rapid_pricing', label: isAr ? 'التسعير السريع للمنتجات' : 'Rapid Product Pricing', icon: Zap },
               { id: 'recipes', label: isAr ? 'الوصفات الذكية' : 'Smart Recipes', icon: ChefHat },
+              { id: 'rewards', label: isAr ? 'إدارة المكافآت (افتحها)' : 'Rewards Management', icon: Gift },
               { id: 'invoice_design', label: isAr ? 'تصميم فاتورة العميل' : 'Invoice Design', icon: Receipt },
             ],
           },
@@ -1046,6 +1049,14 @@ export default function App() {
               )}
               {activeTab === 'recipes' && portalMode === 'admin' && (
                 <AdminRecipesSection lang={lang} onNotify={notify} />
+              )}
+              {activeTab === 'rewards' && portalMode === 'admin' && (
+                <AdminRewardsSection
+                  lang={lang}
+                  merchants={merchants}
+                  categories={categories}
+                  onNotify={notify}
+                />
               )}
               {activeTab === 'auto_chat' && portalMode === 'admin' && (
                 <AdminAutoChatConfigSection isAr={isAr} onNotify={notify} />

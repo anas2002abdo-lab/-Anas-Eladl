@@ -3016,6 +3016,223 @@ export const api = {
       method: 'POST',
       body: JSON.stringify({ note: note || '' }),
     }),
+
+  // =========================================================================
+  // Otlobha Rewards («افتحها من اطلبها») — Customer & Admin APIs
+  // =========================================================================
+  getRewardsPublicConfig: () =>
+    request<{
+      ok: boolean;
+      enabled: boolean;
+      show_on_home?: boolean;
+      system_name_ar?: string;
+      system_name_en?: string;
+      description_ar?: string;
+      hero_image_url?: string;
+      chest_default_image_url?: string;
+      primary_color?: string;
+      accent_color?: string;
+      sound_effects_enabled?: boolean;
+      animations_enabled?: boolean;
+      customer?: {
+        available_keys: number;
+        total_keys_earned: number;
+        next_box_required_keys: number;
+        ready_boxes_count: number;
+        available_rewards_count: number;
+        has_pending_reveal: boolean;
+      } | null;
+    }>('/api/rewards/public-config', { cache: 'no-store' }),
+
+  getMyRewards: () =>
+    request<{
+      ok: boolean;
+      authenticated: boolean;
+      settings: any;
+      account: {
+        customer_id: string;
+        available_keys: number;
+        total_keys_earned: number;
+        keys_spent: number;
+        current_streak_orders: number;
+      } | null;
+      boxes: any[];
+      campaigns: any[];
+      my_rewards: any[];
+      pending_reveal: any | null;
+      key_history: any[];
+    }>('/api/rewards/me', { cache: 'no-store' }),
+
+  openRewardBox: (boxId: string, idempotencyKey?: string) => {
+    const key = resolveIdempotencyKey({ boxId }, idempotencyKey, 'rwbox');
+    return request<{
+      ok: boolean;
+      replayed?: boolean;
+      opening_id: string;
+      box_name_ar?: string;
+      reward: any;
+      available_keys: number;
+    }>(`/api/rewards/boxes/${encodeURIComponent(boxId)}/open`, {
+      method: 'POST',
+      headers: { 'Idempotency-Key': key },
+      body: JSON.stringify({ idempotency_key: key }),
+    });
+  },
+
+  acknowledgeRewardOpening: (openingId: string) =>
+    request<{ ok: boolean }>(`/api/rewards/openings/${encodeURIComponent(openingId)}/acknowledge`, {
+      method: 'POST',
+      body: JSON.stringify({}),
+    }),
+
+  evaluateCartRewards: (body: {
+    subtotal: number;
+    delivery_fee: number;
+    merchant_ids: string[];
+    category_ids?: string[];
+    product_ids?: string[];
+    coupon_code?: string;
+    service_key?: string;
+  }) =>
+    request<{
+      ok: boolean;
+      enabled: boolean;
+      authenticated?: boolean;
+      rewards: Array<{
+        id: string;
+        reward_name_ar: string;
+        reward_description_ar: string;
+        reward_image_url: string;
+        reward_type: string;
+        reward_type_label_ar: string;
+        value_type: string;
+        discount_value: number;
+        max_discount_cap: number;
+        min_order_amount: number;
+        merchant_id: string | null;
+        merchant_name_ar: string | null;
+        product_id: string | null;
+        linked_product_name_ar: string | null;
+        gift_item_name_ar: string;
+        upgrade_label_ar: string;
+        allow_stacking_with_coupons: boolean;
+        auto_apply: boolean;
+        terms_ar: string;
+        expires_at: string | null;
+        eligible: boolean;
+        ineligible_reason: string | null;
+        preview_discount: number;
+        preview_free_delivery: boolean;
+        preview_gift_item: { product_id: string | null; name_ar: string; merchant_id: string | null } | null;
+        preview_upgrade_note: string | null;
+      }>;
+    }>('/api/rewards/cart/evaluate', {
+      method: 'POST',
+      body: JSON.stringify(body),
+    }),
+
+  // Admin Rewards Management APIs
+  getAdminRewardsOverview: () =>
+    request<{
+      ok: boolean;
+      reward_types: Array<{ key: string; label_ar: string; effect_mode: string }>;
+      settings: any;
+      campaigns: any[];
+      boxes: any[];
+      prizes: any[];
+      analytics: {
+        total_keys_awarded: number;
+        available_keys_outstanding: number;
+        participating_customers: number;
+        boxes_opened: number;
+        active_boxes_count: number;
+        rewards_issued: number;
+        rewards_used: number;
+        rewards_available: number;
+        rewards_expired: number;
+        actual_rewards_cost: number;
+        conversion_rate_pct: number;
+        top_prizes: any[];
+        unused_holders: any[];
+      };
+      pending_approvals: any[];
+      audit_logs: any[];
+    }>('/api/admin/rewards/overview', { cache: 'no-store' }),
+
+  updateAdminRewardsSettings: (body: Record<string, unknown>) =>
+    request<{ ok: boolean; settings: any }>('/api/admin/rewards/settings', {
+      method: 'PUT',
+      body: JSON.stringify(body),
+    }),
+
+  createAdminRewardCampaign: (body: Record<string, unknown>) =>
+    request<{ ok: boolean; id: string }>('/api/admin/rewards/campaigns', {
+      method: 'POST',
+      body: JSON.stringify(body),
+    }),
+
+  updateAdminRewardCampaign: (id: string, body: Record<string, unknown>) =>
+    request<{ ok: boolean }>(`/api/admin/rewards/campaigns/${encodeURIComponent(id)}`, {
+      method: 'PUT',
+      body: JSON.stringify(body),
+    }),
+
+  createAdminRewardBox: (body: Record<string, unknown>) =>
+    request<{ ok: boolean; id: string }>('/api/admin/rewards/boxes', {
+      method: 'POST',
+      body: JSON.stringify(body),
+    }),
+
+  updateAdminRewardBox: (id: string, body: Record<string, unknown>) =>
+    request<{ ok: boolean }>(`/api/admin/rewards/boxes/${encodeURIComponent(id)}`, {
+      method: 'PUT',
+      body: JSON.stringify(body),
+    }),
+
+  deleteAdminRewardBox: (id: string) =>
+    request<{ ok: boolean }>(`/api/admin/rewards/boxes/${encodeURIComponent(id)}`, {
+      method: 'DELETE',
+    }),
+
+  createAdminRewardPrize: (body: Record<string, unknown>) =>
+    request<{ ok: boolean; id: string }>('/api/admin/rewards/prizes', {
+      method: 'POST',
+      body: JSON.stringify(body),
+    }),
+
+  updateAdminRewardPrize: (id: string, body: Record<string, unknown>) =>
+    request<{ ok: boolean }>(`/api/admin/rewards/prizes/${encodeURIComponent(id)}`, {
+      method: 'PUT',
+      body: JSON.stringify(body),
+    }),
+
+  searchAdminRewardCustomers: (q = '') =>
+    request<{ ok: boolean; customers: any[] }>(
+      `/api/admin/rewards/customers${q.trim() ? `?q=${encodeURIComponent(q.trim())}` : ''}`,
+      { cache: 'no-store' }
+    ),
+
+  getAdminRewardCustomerDetail: (customerId: string) =>
+    request<{
+      ok: boolean;
+      customer: any;
+      account: any;
+      rewards: any[];
+      key_ledger: any[];
+      openings: any[];
+    }>(`/api/admin/rewards/customers/${encodeURIComponent(customerId)}`, { cache: 'no-store' }),
+
+  grantAdminReward: (body: { customer_id: string; keys?: number; prize_id?: string; note_ar?: string }) =>
+    request<{ ok: boolean }>('/api/admin/rewards/grant', {
+      method: 'POST',
+      body: JSON.stringify(body),
+    }),
+
+  updateCustomerRewardApproval: (id: string, decision: 'approved' | 'rejected') =>
+    request<{ ok: boolean }>(`/api/admin/rewards/customer-rewards/${encodeURIComponent(id)}/approval`, {
+      method: 'PATCH',
+      body: JSON.stringify({ decision }),
+    }),
 };
 
 

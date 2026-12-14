@@ -14,9 +14,11 @@ import {
   CreditCard,
   Crosshair,
   FileText,
+  Gift,
   Headphones,
   Home,
   ImagePlus,
+  KeyRound,
   LayoutGrid,
   LogIn,
   LogOut,
@@ -45,6 +47,7 @@ import {
   Star,
   Store,
   Tag,
+  Ticket,
   Trash2,
   Upload,
   User,
@@ -78,6 +81,7 @@ import { CustomerAdminMainCategoriesModal } from './storefront/CustomerAdminMain
 import { PublicStoreWebPage } from './PublicStoreWebPage.tsx';
 import { CustomerRidesView } from './rides/CustomerRidesView.tsx';
 import { OtlobhaRecipesView } from './storefront/OtlobhaRecipesView.tsx';
+import { OtlobhaRewardsView } from './storefront/OtlobhaRewardsView.tsx';
 import type { SelectedRecipeCartItem } from './storefront/OtlobhaRecipeDetailView.tsx';
 import { OtlobhaSplashScreen } from './storefront/OtlobhaSplashScreen.tsx';
 import {
@@ -118,7 +122,7 @@ interface Props {
 }
 
 type BottomTab = 'home' | 'categories' | 'services' | 'offers' | 'cart' | 'profile';
-type ServiceSubView = 'hub' | 'stores' | 'pharmacy' | 'rides_parcels' | 'market' | 'recipes';
+type ServiceSubView = 'hub' | 'stores' | 'pharmacy' | 'rides_parcels' | 'market' | 'recipes' | 'rewards';
 
 const CUSTOMER_SESSION_KEY = 'otlobha_customer_email_session';
 
@@ -146,6 +150,10 @@ export const CustomerMobilePreview: React.FC<Props> = ({ lang, onNotify, onRefre
   const [showAuthScreen, setShowAuthScreen] = useState<boolean>(false);
   const [tab, setTab] = useState<BottomTab>('home');
   const [serviceView, setServiceView] = useState<ServiceSubView>('hub');
+  const [rewardsConfig, setRewardsConfig] = useState<any | null>(null);
+  const [cartEvaluatedRewards, setCartEvaluatedRewards] = useState<any[]>([]);
+  const [selectedRewardId, setSelectedRewardId] = useState<string>('');
+  const [loadingCartRewards, setLoadingCartRewards] = useState<boolean>(false);
   const [showInbox, setShowInbox] = useState<boolean>(false);
   const [showSideDrawer, setShowSideDrawer] = useState<boolean>(false);
   const [showSupportModal, setShowSupportModal] = useState<boolean>(false);
@@ -1729,6 +1737,7 @@ export const CustomerMobilePreview: React.FC<Props> = ({ lang, onNotify, onRefre
           address_landmark: addressLandmark,
           is_express: isExpress,
           coupon_code: couponCode.trim() || undefined,
+          reward_id: selectedActiveReward?.eligible ? selectedActiveReward.id : undefined,
           ...(hasExplicitPickupCoords ? { customer_lat: pickupLat, customer_lng: pickupLng, gps_source: 'explicit' } : { gps_source: 'default' }),
           payment_method: checkoutPaymentMethod,
           payment_proof_image_url:
@@ -1772,6 +1781,7 @@ export const CustomerMobilePreview: React.FC<Props> = ({ lang, onNotify, onRefre
           is_express: isExpress,
           subtotal: 150,
           coupon_code: couponCode.trim() || undefined,
+          reward_id: selectedActiveReward?.eligible ? selectedActiveReward.id : undefined,
           discount_amount: appliedDiscount,
           ...(hasExplicitPickupCoords ? { customer_lat: pickupLat, customer_lng: pickupLng, gps_source: 'explicit' } : { gps_source: 'default' }),
           payment_method: checkoutPaymentMethod,
@@ -1796,7 +1806,8 @@ export const CustomerMobilePreview: React.FC<Props> = ({ lang, onNotify, onRefre
     setPaymentProofImageUrl('');
     setCouponCode('');
     setAppliedDiscount(0);
-    await Promise.all([loadBootstrap(true), onRefreshCore()]);
+    setSelectedRewardId('');
+    await Promise.all([loadBootstrap(true), onRefreshCore(), refreshRewardsPublicConfig()]);
     onNotify(
       createdStoreCount > 1
         ? isAr
@@ -2238,7 +2249,105 @@ export const CustomerMobilePreview: React.FC<Props> = ({ lang, onNotify, onRefre
   const extraStoreCount = orderChannel === 'catalog' ? Math.max(0, cartGroups.length - 1) : 0;
   const deliveryFeeEstimate = singleDeliveryFee + extraStoreCount * 5;
   const effectiveSubtotal = orderChannel === 'catalog' ? cartSubtotal : 150;
-  const finalTotalEstimate = Math.max(0, effectiveSubtotal + deliveryFeeEstimate - appliedDiscount);
+
+  const refreshRewardsPublicConfig = async () => {
+    try {
+      const cfg = await api.getRewardsPublicConfig();
+      setRewardsConfig(cfg?.enabled ? cfg : { enabled: false });
+      if (!cfg?.enabled) {
+        setSelectedRewardId('');
+        setCartEvaluatedRewards([]);
+      }
+    } catch {
+      setRewardsConfig({ enabled: false });
+    }
+  };
+
+  useEffect(() => {
+    void refreshRewardsPublicConfig();
+  }, [customerSession?.id]);
+
+  const cartMerchantIdsKey =
+    orderChannel === 'catalog'
+      ? cartGroups.map((g) => g.merchant_id).sort().join(',')
+      : selectedMerchantId || '';
+  const cartProductIdsKey =
+    orderChannel === 'catalog'
+      ? cartGroups
+          .flatMap((g) => g.items.map((it) => it.prod?.id || ''))
+          .filter(Boolean)
+          .sort()
+          .join(',')
+      : '';
+
+  useEffect(() => {
+    if (!rewardsConfig?.enabled || !customerSession?.id || tab !== 'cart') {
+      if (!rewardsConfig?.enabled) setCartEvaluatedRewards([]);
+      return;
+    }
+    let cancelled = false;
+    setLoadingCartRewards(true);
+    const merchantIds = cartMerchantIdsKey ? cartMerchantIdsKey.split(',').filter(Boolean) : [];
+    const productIds = cartProductIdsKey ? cartProductIdsKey.split(',').filter(Boolean) : [];
+    const categoryIds =
+      orderChannel === 'catalog'
+        ? Array.from(
+            new Set(
+              cartGroups
+                .flatMap((g) => g.items.map((it) => String((it.prod as any)?.category_id || '')))
+                .filter(Boolean)
+            )
+          )
+        : [];
+    api
+      .evaluateCartRewards({
+        subtotal: effectiveSubtotal,
+        delivery_fee: deliveryFeeEstimate,
+        merchant_ids: merchantIds,
+        category_ids: categoryIds,
+        product_ids: productIds,
+        coupon_code: couponCode.trim() || undefined,
+        service_key: 'stores',
+      })
+      .then((res) => {
+        if (cancelled) return;
+        const list = Array.isArray(res?.rewards) ? res.rewards : [];
+        setCartEvaluatedRewards(list);
+        setSelectedRewardId((prev) => {
+          if (prev && list.some((r) => r.id === prev && r.eligible)) return prev;
+          const autoRw = list.find((r) => r.auto_apply && r.eligible);
+          return autoRw ? autoRw.id : '';
+        });
+      })
+      .catch(() => {
+        if (!cancelled) setCartEvaluatedRewards([]);
+      })
+      .finally(() => {
+        if (!cancelled) setLoadingCartRewards(false);
+      });
+    return () => {
+      cancelled = true;
+    };
+  }, [
+    rewardsConfig?.enabled,
+    customerSession?.id,
+    tab,
+    effectiveSubtotal,
+    deliveryFeeEstimate,
+    cartMerchantIdsKey,
+    cartProductIdsKey,
+    couponCode,
+    orderChannel,
+  ]);
+
+  const selectedActiveReward = cartEvaluatedRewards.find((r) => r.id === selectedRewardId && r.eligible) || null;
+  const rewardDiscountEstimate = selectedActiveReward
+    ? Number(selectedActiveReward.preview_discount || 0)
+    : 0;
+  const finalTotalEstimate = Math.max(
+    0,
+    effectiveSubtotal + deliveryFeeEstimate - appliedDiscount - rewardDiscountEstimate
+  );
   const activeCaptainOrders = orders.filter(
     (o) => Boolean(o.captain_id) && o.status !== 'delivered' && o.status !== 'cancelled'
   );
@@ -3329,6 +3438,68 @@ export const CustomerMobilePreview: React.FC<Props> = ({ lang, onNotify, onRefre
               </div>
             )}
 
+            {/* Otlobha Rewards («افتحها من اطلبها») Home Banner — strictly vanishes when disabled */}
+            {rewardsConfig?.enabled && rewardsConfig?.show_on_home && (
+              <button
+                type="button"
+                onClick={() => openServiceView('rewards')}
+                className="w-full text-right rounded-2xl p-4 text-white shadow-md border border-amber-400/30 relative overflow-hidden transition hover:brightness-105 active:scale-[0.99]"
+                style={{
+                  background: `linear-gradient(135deg, #24070A 0%, ${rewardsConfig.primary_color || '#A92224'} 68%, #7F1D1D 100%)`,
+                }}
+              >
+                <div className="flex items-center justify-between gap-3 relative z-10">
+                  <div className="min-w-0 flex-1">
+                    <div className="flex items-center gap-2 flex-wrap">
+                      <span className="inline-flex items-center gap-1 px-2 py-0.5 rounded-full bg-amber-400/20 border border-amber-300/40 text-amber-200 text-[10px] font-black">
+                        <Sparkles className="w-3 h-3" />
+                        <span>{rewardsConfig.system_name_ar || 'افتحها من اطلبها'}</span>
+                      </span>
+                      {(Number(rewardsConfig.customer?.ready_boxes_count || 0) > 0 ||
+                        rewardsConfig.customer?.has_pending_reveal) && (
+                        <span className="px-2 py-0.5 rounded-full bg-amber-400 text-[#21070A] text-[10px] font-black animate-pulse">
+                          🎁 صندوقك جاهز للفتح!
+                        </span>
+                      )}
+                    </div>
+                    <h3 className="text-sm sm:text-base font-black mt-1.5">
+                      {rewardsConfig.customer
+                        ? Number(rewardsConfig.customer.ready_boxes_count || 0) > 0
+                          ? 'لديك صندوق مكافآت جاهز الآن — افتحه واكسب جائزتك!'
+                          : `لديك ${rewardsConfig.customer.available_keys} مفاتيح — أكمل ${Math.max(
+                              0,
+                              Number(rewardsConfig.customer.next_box_required_keys || 3) -
+                                Number(rewardsConfig.customer.available_keys || 0)
+                            )} لفتح الصندوق`
+                        : 'اجمع المفاتيح مع كل طلب وافتح صناديق الهدايا والخصومات'}
+                    </h3>
+                    {rewardsConfig.customer && (
+                      <div className="mt-2 max-w-xs">
+                        <div className="h-1.5 rounded-full bg-white/15 overflow-hidden">
+                          <div
+                            className="h-full rounded-full bg-gradient-to-l from-amber-300 to-amber-500 transition-all duration-500"
+                            style={{
+                              width: `${Math.min(
+                                100,
+                                Math.round(
+                                  (Number(rewardsConfig.customer.available_keys || 0) /
+                                    Math.max(1, Number(rewardsConfig.customer.next_box_required_keys || 3))) *
+                                    100
+                                )
+                              )}%`,
+                            }}
+                          />
+                        </div>
+                      </div>
+                    )}
+                  </div>
+                  <div className="w-13 h-13 rounded-2xl bg-gradient-to-br from-amber-300 to-amber-600 text-[#21070A] flex items-center justify-center shrink-0 shadow-lg">
+                    <Gift className="w-7 h-7" />
+                  </div>
+                </div>
+              </button>
+            )}
+
             <OtlobhaStorefrontHome
               enabledServices={enabledServicesMap}
               zones={zones}
@@ -3564,6 +3735,29 @@ export const CustomerMobilePreview: React.FC<Props> = ({ lang, onNotify, onRefre
                 onBack={() => setTab('home')}
                 onAddIngredientsToCart={handleAddRecipeIngredientsToCart}
                 onNotify={onNotify}
+              />
+            )}
+
+            {serviceView === 'rewards' && rewardsConfig?.enabled && (
+              <OtlobhaRewardsView
+                isLoggedIn={Boolean(customerSession)}
+                onRequireLogin={openAuthFromGuest}
+                onBack={() => setTab('home')}
+                onNotify={onNotify}
+                onConfigChanged={() => void refreshRewardsPublicConfig()}
+                onUseRewardNow={(rw) => {
+                  if (rw?.id) setSelectedRewardId(String(rw.id));
+                  if (cartTotalQty > 0) {
+                    setTab('cart');
+                  } else {
+                    setTab('home');
+                    onNotify(
+                      isAr
+                        ? 'تم تجهيز مكافأتك — أضف منتجات للسلة وستجدها جاهزة في قسم «مكافآتي»'
+                        : 'Reward ready! Add items to your cart to apply it.'
+                    );
+                  }
+                }}
               />
             )}
 
@@ -5404,6 +5598,98 @@ export const CustomerMobilePreview: React.FC<Props> = ({ lang, onNotify, onRefre
                 </button>
               </div>
 
+              {/* «مكافآتي» Section inside Cart — strictly hidden when rewards system is OFF */}
+              {rewardsConfig?.enabled && customerSession && (
+                <div className="border-t border-slate-100 pt-3 space-y-2">
+                  <div className="flex items-center justify-between gap-2">
+                    <div className="flex items-center gap-1.5">
+                      <Ticket className="w-4 h-4 text-[#A92224]" />
+                      <span className="text-xs font-black text-slate-900">مكافآتي</span>
+                      {cartEvaluatedRewards.length > 0 && (
+                        <span className="px-1.5 py-0.5 rounded-full bg-[#FFF5F5] text-[#A92224] text-[10px] font-black">
+                          {cartEvaluatedRewards.length}
+                        </span>
+                      )}
+                    </div>
+                    <button
+                      type="button"
+                      onClick={() => openServiceView('rewards')}
+                      className="text-[11px] font-bold text-[#A92224] hover:underline flex items-center gap-1"
+                    >
+                      <Gift className="w-3.5 h-3.5" />
+                      <span>افتحها من اطلبها</span>
+                    </button>
+                  </div>
+
+                  {loadingCartRewards ? (
+                    <div className="text-[11px] text-slate-500 py-2">جارٍ فحص مكافآتك المتاحة لهذا الطلب...</div>
+                  ) : cartEvaluatedRewards.length === 0 ? (
+                    <div className="p-2.5 rounded-xl bg-slate-50 border border-slate-200 text-[11px] text-slate-500 flex items-center justify-between gap-2">
+                      <span>لا توجد مكافآت متاحة لهذا الطلب حاليًا</span>
+                      <button
+                        type="button"
+                        onClick={() => openServiceView('rewards')}
+                        className="font-bold text-[#A92224] shrink-0"
+                      >
+                        اجمع المفاتيح
+                      </button>
+                    </div>
+                  ) : (
+                    <div className="space-y-2 max-h-52 overflow-y-auto pr-0.5">
+                      {cartEvaluatedRewards.map((rw) => {
+                        const isPicked = selectedActiveReward?.id === rw.id;
+                        return (
+                          <div
+                            key={rw.id}
+                            className={`p-2.5 rounded-xl border text-xs transition ${
+                              isPicked
+                                ? 'bg-[#FFF5F5] border-[#A92224]'
+                                : rw.eligible
+                                ? 'bg-white border-slate-200'
+                                : 'bg-slate-50 border-slate-200 opacity-70'
+                            }`}
+                          >
+                            <div className="flex items-start justify-between gap-2">
+                              <div className="min-w-0">
+                                <p className="font-extrabold text-slate-900 truncate">{rw.reward_name_ar}</p>
+                                <p className="text-[11px] text-slate-500 mt-0.5">
+                                  {rw.eligible
+                                    ? rw.preview_free_delivery
+                                      ? `توصيل مجاني (توفر ${rw.preview_discount} ج.م)`
+                                      : rw.preview_gift_item
+                                      ? `هدية مجانية تضاف بسعر 0 ج.م: ${rw.preview_gift_item.name_ar}`
+                                      : rw.preview_upgrade_note
+                                      ? rw.preview_upgrade_note
+                                      : `خصم فوري ${rw.preview_discount} ج.م على هذا الطلب`
+                                    : rw.ineligible_reason || 'غير صالحة لهذا الطلب'}
+                                </p>
+                              </div>
+                              {rw.eligible ? (
+                                <button
+                                  type="button"
+                                  onClick={() => setSelectedRewardId(isPicked ? '' : rw.id)}
+                                  className={`shrink-0 px-3 py-1.5 rounded-lg text-[11px] font-black transition ${
+                                    isPicked
+                                      ? 'bg-slate-900 text-white'
+                                      : 'bg-[#A92224] hover:bg-[#8E1B1D] text-white'
+                                  }`}
+                                >
+                                  {isPicked ? 'إلغاء' : 'استخدام'}
+                                </button>
+                              ) : (
+                                <span className="shrink-0 px-2 py-1 rounded-lg bg-slate-200 text-slate-600 text-[10px] font-bold">
+                                  غير مؤهلة
+                                </span>
+                              )}
+                            </div>
+                          </div>
+                        );
+                      })}
+                    </div>
+                  )}
+                </div>
+              )}
+
               <div className="border-t border-slate-100 pt-3 space-y-2 text-xs tabular-nums">
                 <div className="flex justify-between text-slate-600">
                   <span>{orderChannel === 'catalog' ? 'إجمالي المنتجات' : 'تقدير الطلب الحر'}</span>
@@ -5414,7 +5700,9 @@ export const CustomerMobilePreview: React.FC<Props> = ({ lang, onNotify, onRefre
                     رسوم التوصيل التقديرية
                     {extraStoreCount > 0 ? ` (+5 ج.م × ${extraStoreCount} متجر إضافي)` : ''}
                   </span>
-                  <span>{deliveryFeeEstimate} ج.م</span>
+                  <span className={selectedActiveReward?.preview_free_delivery ? 'line-through text-slate-400' : ''}>
+                    {deliveryFeeEstimate} ج.م
+                  </span>
                 </div>
                 {extraStoreCount > 0 && (
                   <p className="text-[11px] text-teal-700 font-medium">
@@ -5425,6 +5713,31 @@ export const CustomerMobilePreview: React.FC<Props> = ({ lang, onNotify, onRefre
                   <div className="flex justify-between text-teal-700 font-semibold">
                     <span>خصم الكوبون ({couponCode})</span>
                     <span>-{appliedDiscount} ج.م</span>
+                  </div>
+                )}
+                {selectedActiveReward && (
+                  <div className="p-2.5 rounded-xl bg-emerald-50 border border-emerald-200 space-y-1 text-emerald-900">
+                    <div className="flex justify-between font-extrabold">
+                      <span>🎁 مكافأة: {selectedActiveReward.reward_name_ar}</span>
+                      <span>
+                        {selectedActiveReward.preview_free_delivery
+                          ? `توصيل مجاني (-${rewardDiscountEstimate} ج.م)`
+                          : rewardDiscountEstimate > 0
+                          ? `-${rewardDiscountEstimate} ج.م`
+                          : 'مطبقة ✓'}
+                      </span>
+                    </div>
+                    {selectedActiveReward.preview_gift_item && (
+                      <div className="flex justify-between text-[11px] font-bold text-emerald-800">
+                        <span>هدية مضافة للسلة: {selectedActiveReward.preview_gift_item.name_ar}</span>
+                        <span>0 ج.م (هدية)</span>
+                      </div>
+                    )}
+                    {selectedActiveReward.preview_upgrade_note && (
+                      <p className="text-[11px] font-bold text-emerald-800">
+                        {selectedActiveReward.preview_upgrade_note}
+                      </p>
+                    )}
                   </div>
                 )}
                 <div className="flex justify-between text-base font-bold text-slate-900 pt-2 border-t border-slate-200">
@@ -5537,6 +5850,26 @@ export const CustomerMobilePreview: React.FC<Props> = ({ lang, onNotify, onRefre
                       </p>
                     </div>
                   </div>
+                  {rewardsConfig?.enabled && (
+                    <button
+                      type="button"
+                      onClick={() => openServiceView('rewards')}
+                      className="w-full p-3 rounded-xl bg-gradient-to-l from-[#24070A] to-[#A92224] text-white flex items-center justify-between gap-2 transition hover:brightness-105"
+                    >
+                      <div className="flex items-center gap-2">
+                        <Gift className="w-4 h-4 text-amber-300" />
+                        <div className="text-right">
+                          <p className="text-xs font-black">{rewardsConfig.system_name_ar || 'افتحها من اطلبها'}</p>
+                          <p className="text-[10px] text-amber-200">
+                            {rewardsConfig.customer?.available_keys || 0} مفاتيح • {rewardsConfig.customer?.available_rewards_count || 0} مكافأة متاحة
+                          </p>
+                        </div>
+                      </div>
+                      <span className="px-2 py-1 rounded-lg bg-amber-400 text-[#21070A] text-[10px] font-black">
+                        فتح
+                      </span>
+                    </button>
+                  )}
                   <div className="space-y-2.5 pt-2 border-t border-slate-100">
                     <div>
                       <label className="text-[11px] font-semibold text-slate-600 block mb-1">الاسم</label>

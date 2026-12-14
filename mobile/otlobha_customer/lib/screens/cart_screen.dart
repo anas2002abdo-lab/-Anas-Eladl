@@ -34,6 +34,10 @@ class CartScreen extends StatefulWidget {
   final VoidCallback onBrowseHome;
   final bool isGuest;
   final VoidCallback? onRequireAuth;
+  final bool rewardsEnabled;
+  final String selectedRewardId;
+  final void Function(String rewardId)? onSelectRewardId;
+  final VoidCallback? onOpenRewards;
 
   const CartScreen({
     super.key,
@@ -62,6 +66,10 @@ class CartScreen extends StatefulWidget {
     required this.onBrowseHome,
     this.isGuest = false,
     this.onRequireAuth,
+    this.rewardsEnabled = false,
+    this.selectedRewardId = '',
+    this.onSelectRewardId,
+    this.onOpenRewards,
   });
 
   @override
@@ -84,6 +92,62 @@ class _CartScreenState extends State<CartScreen> {
   double? _deliveryLat;
   double? _deliveryLng;
   bool _locatingGps = false;
+  List<Map<String, dynamic>> _evaluatedRewards = const [];
+  bool _loadingRewards = false;
+  String _lastRewardsEvalSig = '';
+
+  void _scheduleRewardsEvaluation({
+    required double subtotal,
+    required double deliveryFee,
+    required List<String> merchantIds,
+    required List<String> categoryIds,
+    required List<String> productIds,
+  }) {
+    if (!widget.rewardsEnabled || widget.isGuest) return;
+    final sig =
+        '${subtotal.toStringAsFixed(2)}|${deliveryFee.toStringAsFixed(2)}|${merchantIds.join(',')}|${productIds.join(',')}|${widget.couponCode.trim()}|${widget.orderChannel}';
+    if (sig == _lastRewardsEvalSig) return;
+    _lastRewardsEvalSig = sig;
+    WidgetsBinding.instance.addPostFrameCallback((_) async {
+      if (!mounted) return;
+      setState(() => _loadingRewards = true);
+      try {
+        final res = await widget.api.evaluateCartRewards(
+          subtotal: subtotal,
+          deliveryFee: deliveryFee,
+          merchantIds: merchantIds,
+          categoryIds: categoryIds,
+          productIds: productIds,
+          couponCode: widget.couponCode,
+        );
+        if (!mounted) return;
+        final list = ((res['rewards'] as List?) ?? const [])
+            .whereType<Map>()
+            .map((e) => Map<String, dynamic>.from(e))
+            .toList();
+        setState(() {
+          _evaluatedRewards = list;
+          _loadingRewards = false;
+        });
+        if (widget.selectedRewardId.isNotEmpty &&
+            !list.any((r) => '${r['id']}' == widget.selectedRewardId && r['eligible'] == true)) {
+          widget.onSelectRewardId?.call('');
+        } else if (widget.selectedRewardId.isEmpty) {
+          final auto = list.where((r) => r['auto_apply'] == true && r['eligible'] == true).toList();
+          if (auto.isNotEmpty) {
+            widget.onSelectRewardId?.call('${auto.first['id']}');
+          }
+        }
+      } catch (_) {
+        if (mounted) {
+          setState(() {
+            _evaluatedRewards = const [];
+            _loadingRewards = false;
+          });
+        }
+      }
+    });
+  }
 
   @override
   void initState() {
@@ -795,7 +859,38 @@ class _CartScreenState extends State<CartScreen> {
     final extraStoreCount = widget.orderChannel == 'catalog' && merchantGroups.length > 1 ? merchantGroups.length - 1 : 0;
     final deliveryEstimate = singleDelivery + extraStoreCount * 5.0;
     final effectiveSubtotal = widget.orderChannel == 'catalog' ? subtotal : 150.0;
-    final totalEstimate = (effectiveSubtotal + deliveryEstimate - widget.appliedDiscount).clamp(0.0, 999999.0).toDouble();
+    final evalMerchantIds = widget.orderChannel == 'catalog'
+        ? merchantGroups.keys.toList()
+        : (effectiveMerchantId.isNotEmpty ? [effectiveMerchantId] : <String>[]);
+    final evalProductIds = widget.orderChannel == 'catalog'
+        ? cartItems.map((c) => '${c['product']['id'] ?? ''}').where((s) => s.isNotEmpty).toList()
+        : <String>[];
+    final evalCategoryIds = widget.orderChannel == 'catalog'
+        ? cartItems.map((c) => '${c['product']['category_id'] ?? ''}').where((s) => s.isNotEmpty).toSet().toList()
+        : <String>[];
+    _scheduleRewardsEvaluation(
+      subtotal: effectiveSubtotal,
+      deliveryFee: deliveryEstimate,
+      merchantIds: evalMerchantIds,
+      categoryIds: evalCategoryIds,
+      productIds: evalProductIds,
+    );
+    Map<String, dynamic>? activeSelectedReward;
+    if (widget.rewardsEnabled && widget.selectedRewardId.isNotEmpty) {
+      for (final r in _evaluatedRewards) {
+        if ('${r['id']}' == widget.selectedRewardId && r['eligible'] == true) {
+          activeSelectedReward = r;
+          break;
+        }
+      }
+    }
+    final rewardDiscount = (activeSelectedReward?['preview_discount'] is num)
+        ? (activeSelectedReward!['preview_discount'] as num).toDouble()
+        : 0.0;
+    final rewardFreeDelivery = activeSelectedReward?['preview_free_delivery'] == true;
+    final totalEstimate = (effectiveSubtotal + deliveryEstimate - widget.appliedDiscount - rewardDiscount)
+        .clamp(0.0, 999999.0)
+        .toDouble();
     final showCheckoutBar = widget.orderChannel != 'catalog' || cartItems.isNotEmpty;
     final closedCatalogMerchants = merchantGroups.values
         .where((grp) => !_isMerchantOpen(
@@ -1406,6 +1501,118 @@ class _CartScreenState extends State<CartScreen> {
           ),
         ),
         const SizedBox(height: 10),
+        if (widget.rewardsEnabled && !widget.isGuest) ...[
+          Card(
+            child: Padding(
+              padding: const EdgeInsets.all(14),
+              child: Column(
+                crossAxisAlignment: CrossAxisAlignment.start,
+                children: [
+                  Row(
+                    children: [
+                      const Icon(Icons.confirmation_number_rounded, size: 18, color: Color(0xFFA92224)),
+                      const SizedBox(width: 6),
+                      const Text('مكافآتي', style: TextStyle(fontWeight: FontWeight.w900, fontSize: 13.5)),
+                      const Spacer(),
+                      if (widget.onOpenRewards != null)
+                        TextButton.icon(
+                          onPressed: widget.onOpenRewards,
+                          icon: const Icon(Icons.card_giftcard_rounded, size: 15, color: Color(0xFFA92224)),
+                          label: const Text(
+                            'افتحها من اطلبها',
+                            style: TextStyle(fontSize: 11.5, fontWeight: FontWeight.w800, color: Color(0xFFA92224)),
+                          ),
+                        ),
+                    ],
+                  ),
+                  if (_loadingRewards)
+                    const Padding(
+                      padding: EdgeInsets.symmetric(vertical: 8),
+                      child: Text('جارٍ فحص مكافآتك المتاحة لهذا الطلب...', style: TextStyle(fontSize: 11.5, color: Color(0xFF64748B))),
+                    )
+                  else if (_evaluatedRewards.isEmpty)
+                    const Padding(
+                      padding: EdgeInsets.symmetric(vertical: 4),
+                      child: Text('لا توجد مكافآت متاحة لهذا الطلب حاليًا', style: TextStyle(fontSize: 11.5, color: Color(0xFF64748B))),
+                    )
+                  else
+                    ..._evaluatedRewards.map((rw) {
+                      final rid = '${rw['id'] ?? ''}';
+                      final eligible = rw['eligible'] == true;
+                      final picked = activeSelectedReward != null && '${activeSelectedReward['id']}' == rid;
+                      final previewDisc = (rw['preview_discount'] is num) ? (rw['preview_discount'] as num).toDouble() : 0.0;
+                      final giftItem = rw['preview_gift_item'] is Map
+                          ? Map<String, dynamic>.from(rw['preview_gift_item'] as Map)
+                          : null;
+                      final subtitle = eligible
+                          ? (rw['preview_free_delivery'] == true
+                              ? 'توصيل مجاني (توفر ${previewDisc.toStringAsFixed(0)} ج.م)'
+                              : giftItem != null
+                                  ? 'هدية مجانية بسعر 0 ج.م: ${giftItem['name_ar'] ?? ''}'
+                                  : '${rw['preview_upgrade_note'] ?? ''}'.isNotEmpty
+                                      ? '${rw['preview_upgrade_note']}'
+                                      : 'خصم فوري ${previewDisc.toStringAsFixed(0)} ج.م')
+                          : '${rw['ineligible_reason'] ?? 'غير صالحة لهذا الطلب'}';
+                      return Container(
+                        margin: const EdgeInsets.only(top: 8),
+                        padding: const EdgeInsets.all(10),
+                        decoration: BoxDecoration(
+                          color: picked
+                              ? const Color(0xFFFFF5F5)
+                              : eligible
+                                  ? const Color(0xFFF8FAFC)
+                                  : const Color(0xFFF1F5F9),
+                          borderRadius: BorderRadius.circular(12),
+                          border: Border.all(
+                            color: picked ? const Color(0xFFA92224) : const Color(0xFFE2E8F0),
+                          ),
+                        ),
+                        child: Row(
+                          children: [
+                            Expanded(
+                              child: Column(
+                                crossAxisAlignment: CrossAxisAlignment.start,
+                                children: [
+                                  Text(
+                                    '${rw['reward_name_ar'] ?? ''}',
+                                    style: const TextStyle(fontWeight: FontWeight.w800, fontSize: 12.5),
+                                  ),
+                                  const SizedBox(height: 2),
+                                  Text(
+                                    subtitle,
+                                    style: TextStyle(
+                                      fontSize: 11,
+                                      color: eligible ? const Color(0xFF047857) : const Color(0xFF64748B),
+                                    ),
+                                  ),
+                                ],
+                              ),
+                            ),
+                            const SizedBox(width: 8),
+                            if (eligible)
+                              ElevatedButton(
+                                style: ElevatedButton.styleFrom(
+                                  backgroundColor: picked ? const Color(0xFF0F172A) : const Color(0xFFA92224),
+                                  foregroundColor: Colors.white,
+                                  padding: const EdgeInsets.symmetric(horizontal: 12, vertical: 6),
+                                  minimumSize: const Size(0, 32),
+                                  shape: RoundedRectangleBorder(borderRadius: BorderRadius.circular(10)),
+                                ),
+                                onPressed: () => widget.onSelectRewardId?.call(picked ? '' : rid),
+                                child: Text(picked ? 'إلغاء' : 'استخدام', style: const TextStyle(fontSize: 11.5, fontWeight: FontWeight.w800)),
+                              )
+                            else
+                              const Text('غير مؤهلة', style: TextStyle(fontSize: 10.5, color: Color(0xFF64748B), fontWeight: FontWeight.w700)),
+                          ],
+                        ),
+                      );
+                    }),
+                ],
+              ),
+            ),
+          ),
+          const SizedBox(height: 10),
+        ],
         Card(
           child: Padding(
             padding: const EdgeInsets.all(14),
@@ -1429,7 +1636,12 @@ class _CartScreenState extends State<CartScreen> {
                             : 'رسوم التوصيل التقديرية',
                       ),
                     ),
-                    Text('${deliveryEstimate.toStringAsFixed(0)} ج.م'),
+                    Text(
+                      '${deliveryEstimate.toStringAsFixed(0)} ج.م',
+                      style: rewardFreeDelivery
+                          ? const TextStyle(decoration: TextDecoration.lineThrough, color: Colors.grey)
+                          : null,
+                    ),
                   ],
                 ),
                 if (widget.appliedDiscount > 0) ...[
@@ -1439,6 +1651,28 @@ class _CartScreenState extends State<CartScreen> {
                     children: [
                       const Text('خصم الكوبون', style: TextStyle(color: Color(0xFF0D9488))),
                       Text('-${widget.appliedDiscount.toStringAsFixed(0)} ج.م', style: const TextStyle(color: Color(0xFF0D9488))),
+                    ],
+                  ),
+                ],
+                if (activeSelectedReward != null) ...[
+                  const SizedBox(height: 6),
+                  Row(
+                    mainAxisAlignment: MainAxisAlignment.spaceBetween,
+                    children: [
+                      Expanded(
+                        child: Text(
+                          '🎁 مكافأة: ${activeSelectedReward['reward_name_ar']}',
+                          style: const TextStyle(color: Color(0xFF047857), fontWeight: FontWeight.w800),
+                        ),
+                      ),
+                      Text(
+                        rewardFreeDelivery
+                            ? 'توصيل مجاني (-${rewardDiscount.toStringAsFixed(0)} ج.م)'
+                            : rewardDiscount > 0
+                                ? '-${rewardDiscount.toStringAsFixed(0)} ج.م'
+                                : 'مطبقة ✓',
+                        style: const TextStyle(color: Color(0xFF047857), fontWeight: FontWeight.w800),
+                      ),
                     ],
                   ),
                 ],
@@ -1694,6 +1928,7 @@ class _CartScreenState extends State<CartScreen> {
                             if (resolvedOrderLat != null && resolvedOrderLng != null) 'gps_source': 'explicit',
                             'is_express': _isExpress,
                             if (widget.couponCode.trim().isNotEmpty) 'coupon_code': widget.couponCode.trim(),
+                            if (activeSelectedReward != null) 'reward_id': '${activeSelectedReward['id']}',
                             if (extraNote.isNotEmpty) 'customer_notes': extraNote,
                             'payment_method': _paymentMethod,
                             if ((_paymentMethod == 'vodafone_cash' || _paymentMethod == 'instapay') &&
@@ -1720,6 +1955,7 @@ class _CartScreenState extends State<CartScreen> {
                             'is_express': _isExpress,
                             'subtotal': 150,
                             if (widget.couponCode.trim().isNotEmpty) 'coupon_code': widget.couponCode.trim(),
+                            if (activeSelectedReward != null) 'reward_id': '${activeSelectedReward['id']}',
                             'discount_amount': widget.appliedDiscount,
                             'payment_method': _paymentMethod,
                             if ((_paymentMethod == 'vodafone_cash' || _paymentMethod == 'instapay') &&
@@ -1734,9 +1970,11 @@ class _CartScreenState extends State<CartScreen> {
                         setState(() {
                           _paymentProofBytes = null;
                           _paymentProofDataUrl = null;
+                          _lastRewardsEvalSig = '';
                         });
                         widget.onClearCart();
                         widget.onApplyCouponState('', 0);
+                        widget.onSelectRewardId?.call('');
                         await widget.onOrderPlaced();
                         if (mounted) {
                           ScaffoldMessenger.of(context).showSnackBar(
