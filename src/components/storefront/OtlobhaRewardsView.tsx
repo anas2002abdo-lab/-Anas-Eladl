@@ -833,9 +833,13 @@ export const OtlobhaRewardsView: React.FC<OtlobhaRewardsViewProps> = ({
                       <>
                         <Lock className="w-4 h-4" />
                         <span>
-                          {selectedBox?.user_reached_max_opens
+                          {selectedBox?.cannot_open_reason_ar
+                            ? selectedBox.cannot_open_reason_ar
+                            : selectedBox?.user_reached_max_opens
                             ? 'استنفدت مرات فتح هذا الصندوق'
-                            : `أكمل طلباتك لجمع ${remainingKeys} مفاتيح`}
+                            : remainingKeys > 0
+                            ? `أكمل طلباتك لجمع ${remainingKeys} ${remainingKeys === 1 ? 'مفتاح' : 'مفاتيح'}`
+                            : 'هذا الصندوق غير متاح للفتح حاليًا'}
                         </span>
                       </>
                     )}

@@ -630,18 +630,23 @@ function isCustomerEligibleForAudience(
 ): boolean {
   const stats = getCustomerOrderStats(customerId);
   if (minOrders > 0 && stats.deliveredCount < minOrders) return false;
-  if (audience === 'new_customers') return stats.deliveredCount <= 1;
-  if (audience === 'vip_customers' || audience === 'frequent_customers') {
+  if (audience === 'new_customers' || audience === 'new') return stats.deliveredCount <= 1;
+  if (audience === 'active') return stats.deliveredCount >= 1;
+  if (audience === 'vip_customers' || audience === 'frequent_customers' || audience === 'vip') {
     return stats.deliveredCount >= Math.max(3, minOrders);
   }
-  if (audience === 'returning_inactive') {
+  if (audience === 'returning_inactive' || audience === 'inactive') {
     const reqDays = inactiveDays > 0 ? inactiveDays : 14;
     return stats.daysSinceLastOrder !== null && stats.daysSinceLastOrder >= reqDays;
   }
   return true;
 }
 
-function serializeBoxWithPrizes(box: Record<string, unknown>, customerId?: string | null) {
+function serializeBoxWithPrizes(
+  box: Record<string, unknown>,
+  customerId?: string | null,
+  customerAvailableKeys?: number | null
+) {
   const links = db
     .prepare(
       `SELECT p.*, rbp.drop_weight
@@ -676,25 +681,63 @@ function serializeBoxWithPrizes(box: Record<string, unknown>, customerId?: strin
   }
 
   const boxWindowOk = isWithinDateWindow(box.starts_at as string | null, box.ends_at as string | null);
+  const requiredKeys = Math.max(1, Number(box.required_keys || 3));
   const maxOpens = Number(box.max_opens_per_customer || 0);
   const remainingOpens = maxOpens > 0 ? Math.max(0, maxOpens - customerOpens) : null;
+  const reachedMaxOpens = maxOpens > 0 && customerOpens >= maxOpens;
+  const hasActivePrizes = links.some((l) => Number(l.is_active || 0) === 1);
+  const effectivelyAvailable =
+    Number(box.is_active || 0) === 1 &&
+    boxWindowOk &&
+    campaignActive &&
+    (remainingOpens === null || remainingOpens > 0) &&
+    hasActivePrizes;
+
+  const minOrdersReq = Number(box.eligibility_min_orders || 0);
+  const audienceEligible = customerId
+    ? isCustomerEligibleForAudience(String(box.target_audience || 'all'), customerId, minOrdersReq, 0)
+    : true;
+  const availKeys =
+    customerAvailableKeys !== undefined && customerAvailableKeys !== null
+      ? Math.max(0, Number(customerAvailableKeys || 0))
+      : 0;
+  const hasEnoughKeys = Boolean(customerId) && availKeys >= requiredKeys;
+  const canOpen = Boolean(customerId) && effectivelyAvailable && audienceEligible && hasEnoughKeys && !reachedMaxOpens;
+
+  let cannotOpenReasonAr: string | null = null;
+  if (customerId && !canOpen) {
+    if (reachedMaxOpens) {
+      cannotOpenReasonAr = 'وصلت للحد الأقصى لفتح هذا الصندوق';
+    } else if (!hasActivePrizes) {
+      cannotOpenReasonAr = 'لا توجد جوائز نشطة متاحة داخل هذا الصندوق حاليًا';
+    } else if (!campaignActive || !boxWindowOk) {
+      cannotOpenReasonAr = 'هذا الصندوق غير متاح حاليًا';
+    } else if (!audienceEligible) {
+      cannotOpenReasonAr =
+        minOrdersReq > 0
+          ? `يتطلب إتمام ${minOrdersReq} طلبات مكتملة على الأقل لفتح هذا الصندوق`
+          : 'لا تنطبق شروط الفئة المستهدفة لهذا الصندوق على حسابك حاليًا';
+    } else if (!hasEnoughKeys) {
+      const rem = Math.max(1, requiredKeys - availKeys);
+      cannotOpenReasonAr = `أكمل طلباتك لجمع ${rem} ${rem === 1 ? 'مفتاح' : 'مفاتيح'}`;
+    }
+  }
 
   return {
     ...box,
     is_active: Number(box.is_active || 0) === 1,
-    required_keys: Math.max(1, Number(box.required_keys || 3)),
+    required_keys: requiredKeys,
     max_opens_per_customer: maxOpens,
-    eligibility_min_orders: Number(box.eligibility_min_orders || 0),
+    eligibility_min_orders: minOrdersReq,
     total_opens: Number(box.total_opens || 0),
     customer_opens_count: customerOpens,
     remaining_opens: remainingOpens,
+    user_reached_max_opens: reachedMaxOpens,
+    audience_eligible: audienceEligible,
+    can_open: canOpen,
+    cannot_open_reason_ar: cannotOpenReasonAr,
     campaign_title_ar: campaignTitle,
-    effectively_available:
-      Number(box.is_active || 0) === 1 &&
-      boxWindowOk &&
-      campaignActive &&
-      (remainingOpens === null || remainingOpens > 0) &&
-      links.some((l) => Number(l.is_active || 0) === 1),
+    effectively_available: effectivelyAvailable,
     prizes: links.map((p) => ({
       id: String(p.id),
       name_ar: String(p.name_ar || ''),
@@ -1306,12 +1349,14 @@ export function registerRewardsRoutes(app: Express, deps: RewardsPushDispatcher)
 
     const customerId = resolveCustomerIdFromRequest(req);
     let availableKeys = 0;
+    let totalKeysEarned = 0;
     let readyBoxesCount = 0;
     let availableRewardsCount = 0;
+    let hasPendingReveal = false;
     let nextBoxRequiredKeys = 3;
 
     const boxes = db
-      .prepare('SELECT id, required_keys, is_active, starts_at, ends_at FROM reward_boxes WHERE is_active = 1 ORDER BY required_keys ASC')
+      .prepare('SELECT * FROM reward_boxes WHERE is_active = 1 ORDER BY required_keys ASC')
       .all() as Array<Record<string, unknown>>;
     const activeBoxes = boxes.filter((b) =>
       isWithinDateWindow(b.starts_at as string | null, b.ends_at as string | null)
@@ -1324,13 +1369,18 @@ export function registerRewardsRoutes(app: Express, deps: RewardsPushDispatcher)
       expireStaleCustomerRewards(customerId);
       const acct = ensureCustomerRewardAccount(customerId);
       availableKeys = Number(acct.available_keys || 0);
-      readyBoxesCount = activeBoxes.filter(
-        (b) => availableKeys >= Math.max(1, Number(b.required_keys || 3))
-      ).length;
+      totalKeysEarned = Number(acct.total_keys_earned || 0);
+      readyBoxesCount = activeBoxes
+        .map((b) => serializeBoxWithPrizes(b, customerId, availableKeys))
+        .filter((b) => b.can_open).length;
       const rwCnt = db
         .prepare("SELECT COUNT(*) as c FROM customer_rewards WHERE customer_id = ? AND status = 'available' AND approval_status = 'approved'")
         .get(customerId) as { c: number } | undefined;
       availableRewardsCount = Number(rwCnt?.c || 0);
+      const pendingRow = db
+        .prepare('SELECT id FROM reward_box_openings WHERE customer_id = ? AND reveal_acknowledged = 0 LIMIT 1')
+        .get(customerId) as { id?: string } | undefined;
+      hasPendingReveal = Boolean(pendingRow?.id);
     }
 
     res.json({
@@ -1350,6 +1400,16 @@ export function registerRewardsRoutes(app: Express, deps: RewardsPushDispatcher)
       next_box_required_keys: nextBoxRequiredKeys,
       ready_boxes_count: readyBoxesCount,
       available_rewards_count: availableRewardsCount,
+      customer: customerId
+        ? {
+            available_keys: availableKeys,
+            total_keys_earned: totalKeysEarned,
+            next_box_required_keys: nextBoxRequiredKeys,
+            ready_boxes_count: readyBoxesCount,
+            available_rewards_count: availableRewardsCount,
+            has_pending_reveal: hasPendingReveal,
+          }
+        : null,
     });
   });
 
@@ -1369,9 +1429,6 @@ export function registerRewardsRoutes(app: Express, deps: RewardsPushDispatcher)
     const allBoxes = db
       .prepare('SELECT * FROM reward_boxes WHERE is_active = 1 ORDER BY sort_order ASC, required_keys ASC')
       .all() as Array<Record<string, unknown>>;
-    const serializedBoxes = allBoxes
-      .map((b) => serializeBoxWithPrizes(b, customerId))
-      .filter((b) => b.effectively_available);
 
     const activeCampaigns = (
       db.prepare('SELECT * FROM reward_campaigns WHERE is_active = 1 ORDER BY created_at DESC').all() as Array<
@@ -1380,6 +1437,9 @@ export function registerRewardsRoutes(app: Express, deps: RewardsPushDispatcher)
     ).filter((c) => isWithinDateWindow(c.starts_at as string | null, c.ends_at as string | null));
 
     if (!customerId) {
+      const serializedBoxes = allBoxes
+        .map((b) => serializeBoxWithPrizes(b, null, 0))
+        .filter((b) => b.effectively_available);
       return res.json({
         ok: true,
         authenticated: false,
@@ -1401,6 +1461,9 @@ export function registerRewardsRoutes(app: Express, deps: RewardsPushDispatcher)
 
     expireStaleCustomerRewards(customerId);
     const account = ensureCustomerRewardAccount(customerId);
+    const serializedBoxes = allBoxes
+      .map((b) => serializeBoxWithPrizes(b, customerId, Number(account.available_keys || 0)))
+      .filter((b) => b.effectively_available);
 
     const myRewards = db
       .prepare(

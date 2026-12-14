@@ -620,7 +620,11 @@ class _RewardsScreenState extends State<RewardsScreen> with TickerProviderStateM
                                           ? 'سجّل الدخول لفتح صندوقك'
                                           : canOpen
                                               ? 'افتح صندوقك ($reqKeys مفاتيح)'
-                                              : 'أكمل طلباتك لجمع $remaining مفاتيح',
+                                              : '${selectedBox?['cannot_open_reason_ar'] ?? ''}'.isNotEmpty
+                                                  ? '${selectedBox?['cannot_open_reason_ar']}'
+                                                  : remaining > 0
+                                                      ? 'أكمل طلباتك لجمع $remaining مفاتيح'
+                                                      : 'هذا الصندوق غير متاح للفتح حاليًا',
                                   style: const TextStyle(fontWeight: FontWeight.w900, fontSize: 13.5),
                                 ),
                               ),
