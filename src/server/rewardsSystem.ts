@@ -897,49 +897,36 @@ export function evaluateCustomerRewardForCart(input: RewardEvaluationInput): {
   } else if (
     rewardType === 'free_product' ||
     rewardType === 'bogo' ||
-    valueType === 'free_product'
+    rewardType === 'free_merchant_gift' ||
+    rewardType === 'threshold_gift' ||
+    valueType === 'free_product' ||
+    valueType === 'gift'
   ) {
     const chosenProdId = String(rw.product_id || input.selectedProductId || '').trim();
-    let prodName = String(rw.gift_item_name_ar || rw.reward_name_ar || 'منتج مجاني');
+    let prodName = String(rw.gift_item_name_ar || rw.reward_name_ar || 'منتج هدية مجاني');
     let prodMerchantId: string | null = targetMerchantId || input.merchantIds[0] || null;
-    let prodRefPrice = maxCap;
+    let prodRefPrice = maxCap || discountVal;
 
     if (chosenProdId) {
       const pRow = db
         .prepare('SELECT id, name_ar, merchant_id, base_price, sale_price, is_available FROM products WHERE id = ?')
         .get(chosenProdId) as Record<string, unknown> | undefined;
-      if (pRow && Number(pRow.is_available || 0) === 1) {
+      if (pRow) {
         prodName = String(pRow.name_ar || prodName);
         prodMerchantId = String(pRow.merchant_id || prodMerchantId || '');
-        prodRefPrice = Number(pRow.sale_price || pRow.base_price || maxCap || 0);
+        prodRefPrice = Number(pRow.sale_price || pRow.base_price || prodRefPrice || 0);
       }
     }
     giftItem = {
       product_id: chosenProdId || `gift_${rid}`,
-      name_ar: `${prodName} (هدية مجانية)`,
+      name_ar: prodName.includes('هدية') ? prodName : `${prodName} (هدية مجانية)`,
       quantity: 1,
       unit_price: 0,
       merchant_id: prodMerchantId,
       is_reward_gift: true,
       reward_id: rid,
     };
-    estimatedCost = Number(prodRefPrice.toFixed(2));
-  } else if (
-    rewardType === 'free_merchant_gift' ||
-    rewardType === 'threshold_gift' ||
-    valueType === 'gift'
-  ) {
-    const giftName = String(rw.gift_item_name_ar || rw.reward_name_ar || 'هدية مجانية');
-    giftItem = {
-      product_id: String(rw.product_id || `gift_${rid}`),
-      name_ar: `${giftName} (هدية مجانية)`,
-      quantity: 1,
-      unit_price: 0,
-      merchant_id: targetMerchantId || input.merchantIds[0] || null,
-      is_reward_gift: true,
-      reward_id: rid,
-    };
-    estimatedCost = Number((maxCap || discountVal || 0).toFixed(2));
+    estimatedCost = Number((prodRefPrice || 0).toFixed(2));
   } else if (rewardType === 'free_upgrade' || valueType === 'upgrade') {
     upgradeNoteAr = String(
       rw.upgrade_label_ar || `ترقية مجانية: ${String(rw.reward_name_ar || 'ترقية حجم المنتج')}`
@@ -1937,14 +1924,31 @@ export function registerRewardsRoutes(app: Express, deps: RewardsPushDispatcher)
       ).map((b) => serializeBoxWithPrizes(b, null));
       const prizes = db
         .prepare(
-          `SELECT p.*, m.business_name_ar as merchant_name_ar, pr.name_ar as product_name_ar, c.title_ar as campaign_title_ar
+          `SELECT p.*,
+                  m.business_name_ar as merchant_name_ar,
+                  pr.name_ar as product_name_ar,
+                  pr.image_url as product_image_url,
+                  COALESCE(pr.sale_price, pr.base_price, 0) as product_price,
+                  pm.business_name_ar as product_merchant_name_ar,
+                  c.title_ar as campaign_title_ar
            FROM reward_prizes p
            LEFT JOIN merchants m ON m.id = p.merchant_id
            LEFT JOIN products pr ON pr.id = p.product_id
+           LEFT JOIN merchants pm ON pm.id = pr.merchant_id
            LEFT JOIN reward_campaigns c ON c.id = p.campaign_id
            ORDER BY p.created_at DESC`
         )
         .all() as Array<Record<string, unknown>>;
+
+      const boxPrizeRows = db
+        .prepare('SELECT box_id, prize_id, drop_weight FROM reward_box_prizes')
+        .all() as Array<{ box_id: string; prize_id: string; drop_weight: number }>;
+      const boxIdsByPrize = new Map<string, string[]>();
+      for (const bp of boxPrizeRows) {
+        const list = boxIdsByPrize.get(bp.prize_id) || [];
+        list.push(bp.box_id);
+        boxIdsByPrize.set(bp.prize_id, list);
+      }
 
       const totalsKeys = db
         .prepare('SELECT COALESCE(SUM(total_keys_earned), 0) as earned, COALESCE(SUM(available_keys), 0) as avail, COUNT(*) as participants FROM customer_reward_accounts WHERE total_keys_earned > 0')
@@ -2036,6 +2040,7 @@ export function registerRewardsRoutes(app: Express, deps: RewardsPushDispatcher)
           allow_stacking_with_coupons: Number(p.allow_stacking_with_coupons || 0) === 1,
           auto_apply: Number(p.auto_apply || 0) === 1,
           requires_admin_approval: Number(p.requires_admin_approval || 0) === 1,
+          box_ids: boxIdsByPrize.get(String(p.id)) || [],
           reward_type_label_ar:
             REWARD_TYPE_META[String(p.reward_type) as RewardType]?.label_ar || String(p.reward_type || ''),
         })),
@@ -2269,6 +2274,105 @@ export function registerRewardsRoutes(app: Express, deps: RewardsPushDispatcher)
     }
   );
 
+  // Admin: Search real store products for linking Free Product / Gift / BOGO rewards
+  app.get(
+    '/api/admin/rewards/products-search',
+    requireAuth,
+    requireRole(...ALL_ADMIN_ROLES),
+    (req: Request, res: Response) => {
+      const q = String(req.query.q || '').trim();
+      const merchantId = String(req.query.merchant_id || '').trim();
+      const categoryId = String(req.query.category_id || '').trim();
+      const limit = Math.max(1, Math.min(100, Number(req.query.limit || 40)));
+
+      const where: string[] = [];
+      const params: unknown[] = [];
+
+      if (merchantId) {
+        where.push('p.merchant_id = ?');
+        params.push(merchantId);
+      }
+      if (categoryId) {
+        where.push('p.category_id = ?');
+        params.push(categoryId);
+      }
+      if (q) {
+        const like = `%${q}%`;
+        where.push('(p.name_ar LIKE ? OR COALESCE(p.name_en, \'\') LIKE ? OR COALESCE(m.business_name_ar, \'\') LIKE ? OR p.id = ?)');
+        params.push(like, like, like, q);
+      }
+
+      const whereSql = where.length > 0 ? `WHERE ${where.join(' AND ')}` : '';
+      const rows = db
+        .prepare(
+          `SELECT p.id, p.name_ar, p.name_en, p.merchant_id, p.category_id,
+                  p.base_price, p.sale_price, p.image_url, p.stock_quantity, p.is_available,
+                  COALESCE(m.business_name_ar, '') as merchant_name_ar,
+                  COALESCE(c.name_ar, '') as category_name_ar
+           FROM products p
+           LEFT JOIN merchants m ON m.id = p.merchant_id
+           LEFT JOIN categories c ON c.id = p.category_id
+           ${whereSql}
+           ORDER BY p.is_available DESC, p.updated_at DESC, p.name_ar ASC
+           LIMIT ?`
+        )
+        .all(...params, limit) as Array<Record<string, unknown>>;
+
+      res.json({
+        ok: true,
+        products: rows.map((r) => ({
+          id: String(r.id),
+          name_ar: String(r.name_ar || ''),
+          name_en: String(r.name_en || ''),
+          merchant_id: String(r.merchant_id || ''),
+          merchant_name_ar: String(r.merchant_name_ar || ''),
+          category_id: String(r.category_id || ''),
+          category_name_ar: String(r.category_name_ar || ''),
+          base_price: Number(r.base_price || 0),
+          sale_price: r.sale_price != null ? Number(r.sale_price) : null,
+          effective_price: Number(r.sale_price ?? r.base_price ?? 0),
+          image_url: String(r.image_url || ''),
+          stock_quantity: Number(r.stock_quantity || 0),
+          is_available: Number(r.is_available || 0) === 1,
+        })),
+      });
+    }
+  );
+
+  app.delete(
+    '/api/admin/rewards/campaigns/:id',
+    requireAuth,
+    requireRole(...ALL_ADMIN_ROLES),
+    (req: Request, res: Response) => {
+      const auth = req.auth!;
+      const id = String(req.params.id || '').trim();
+      const cur = db.prepare('SELECT id, title_ar FROM reward_campaigns WHERE id = ?').get(id) as
+        | { id: string; title_ar: string }
+        | undefined;
+      if (!cur) return res.status(404).json({ error: 'الحملة غير موجودة' });
+
+      const tx = db.transaction(() => {
+        db.prepare('UPDATE reward_boxes SET campaign_id = NULL WHERE campaign_id = ?').run(id);
+        db.prepare('UPDATE reward_prizes SET campaign_id = NULL WHERE campaign_id = ?').run(id);
+        db.prepare('UPDATE customer_rewards SET campaign_id = NULL WHERE campaign_id = ?').run(id);
+        db.prepare('UPDATE reward_box_openings SET campaign_id = NULL WHERE campaign_id = ?').run(id);
+        db.prepare('UPDATE reward_key_ledger SET campaign_id = NULL WHERE campaign_id = ?').run(id);
+        db.prepare('DELETE FROM reward_campaigns WHERE id = ?').run(id);
+        logRewardAudit({
+          actor_id: auth.id,
+          actor_name: auth.fullName,
+          actor_role: auth.role,
+          action: 'CAMPAIGN_DELETED',
+          entity_type: 'reward_campaigns',
+          entity_id: id,
+          details_ar: `حذف الحملة: ${cur.title_ar}`,
+        });
+      });
+      tx();
+      res.json({ ok: true });
+    }
+  );
+
   // Box CRUD
   app.post(
     '/api/admin/rewards/boxes',
@@ -2402,7 +2506,80 @@ export function registerRewardsRoutes(app: Express, deps: RewardsPushDispatcher)
     }
   );
 
-  // Delete unused box only (protects historical opening records)
+  // Attach or update a single prize inside a box (inline management)
+  app.post(
+    '/api/admin/rewards/boxes/:boxId/prizes',
+    requireAuth,
+    requireRole(...ALL_ADMIN_ROLES),
+    (req: Request, res: Response) => {
+      const auth = req.auth!;
+      const boxId = String(req.params.boxId || '').trim();
+      const prizeId = String(req.body?.prize_id || '').trim();
+      const dropWeight = Math.max(1, Math.round(Number(req.body?.drop_weight || 10)));
+
+      if (!prizeId) return res.status(400).json({ error: 'يرجى اختيار الجائزة' });
+      const box = db.prepare('SELECT id, name_ar FROM reward_boxes WHERE id = ?').get(boxId) as
+        | { id: string; name_ar: string }
+        | undefined;
+      const prize = db.prepare('SELECT id, name_ar, weight FROM reward_prizes WHERE id = ?').get(prizeId) as
+        | { id: string; name_ar: string; weight: number }
+        | undefined;
+      if (!box) return res.status(404).json({ error: 'الصندوق غير موجود' });
+      if (!prize) return res.status(404).json({ error: 'الجائزة غير موجودة' });
+
+      const w = req.body?.drop_weight !== undefined ? dropWeight : Math.max(1, Number(prize.weight || 10));
+      const existing = db
+        .prepare('SELECT id FROM reward_box_prizes WHERE box_id = ? AND prize_id = ?')
+        .get(boxId, prizeId) as { id: string } | undefined;
+
+      if (existing) {
+        db.prepare('UPDATE reward_box_prizes SET drop_weight = ? WHERE id = ?').run(w, existing.id);
+      } else {
+        db.prepare('INSERT INTO reward_box_prizes (id, box_id, prize_id, drop_weight) VALUES (?, ?, ?, ?)').run(
+          uid('rbp'),
+          boxId,
+          prizeId,
+          w
+        );
+      }
+
+      logRewardAudit({
+        actor_id: auth.id,
+        actor_name: auth.fullName,
+        actor_role: auth.role,
+        action: 'BOX_PRIZE_LINKED',
+        entity_type: 'reward_box_prizes',
+        entity_id: boxId,
+        details_ar: `إضافة/تحديث الجائزة (${prize.name_ar}) داخل الصندوق (${box.name_ar}) بوزن ${w}`,
+      });
+      res.json({ ok: true });
+    }
+  );
+
+  // Detach a single prize from a box
+  app.delete(
+    '/api/admin/rewards/boxes/:boxId/prizes/:prizeId',
+    requireAuth,
+    requireRole(...ALL_ADMIN_ROLES),
+    (req: Request, res: Response) => {
+      const auth = req.auth!;
+      const boxId = String(req.params.boxId || '').trim();
+      const prizeId = String(req.params.prizeId || '').trim();
+      db.prepare('DELETE FROM reward_box_prizes WHERE box_id = ? AND prize_id = ?').run(boxId, prizeId);
+      logRewardAudit({
+        actor_id: auth.id,
+        actor_name: auth.fullName,
+        actor_role: auth.role,
+        action: 'BOX_PRIZE_UNLINKED',
+        entity_type: 'reward_box_prizes',
+        entity_id: boxId,
+        details_ar: `إزالة جائزة (${prizeId}) من الصندوق (${boxId})`,
+      });
+      res.json({ ok: true });
+    }
+  );
+
+  // Delete box (instant if unused; supports ?force=1 for full admin authority)
   app.delete(
     '/api/admin/rewards/boxes/:id',
     requireAuth,
@@ -2410,24 +2587,42 @@ export function registerRewardsRoutes(app: Express, deps: RewardsPushDispatcher)
     (req: Request, res: Response) => {
       const auth = req.auth!;
       const id = String(req.params.id || '').trim();
+      const force = String(req.query.force || '') === '1' || req.body?.force === true;
+      const box = db.prepare('SELECT id, name_ar FROM reward_boxes WHERE id = ?').get(id) as
+        | { id: string; name_ar: string }
+        | undefined;
+      if (!box) return res.status(404).json({ error: 'الصندوق غير موجود' });
+
       const used = db
         .prepare('SELECT COUNT(*) as c FROM reward_box_openings WHERE box_id = ?')
         .get(id) as { c: number };
-      if (Number(used?.c || 0) > 0) {
-        return res
-          .status(409)
-          .json({ error: 'لا يمكن حذف صندوق تم فتحه مسبقًا حفاظًا على السجلات — يمكنك إيقافه فقط' });
+      const openingsCount = Number(used?.c || 0);
+      if (openingsCount > 0 && !force) {
+        return res.status(409).json({
+          error: `تم فتح هذا الصندوق ${openingsCount} مرة سابقًا. اضغط «تأكيد الحذف النهائي» لحذفه بالكامل.`,
+          requires_force: true,
+          openings_count: openingsCount,
+        });
       }
-      db.prepare('DELETE FROM reward_boxes WHERE id = ?').run(id);
-      logRewardAudit({
-        actor_id: auth.id,
-        actor_name: auth.fullName,
-        actor_role: auth.role,
-        action: 'BOX_DELETED',
-        entity_type: 'reward_boxes',
-        entity_id: id,
-        details_ar: `حذف صندوق غير مستخدم (${id})`,
+
+      const tx = db.transaction(() => {
+        db.prepare('DELETE FROM reward_box_prizes WHERE box_id = ?').run(id);
+        if (openingsCount > 0) {
+          db.prepare('UPDATE customer_rewards SET box_id = NULL, opening_id = NULL WHERE box_id = ?').run(id);
+          db.prepare('DELETE FROM reward_box_openings WHERE box_id = ?').run(id);
+        }
+        db.prepare('DELETE FROM reward_boxes WHERE id = ?').run(id);
+        logRewardAudit({
+          actor_id: auth.id,
+          actor_name: auth.fullName,
+          actor_role: auth.role,
+          action: force ? 'BOX_FORCE_DELETED' : 'BOX_DELETED',
+          entity_type: 'reward_boxes',
+          entity_id: id,
+          details_ar: `حذف الصندوق (${box.name_ar})${force ? ' نهائيًا' : ''}`,
+        });
       });
+      tx();
       res.json({ ok: true });
     }
   );
@@ -2450,6 +2645,25 @@ export function registerRewardsRoutes(app: Express, deps: RewardsPushDispatcher)
       const valueType = String(b.value_type || defaultEffect);
       const id = uid('rwprz');
 
+      const productId = String(b.product_id || '').trim() || null;
+      let resolvedGiftName = String(b.gift_item_name_ar || '').trim();
+      let resolvedImgUrl = sanitizeUrl(b.image_url);
+      let resolvedMaxCap = Math.max(0, Number(b.max_discount_cap || 0));
+      if (productId) {
+        const pInfo = db
+          .prepare('SELECT name_ar, image_url, base_price, sale_price FROM products WHERE id = ?')
+          .get(productId) as
+          | { name_ar?: string; image_url?: string; base_price?: number; sale_price?: number | null }
+          | undefined;
+        if (pInfo) {
+          if (!resolvedGiftName && pInfo.name_ar) resolvedGiftName = String(pInfo.name_ar).trim();
+          if (!resolvedImgUrl && pInfo.image_url) resolvedImgUrl = sanitizeUrl(pInfo.image_url);
+          if (resolvedMaxCap <= 0) {
+            resolvedMaxCap = Math.max(0, Number(pInfo.sale_price ?? pInfo.base_price ?? 0));
+          }
+        }
+      }
+
       const tx = db.transaction(() => {
         db.prepare(`
           INSERT INTO reward_prizes (
@@ -2465,15 +2679,15 @@ export function registerRewardsRoutes(app: Express, deps: RewardsPushDispatcher)
           String(b.campaign_id || '').trim() || null,
           nameAr,
           String(b.description_ar || '').trim(),
-          sanitizeUrl(b.image_url),
+          resolvedImgUrl,
           rewardType,
           valueType,
           Math.max(0, Number(b.discount_value || 0)),
-          Math.max(0, Number(b.max_discount_cap || 0)),
+          resolvedMaxCap,
           String(b.merchant_id || '').trim() || null,
-          String(b.product_id || '').trim() || null,
+          productId,
           String(b.category_id || '').trim() || null,
-          String(b.gift_item_name_ar || '').trim(),
+          resolvedGiftName,
           String(b.upgrade_label_ar || '').trim(),
           String(b.service_key || '').trim(),
           Math.max(0, Math.round(Number(b.total_quantity || 0))),
@@ -2537,65 +2751,163 @@ export function registerRewardsRoutes(app: Express, deps: RewardsPushDispatcher)
         ? rawType
         : (String(cur.reward_type) as RewardType);
 
-      db.prepare(`
-        UPDATE reward_prizes
-        SET campaign_id = ?, name_ar = ?, description_ar = ?, image_url = ?, reward_type = ?,
-            value_type = ?, discount_value = ?, max_discount_cap = ?, merchant_id = ?, product_id = ?,
-            category_id = ?, gift_item_name_ar = ?, upgrade_label_ar = ?, service_key = ?,
-            total_quantity = ?, budget_limit = ?, min_order_amount = ?, valid_from = ?, valid_until = ?,
-            validity_days = ?, max_uses_per_customer = ?, allow_stacking_with_coupons = ?,
-            target_audience = ?, auto_apply = ?, requires_admin_approval = ?, terms_ar = ?,
-            weight = ?, is_active = ?, updated_at = datetime('now')
-        WHERE id = ?
-      `).run(
-        b.campaign_id !== undefined ? (String(b.campaign_id || '').trim() || null) : (cur.campaign_id as string | null),
-        String(b.name_ar ?? cur.name_ar).trim(),
-        String(b.description_ar ?? cur.description_ar ?? '').trim(),
-        b.image_url !== undefined ? sanitizeUrl(b.image_url) : String(cur.image_url || ''),
-        rewardType,
-        String(b.value_type ?? cur.value_type ?? REWARD_TYPE_META[rewardType].effect_mode),
-        Math.max(0, Number(b.discount_value ?? cur.discount_value ?? 0)),
-        Math.max(0, Number(b.max_discount_cap ?? cur.max_discount_cap ?? 0)),
-        b.merchant_id !== undefined ? (String(b.merchant_id || '').trim() || null) : (cur.merchant_id as string | null),
-        b.product_id !== undefined ? (String(b.product_id || '').trim() || null) : (cur.product_id as string | null),
-        b.category_id !== undefined ? (String(b.category_id || '').trim() || null) : (cur.category_id as string | null),
-        String(b.gift_item_name_ar ?? cur.gift_item_name_ar ?? '').trim(),
-        String(b.upgrade_label_ar ?? cur.upgrade_label_ar ?? '').trim(),
-        String(b.service_key ?? cur.service_key ?? '').trim(),
-        Math.max(0, Math.round(Number(b.total_quantity ?? cur.total_quantity ?? 0))),
-        Math.max(0, Number(b.budget_limit ?? cur.budget_limit ?? 0)),
-        Math.max(0, Number(b.min_order_amount ?? cur.min_order_amount ?? 0)),
-        b.valid_from !== undefined ? (String(b.valid_from || '').trim() || null) : (cur.valid_from as string | null),
-        b.valid_until !== undefined ? (String(b.valid_until || '').trim() || null) : (cur.valid_until as string | null),
-        Math.max(1, Math.round(Number(b.validity_days ?? cur.validity_days ?? 14))),
-        Math.max(1, Math.round(Number(b.max_uses_per_customer ?? cur.max_uses_per_customer ?? 1))),
-        b.allow_stacking_with_coupons !== undefined
-          ? b.allow_stacking_with_coupons
-            ? 1
-            : 0
-          : Number(cur.allow_stacking_with_coupons || 0),
-        String(b.target_audience ?? cur.target_audience ?? 'all'),
-        b.auto_apply !== undefined ? (b.auto_apply ? 1 : 0) : Number(cur.auto_apply || 0),
-        b.requires_admin_approval !== undefined
-          ? b.requires_admin_approval
-            ? 1
-            : 0
-          : Number(cur.requires_admin_approval || 0),
-        String(b.terms_ar ?? cur.terms_ar ?? '').trim(),
-        Math.max(1, Math.round(Number(b.weight ?? cur.weight ?? 10))),
-        b.is_active !== undefined ? (b.is_active ? 1 : 0) : Number(cur.is_active || 0),
-        id
-      );
+      const nextProductId =
+        b.product_id !== undefined ? (String(b.product_id || '').trim() || null) : (cur.product_id as string | null);
+      let nextGiftName = String(b.gift_item_name_ar ?? cur.gift_item_name_ar ?? '').trim();
+      let nextImgUrl = b.image_url !== undefined ? sanitizeUrl(b.image_url) : String(cur.image_url || '');
+      let nextMaxCap = Math.max(0, Number(b.max_discount_cap ?? cur.max_discount_cap ?? 0));
 
-      logRewardAudit({
-        actor_id: auth.id,
-        actor_name: auth.fullName,
-        actor_role: auth.role,
-        action: 'PRIZE_UPDATED',
-        entity_type: 'reward_prizes',
-        entity_id: id,
-        details_ar: `تحديث الجائزة: ${String(b.name_ar ?? cur.name_ar)}`,
+      if (nextProductId) {
+        const pInfo = db
+          .prepare('SELECT name_ar, image_url, base_price, sale_price FROM products WHERE id = ?')
+          .get(nextProductId) as
+          | { name_ar?: string; image_url?: string; base_price?: number; sale_price?: number | null }
+          | undefined;
+        if (pInfo) {
+          if (!nextGiftName && pInfo.name_ar) nextGiftName = String(pInfo.name_ar).trim();
+          if (!nextImgUrl && pInfo.image_url) nextImgUrl = sanitizeUrl(pInfo.image_url);
+          if (nextMaxCap <= 0) {
+            nextMaxCap = Math.max(0, Number(pInfo.sale_price ?? pInfo.base_price ?? 0));
+          }
+        }
+      }
+
+      const nextWeight = Math.max(1, Math.round(Number(b.weight ?? cur.weight ?? 10)));
+
+      const tx = db.transaction(() => {
+        db.prepare(`
+          UPDATE reward_prizes
+          SET campaign_id = ?, name_ar = ?, description_ar = ?, image_url = ?, reward_type = ?,
+              value_type = ?, discount_value = ?, max_discount_cap = ?, merchant_id = ?, product_id = ?,
+              category_id = ?, gift_item_name_ar = ?, upgrade_label_ar = ?, service_key = ?,
+              total_quantity = ?, budget_limit = ?, min_order_amount = ?, valid_from = ?, valid_until = ?,
+              validity_days = ?, max_uses_per_customer = ?, allow_stacking_with_coupons = ?,
+              target_audience = ?, auto_apply = ?, requires_admin_approval = ?, terms_ar = ?,
+              weight = ?, is_active = ?, updated_at = datetime('now')
+          WHERE id = ?
+        `).run(
+          b.campaign_id !== undefined ? (String(b.campaign_id || '').trim() || null) : (cur.campaign_id as string | null),
+          String(b.name_ar ?? cur.name_ar).trim(),
+          String(b.description_ar ?? cur.description_ar ?? '').trim(),
+          nextImgUrl,
+          rewardType,
+          String(b.value_type ?? cur.value_type ?? REWARD_TYPE_META[rewardType].effect_mode),
+          Math.max(0, Number(b.discount_value ?? cur.discount_value ?? 0)),
+          nextMaxCap,
+          b.merchant_id !== undefined ? (String(b.merchant_id || '').trim() || null) : (cur.merchant_id as string | null),
+          nextProductId,
+          b.category_id !== undefined ? (String(b.category_id || '').trim() || null) : (cur.category_id as string | null),
+          nextGiftName,
+          String(b.upgrade_label_ar ?? cur.upgrade_label_ar ?? '').trim(),
+          String(b.service_key ?? cur.service_key ?? '').trim(),
+          Math.max(0, Math.round(Number(b.total_quantity ?? cur.total_quantity ?? 0))),
+          Math.max(0, Number(b.budget_limit ?? cur.budget_limit ?? 0)),
+          Math.max(0, Number(b.min_order_amount ?? cur.min_order_amount ?? 0)),
+          b.valid_from !== undefined ? (String(b.valid_from || '').trim() || null) : (cur.valid_from as string | null),
+          b.valid_until !== undefined ? (String(b.valid_until || '').trim() || null) : (cur.valid_until as string | null),
+          Math.max(1, Math.round(Number(b.validity_days ?? cur.validity_days ?? 14))),
+          Math.max(1, Math.round(Number(b.max_uses_per_customer ?? cur.max_uses_per_customer ?? 1))),
+          b.allow_stacking_with_coupons !== undefined
+            ? b.allow_stacking_with_coupons
+              ? 1
+              : 0
+            : Number(cur.allow_stacking_with_coupons || 0),
+          String(b.target_audience ?? cur.target_audience ?? 'all'),
+          b.auto_apply !== undefined ? (b.auto_apply ? 1 : 0) : Number(cur.auto_apply || 0),
+          b.requires_admin_approval !== undefined
+            ? b.requires_admin_approval
+              ? 1
+              : 0
+            : Number(cur.requires_admin_approval || 0),
+          String(b.terms_ar ?? cur.terms_ar ?? '').trim(),
+          nextWeight,
+          b.is_active !== undefined ? (b.is_active ? 1 : 0) : Number(cur.is_active || 0),
+          id
+        );
+
+        // Sync box memberships when box_ids array is provided
+        if (Array.isArray(b.box_ids)) {
+          db.prepare('DELETE FROM reward_box_prizes WHERE prize_id = ?').run(id);
+          const insLink = db.prepare(
+            'INSERT OR IGNORE INTO reward_box_prizes (id, box_id, prize_id, drop_weight) VALUES (?, ?, ?, ?)'
+          );
+          for (const rawBx of b.box_ids) {
+            const bxId = String(rawBx || '').trim();
+            if (!bxId) continue;
+            const bxRow = db.prepare('SELECT id FROM reward_boxes WHERE id = ?').get(bxId) as
+              | { id: string }
+              | undefined;
+            if (bxRow) insLink.run(uid('rbp'), bxId, id, nextWeight);
+          }
+        }
+
+        logRewardAudit({
+          actor_id: auth.id,
+          actor_name: auth.fullName,
+          actor_role: auth.role,
+          action: 'PRIZE_UPDATED',
+          entity_type: 'reward_prizes',
+          entity_id: id,
+          details_ar: `تحديث الجائزة: ${String(b.name_ar ?? cur.name_ar)}`,
+        });
       });
+      tx();
+      res.json({ ok: true });
+    }
+  );
+
+  // Delete prize (instant if unused; supports ?force=1 for full admin authority)
+  app.delete(
+    '/api/admin/rewards/prizes/:id',
+    requireAuth,
+    requireRole(...ALL_ADMIN_ROLES),
+    (req: Request, res: Response) => {
+      const auth = req.auth!;
+      const id = String(req.params.id || '').trim();
+      const force = String(req.query.force || '') === '1' || req.body?.force === true;
+      const prize = db.prepare('SELECT id, name_ar FROM reward_prizes WHERE id = ?').get(id) as
+        | { id: string; name_ar: string }
+        | undefined;
+      if (!prize) return res.status(404).json({ error: 'الجائزة غير موجودة' });
+
+      const openingsRow = db
+        .prepare('SELECT COUNT(*) as c FROM reward_box_openings WHERE prize_id = ?')
+        .get(id) as { c: number };
+      const crwRow = db
+        .prepare('SELECT COUNT(*) as c FROM customer_rewards WHERE prize_id = ?')
+        .get(id) as { c: number };
+      const openingsCount = Number(openingsRow?.c || 0);
+      const issuedCount = Number(crwRow?.c || 0);
+
+      if ((openingsCount > 0 || issuedCount > 0) && !force) {
+        return res.status(409).json({
+          error: `هذه الجائزة تم منحها سابقًا (${issuedCount} مرة). اضغط «تأكيد الحذف النهائي» لحذفها من الصناديق وسجلات العملاء.`,
+          requires_force: true,
+          openings_count: openingsCount,
+          issued_count: issuedCount,
+        });
+      }
+
+      const tx = db.transaction(() => {
+        db.prepare('DELETE FROM reward_box_prizes WHERE prize_id = ?').run(id);
+        if (openingsCount > 0) {
+          db.prepare('DELETE FROM reward_box_openings WHERE prize_id = ?').run(id);
+        }
+        if (issuedCount > 0) {
+          db.prepare('DELETE FROM customer_rewards WHERE prize_id = ?').run(id);
+        }
+        db.prepare('DELETE FROM reward_prizes WHERE id = ?').run(id);
+        logRewardAudit({
+          actor_id: auth.id,
+          actor_name: auth.fullName,
+          actor_role: auth.role,
+          action: force ? 'PRIZE_FORCE_DELETED' : 'PRIZE_DELETED',
+          entity_type: 'reward_prizes',
+          entity_id: id,
+          details_ar: `حذف الجائزة: ${prize.name_ar}${force ? ' (حذف نهائي)' : ''}`,
+        });
+      });
+      tx();
       res.json({ ok: true });
     }
   );
@@ -2679,7 +2991,7 @@ export function registerRewardsRoutes(app: Express, deps: RewardsPushDispatcher)
     }
   );
 
-  // Admin: Grant keys or direct gift reward to a specific customer
+  // Admin: Grant/deduct/set keys or direct gift reward to a specific customer
   app.post(
     '/api/admin/rewards/grant',
     requireAuth,
@@ -2687,34 +2999,75 @@ export function registerRewardsRoutes(app: Express, deps: RewardsPushDispatcher)
     (req: Request, res: Response) => {
       const auth = req.auth!;
       const customerId = String(req.body?.customer_id || '').trim();
-      const keysDelta = Math.round(Number(req.body?.keys || 0));
+      const mode = String(req.body?.mode || 'add').trim() === 'set' ? 'set' : 'add';
+      const hasKeysInput = req.body?.keys !== undefined && req.body?.keys !== null && req.body?.keys !== '';
+      const rawKeysVal = Math.round(Number(req.body?.keys || 0));
       const prizeId = String(req.body?.prize_id || '').trim();
-      const noteAr = String(req.body?.note_ar || 'منحة مباشرة من إدارة اطلبها').trim();
+      const noteAr = String(req.body?.note_ar || 'تعديل مباشر من إدارة اطلبها').trim();
 
       if (!customerId) return res.status(400).json({ error: 'يرجى تحديد العميل' });
       const cust = db.prepare('SELECT id, full_name FROM customers WHERE id = ?').get(customerId) as
         | { id: string; full_name: string }
         | undefined;
       if (!cust) return res.status(404).json({ error: 'العميل غير موجود' });
-      if (keysDelta === 0 && !prizeId) {
+      if (mode === 'add' && rawKeysVal === 0 && !prizeId) {
         return res.status(400).json({ error: 'يرجى تحديد عدد المفاتيح أو اختيار جائزة لمنحها للعميل' });
       }
+      if (mode === 'set' && !hasKeysInput && !prizeId) {
+        return res.status(400).json({ error: 'يرجى إدخال الرصيد الجديد للمفاتيح' });
+      }
+
+      let effectiveDelta = 0;
 
       const grantTx = db.transaction(() => {
-        ensureCustomerRewardAccount(customerId);
-        if (keysDelta !== 0) {
+        const acct = ensureCustomerRewardAccount(customerId);
+        const curKeys = Number(acct.available_keys || 0);
+
+        if (mode === 'set' && hasKeysInput) {
+          const targetKeys = Math.max(0, rawKeysVal);
+          effectiveDelta = targetKeys - curKeys;
           db.prepare(`
             UPDATE customer_reward_accounts
-            SET available_keys = MAX(0, available_keys + ?),
+            SET available_keys = ?,
                 total_keys_earned = CASE WHEN ? > 0 THEN total_keys_earned + ? ELSE total_keys_earned END,
                 updated_at = datetime('now')
             WHERE customer_id = ?
-          `).run(keysDelta, keysDelta, keysDelta, customerId);
+          `).run(targetKeys, effectiveDelta, effectiveDelta, customerId);
 
+          if (effectiveDelta !== 0) {
+            db.prepare(`
+              INSERT INTO reward_key_ledger (id, customer_id, delta_keys, reason_type, note_ar)
+              VALUES (?, ?, ?, 'admin_set', ?)
+            `).run(uid('rwkl'), customerId, effectiveDelta, `${noteAr} (تعيين الرصيد إلى ${targetKeys})`);
+          }
+
+          logRewardAudit({
+            actor_id: auth.id,
+            actor_name: auth.fullName,
+            actor_role: auth.role,
+            action: 'ADMIN_SET_KEYS',
+            entity_type: 'customer_reward_accounts',
+            entity_id: customerId,
+            customer_id: customerId,
+            details_ar: `تعيين رصيد مفاتيح العميل ${cust.full_name} من ${curKeys} إلى ${targetKeys} — ${noteAr}`,
+          });
+        } else if (rawKeysVal !== 0) {
+          const nextKeys = Math.max(0, curKeys + rawKeysVal);
+          effectiveDelta = nextKeys - curKeys;
           db.prepare(`
-            INSERT INTO reward_key_ledger (id, customer_id, delta_keys, reason_type, note_ar)
-            VALUES (?, ?, ?, 'admin_grant', ?)
-          `).run(uid('rwkl'), customerId, keysDelta, noteAr);
+            UPDATE customer_reward_accounts
+            SET available_keys = ?,
+                total_keys_earned = CASE WHEN ? > 0 THEN total_keys_earned + ? ELSE total_keys_earned END,
+                updated_at = datetime('now')
+            WHERE customer_id = ?
+          `).run(nextKeys, effectiveDelta, effectiveDelta, customerId);
+
+          if (effectiveDelta !== 0) {
+            db.prepare(`
+              INSERT INTO reward_key_ledger (id, customer_id, delta_keys, reason_type, note_ar)
+              VALUES (?, ?, ?, 'admin_grant', ?)
+            `).run(uid('rwkl'), customerId, effectiveDelta, noteAr);
+          }
 
           logRewardAudit({
             actor_id: auth.id,
@@ -2724,7 +3077,7 @@ export function registerRewardsRoutes(app: Express, deps: RewardsPushDispatcher)
             entity_type: 'customer_reward_accounts',
             entity_id: customerId,
             customer_id: customerId,
-            details_ar: `منح/تعديل ${keysDelta} مفتاح للعميل ${cust.full_name} — ${noteAr}`,
+            details_ar: `تعديل مفاتيح العميل ${cust.full_name} بمقدار ${effectiveDelta >= 0 ? `+${effectiveDelta}` : effectiveDelta} — ${noteAr}`,
           });
         }
 
@@ -2791,21 +3144,110 @@ export function registerRewardsRoutes(app: Express, deps: RewardsPushDispatcher)
         throw err;
       }
 
-      if (pushDispatcher && Boolean(getRewardsSettings().notifications_enabled)) {
+      if (
+        pushDispatcher &&
+        Boolean(getRewardsSettings().notifications_enabled) &&
+        (effectiveDelta > 0 || Boolean(prizeId))
+      ) {
         pushDispatcher.enqueueSystemPushNotification({
           targetApp: 'customer',
           recipientId: customerId,
           category: 'promo',
           titleAr: '🎁 وصلتك هدية خاصة من اطلبها!',
           bodyAr:
-            prizeId && keysDelta > 0
-              ? `تمت إضافة ${keysDelta} مفاتيح ومكافأة مميزة لحسابك في قسم مكافآتي.`
+            prizeId && effectiveDelta > 0
+              ? `تمت إضافة ${effectiveDelta} مفاتيح ومكافأة مميزة لحسابك في قسم مكافآتي.`
               : prizeId
               ? 'تمت إضافة مكافأة خاصة إلى قسم «مكافآتي» يمكنك استخدامها في طلبك القادم.'
-              : `تمت إضافة ${keysDelta} مفتاح إلى رصيد مفاتيحك في افتحها من اطلبها!`,
+              : `تمت إضافة ${effectiveDelta} مفتاح إلى رصيد مفاتيحك في افتحها من اطلبها!`,
           deepLink: 'rewards',
           channelId: 'otlobha_orders_channel',
           sentBy: auth.fullName,
+        });
+      }
+
+      res.json({ ok: true });
+    }
+  );
+
+  // Admin: Delete / revoke a customer reward directly
+  app.delete(
+    '/api/admin/rewards/customer-rewards/:id',
+    requireAuth,
+    requireRole(...ALL_ADMIN_ROLES),
+    (req: Request, res: Response) => {
+      const auth = req.auth!;
+      const id = String(req.params.id || '').trim();
+      const row = db
+        .prepare('SELECT id, customer_id, reward_name_ar FROM customer_rewards WHERE id = ?')
+        .get(id) as { id: string; customer_id: string; reward_name_ar: string } | undefined;
+      if (!row) return res.status(404).json({ error: 'مكافأة العميل غير موجودة' });
+
+      const tx = db.transaction(() => {
+        db.prepare('DELETE FROM reward_box_openings WHERE customer_reward_id = ?').run(id);
+        db.prepare('DELETE FROM customer_rewards WHERE id = ?').run(id);
+        logRewardAudit({
+          actor_id: auth.id,
+          actor_name: auth.fullName,
+          actor_role: auth.role,
+          action: 'CUSTOMER_REWARD_REVOKED',
+          entity_type: 'customer_rewards',
+          entity_id: id,
+          customer_id: row.customer_id,
+          details_ar: `إلغاء وحذف مكافأة (${row.reward_name_ar}) من حساب العميل`,
+        });
+      });
+      tx();
+      res.json({ ok: true });
+    }
+  );
+
+  // Admin: Reset a customer's box open history or clear stuck pending reveal
+  app.post(
+    '/api/admin/rewards/customers/:customerId/reset-opens',
+    requireAuth,
+    requireRole(...ALL_ADMIN_ROLES),
+    (req: Request, res: Response) => {
+      const auth = req.auth!;
+      const customerId = String(req.params.customerId || '').trim();
+      const boxId = String(req.body?.box_id || '').trim();
+      const clearPendingOnly = Boolean(req.body?.clear_pending_only);
+
+      if (clearPendingOnly) {
+        db.prepare('UPDATE reward_box_openings SET reveal_acknowledged = 1 WHERE customer_id = ?').run(customerId);
+        logRewardAudit({
+          actor_id: auth.id,
+          actor_name: auth.fullName,
+          actor_role: auth.role,
+          action: 'CUSTOMER_PENDING_REVEAL_CLEARED',
+          entity_type: 'reward_box_openings',
+          entity_id: customerId,
+          customer_id: customerId,
+          details_ar: 'إنهاء شاشة الكشف المعلقة للعميل',
+        });
+      } else if (boxId) {
+        db.prepare('DELETE FROM reward_box_openings WHERE customer_id = ? AND box_id = ?').run(customerId, boxId);
+        logRewardAudit({
+          actor_id: auth.id,
+          actor_name: auth.fullName,
+          actor_role: auth.role,
+          action: 'CUSTOMER_BOX_OPENS_RESET',
+          entity_type: 'reward_box_openings',
+          entity_id: boxId,
+          customer_id: customerId,
+          details_ar: `إعادة تعيين عداد فتح الصندوق (${boxId}) للعميل`,
+        });
+      } else {
+        db.prepare('DELETE FROM reward_box_openings WHERE customer_id = ?').run(customerId);
+        logRewardAudit({
+          actor_id: auth.id,
+          actor_name: auth.fullName,
+          actor_role: auth.role,
+          action: 'CUSTOMER_ALL_BOX_OPENS_RESET',
+          entity_type: 'reward_box_openings',
+          entity_id: customerId,
+          customer_id: customerId,
+          details_ar: 'إعادة تعيين سجل فتح جميع الصناديق للعميل',
         });
       }
 

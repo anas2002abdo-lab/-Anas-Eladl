@@ -3177,6 +3177,38 @@ export const api = {
       body: JSON.stringify(body),
     }),
 
+  deleteAdminRewardCampaign: (id: string) =>
+    request<{ ok: boolean }>(`/api/admin/rewards/campaigns/${encodeURIComponent(id)}`, {
+      method: 'DELETE',
+    }),
+
+  searchAdminRewardProducts: (params?: { q?: string; merchant_id?: string; category_id?: string; limit?: number }) => {
+    const qs = new URLSearchParams();
+    if (params?.q?.trim()) qs.set('q', params.q.trim());
+    if (params?.merchant_id?.trim()) qs.set('merchant_id', params.merchant_id.trim());
+    if (params?.category_id?.trim()) qs.set('category_id', params.category_id.trim());
+    if (params?.limit) qs.set('limit', String(params.limit));
+    const suffix = qs.toString() ? `?${qs.toString()}` : '';
+    return request<{
+      ok: boolean;
+      products: Array<{
+        id: string;
+        name_ar: string;
+        name_en: string;
+        merchant_id: string;
+        merchant_name_ar: string;
+        category_id: string;
+        category_name_ar: string;
+        base_price: number;
+        sale_price: number | null;
+        effective_price: number;
+        image_url: string;
+        stock_quantity: number;
+        is_available: boolean;
+      }>;
+    }>(`/api/admin/rewards/products-search${suffix}`, { cache: 'no-store' });
+  },
+
   createAdminRewardBox: (body: Record<string, unknown>) =>
     request<{ ok: boolean; id: string }>('/api/admin/rewards/boxes', {
       method: 'POST',
@@ -3189,10 +3221,22 @@ export const api = {
       body: JSON.stringify(body),
     }),
 
-  deleteAdminRewardBox: (id: string) =>
-    request<{ ok: boolean }>(`/api/admin/rewards/boxes/${encodeURIComponent(id)}`, {
+  deleteAdminRewardBox: (id: string, force = false) =>
+    request<{ ok: boolean }>(`/api/admin/rewards/boxes/${encodeURIComponent(id)}${force ? '?force=1' : ''}`, {
       method: 'DELETE',
     }),
+
+  attachPrizeToRewardBox: (boxId: string, prizeId: string, dropWeight?: number) =>
+    request<{ ok: boolean }>(`/api/admin/rewards/boxes/${encodeURIComponent(boxId)}/prizes`, {
+      method: 'POST',
+      body: JSON.stringify({ prize_id: prizeId, ...(dropWeight !== undefined ? { drop_weight: dropWeight } : {}) }),
+    }),
+
+  detachPrizeFromRewardBox: (boxId: string, prizeId: string) =>
+    request<{ ok: boolean }>(
+      `/api/admin/rewards/boxes/${encodeURIComponent(boxId)}/prizes/${encodeURIComponent(prizeId)}`,
+      { method: 'DELETE' }
+    ),
 
   createAdminRewardPrize: (body: Record<string, unknown>) =>
     request<{ ok: boolean; id: string }>('/api/admin/rewards/prizes', {
@@ -3204,6 +3248,11 @@ export const api = {
     request<{ ok: boolean }>(`/api/admin/rewards/prizes/${encodeURIComponent(id)}`, {
       method: 'PUT',
       body: JSON.stringify(body),
+    }),
+
+  deleteAdminRewardPrize: (id: string, force = false) =>
+    request<{ ok: boolean }>(`/api/admin/rewards/prizes/${encodeURIComponent(id)}${force ? '?force=1' : ''}`, {
+      method: 'DELETE',
     }),
 
   searchAdminRewardCustomers: (q = '') =>
@@ -3222,10 +3271,27 @@ export const api = {
       openings: any[];
     }>(`/api/admin/rewards/customers/${encodeURIComponent(customerId)}`, { cache: 'no-store' }),
 
-  grantAdminReward: (body: { customer_id: string; keys?: number; prize_id?: string; note_ar?: string }) =>
+  grantAdminReward: (body: {
+    customer_id: string;
+    keys?: number;
+    mode?: 'add' | 'set';
+    prize_id?: string;
+    note_ar?: string;
+  }) =>
     request<{ ok: boolean }>('/api/admin/rewards/grant', {
       method: 'POST',
       body: JSON.stringify(body),
+    }),
+
+  deleteAdminCustomerReward: (id: string) =>
+    request<{ ok: boolean }>(`/api/admin/rewards/customer-rewards/${encodeURIComponent(id)}`, {
+      method: 'DELETE',
+    }),
+
+  resetAdminCustomerBoxOpens: (customerId: string, body?: { box_id?: string; clear_pending_only?: boolean }) =>
+    request<{ ok: boolean }>(`/api/admin/rewards/customers/${encodeURIComponent(customerId)}/reset-opens`, {
+      method: 'POST',
+      body: JSON.stringify(body || {}),
     }),
 
   updateCustomerRewardApproval: (id: string, decision: 'approved' | 'rejected') =>

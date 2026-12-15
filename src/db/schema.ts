@@ -1444,3 +1444,223 @@ export const travelBookings = pgTable(
     index('pg_idx_travel_bookings_trip').on(table.travel_trip_id),
   ]
 );
+
+// 14. Otlobha Rewards System («افتحها من اطلبها») — Full Cloud SQL Persistence
+export const rewardsSettings = pgTable('rewards_settings', {
+  id: text('id').primaryKey(),
+  is_enabled: integer('is_enabled').notNull().default(1),
+  system_name_ar: text('system_name_ar').notNull().default('افتحها من اطلبها'),
+  system_name_en: text('system_name_en').notNull().default('Open It by Otlobha'),
+  description_ar: text('description_ar').notNull().default(''),
+  hero_image_url: text('hero_image_url').notNull().default(''),
+  chest_default_image_url: text('chest_default_image_url').notNull().default(''),
+  primary_color: text('primary_color').notNull().default('#A92224'),
+  accent_color: text('accent_color').notNull().default('#D97706'),
+  show_on_home: integer('show_on_home').notNull().default(1),
+  notifications_enabled: integer('notifications_enabled').notNull().default(1),
+  sound_effects_enabled: integer('sound_effects_enabled').notNull().default(1),
+  animations_enabled: integer('animations_enabled').notNull().default(1),
+  starts_at: text('starts_at'),
+  ends_at: text('ends_at'),
+  keys_per_completed_order: integer('keys_per_completed_order').notNull().default(1),
+  bonus_order_threshold: doublePrecision('bonus_order_threshold').notNull().default(200),
+  bonus_keys_on_threshold: integer('bonus_keys_on_threshold').notNull().default(1),
+  max_keys_per_customer: integer('max_keys_per_customer').notNull().default(100),
+  extra_key_rules_json: text('extra_key_rules_json').notNull().default('{}'),
+  updated_at: text('updated_at').notNull().default(''),
+});
+
+export const rewardCampaigns = pgTable('reward_campaigns', {
+  id: text('id').primaryKey(),
+  code: text('code').notNull(),
+  title_ar: text('title_ar').notNull(),
+  description_ar: text('description_ar').notNull().default(''),
+  campaign_type: text('campaign_type').notNull().default('general'),
+  image_url: text('image_url').notNull().default(''),
+  is_active: integer('is_active').notNull().default(1),
+  starts_at: text('starts_at'),
+  ends_at: text('ends_at'),
+  budget_limit: doublePrecision('budget_limit').notNull().default(0),
+  spent_budget: doublePrecision('spent_budget').notNull().default(0),
+  bonus_keys_per_order: integer('bonus_keys_per_order').notNull().default(0),
+  min_order_for_bonus_keys: doublePrecision('min_order_for_bonus_keys').notNull().default(0),
+  target_audience: text('target_audience').notNull().default('all'),
+  target_min_orders: integer('target_min_orders').notNull().default(0),
+  target_inactive_days: integer('target_inactive_days').notNull().default(0),
+  max_participants: integer('max_participants').notNull().default(0),
+  created_at: text('created_at').notNull().default(''),
+  updated_at: text('updated_at').notNull().default(''),
+});
+
+export const rewardBoxes = pgTable('reward_boxes', {
+  id: text('id').primaryKey(),
+  campaign_id: text('campaign_id'),
+  name_ar: text('name_ar').notNull(),
+  description_ar: text('description_ar').notNull().default(''),
+  design_theme: text('design_theme').notNull().default('crimson_gold'),
+  image_url: text('image_url').notNull().default(''),
+  required_keys: integer('required_keys').notNull().default(3),
+  max_opens_per_customer: integer('max_opens_per_customer').notNull().default(0),
+  eligibility_min_orders: integer('eligibility_min_orders').notNull().default(0),
+  target_audience: text('target_audience').notNull().default('all'),
+  starts_at: text('starts_at'),
+  ends_at: text('ends_at'),
+  sort_order: integer('sort_order').notNull().default(0),
+  is_active: integer('is_active').notNull().default(1),
+  total_opens: integer('total_opens').notNull().default(0),
+  created_at: text('created_at').notNull().default(''),
+  updated_at: text('updated_at').notNull().default(''),
+});
+
+export const rewardPrizes = pgTable('reward_prizes', {
+  id: text('id').primaryKey(),
+  campaign_id: text('campaign_id'),
+  name_ar: text('name_ar').notNull(),
+  description_ar: text('description_ar').notNull().default(''),
+  image_url: text('image_url').notNull().default(''),
+  reward_type: text('reward_type').notNull(),
+  value_type: text('value_type').notNull().default('fixed'),
+  discount_value: doublePrecision('discount_value').notNull().default(0),
+  max_discount_cap: doublePrecision('max_discount_cap').notNull().default(0),
+  merchant_id: text('merchant_id'),
+  product_id: text('product_id'),
+  category_id: text('category_id'),
+  gift_item_name_ar: text('gift_item_name_ar').notNull().default(''),
+  upgrade_label_ar: text('upgrade_label_ar').notNull().default(''),
+  service_key: text('service_key').notNull().default(''),
+  total_quantity: integer('total_quantity').notNull().default(0),
+  issued_count: integer('issued_count').notNull().default(0),
+  used_count: integer('used_count').notNull().default(0),
+  budget_limit: doublePrecision('budget_limit').notNull().default(0),
+  spent_budget: doublePrecision('spent_budget').notNull().default(0),
+  min_order_amount: doublePrecision('min_order_amount').notNull().default(0),
+  valid_from: text('valid_from'),
+  valid_until: text('valid_until'),
+  validity_days: integer('validity_days').notNull().default(14),
+  max_uses_per_customer: integer('max_uses_per_customer').notNull().default(1),
+  allow_stacking_with_coupons: integer('allow_stacking_with_coupons').notNull().default(0),
+  target_audience: text('target_audience').notNull().default('all'),
+  auto_apply: integer('auto_apply').notNull().default(0),
+  requires_admin_approval: integer('requires_admin_approval').notNull().default(0),
+  terms_ar: text('terms_ar').notNull().default(''),
+  weight: integer('weight').notNull().default(10),
+  is_active: integer('is_active').notNull().default(1),
+  created_at: text('created_at').notNull().default(''),
+  updated_at: text('updated_at').notNull().default(''),
+});
+
+export const rewardBoxPrizes = pgTable(
+  'reward_box_prizes',
+  {
+    id: text('id').primaryKey(),
+    box_id: text('box_id').notNull(),
+    prize_id: text('prize_id').notNull(),
+    drop_weight: integer('drop_weight').notNull().default(10),
+  },
+  (table) => [index('pg_idx_reward_box_prizes_box').on(table.box_id, table.prize_id)]
+);
+
+export const customerRewardAccounts = pgTable('customer_reward_accounts', {
+  customer_id: text('customer_id').primaryKey(),
+  total_keys_earned: integer('total_keys_earned').notNull().default(0),
+  available_keys: integer('available_keys').notNull().default(0),
+  keys_spent: integer('keys_spent').notNull().default(0),
+  completed_orders_count: integer('completed_orders_count').notNull().default(0),
+  streak_count: integer('streak_count').notNull().default(0),
+  last_order_at: text('last_order_at'),
+  updated_at: text('updated_at').notNull().default(''),
+});
+
+export const rewardKeyLedger = pgTable(
+  'reward_key_ledger',
+  {
+    id: text('id').primaryKey(),
+    customer_id: text('customer_id').notNull(),
+    delta_keys: integer('delta_keys').notNull(),
+    reason_type: text('reason_type').notNull(),
+    reference_order_id: text('reference_order_id'),
+    reference_box_id: text('reference_box_id'),
+    campaign_id: text('campaign_id'),
+    note_ar: text('note_ar').notNull().default(''),
+    created_at: text('created_at').notNull().default(''),
+  },
+  (table) => [index('pg_idx_reward_key_ledger_cust').on(table.customer_id)]
+);
+
+export const customerRewards = pgTable(
+  'customer_rewards',
+  {
+    id: text('id').primaryKey(),
+    customer_id: text('customer_id').notNull(),
+    prize_id: text('prize_id').notNull(),
+    campaign_id: text('campaign_id'),
+    box_id: text('box_id'),
+    opening_id: text('opening_id'),
+    source_type: text('source_type').notNull().default('box_open'),
+    reward_name_ar: text('reward_name_ar').notNull(),
+    reward_description_ar: text('reward_description_ar').notNull().default(''),
+    reward_image_url: text('reward_image_url').notNull().default(''),
+    reward_type: text('reward_type').notNull(),
+    value_type: text('value_type').notNull().default('fixed'),
+    discount_value: doublePrecision('discount_value').notNull().default(0),
+    max_discount_cap: doublePrecision('max_discount_cap').notNull().default(0),
+    merchant_id: text('merchant_id'),
+    product_id: text('product_id'),
+    category_id: text('category_id'),
+    gift_item_name_ar: text('gift_item_name_ar').notNull().default(''),
+    upgrade_label_ar: text('upgrade_label_ar').notNull().default(''),
+    service_key: text('service_key').notNull().default(''),
+    min_order_amount: doublePrecision('min_order_amount').notNull().default(0),
+    allow_stacking_with_coupons: integer('allow_stacking_with_coupons').notNull().default(0),
+    auto_apply: integer('auto_apply').notNull().default(0),
+    terms_ar: text('terms_ar').notNull().default(''),
+    status: text('status').notNull().default('available'),
+    approval_status: text('approval_status').notNull().default('approved'),
+    reserved_order_id: text('reserved_order_id'),
+    used_order_id: text('used_order_id'),
+    applied_discount_amount: doublePrecision('applied_discount_amount').notNull().default(0),
+    expires_at: text('expires_at'),
+    issued_at: text('issued_at').notNull().default(''),
+    used_at: text('used_at'),
+  },
+  (table) => [
+    index('pg_idx_customer_rewards_cust_status').on(table.customer_id, table.status),
+    index('pg_idx_customer_rewards_order').on(table.reserved_order_id),
+  ]
+);
+
+export const rewardBoxOpenings = pgTable(
+  'reward_box_openings',
+  {
+    id: text('id').primaryKey(),
+    idempotency_key: text('idempotency_key'),
+    customer_id: text('customer_id').notNull(),
+    box_id: text('box_id').notNull(),
+    campaign_id: text('campaign_id'),
+    prize_id: text('prize_id').notNull(),
+    customer_reward_id: text('customer_reward_id').notNull(),
+    keys_spent: integer('keys_spent').notNull().default(0),
+    reveal_acknowledged: integer('reveal_acknowledged').notNull().default(0),
+    opened_at: text('opened_at').notNull().default(''),
+  },
+  (table) => [index('pg_idx_reward_box_openings_cust').on(table.customer_id)]
+);
+
+export const rewardAuditLogs = pgTable(
+  'reward_audit_logs',
+  {
+    id: text('id').primaryKey(),
+    actor_id: text('actor_id'),
+    actor_name: text('actor_name').notNull().default(''),
+    actor_role: text('actor_role').notNull().default('system'),
+    action: text('action').notNull(),
+    entity_type: text('entity_type').notNull(),
+    entity_id: text('entity_id'),
+    customer_id: text('customer_id'),
+    details_ar: text('details_ar').notNull().default(''),
+    meta_json: text('meta_json').notNull().default('{}'),
+    created_at: text('created_at').notNull().default(''),
+  },
+  (table) => [index('pg_idx_reward_audit_created').on(table.created_at)]
+);
+

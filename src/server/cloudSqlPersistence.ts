@@ -101,6 +101,16 @@ const SYNCED_TABLES: TableRegistryEntry[] = [
   { name: 'user_sessions', table: schema.userSessions, pkName: 'id', pkColumn: schema.userSessions.id },
   { name: 'push_device_tokens', table: schema.pushDeviceTokens, pkName: 'id', pkColumn: schema.pushDeviceTokens.id },
   { name: 'account_deletion_requests', table: schema.accountDeletionRequests, pkName: 'id', pkColumn: schema.accountDeletionRequests.id },
+  { name: 'rewards_settings', table: schema.rewardsSettings, pkName: 'id', pkColumn: schema.rewardsSettings.id },
+  { name: 'reward_campaigns', table: schema.rewardCampaigns, pkName: 'id', pkColumn: schema.rewardCampaigns.id },
+  { name: 'reward_boxes', table: schema.rewardBoxes, pkName: 'id', pkColumn: schema.rewardBoxes.id },
+  { name: 'reward_prizes', table: schema.rewardPrizes, pkName: 'id', pkColumn: schema.rewardPrizes.id },
+  { name: 'reward_box_prizes', table: schema.rewardBoxPrizes, pkName: 'id', pkColumn: schema.rewardBoxPrizes.id },
+  { name: 'customer_reward_accounts', table: schema.customerRewardAccounts, pkName: 'customer_id', pkColumn: schema.customerRewardAccounts.customer_id },
+  { name: 'reward_key_ledger', table: schema.rewardKeyLedger, pkName: 'id', pkColumn: schema.rewardKeyLedger.id },
+  { name: 'customer_rewards', table: schema.customerRewards, pkName: 'id', pkColumn: schema.customerRewards.id },
+  { name: 'reward_box_openings', table: schema.rewardBoxOpenings, pkName: 'id', pkColumn: schema.rewardBoxOpenings.id },
+  { name: 'reward_audit_logs', table: schema.rewardAuditLogs, pkName: 'id', pkColumn: schema.rewardAuditLogs.id },
 ];
 
 const INITIALIZED_META_KEY = 'initialized_v1';
