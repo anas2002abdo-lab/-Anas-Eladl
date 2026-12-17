@@ -12,7 +12,7 @@ if command -v java >/dev/null 2>&1; then
   fi
 fi
 
-for APP in otlobha_customer otlobha_captain otlobha_merchant; do
+for APP in otlobha_customer otlobha_captain otlobha_merchant otlobha_admin; do
   echo "=== Preparing & Building $APP ==="
   cd "$ROOT_DIR/$APP"
   if [ ! -f android/settings.gradle ] && [ ! -f android/settings.gradle.kts ]; then

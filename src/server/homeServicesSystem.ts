@@ -10,6 +10,7 @@ import {
   saveIdempotentResponse,
   sendIdempotentReplayIfExists,
 } from './idempotency.ts';
+import { notifyServiceProviderRequestWhatsApp } from './whatsappService.ts';
 
 const ALLOWED_IMAGE_MIME_RE = /^data:(image\/(?:jpeg|jpg|png|webp));base64,([A-Za-z0-9+/=\s]+)$/i;
 const MAX_PHOTO_BYTES = 5 * 1024 * 1024; // 5MB
@@ -907,6 +908,19 @@ export function registerHomeServicesRoutes(app: Express, deps: HomeServicesDeps 
         });
       }
 
+      notifyServiceProviderRequestWhatsApp({
+        providerId,
+        categoryId: cat.id,
+        eventType: providerId ? 'service_provider_assigned' : 'service_provider_open_request',
+        referenceId: id,
+        referenceNumber: requestNumber,
+        categoryNameAr: cat.name_ar,
+        customerName,
+        address,
+        preferredTime,
+        description,
+      });
+
       const row = db.prepare('SELECT * FROM home_service_requests WHERE id = ?').get(id) as Record<string, any>;
       const serviceReqPayload = {
         ok: true,
@@ -1403,6 +1417,18 @@ export function registerHomeServicesRoutes(app: Express, deps: HomeServicesDeps 
         bodyAr: `${String(existing.category_name_ar)} — ${String(existing.address)}`,
         category: 'operational',
         deepLink: 'service_provider_requests',
+      });
+      notifyServiceProviderRequestWhatsApp({
+        providerId: nextProviderId,
+        categoryId: String(existing.category_id),
+        eventType: 'service_provider_assigned',
+        referenceId: id,
+        referenceNumber: String(existing.request_number),
+        categoryNameAr: String(existing.category_name_ar),
+        customerName: String(existing.customer_name),
+        address: String(existing.address),
+        preferredTime: String(existing.preferred_time || ''),
+        description: String(existing.description || ''),
       });
     }
 

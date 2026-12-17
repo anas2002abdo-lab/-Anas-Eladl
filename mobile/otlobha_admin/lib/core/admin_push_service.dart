@@ -6,6 +6,7 @@ import 'dart:typed_data';
 import 'package:firebase_core/firebase_core.dart';
 import 'package:firebase_messaging/firebase_messaging.dart';
 import 'package:flutter/foundation.dart';
+import 'package:flutter/services.dart';
 import 'package:flutter_local_notifications/flutter_local_notifications.dart';
 import 'package:shared_preferences/shared_preferences.dart';
 import 'admin_api_client.dart';
@@ -81,6 +82,21 @@ Future<void> otlobhaAdminBackgroundHandler(RemoteMessage message) async {
     if (Firebase.apps.isEmpty) {
       await Firebase.initializeApp();
     }
+    final incomingId = (message.data['notification_id'] ?? message.data['id'] ?? '').toString().trim();
+    if (incomingId.isNotEmpty) {
+      try {
+        final prefs = await SharedPreferences.getInstance();
+        final existingCsv = prefs.getString('otlobha_bg_shown_ids_csv') ?? '';
+        final parts = existingCsv.split(',').where((e) => e.trim().isNotEmpty).toList();
+        if (!parts.contains(incomingId)) {
+          parts.add(incomingId);
+          while (parts.length > 200) {
+            parts.removeAt(0);
+          }
+          await prefs.setString('otlobha_bg_shown_ids_csv', parts.join(','));
+        }
+      } catch (_) {}
+    }
     // When FCM sends a data-only message (or without notification block), display it via local notifications
     // with the proper high-priority channel so it wakes the screen even when the app is terminated.
     if (message.notification == null && message.data.isNotEmpty) {
@@ -145,6 +161,9 @@ class AdminPushNotificationService {
   static const String _prefVibrationKey = 'otlobha_admin_push_vibration_v1';
   static const String _prefSubscribedTopicsKey = 'otlobha_admin_fcm_topics_v1';
   static const String _prefNotifiedAlertsKey = 'otlobha_admin_notified_alerts_v1';
+  static const String _prefBgShownIdsCsvKey = 'otlobha_bg_shown_ids_csv';
+  static const String _prefBgApiBaseUrlKey = 'otlobha_bg_api_base_url';
+  static const MethodChannel _bgChannel = MethodChannel('com.otlobha/background_push');
 
   final FlutterLocalNotificationsPlugin _local = FlutterLocalNotificationsPlugin();
   final Set<String> _notifiedKeys = <String>{};
@@ -181,10 +200,16 @@ class AdminPushNotificationService {
     _initialized = true;
 
     final prefs = await SharedPreferences.getInstance();
+    await prefs.setString(_prefBgApiBaseUrlKey, OtlobhaAdminApi.baseUrl);
     _soundEnabled = prefs.getBool(_prefSoundKey) ?? true;
     _vibrationEnabled = prefs.getBool(_prefVibrationKey) ?? true;
     final savedNotified = prefs.getStringList(_prefNotifiedAlertsKey) ?? const [];
     _notifiedKeys.addAll(savedNotified);
+    final bgCsv = prefs.getString(_prefBgShownIdsCsvKey) ?? '';
+    for (final rawId in bgCsv.split(',')) {
+      final cleanId = rawId.trim();
+      if (cleanId.isNotEmpty) _notifiedKeys.add(cleanId);
+    }
     var savedDevice = prefs.getString(_prefDeviceIdKey);
     if (savedDevice == null || savedDevice.isEmpty) {
       savedDevice = 'adm_${DateTime.now().millisecondsSinceEpoch}_${Random.secure().nextInt(99999)}';
@@ -192,9 +217,72 @@ class AdminPushNotificationService {
     }
     _deviceId = savedDevice;
 
+    await _initNativeBackgroundBridge();
     await _initLocalNotifications();
     await _initFirebaseMessaging();
+    unawaited(scheduleNativeBackgroundSync(fastCheck: false));
     _flushPendingTap();
+  }
+
+  Future<void> _initNativeBackgroundBridge() async {
+    if (kIsWeb || !Platform.isAndroid) return;
+    try {
+      _bgChannel.setMethodCallHandler((MethodCall call) async {
+        if (call.method == 'onBackgroundNotificationTap') {
+          final raw = call.arguments?.toString() ?? '';
+          if (raw.trim().isNotEmpty) {
+            try {
+              final decoded = jsonDecode(raw);
+              if (decoded is Map) {
+                _dispatchTap(Map<String, dynamic>.from(decoded));
+              }
+            } catch (_) {}
+          }
+        }
+      });
+
+      final initialPayload = await _bgChannel
+          .invokeMethod<String>('consumeInitialNotification')
+          .timeout(const Duration(seconds: 3), onTimeout: () => null);
+      if (initialPayload != null && initialPayload.trim().isNotEmpty) {
+        try {
+          final decoded = jsonDecode(initialPayload);
+          if (decoded is Map) {
+            _pendingTap = Map<String, dynamic>.from(decoded);
+          }
+        } catch (_) {}
+      }
+    } catch (_) {}
+  }
+
+  Future<void> scheduleNativeBackgroundSync({bool fastCheck = false}) async {
+    if (kIsWeb || !Platform.isAndroid) return;
+    final cleanBase = OtlobhaAdminApi.baseUrl.trim().replaceAll(RegExp(r'/+$'), '');
+    try {
+      final prefs = await SharedPreferences.getInstance();
+      if (cleanBase.isNotEmpty) {
+        await prefs.setString(_prefBgApiBaseUrlKey, cleanBase);
+      }
+    } catch (_) {}
+    try {
+      await _bgChannel.invokeMethod<void>('scheduleBackgroundSync', <String, dynamic>{
+        'fast_check': fastCheck,
+        'api_base_url': cleanBase,
+        'app': 'admin',
+      }).timeout(const Duration(seconds: 3));
+    } catch (_) {}
+  }
+
+  Future<void> refreshShownIdsFromStorage() async {
+    try {
+      final prefs = await SharedPreferences.getInstance();
+      await prefs.reload();
+      final bgCsv = prefs.getString(_prefBgShownIdsCsvKey) ?? '';
+      for (final rawId in bgCsv.split(',')) {
+        final cleanId = rawId.trim();
+        if (cleanId.isNotEmpty) _notifiedKeys.add(cleanId);
+      }
+    } catch (_) {}
   }
 
   Future<void> _initLocalNotifications() async {
@@ -314,17 +402,55 @@ class AdminPushNotificationService {
   }
 
   Future<void> _markNotified(String key) async {
-    if (key.isEmpty) return;
-    _notifiedKeys.add(key);
+    final cleanKey = key.trim();
+    if (cleanKey.isEmpty) return;
+    _notifiedKeys.add(cleanKey);
     try {
       final prefs = await SharedPreferences.getInstance();
       final list = _notifiedKeys.toList();
-      final trimmed = list.length > 120 ? list.sublist(list.length - 120) : list;
+      final trimmed = list.length > 160 ? list.sublist(list.length - 160) : list;
       _notifiedKeys
         ..clear()
         ..addAll(trimmed);
       await prefs.setStringList(_prefNotifiedAlertsKey, trimmed);
+      final bgCsv = prefs.getString(_prefBgShownIdsCsvKey) ?? '';
+      final bgParts = bgCsv.split(',').map((e) => e.trim()).where((e) => e.isNotEmpty).toList();
+      if (!bgParts.contains(cleanKey)) {
+        bgParts.add(cleanKey);
+        final bgTrimmed = bgParts.length > 200 ? bgParts.sublist(bgParts.length - 200) : bgParts;
+        await prefs.setString(_prefBgShownIdsCsvKey, bgTrimmed.join(','));
+      }
     } catch (_) {}
+  }
+
+  Future<void> syncUnreadNotificationsToStatusBar(List<Map<String, dynamic>> notifications) async {
+    if (notifications.isEmpty) return;
+    await refreshShownIdsFromStorage();
+    for (final n in notifications.take(5)) {
+      final id = (n['id'] ?? '').toString().trim();
+      if (id.isEmpty || _notifiedKeys.contains(id)) continue;
+      final isRead = n['is_read'] == true || n['is_read'] == 1;
+      if (isRead) {
+        await _markNotified(id);
+        continue;
+      }
+      final title = (n['title_ar'] ?? 'تنبيه إداري – اطلبها').toString().trim();
+      final body = (n['body_ar'] ?? '').toString().trim();
+      final cat = (n['category'] ?? 'operational').toString().toLowerCase();
+      final dl = (n['deep_link'] ?? 'notifications').toString();
+      await showSystemAlertNotification(
+        dedupeKey: id,
+        title: title,
+        body: body,
+        urgent: cat == 'alert' || dl.startsWith('order:'),
+        data: {
+          'notification_id': id,
+          'deep_link': dl,
+          'category': cat,
+          if (dl.startsWith('order:')) 'order_id': dl.substring(6).trim(),
+        },
+      );
+    }
   }
 
   Future<bool> showSystemAlertNotification({
@@ -476,6 +602,7 @@ class AdminPushNotificationService {
 
   Future<void> syncTokenToBackend(OtlobhaAdminApi api) async {
     _boundApi = api;
+    unawaited(scheduleNativeBackgroundSync(fastCheck: true));
     final user = api.currentUser;
     if (!api.isAuthenticated || user == null) return;
 

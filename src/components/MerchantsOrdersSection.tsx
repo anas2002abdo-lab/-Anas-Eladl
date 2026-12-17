@@ -1,4 +1,4 @@
-import React, { useEffect, useMemo, useState } from 'react';
+import React, { useEffect, useMemo, useRef, useState } from 'react';
 import {
   Bike,
   Building2,
@@ -18,6 +18,7 @@ import {
   Store,
   Trash2,
   User,
+  UserCheck,
   Wallet,
   X,
 } from 'lucide-react';
@@ -132,6 +133,25 @@ export const MerchantsOrdersSection: React.FC<Props> = ({
   const [merchantDetail, setMerchantDetail] = useState<AdminMerchantDetail | null>(null);
   const [loadingMerchantDetail, setLoadingMerchantDetail] = useState(false);
   const [licenseLightboxUrl, setLicenseLightboxUrl] = useState<string | null>(null);
+  const [dedicatedCaptainsLoading, setDedicatedCaptainsLoading] = useState(false);
+  const [dedicatedCaptainsSaving, setDedicatedCaptainsSaving] = useState(false);
+  const [dedicatedCaptainsCatalog, setDedicatedCaptainsCatalog] = useState<
+    Array<{
+      id: string;
+      full_name: string;
+      phone: string;
+      vehicle_type: string;
+      vehicle_model: string;
+      plate_number: string;
+      availability_status: string;
+      is_store_compatible: boolean;
+      compatibility_reason: string | null;
+    }>
+  >([]);
+  const [dedicatedSelectedIds, setDedicatedSelectedIds] = useState<string[]>([]);
+  const [dedicatedStrictOnly, setDedicatedStrictOnly] = useState(false);
+  const [dedicatedSearch, setDedicatedSearch] = useState('');
+  const dedicatedSectionRef = useRef<HTMLDivElement | null>(null);
 
   const sortedApprovedCaptains = useMemo(() => {
     const score = (avail: string) => (avail === 'available' ? 0 : avail === 'busy' ? 1 : 2);
@@ -359,20 +379,91 @@ export const MerchantsOrdersSection: React.FC<Props> = ({
     onNotify(isAr ? 'تم تأكيد التسليم وترحيل عمولة المنصة تلقائيًا إلى الدفتر المالي المركزي' : 'Delivered & commission posted to ledger');
   };
 
-  const openMerchantDetails = async (m: MerchantRecord) => {
+  const loadAdminMerchantDedicatedCaptains = async (merchantId: string) => {
+    setDedicatedCaptainsLoading(true);
+    try {
+      const res = await api.getMerchantDedicatedCaptains(merchantId);
+      const catalog = Array.isArray(res.captains) ? res.captains : [];
+      const validSet = new Set(catalog.map((c) => c.id));
+      const cleanSelected = Array.isArray(res.dedicated_captain_ids)
+        ? res.dedicated_captain_ids.filter((id) => validSet.has(id))
+        : [];
+      setDedicatedCaptainsCatalog(catalog);
+      setDedicatedSelectedIds(cleanSelected);
+      setDedicatedStrictOnly(Boolean(res.dedicated_captains_only));
+    } catch (err) {
+      onNotify((err as Error).message);
+    } finally {
+      setDedicatedCaptainsLoading(false);
+    }
+  };
+
+  const openMerchantDetails = async (m: MerchantRecord, focusDedicated = false) => {
     setSelectedMerchant(m);
     setMerchantDetail(null);
+    setDedicatedSearch('');
+    setDedicatedStrictOnly(Boolean(m.dedicated_captains_only));
+    setDedicatedSelectedIds(Array.isArray(m.dedicated_captain_ids) ? m.dedicated_captain_ids : []);
     setLoadingMerchantDetail(true);
     try {
-      const detail = (await api.getMerchantDetail(m.id)) as AdminMerchantDetail;
+      const detailPromise = api.getMerchantDetail(m.id) as Promise<AdminMerchantDetail>;
+      const dedicatedPromise =
+        portalMode === 'admin' ? loadAdminMerchantDedicatedCaptains(m.id) : Promise.resolve();
+      const [detail] = await Promise.all([detailPromise, dedicatedPromise]);
       setMerchantDetail(detail);
       if (detail?.merchant) {
         setSelectedMerchant(detail.merchant);
+      }
+      if (focusDedicated) {
+        setTimeout(() => {
+          dedicatedSectionRef.current?.scrollIntoView({ behavior: 'smooth', block: 'center' });
+        }, 80);
       }
     } catch (err) {
       onNotify((err as Error).message);
     } finally {
       setLoadingMerchantDetail(false);
+    }
+  };
+
+  const handleToggleAdminDedicatedCaptain = (captainId: string) => {
+    setDedicatedSelectedIds((prev) => {
+      const exists = prev.includes(captainId);
+      const next = exists ? prev.filter((id) => id !== captainId) : [...prev, captainId];
+      if (!exists && next.length > 0 && !dedicatedStrictOnly) {
+        setDedicatedStrictOnly(true);
+      }
+      return next;
+    });
+  };
+
+  const handleSaveAdminDedicatedCaptains = async () => {
+    if (!selectedMerchant) return;
+    setDedicatedCaptainsSaving(true);
+    try {
+      const validSet = new Set(dedicatedCaptainsCatalog.map((c) => c.id));
+      const cleanIds = dedicatedSelectedIds.filter((id) => validSet.has(id));
+      const res = await api.updateMerchantDedicatedCaptains({
+        merchant_id: selectedMerchant.id,
+        captain_ids: cleanIds,
+        dedicated_captains_only: cleanIds.length > 0 ? dedicatedStrictOnly : false,
+      });
+      setDedicatedSelectedIds(Array.isArray(res.dedicated_captain_ids) ? res.dedicated_captain_ids : []);
+      setDedicatedStrictOnly(Boolean(res.dedicated_captains_only));
+      if (res.merchant) {
+        setSelectedMerchant((prev) => (prev ? { ...prev, ...res.merchant } : prev));
+      }
+      await onRefresh();
+      await loadAdminMerchantDedicatedCaptains(selectedMerchant.id);
+      onNotify(
+        res.dedicated_captains_only
+          ? `تم حفظ ${res.dedicated_captain_ids.length} طيار مخصص وحصر طلبات «${selectedMerchant.business_name_ar}» عليهم فقط ✓`
+          : `تم تحديث الطيارين المخصصين لمتجر «${selectedMerchant.business_name_ar}» بنجاح ✓`
+      );
+    } catch (err) {
+      onNotify((err as Error).message);
+    } finally {
+      setDedicatedCaptainsSaving(false);
     }
   };
 
@@ -1466,6 +1557,12 @@ export const MerchantsOrdersSection: React.FC<Props> = ({
                             GPS: {Number(m.lat).toFixed(4)}, {Number(m.lng).toFixed(4)}
                           </p>
                         )}
+                        {Array.isArray(m.dedicated_captain_ids) && m.dedicated_captain_ids.length > 0 && (
+                          <p className="text-[10px] font-bold text-emerald-700 mt-0.5">
+                            طيارون مخصصون: {m.dedicated_captain_ids.length}
+                            {m.dedicated_captains_only ? ' (حصر حصري ✓)' : ''}
+                          </p>
+                        )}
                       </div>
                     </div>
                   </td>
@@ -1525,6 +1622,15 @@ export const MerchantsOrdersSection: React.FC<Props> = ({
                   </td>
                   <td className="py-2.5 text-end" onClick={(e) => e.stopPropagation()}>
                     <div className="inline-flex items-center justify-end gap-1.5">
+                      <button
+                        type="button"
+                        onClick={() => openMerchantDetails(m, true)}
+                        title={isAr ? 'إدارة الطيارين المخصصين لهذا المتجر' : 'Dedicated Captains'}
+                        className="inline-flex items-center gap-1 px-2.5 py-1.5 bg-emerald-50 hover:bg-emerald-100 text-emerald-700 border border-emerald-200 rounded-lg text-xs font-bold whitespace-nowrap"
+                      >
+                        <UserCheck className="w-3.5 h-3.5" />
+                        <span>{isAr ? 'الطيارون المخصصون' : 'Captains'}</span>
+                      </button>
                       <button
                         type="button"
                         onClick={() => openMerchantDetails(m)}
@@ -1857,6 +1963,134 @@ export const MerchantsOrdersSection: React.FC<Props> = ({
                   </div>
                 </div>
               </div>
+
+              {/* Dedicated Captains Control Card (Admin) */}
+              {portalMode === 'admin' && (
+                <div
+                  ref={dedicatedSectionRef}
+                  className="p-4 rounded-xl border border-emerald-200 bg-emerald-50/40 space-y-3"
+                >
+                  <div className="flex flex-wrap items-center justify-between gap-2 border-b border-emerald-200/70 pb-2.5">
+                    <div className="flex items-center gap-2">
+                      <div className="w-8 h-8 rounded-lg bg-emerald-100 text-emerald-700 flex items-center justify-center shrink-0">
+                        <UserCheck className="w-4 h-4" />
+                      </div>
+                      <div>
+                        <h4 className="text-sm font-extrabold text-slate-900">
+                          التحكم في الطيارين المخصصين لهذا المتجر
+                        </h4>
+                        <p className="text-[11px] text-slate-600">
+                          حدد الطيارين المسموح لهم باستلام طلبات المتجر، ومع تفعيل الحصر لن تصل الطلبات لغيرهم نهائيًا.
+                        </p>
+                      </div>
+                    </div>
+                    <label className="inline-flex items-center gap-2 text-xs font-bold text-slate-800 cursor-pointer bg-white border border-emerald-200 px-3 py-1.5 rounded-xl">
+                      <input
+                        type="checkbox"
+                        checked={dedicatedStrictOnly}
+                        onChange={(e) => setDedicatedStrictOnly(e.target.checked)}
+                        className="accent-emerald-700 w-4 h-4"
+                      />
+                      <span>حصر الطلبات على المخصصين فقط</span>
+                    </label>
+                  </div>
+
+                  <div className="flex flex-wrap items-center justify-between gap-2">
+                    <input
+                      type="text"
+                      value={dedicatedSearch}
+                      onChange={(e) => setDedicatedSearch(e.target.value)}
+                      placeholder="ابحث باسم الطيار أو الهاتف أو اللوحة..."
+                      className="flex-1 min-w-[200px] px-3 py-1.5 bg-white border border-slate-200 rounded-xl text-xs"
+                    />
+                    <span className="text-xs font-bold text-emerald-800 tabular-nums px-2">
+                      المختارون: {dedicatedSelectedIds.length} طيار
+                    </span>
+                    {dedicatedSelectedIds.length > 0 && (
+                      <button
+                        type="button"
+                        disabled={dedicatedCaptainsSaving}
+                        onClick={() => {
+                          setDedicatedSelectedIds([]);
+                          setDedicatedStrictOnly(false);
+                        }}
+                        className="px-3 py-1.5 rounded-xl bg-white hover:bg-slate-100 text-slate-700 border border-slate-200 text-xs font-bold"
+                      >
+                        إلغاء تحديد الكل
+                      </button>
+                    )}
+                    <button
+                      type="button"
+                      disabled={dedicatedCaptainsSaving || dedicatedCaptainsLoading}
+                      onClick={() => void handleSaveAdminDedicatedCaptains()}
+                      className="px-4 py-1.5 rounded-xl bg-emerald-700 hover:bg-emerald-800 disabled:opacity-60 text-white text-xs font-bold"
+                    >
+                      {dedicatedCaptainsSaving ? 'جاري الحفظ...' : 'حفظ الطيارين المخصصين'}
+                    </button>
+                  </div>
+
+                  {dedicatedCaptainsLoading ? (
+                    <p className="text-xs text-slate-500 py-3 text-center">جاري تحميل قائمة الطيارين المعتمدين...</p>
+                  ) : dedicatedCaptainsCatalog.length === 0 ? (
+                    <p className="text-xs text-slate-500 py-3 text-center">لا يوجد طيارون معتمدون حاليًا على المنصة.</p>
+                  ) : (
+                    <div className="grid grid-cols-1 sm:grid-cols-2 lg:grid-cols-3 gap-2 max-h-60 overflow-y-auto p-0.5">
+                      {dedicatedCaptainsCatalog
+                        .filter((cap) => {
+                          const q = dedicatedSearch.trim().toLowerCase();
+                          if (!q) return true;
+                          return (
+                            String(cap.full_name || '').toLowerCase().includes(q) ||
+                            String(cap.phone || '').toLowerCase().includes(q) ||
+                            String(cap.plate_number || '').toLowerCase().includes(q)
+                          );
+                        })
+                        .map((cap) => {
+                          const isChecked = dedicatedSelectedIds.includes(cap.id);
+                          const disabled = !cap.is_store_compatible && !isChecked;
+                          return (
+                            <label
+                              key={cap.id}
+                              className={`flex items-start gap-2 p-2.5 rounded-xl border text-xs transition ${
+                                isChecked
+                                  ? 'bg-white border-emerald-500 shadow-xs'
+                                  : 'bg-white/80 border-slate-200 hover:bg-white'
+                              } ${disabled ? 'opacity-60 cursor-not-allowed' : 'cursor-pointer'}`}
+                            >
+                              <input
+                                type="checkbox"
+                                checked={isChecked}
+                                disabled={disabled}
+                                onChange={() => handleToggleAdminDedicatedCaptain(cap.id)}
+                                className="mt-0.5 accent-emerald-700 w-4 h-4 shrink-0"
+                              />
+                              <div className="min-w-0 flex-1 space-y-0.5">
+                                <div className="flex items-center justify-between gap-1">
+                                  <span className="font-extrabold text-slate-900 truncate">{cap.full_name}</span>
+                                  <span
+                                    className={`text-[10px] font-bold px-1.5 py-0.5 rounded shrink-0 ${
+                                      cap.availability_status === 'available'
+                                        ? 'bg-emerald-100 text-emerald-800'
+                                        : 'bg-slate-200 text-slate-700'
+                                    }`}
+                                  >
+                                    {cap.availability_status === 'available' ? 'متصل' : 'غير متصل'}
+                                  </span>
+                                </div>
+                                <p className="text-[11px] text-slate-600 tabular-nums" dir="ltr">
+                                  {cap.phone} · {cap.plate_number || VEHICLE_LABELS_AR[cap.vehicle_type] || cap.vehicle_type}
+                                </p>
+                                {!cap.is_store_compatible && cap.compatibility_reason && (
+                                  <p className="text-[10px] text-rose-600 font-bold">{cap.compatibility_reason}</p>
+                                )}
+                              </div>
+                            </label>
+                          );
+                        })}
+                    </div>
+                  )}
+                </div>
+              )}
 
               {/* Location & GPS Map */}
               <div className="p-4 rounded-xl border border-slate-200 bg-white space-y-3">

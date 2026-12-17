@@ -14,6 +14,7 @@ import {
   LogOut,
   MapPin,
   Menu,
+  MessageCircle,
   MessageSquare,
   Package,
   Pencil,
@@ -71,6 +72,7 @@ import { StoreReviewsAdminSection } from './components/StoreReviewsAdminSection.
 import { AdminRecipesSection } from './components/AdminRecipesSection.tsx';
 import { AdminRewardsSection } from './components/AdminRewardsSection.tsx';
 import { AdminAutoChatConfigSection } from './components/AdminAutoChatConfigSection.tsx';
+import { AdminWhatsappSection } from './components/AdminWhatsappSection.tsx';
 import { AdminMainCategoriesSection } from './components/AdminMainCategoriesSection.tsx';
 import { PWAInstallButton, OfflineIndicator } from './components/PWAInstallButton.tsx';
 import type { User as FirebaseUser } from 'firebase/auth';
@@ -117,6 +119,13 @@ function isCaptainRoute(pathname: string): boolean {
   return norm === '/captain' || norm.startsWith('/captain/');
 }
 
+function isMerchantRoute(pathname: string, search: string): boolean {
+  const norm = normalizePathname(pathname);
+  if (norm === '/merchant' || norm.startsWith('/merchant/')) return true;
+  const params = new URLSearchParams(search);
+  return params.get('portal') === 'merchant';
+}
+
 function extractPublicStoreSlug(pathname: string, search: string): string | null {
   const storeMatch = pathname.match(/^\/store\/([^/?#]+)/);
   if (storeMatch?.[1]) return decodeURIComponent(storeMatch[1]);
@@ -135,6 +144,8 @@ export default function App() {
     ? 'admin'
     : isCaptainRoute(initialPathname)
     ? 'captain'
+    : isMerchantRoute(initialPathname, initialSearch)
+    ? 'merchant'
     : 'customer';
   const [lang, setLang] = useState<Language>('ar');
   const [portalMode, setPortalMode] = useState<PortalMode>(initialPortal);
@@ -222,6 +233,10 @@ export default function App() {
         setPortalMode('captain');
         return;
       }
+      if (isMerchantRoute(path, search)) {
+        setPortalMode('merchant');
+        return;
+      }
       setPortalMode('customer');
       if (path !== '/' || search !== '' || hash !== '') {
         window.history.replaceState({}, '', '/');
@@ -240,6 +255,34 @@ export default function App() {
   useEffect(() => {
     if (portalMode !== 'captain') return;
     api.getZones().then((z) => setZones(z || [])).catch(() => {});
+  }, [portalMode]);
+
+  useEffect(() => {
+    if (portalMode !== 'merchant') return;
+    let active = true;
+    setActiveTab((prev) => (prev === 'overview' ? 'orders' : prev));
+    (async () => {
+      try {
+        const me = await api.getMe().catch(() => null);
+        if (!active) return;
+        let currentMerchant = merchantSession;
+        if (me?.authenticated && me.user?.actorType === 'merchant') {
+          currentMerchant = me.user as MerchantRecord;
+          setMerchantSession(currentMerchant);
+          try {
+            localStorage.setItem(MERCHANT_SESSION_KEY, JSON.stringify(currentMerchant));
+          } catch {
+            // ignore
+          }
+        }
+        await refreshCore(false, currentMerchant);
+      } catch {
+        // ignore
+      }
+    })();
+    return () => {
+      active = false;
+    };
   }, [portalMode]);
 
   useEffect(() => {
@@ -571,8 +614,8 @@ export default function App() {
 
     items.push({
       id: 'merchant_staff',
-      label: isAr ? 'فريق العمل والصلاحيات' : 'Team & Roles',
-      shortLabel: isAr ? 'الفريق' : 'Team',
+      label: isAr ? 'فريق العمل والطيارون المخصصون' : 'Team & Dedicated Captains',
+      shortLabel: isAr ? 'الفريق والطيارون' : 'Team & Captains',
       icon: Users,
     });
     return items;
@@ -614,6 +657,7 @@ export default function App() {
               { id: 'support', label: isAr ? 'التواصل مع العملاء والدعم' : 'Customer Support', icon: MessageSquare },
               { id: 'auto_chat', label: isAr ? 'رسائل الشات التلقائية' : 'Auto Chat Messages', icon: MessageSquare },
               { id: 'notifications', label: isAr ? 'الإشعارات والحملات' : 'Push Notifications', icon: Bell },
+              { id: 'whatsapp_alerts', label: isAr ? 'إشعارات الواتساب التلقائية' : 'WhatsApp Order Alerts', icon: MessageCircle },
             ],
           },
           {
@@ -699,6 +743,531 @@ export default function App() {
             onNotify={notify}
           />
         </main>
+      </div>
+    );
+  }
+
+  // Dedicated Merchant Control Panel (/merchant or ?portal=merchant)
+  if (portalMode === 'merchant') {
+    const handleMerchantSignOut = async () => {
+      await api.logoutSession().catch(() => {});
+      setMerchantSession(null);
+      try {
+        localStorage.removeItem(MERCHANT_SESSION_KEY);
+      } catch {
+        // ignore
+      }
+      notify(isAr ? 'تم تسجيل الخروج من لوحة التاجر' : 'Signed out from Merchant Portal');
+    };
+
+    const handleToggleMerchantOpen = async () => {
+      if (!merchantSession) return;
+      const nextOpen = !Boolean(merchantSession.is_open_now);
+      try {
+        await api.updateMerchant(merchantSession.id, { is_open_now: nextOpen });
+        const updated = { ...merchantSession, is_open_now: nextOpen };
+        setMerchantSession(updated);
+        try {
+          localStorage.setItem(MERCHANT_SESSION_KEY, JSON.stringify(updated));
+        } catch {
+          // ignore
+        }
+        notify(
+          nextOpen
+            ? isAr
+              ? 'تم فتح المتجر — يستقبل الطلبات وإشعارات الواتساب الآن'
+              : 'Store is now Open'
+            : isAr
+            ? 'تم إغلاق المتجر مؤقتًا — لن تصلك طلبات حتى تعيد فتحه'
+            : 'Store is now Closed'
+        );
+      } catch (err) {
+        notify(err instanceof Error ? err.message : isAr ? 'تعذر تحديث حالة المتجر' : 'Failed to update store status');
+      }
+    };
+
+    const handleSaveMerchantProfile = async (e: React.FormEvent) => {
+      e.preventDefault();
+      if (!merchantSession) return;
+      try {
+        setSavingMerchantProfile(true);
+        await api.updateMerchant(merchantSession.id, merchantProfileForm);
+        const updated = { ...merchantSession, ...merchantProfileForm };
+        setMerchantSession(updated);
+        try {
+          localStorage.setItem(MERCHANT_SESSION_KEY, JSON.stringify(updated));
+        } catch {
+          // ignore
+        }
+        setMerchantProfileModalOpen(false);
+        notify(isAr ? 'تم حفظ بيانات المتجر بنجاح' : 'Store profile saved');
+      } catch (err) {
+        notify(err instanceof Error ? err.message : isAr ? 'تعذر حفظ التعديلات' : 'Failed to save profile');
+      } finally {
+        setSavingMerchantProfile(false);
+      }
+    };
+
+    if (!merchantSession) {
+      return (
+        <div className="min-h-screen bg-slate-50 text-slate-900" dir={isAr ? 'rtl' : 'ltr'}>
+          <OfflineIndicator lang={lang} />
+          {toast && (
+            <div className="fixed top-3 inset-x-4 z-50 max-w-md mx-auto px-4 py-2.5 bg-teal-50 border border-teal-200 text-teal-900 rounded-xl text-xs font-semibold shadow-md flex items-center gap-2">
+              <CheckCircle2 className="w-4 h-4 text-teal-700 shrink-0" />
+              <span>{toast}</span>
+            </div>
+          )}
+          <div className="max-w-5xl mx-auto px-4 py-6">
+            <div className="flex items-center justify-between mb-4">
+              <div className="flex items-center gap-2.5">
+                <img
+                  src="/assets/aistudio/Picsart_25-11-19_14-05-26-471_82d5a262.jpg"
+                  alt="Otlobha Logo"
+                  className="w-10 h-10 rounded-xl bg-white object-contain p-0.5 shadow-sm border border-slate-200"
+                />
+                <div>
+                  <h1 className="text-base font-black text-slate-900">
+                    {isAr ? 'لوحة تحكم التجار والصيدليات – اطلبها' : 'Otlobha Merchant Portal'}
+                  </h1>
+                  <p className="text-xs text-slate-500">
+                    {isAr ? 'إدارة الطلبات والمنتجات والفواتير والروشتات' : 'Manage orders, catalog, and invoices'}
+                  </p>
+                </div>
+              </div>
+              <PWAInstallButton lang={lang} onNotify={notify} />
+            </div>
+
+            <MerchantAuthPortal
+              lang={lang}
+              merchants={merchants}
+              zones={zones}
+              onVerified={(user) => {
+                setMerchantSession(user);
+                try {
+                  localStorage.setItem(MERCHANT_SESSION_KEY, JSON.stringify(user));
+                } catch {
+                  // ignore
+                }
+                setActiveTab('orders');
+                void refreshCore(false, user);
+              }}
+              onRefreshCore={() => refreshCore(false, null)}
+              onNotify={notify}
+            />
+          </div>
+        </div>
+      );
+    }
+
+    const activeMerchantTab = merchantPortalNavItems.some((item) => item.id === activeTab)
+      ? activeTab
+      : 'orders';
+    const activeMerchantNav =
+      merchantPortalNavItems.find((item) => item.id === activeMerchantTab) ?? merchantPortalNavItems[0];
+
+    return (
+      <div className="min-h-screen flex bg-slate-50 text-slate-900" dir={isAr ? 'rtl' : 'ltr'}>
+        <OfflineIndicator lang={lang} />
+        <aside className="hidden md:flex w-64 shrink-0 bg-slate-900 text-slate-100 flex-col border-e border-slate-800">
+          <div className="px-4 py-3.5 border-b border-slate-800 flex items-center gap-2.5">
+            <img
+              src={merchantSession.image_url || '/assets/aistudio/Picsart_25-11-19_14-05-26-471_82d5a262.jpg'}
+              alt={merchantSession.business_name_ar}
+              className="w-10 h-10 rounded-xl bg-white object-cover p-0.5 shadow-sm shrink-0"
+            />
+            <div className="min-w-0 text-start">
+              <div className="text-sm font-black text-white truncate">{merchantSession.business_name_ar}</div>
+              <div className="text-[10px] font-bold text-[#F5A623]">
+                {merchantActivityProfile?.title_ar || (isAr ? 'بوابة التاجر' : 'Merchant Portal')}
+              </div>
+            </div>
+          </div>
+
+          <nav className="flex-1 p-3 space-y-1.5 overflow-y-auto">
+            {merchantPortalNavItems.map((item) => {
+              const Icon = item.icon;
+              const active = activeMerchantTab === item.id;
+              return (
+                <button
+                  key={item.id}
+                  type="button"
+                  onClick={() => setActiveTab(item.id)}
+                  className={`w-full flex items-center gap-3 px-3 py-2.5 rounded-xl text-sm font-medium transition-colors text-start cursor-pointer ${
+                    active ? 'bg-[#A92224] text-white shadow-sm' : 'text-slate-300 hover:bg-slate-800 hover:text-white'
+                  }`}
+                >
+                  <Icon className={`w-4 h-4 shrink-0 ${active ? 'text-[#F5A623]' : ''}`} />
+                  <span className="truncate">{item.label}</span>
+                </button>
+              );
+            })}
+          </nav>
+
+          <div className="p-3 border-t border-slate-800 space-y-2">
+            <button
+              type="button"
+              onClick={() => void handleToggleMerchantOpen()}
+              className={`w-full py-2 px-3 rounded-xl text-xs font-bold transition ${
+                merchantSession.is_open_now
+                  ? 'bg-emerald-600/20 text-emerald-300 border border-emerald-500/40 hover:bg-emerald-600/30'
+                  : 'bg-rose-600/20 text-rose-300 border border-rose-500/40 hover:bg-rose-600/30'
+              }`}
+            >
+              {merchantSession.is_open_now
+                ? isAr
+                  ? '● المتجر مفتوح الآن (اضغط للإغلاق)'
+                  : '● Open Now (Click to Close)'
+                : isAr
+                ? '● المتجر مغلق الآن (اضغط للفتح)'
+                : '● Closed Now (Click to Open)'}
+            </button>
+          </div>
+        </aside>
+
+        {mobileMenuOpen && (
+          <div className="fixed inset-0 z-50 bg-slate-950/60 backdrop-blur-sm flex md:hidden">
+            <aside className="w-72 bg-slate-900 text-slate-100 flex flex-col h-full shadow-2xl relative">
+              <button
+                type="button"
+                onClick={() => setMobileMenuOpen(false)}
+                className="absolute top-4 end-4 p-2 text-slate-400 hover:text-white"
+                aria-label="Close menu"
+              >
+                <X className="w-5 h-5" />
+              </button>
+              <div className="px-4 py-3.5 border-b border-slate-800 flex items-center gap-2.5">
+                <img
+                  src={merchantSession.image_url || '/assets/aistudio/Picsart_25-11-19_14-05-26-471_82d5a262.jpg'}
+                  alt={merchantSession.business_name_ar}
+                  className="w-9 h-9 rounded-lg bg-white object-cover p-0.5"
+                />
+                <span className="text-sm font-bold text-white truncate pe-6">{merchantSession.business_name_ar}</span>
+              </div>
+              <nav className="flex-1 p-3 space-y-1 overflow-y-auto">
+                {merchantPortalNavItems.map((item) => {
+                  const Icon = item.icon;
+                  const active = activeMerchantTab === item.id;
+                  return (
+                    <button
+                      key={item.id}
+                      type="button"
+                      onClick={() => {
+                        setActiveTab(item.id);
+                        setMobileMenuOpen(false);
+                      }}
+                      className={`w-full flex items-center gap-3 px-3 py-2.5 rounded-lg text-sm font-medium text-start ${
+                        active ? 'bg-[#A92224] text-white' : 'text-slate-300 hover:bg-slate-800 hover:text-white'
+                      }`}
+                    >
+                      <Icon className="w-4 h-4 shrink-0" />
+                      <span className="truncate">{item.label}</span>
+                    </button>
+                  );
+                })}
+              </nav>
+            </aside>
+            <div className="flex-1" onClick={() => setMobileMenuOpen(false)} />
+          </div>
+        )}
+
+        <div className="flex-1 min-w-0 flex flex-col">
+          <header className="bg-white border-b border-slate-200 px-4 md:px-6 py-3 flex items-center justify-between gap-3">
+            <div className="flex items-center gap-3 min-w-0">
+              <button
+                type="button"
+                onClick={() => setMobileMenuOpen(true)}
+                className="md:hidden p-2 -ms-2 rounded-lg hover:bg-slate-100 text-slate-700"
+                aria-label="Open menu"
+              >
+                <Menu className="w-5 h-5" />
+              </button>
+              <span className="font-bold text-sm text-slate-800 truncate">{activeMerchantNav?.label || ''}</span>
+            </div>
+
+            <div className="flex items-center gap-2 shrink-0 relative">
+              <button
+                type="button"
+                onClick={() => void handleToggleMerchantOpen()}
+                className={`px-3 py-1.5 rounded-xl text-xs font-bold border transition ${
+                  merchantSession.is_open_now
+                    ? 'bg-emerald-50 text-emerald-700 border-emerald-200 hover:bg-emerald-100'
+                    : 'bg-rose-50 text-rose-700 border-rose-200 hover:bg-rose-100'
+                }`}
+              >
+                {merchantSession.is_open_now ? (isAr ? 'مفتوح' : 'Open') : isAr ? 'مغلق' : 'Closed'}
+              </button>
+
+              <PWAInstallButton lang={lang} onNotify={notify} />
+
+              <div className="relative">
+                <button
+                  type="button"
+                  onClick={() => setHeaderMenuOpen((prev) => !prev)}
+                  className="p-2 rounded-xl bg-slate-100 hover:bg-slate-200 text-slate-700 transition-colors"
+                  aria-label="Merchant settings"
+                >
+                  <Settings className="w-5 h-5" />
+                </button>
+                {headerMenuOpen && (
+                  <div className="absolute end-0 mt-2 w-56 bg-white border border-slate-200 rounded-2xl shadow-xl py-2 z-50 text-xs">
+                    <button
+                      type="button"
+                      onClick={() => {
+                        setMerchantProfileForm({
+                          business_name_ar: merchantSession.business_name_ar || '',
+                          business_name_en: merchantSession.business_name_en || '',
+                          branch_name: (merchantSession as any).branch_name || '',
+                          working_hours: merchantSession.working_hours || '',
+                          description_ar: (merchantSession as any).description_ar || '',
+                          image_url: merchantSession.image_url || '',
+                          cover_image_url: (merchantSession as any).cover_image_url || '',
+                        });
+                        setMerchantProfileModalOpen(true);
+                        setHeaderMenuOpen(false);
+                      }}
+                      className="w-full text-start px-4 py-2.5 hover:bg-slate-50 text-slate-700 font-medium flex items-center gap-2.5"
+                    >
+                      <Pencil className="w-4 h-4 text-slate-500 shrink-0" />
+                      <span>{isAr ? 'تعديل بيانات المتجر' : 'Edit Store Profile'}</span>
+                    </button>
+                    <button
+                      type="button"
+                      onClick={() => {
+                        void refreshCore(false, merchantSession);
+                        setHeaderMenuOpen(false);
+                      }}
+                      className="w-full text-start px-4 py-2.5 hover:bg-slate-50 text-slate-700 font-medium flex items-center gap-2.5"
+                    >
+                      <RefreshCw className="w-4 h-4 text-teal-600 shrink-0" />
+                      <span>{isAr ? 'تحديث الطلبات والبيانات' : 'Refresh'}</span>
+                    </button>
+                    <button
+                      type="button"
+                      onClick={() => {
+                        setLang(isAr ? 'en' : 'ar');
+                        setHeaderMenuOpen(false);
+                      }}
+                      className="w-full text-start px-4 py-2.5 hover:bg-slate-50 text-slate-700 font-medium flex items-center gap-2.5"
+                    >
+                      <Languages className="w-4 h-4 text-slate-500 shrink-0" />
+                      <span>{isAr ? 'English (الإنجليزية)' : 'العربية (Arabic)'}</span>
+                    </button>
+                    <div className="my-1 border-t border-slate-100" />
+                    <button
+                      type="button"
+                      onClick={() => {
+                        setMerchantDeleteModalOpen(true);
+                        setHeaderMenuOpen(false);
+                      }}
+                      className="w-full text-start px-4 py-2.5 hover:bg-rose-50 text-rose-600 font-medium flex items-center gap-2.5"
+                    >
+                      <Trash2 className="w-4 h-4 shrink-0" />
+                      <span>{isAr ? 'حذف حساب المتجر' : 'Delete Account'}</span>
+                    </button>
+                    <button
+                      type="button"
+                      onClick={() => {
+                        void handleMerchantSignOut();
+                        setHeaderMenuOpen(false);
+                      }}
+                      className="w-full text-start px-4 py-2.5 hover:bg-rose-50 text-rose-700 font-semibold flex items-center gap-2.5"
+                    >
+                      <LogOut className="w-4 h-4 shrink-0" />
+                      <span>{isAr ? 'تسجيل الخروج' : 'Sign Out'}</span>
+                    </button>
+                  </div>
+                )}
+              </div>
+            </div>
+          </header>
+
+          {toast && (
+            <div className="mx-6 mt-4 px-4 py-2.5 bg-teal-50 border border-teal-200 text-teal-900 rounded-lg text-xs font-medium flex items-center gap-2">
+              <CheckCircle2 className="w-4 h-4 text-teal-700 shrink-0" />
+              <span>{toast}</span>
+            </div>
+          )}
+
+          <main className="flex-1 p-4 md:p-6 max-w-7xl w-full mx-auto pb-24 md:pb-8">
+            {activeMerchantTab === 'orders' && (
+              <MerchantStoreOrdersView
+                lang={lang}
+                merchant={merchantSession}
+                orders={orders}
+                categories={categories}
+                onRefresh={() => refreshCore(false, merchantSession)}
+                onNotify={notify}
+              />
+            )}
+            {activeMerchantTab === 'merchant_menu' && (
+              <MerchantActivityWorkspace lang={lang} merchant={merchantSession} mode="menu" onNotify={notify} />
+            )}
+            {activeMerchantTab === 'merchant_regulatory' && (
+              <MerchantActivityWorkspace lang={lang} merchant={merchantSession} mode="regulatory" onNotify={notify} />
+            )}
+            {activeMerchantTab === 'merchant_staff' && (
+              <MerchantActivityWorkspace
+                lang={lang}
+                merchant={merchantSession}
+                mode="staff"
+                onMerchantUpdated={(updated) => {
+                  setMerchantSession((prev) => {
+                    const next = prev ? { ...prev, ...updated } : (updated as MerchantRecord);
+                    try {
+                      localStorage.setItem(MERCHANT_SESSION_KEY, JSON.stringify(next));
+                    } catch {
+                      // ignore
+                    }
+                    return next;
+                  });
+                }}
+                onNotify={notify}
+              />
+            )}
+            {activeMerchantTab === 'merchant_excel' && (
+              <MerchantMasterLinkPanel
+                merchantId={merchantSession.id}
+                categories={categories}
+                merchantProducts={[]}
+                initialSubTab="excel"
+                onRefresh={() => void refreshCore(false, merchantSession)}
+                onToast={notify}
+              />
+            )}
+            {activeMerchantTab === 'catalog' && (
+              <CatalogSection
+                lang={lang}
+                merchants={merchants}
+                portalMode="merchant"
+                merchantSession={merchantSession}
+                onRefreshCore={() => refreshCore(false, merchantSession)}
+                onMerchantUpdated={(updated) => {
+                  setMerchantSession((prev) => {
+                    const next = prev ? { ...prev, ...updated } : updated;
+                    try {
+                      localStorage.setItem(MERCHANT_SESSION_KEY, JSON.stringify(next));
+                    } catch {
+                      // ignore
+                    }
+                    return next;
+                  });
+                }}
+                onNotify={notify}
+              />
+            )}
+          </main>
+
+          {/* Mobile Bottom Navigation */}
+          <nav className="md:hidden fixed bottom-0 inset-x-0 bg-white border-t border-slate-200 px-2 py-1.5 flex items-center justify-around z-40">
+            {merchantPortalNavItems.map((item) => {
+              const Icon = item.icon;
+              const active = activeMerchantTab === item.id;
+              return (
+                <button
+                  key={item.id}
+                  type="button"
+                  onClick={() => setActiveTab(item.id)}
+                  className={`flex flex-col items-center gap-0.5 px-2.5 py-1 rounded-xl text-[10px] font-bold ${
+                    active ? 'text-[#A92224]' : 'text-slate-500'
+                  }`}
+                >
+                  <Icon className="w-4 h-4" />
+                  <span>{item.shortLabel}</span>
+                </button>
+              );
+            })}
+          </nav>
+        </div>
+
+        <AccountDeletionModal
+          open={merchantDeleteModalOpen}
+          onClose={() => setMerchantDeleteModalOpen(false)}
+          accountType="merchant"
+          isAr={isAr}
+          onDeleted={(_ref, msg) => {
+            setMerchantDeleteModalOpen(false);
+            setMerchantSession(null);
+            try {
+              localStorage.removeItem(MERCHANT_SESSION_KEY);
+            } catch {
+              // ignore
+            }
+            notify(msg || (isAr ? 'تم حذف حساب المتجر بنجاح' : 'Merchant account deleted'));
+          }}
+        />
+
+        {merchantProfileModalOpen && (
+          <div className="fixed inset-0 z-50 bg-slate-950/60 backdrop-blur-sm flex items-center justify-center p-4">
+            <form
+              onSubmit={handleSaveMerchantProfile}
+              className="bg-white rounded-2xl border border-slate-200 shadow-2xl max-w-md w-full p-5 space-y-3.5"
+            >
+              <div className="flex items-center justify-between border-b border-slate-100 pb-2.5">
+                <h3 className="text-sm font-bold text-slate-900">
+                  {isAr ? 'تعديل بيانات المتجر' : 'Edit Store Profile'}
+                </h3>
+                <button
+                  type="button"
+                  onClick={() => setMerchantProfileModalOpen(false)}
+                  className="p-1.5 rounded-lg hover:bg-slate-100 text-slate-500"
+                >
+                  <X className="w-4 h-4" />
+                </button>
+              </div>
+              <div>
+                <label className="block text-xs font-semibold text-slate-700 mb-1">
+                  {isAr ? 'اسم المتجر بالعربية' : 'Store Name (AR)'}
+                </label>
+                <input
+                  type="text"
+                  value={merchantProfileForm.business_name_ar}
+                  onChange={(e) => setMerchantProfileForm((f) => ({ ...f, business_name_ar: e.target.value }))}
+                  className="w-full px-3 py-2 rounded-xl border border-slate-200 text-xs"
+                  required
+                />
+              </div>
+              <div>
+                <label className="block text-xs font-semibold text-slate-700 mb-1">
+                  {isAr ? 'اسم الفرع' : 'Branch Name'}
+                </label>
+                <input
+                  type="text"
+                  value={merchantProfileForm.branch_name}
+                  onChange={(e) => setMerchantProfileForm((f) => ({ ...f, branch_name: e.target.value }))}
+                  className="w-full px-3 py-2 rounded-xl border border-slate-200 text-xs"
+                />
+              </div>
+              <div>
+                <label className="block text-xs font-semibold text-slate-700 mb-1">
+                  {isAr ? 'مواعيد العمل' : 'Working Hours'}
+                </label>
+                <input
+                  type="text"
+                  value={merchantProfileForm.working_hours}
+                  onChange={(e) => setMerchantProfileForm((f) => ({ ...f, working_hours: e.target.value }))}
+                  className="w-full px-3 py-2 rounded-xl border border-slate-200 text-xs"
+                />
+              </div>
+              <div className="flex items-center justify-end gap-2 pt-2">
+                <button
+                  type="button"
+                  onClick={() => setMerchantProfileModalOpen(false)}
+                  className="px-4 py-2 rounded-xl border border-slate-200 text-xs font-bold text-slate-700"
+                >
+                  {isAr ? 'إلغاء' : 'Cancel'}
+                </button>
+                <button
+                  type="submit"
+                  disabled={savingMerchantProfile}
+                  className="px-4 py-2 rounded-xl bg-[#A92224] text-white text-xs font-bold disabled:opacity-60"
+                >
+                  {savingMerchantProfile ? '...' : isAr ? 'حفظ التغييرات' : 'Save Changes'}
+                </button>
+              </div>
+            </form>
+          </div>
+        )}
       </div>
     );
   }
@@ -1060,6 +1629,9 @@ export default function App() {
               )}
               {activeTab === 'auto_chat' && portalMode === 'admin' && (
                 <AdminAutoChatConfigSection isAr={isAr} onNotify={notify} />
+              )}
+              {activeTab === 'whatsapp_alerts' && portalMode === 'admin' && (
+                <AdminWhatsappSection lang={lang} onNotify={notify} />
               )}
               {activeTab === 'orders' && (
                 <MerchantsOrdersSection

@@ -190,8 +190,24 @@ function ensureFirebaseAdmin(): App | null {
   }
 
   const gac = String(process.env.GOOGLE_APPLICATION_CREDENTIALS || '').trim();
+  let fallbackConfigProjectId = '';
+  if (Boolean(process.env.K_SERVICE)) {
+    try {
+      const cfgPath = path.resolve(process.cwd(), 'firebase-applet-config.json');
+      if (fs.existsSync(cfgPath)) {
+        const cfg = JSON.parse(fs.readFileSync(cfgPath, 'utf8')) as { projectId?: string };
+        fallbackConfigProjectId = String(cfg?.projectId || '').trim();
+      }
+    } catch {
+      // ignore missing/malformed config
+    }
+  }
   const explicitProjectId = String(
-    process.env.FCM_PROJECT_ID || process.env.FIREBASE_PROJECT_ID || process.env.GOOGLE_CLOUD_PROJECT || ''
+    process.env.FCM_PROJECT_ID ||
+      process.env.FIREBASE_PROJECT_ID ||
+      process.env.GOOGLE_CLOUD_PROJECT ||
+      fallbackConfigProjectId ||
+      ''
   ).trim();
   const isAiStudioPreviewProject = /^ais-/i.test(explicitProjectId);
   const canUseAdc =
@@ -912,27 +928,39 @@ export const MAX_NOTIFICATIONS_KEEP = Math.max(
 );
 
 /**
- * Automatically enforces the platform-wide notification cap across the entire `notifications` table,
- * keeping only the newest `maxKeep` notifications (default 20) and deleting all older rows.
+ * Automatically enforces the notification cap **per target_app** across the `notifications` table,
+ * keeping the newest `maxKeep` notifications (default 20) for each app ('customer', 'captain', 'merchant', 'admin', 'all')
+ * so admin SLA alerts never overwrite customer, merchant, or captain notifications.
  */
 export function pruneNotificationsToLimit(maxKeep = MAX_NOTIFICATIONS_KEEP): number {
-  const safeKeep = Number.isFinite(Number(maxKeep)) ? Math.max(0, Math.min(100, Math.floor(Number(maxKeep)))) : MAX_NOTIFICATIONS_KEEP;
+  const safeKeep = Number.isFinite(Number(maxKeep))
+    ? Math.max(0, Math.min(100, Math.floor(Number(maxKeep))))
+    : MAX_NOTIFICATIONS_KEEP;
   try {
     if (safeKeep === 0) {
       const res = db.prepare('DELETE FROM notifications').run();
       return Number(res.changes || 0);
     }
-    const res = db
-      .prepare(
-        `DELETE FROM notifications
-         WHERE id NOT IN (
+    const appTargets = db
+      .prepare('SELECT DISTINCT target_app FROM notifications')
+      .all() as Array<{ target_app?: string }>;
+    let totalDeleted = 0;
+    const delStmt = db.prepare(
+      `DELETE FROM notifications
+       WHERE target_app = ?
+         AND id NOT IN (
            SELECT id FROM notifications
+           WHERE target_app = ?
            ORDER BY datetime(created_at) DESC, rowid DESC
            LIMIT ?
          )`
-      )
-      .run(safeKeep);
-    return Number(res.changes || 0);
+    );
+    for (const row of appTargets) {
+      const tApp = String(row.target_app || '');
+      const res = delStmt.run(tApp, tApp, safeKeep);
+      totalDeleted += Number(res.changes || 0);
+    }
+    return totalDeleted;
   } catch (err) {
     console.warn('[Notifications] Auto-prune warning:', err instanceof Error ? err.message : err);
     return 0;

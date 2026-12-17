@@ -9,6 +9,7 @@ import {
   sendIdempotentReplayIfExists,
 } from './idempotency.ts';
 import { pruneNotificationsToLimit } from './pushService.ts';
+import { notifyCaptainTaskWhatsApp } from './whatsappService.ts';
 
 const MAX_SEATS_PER_CUSTOMER_PER_TRIP = 3;
 const MIN_CANCEL_BEFORE_DEPARTURE_HOURS = 3;
@@ -1065,6 +1066,22 @@ export function registerTravelRoutes(app: Express): void {
 
       if (!booked) {
         return res.status(409).json({ error: 'عدد المقاعد المتاحة لا يكفي لحجزك أو اكتمل عدد الركاب للتو' });
+      }
+
+      if (trip.captain_id) {
+        notifyCaptainTaskWhatsApp({
+          captainId: String(trip.captain_id),
+          eventType: 'travel_booking_captain',
+          referenceType: 'travel_booking',
+          referenceId: bookingId,
+          referenceNumber: ticketNumber,
+          serviceNameAr: `حجز سفر (${String(trip.from_city)} ← ${String(trip.to_city)})`,
+          pickupAddress: String(trip.pickup_location || trip.from_city || ''),
+          dropoffAddress: String(trip.to_city || ''),
+          totalAmount: Number(totalPrice || 0),
+          detailsAr: `العميل: ${customerName} · ${seatsRequested} مقعد · الدفع: ${getPaymentMethodLabelAr(paymentMethod)}`,
+          allowBusy: true,
+        });
       }
 
       const booking = db.prepare('SELECT * FROM travel_bookings WHERE id = ?').get(bookingId) as Record<string, any>;

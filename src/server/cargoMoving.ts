@@ -13,6 +13,10 @@ import {
   saveIdempotentResponse,
   sendIdempotentReplayIfExists,
 } from './idempotency.ts';
+import {
+  broadcastOpenTaskToAvailableCaptainsWhatsApp,
+  notifyCaptainTaskWhatsApp,
+} from './whatsappService.ts';
 
 export type CargoVehicleChoice = 'tricycle' | 'quarter_truck' | 'help_me_choose';
 export type CargoVehicleFinal = 'tricycle' | 'quarter_truck';
@@ -869,6 +873,20 @@ export function registerCargoMovingRoutes(app: Express, deps: CargoMovingDeps = 
         cargo_move: serialized,
       });
 
+      broadcastOpenTaskToAvailableCaptainsWhatsApp({
+        eventType: 'cargo_open_broadcast',
+        referenceType: 'cargo_move',
+        referenceId: id,
+        referenceNumber: requestNumber,
+        serviceType: 'cargo_moving',
+        serviceNameAr: `نقل أشيائك (${finalVehicle === 'quarter_truck' ? 'ربع نقل' : 'تروسيكل'})`,
+        requiredVehicle: finalVehicle || undefined,
+        pickupAddress,
+        dropoffAddress,
+        totalAmount: Number(estimate.estimated_total || 0),
+        detailsAr: itemsDescription || 'طلب نقل أغراض',
+      });
+
       const cargoResponsePayload = {
         ok: true,
         cargo_move: serialized,
@@ -1130,6 +1148,19 @@ export function registerCargoMovingRoutes(app: Express, deps: CargoMovingDeps = 
         bodyAr: `من ${updated.pickup_address} إلى ${updated.dropoff_address} — الإجمالي ${nextFinalTotal} ج.م`,
         category: 'operational',
         extraData: { deep_link: 'parcels', cargo_move_id: id },
+      });
+      notifyCaptainTaskWhatsApp({
+        captainId: nextCaptainId,
+        eventType: 'cargo_assigned_captain',
+        referenceType: 'cargo_move',
+        referenceId: id,
+        referenceNumber: String(updated.request_number),
+        serviceNameAr: 'مهمة نقل أغراض مسندة إليك',
+        pickupAddress: String(updated.pickup_address || ''),
+        dropoffAddress: String(updated.dropoff_address || ''),
+        totalAmount: Number(nextFinalTotal || 0),
+        detailsAr: String(updated.items_description || ''),
+        allowBusy: true,
       });
     }
 

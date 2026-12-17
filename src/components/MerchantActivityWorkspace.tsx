@@ -32,6 +32,7 @@ interface Props {
   lang: Language;
   merchant: MerchantRecord;
   mode: 'menu' | 'regulatory' | 'staff';
+  onMerchantUpdated?: (updated: Partial<MerchantRecord>) => void;
   onNotify: (msg: string) => void;
 }
 
@@ -39,6 +40,7 @@ export const MerchantActivityWorkspace: React.FC<Props> = ({
   lang,
   merchant,
   mode,
+  onMerchantUpdated,
   onNotify,
 }) => {
   const isAr = lang === 'ar';
@@ -83,10 +85,8 @@ export const MerchantActivityWorkspace: React.FC<Props> = ({
   const [newStaffRole, setNewStaffRole] = useState<MerchantStaffRole>('orders_staff');
   const [addingStaff, setAddingStaff] = useState(false);
 
-  // Dedicated Captains State (strictly enabled for anas2002abdo@gmail.com)
-  const canManageDedicatedCaptains =
-    Boolean(merchant.can_manage_dedicated_captains) ||
-    String(merchant.email || '').trim().toLowerCase() === 'anas2002abdo@gmail.com';
+  // Dedicated Captains State
+  const canManageDedicatedCaptains = merchant.can_manage_dedicated_captains !== false;
   const [dedicatedLoading, setDedicatedLoading] = useState(false);
   const [dedicatedSaving, setDedicatedSaving] = useState(false);
   const [dedicatedOnly, setDedicatedOnly] = useState<boolean>(Boolean(merchant.dedicated_captains_only));
@@ -128,15 +128,20 @@ export const MerchantActivityWorkspace: React.FC<Props> = ({
     setDedicatedLoading(true);
     try {
       const res = await api.getMerchantDedicatedCaptains(merchant.id);
+      const catalog = Array.isArray(res.captains) ? res.captains : [];
+      const validIds = new Set(catalog.map((c) => String(c.id)));
+      const cleanSelected = Array.isArray(res.dedicated_captain_ids)
+        ? res.dedicated_captain_ids.filter((id) => validIds.has(id))
+        : [];
       setDedicatedOnly(Boolean(res.dedicated_captains_only));
-      setSelectedDedicatedIds(Array.isArray(res.dedicated_captain_ids) ? res.dedicated_captain_ids : []);
-      setDedicatedCaptainsCatalog(Array.isArray(res.captains) ? res.captains : []);
-    } catch {
-      // Ignore if unauthorized for non-eligible accounts
+      setSelectedDedicatedIds(cleanSelected);
+      setDedicatedCaptainsCatalog(catalog);
+    } catch (err) {
+      onNotify((err as Error).message);
     } finally {
       setDedicatedLoading(false);
     }
-  }, [canManageDedicatedCaptains, merchant.id]);
+  }, [canManageDedicatedCaptains, merchant.id, onNotify]);
 
   const loadWorkspaceProfile = useCallback(async () => {
     try {
@@ -328,22 +333,32 @@ export const MerchantActivityWorkspace: React.FC<Props> = ({
   };
 
   const handleToggleDedicatedCaptain = (captainId: string) => {
-    setSelectedDedicatedIds((prev) =>
-      prev.includes(captainId) ? prev.filter((id) => id !== captainId) : [...prev, captainId]
-    );
+    setSelectedDedicatedIds((prev) => {
+      const exists = prev.includes(captainId);
+      const next = exists ? prev.filter((id) => id !== captainId) : [...prev, captainId];
+      if (!exists && next.length > 0 && !dedicatedOnly) {
+        setDedicatedOnly(true);
+      }
+      return next;
+    });
   };
 
   const handleSaveDedicatedCaptains = async () => {
     if (!canManageDedicatedCaptains) return;
     setDedicatedSaving(true);
     try {
+      const validIdsSet = new Set(dedicatedCaptainsCatalog.map((c) => String(c.id)));
+      const cleanIds = selectedDedicatedIds.filter((id) => validIdsSet.has(id));
       const res = await api.updateMerchantDedicatedCaptains({
         merchant_id: merchant.id,
-        captain_ids: selectedDedicatedIds,
-        dedicated_captains_only: dedicatedOnly,
+        captain_ids: cleanIds,
+        dedicated_captains_only: cleanIds.length > 0 ? dedicatedOnly : false,
       });
       setDedicatedOnly(Boolean(res.dedicated_captains_only));
       setSelectedDedicatedIds(Array.isArray(res.dedicated_captain_ids) ? res.dedicated_captain_ids : []);
+      if (onMerchantUpdated && res.merchant) {
+        onMerchantUpdated(res.merchant);
+      }
       await loadDedicatedCaptains();
       onNotify(
         res.dedicated_captains_only
@@ -852,6 +867,19 @@ export const MerchantActivityWorkspace: React.FC<Props> = ({
             <span className="text-slate-600 font-bold tabular-nums px-2">
               المختارون: {selectedDedicatedIds.length} طيار
             </span>
+            {selectedDedicatedIds.length > 0 && (
+              <button
+                type="button"
+                disabled={dedicatedSaving}
+                onClick={() => {
+                  setSelectedDedicatedIds([]);
+                  setDedicatedOnly(false);
+                }}
+                className="px-3 py-2 rounded-xl border border-slate-200 bg-white hover:bg-slate-50 text-slate-700 font-bold cursor-pointer"
+              >
+                إلغاء التحديد
+              </button>
+            )}
             <button
               type="button"
               disabled={dedicatedSaving}
@@ -864,6 +892,8 @@ export const MerchantActivityWorkspace: React.FC<Props> = ({
 
           {dedicatedLoading ? (
             <p className="text-xs text-slate-500 py-4 text-center">جاري تحميل قائمة الطيارين المعتمدين...</p>
+          ) : dedicatedCaptainsCatalog.length === 0 ? (
+            <p className="text-xs text-slate-500 py-4 text-center">لا يوجد طيارون معتمدون متاحون حاليًا.</p>
           ) : (
             <div className="grid grid-cols-1 md:grid-cols-2 lg:grid-cols-3 gap-2.5 max-h-72 overflow-y-auto p-0.5">
               {dedicatedCaptainsCatalog

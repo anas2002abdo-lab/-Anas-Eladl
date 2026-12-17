@@ -1664,3 +1664,61 @@ export const rewardAuditLogs = pgTable(
   (table) => [index('pg_idx_reward_audit_created').on(table.created_at)]
 );
 
+// 13. WhatsApp Provider Order Alerts & Sender Gateway Tables
+export const whatsappSettings = pgTable('whatsapp_settings', {
+  id: text('id').primaryKey(),
+  is_enabled: integer('is_enabled').notNull().default(0),
+  transport_mode: text('transport_mode').notNull().default('baileys_qr'),
+  sender_phone: text('sender_phone').notNull().default(''),
+  default_country_code: text('default_country_code').notNull().default('20'),
+  respect_provider_availability: integer('respect_provider_availability').notNull().default(1),
+  notify_merchants: integer('notify_merchants').notNull().default(1),
+  notify_captains: integer('notify_captains').notNull().default(1),
+  notify_service_providers: integer('notify_service_providers').notNull().default(1),
+  broadcast_unassigned_captains: integer('broadcast_unassigned_captains').notNull().default(1),
+  max_broadcast_recipients: integer('max_broadcast_recipients').notNull().default(8),
+  meta_phone_number_id: text('meta_phone_number_id').notNull().default(''),
+  meta_access_token: text('meta_access_token').notNull().default(''),
+  meta_template_name: text('meta_template_name').notNull().default(''),
+  meta_language: text('meta_language').notNull().default('ar'),
+  gateway_url: text('gateway_url').notNull().default(''),
+  gateway_token: text('gateway_token').notNull().default(''),
+  merchant_template_ar: text('merchant_template_ar').notNull().default(''),
+  captain_template_ar: text('captain_template_ar').notNull().default(''),
+  service_provider_template_ar: text('service_provider_template_ar').notNull().default(''),
+  updated_by: text('updated_by').notNull().default(''),
+  updated_at: text('updated_at').notNull().default(''),
+});
+
+export const whatsappAuthState = pgTable('whatsapp_auth_state', {
+  key: text('key').primaryKey(),
+  value_json: text('value_json').notNull(),
+  updated_at: text('updated_at').notNull().default(''),
+});
+
+export const whatsappMessageLogs = pgTable(
+  'whatsapp_message_logs',
+  {
+    id: text('id').primaryKey(),
+    event_type: text('event_type').notNull(),
+    recipient_role: text('recipient_role').notNull(),
+    recipient_id: text('recipient_id'),
+    recipient_name: text('recipient_name').notNull().default(''),
+    recipient_phone: text('recipient_phone').notNull().default(''),
+    sender_phone: text('sender_phone').notNull().default(''),
+    reference_type: text('reference_type').notNull().default(''),
+    reference_id: text('reference_id').notNull().default(''),
+    reference_number: text('reference_number').notNull().default(''),
+    message_text: text('message_text').notNull().default(''),
+    status: text('status').notNull().default('sent'),
+    error_message: text('error_message').notNull().default(''),
+    transport_mode: text('transport_mode').notNull().default('baileys_qr'),
+    created_at: text('created_at').notNull().default(''),
+  },
+  (table) => [
+    index('pg_idx_wa_logs_created').on(table.created_at),
+    index('pg_idx_wa_logs_ref').on(table.reference_type, table.reference_id),
+  ]
+);
+
+

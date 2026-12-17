@@ -424,6 +424,8 @@ if manifest_path.exists():
             "android.permission.INTERNET",
             "android.permission.POST_NOTIFICATIONS",
             "android.permission.VIBRATE",
+            "android.permission.WAKE_LOCK",
+            "android.permission.RECEIVE_BOOT_COMPLETED",
         ]
         m_text = m_text.replace('android:usesCleartextTraffic="true"', 'android:usesCleartextTraffic="false"')
         for restricted_perm in (
@@ -437,6 +439,12 @@ if manifest_path.exists():
                 m_text,
                 flags=re.MULTILINE,
             )
+        m_text = re.sub(
+            r'^\s*<service[^>]*android:name="\.OtlobhaBgPushService"[^>]*/>\s*\n?',
+            "",
+            m_text,
+            flags=re.MULTILINE | re.DOTALL,
+        )
 
     perm_lines = []
     for perm in required_permissions:
@@ -502,9 +510,9 @@ if manifest_path.exists():
         if deep_link_blocks:
             m_text = m_text.replace("</activity>", "\n".join(deep_link_blocks) + "\n        </activity>", 1)
 
-    if is_driver_or_merchant and "</application>" in m_text:
+    if "</application>" in m_text:
         bg_components_xml = ""
-        if "OtlobhaBgPushService" not in m_text:
+        if is_driver_or_merchant and "OtlobhaBgPushService" not in m_text:
             bg_components_xml += (
                 '        <service\n'
                 '            android:name=".OtlobhaBgPushService"\n'
@@ -548,7 +556,7 @@ if manifest_path.exists():
     if is_driver_or_merchant:
         print(f"[FCM Android Setup] Patched AndroidManifest.xml with ForegroundService, ExactAlarm, JobService, BootReceiver, channel '{default_channel}', and FLUTTER_NOTIFICATION_CLICK.")
     else:
-        print(f"[FCM Android Setup] Patched AndroidManifest.xml (FCM-only mode, channel '{default_channel}').")
+        print(f"[FCM Android Setup] Patched AndroidManifest.xml (Play-compliant JobService + InexactAlarm + BootReceiver + FCM, channel '{default_channel}').")
 
 # --- 4. Generate Zero-Dependency Native Android Background Notification Engine (OS JobScheduler + BootReceiver + MainActivity Bridge) ---
 expected_pkg_raw = os.environ.get("EXPECTED_PKG", "").strip()
@@ -670,6 +678,9 @@ object OtlobhaBgPollEngine {{
             }}
 
             // 1. Primary endpoint: /api/mobile/notifications/background-poll (supports both logged-in and guest broadcasts)
+            if (APP_ROLE == "admin" && accessToken.isEmpty()) {{
+                return false
+            }}
             val ts = System.currentTimeMillis()
             var resp = httpGet("$apiBase/api/mobile/notifications/background-poll?app=$APP_ROLE&limit=12&_t=$ts", accessToken)
             val needsAuthRefresh = !refreshAttempted && accessToken.isNotEmpty() && refreshToken.isNotEmpty() && (
@@ -700,8 +711,8 @@ object OtlobhaBgPollEngine {{
                 }}
             }}
 
-            // 3. Guest fallback if authenticated token failed on /background-poll
-            if ((resp.code !in 200..299 || resp.body.isNullOrEmpty()) && accessToken.isNotEmpty()) {{
+            // 3. Guest fallback if authenticated token failed on /background-poll (non-admin roles only)
+            if (APP_ROLE != "admin" && (resp.code !in 200..299 || resp.body.isNullOrEmpty()) && accessToken.isNotEmpty()) {{
                 resp = httpGet("$apiBase/api/mobile/notifications/background-poll?app=$APP_ROLE&limit=12&_t=${{System.currentTimeMillis()}}", "")
             }}
 
@@ -1155,6 +1166,10 @@ class OtlobhaBgPushService : Service() {{
 }}
 """
 
+keep_alive_call = """                if (!OtlobhaBgPushService.isRunning) {
+                    OtlobhaBgScheduler.tryStartKeepAliveService(appCtx)
+                }""" if (is_captain or is_merchant) else ""
+
 alarm_receiver_kt = f"""package {pkg_name}
 
 import android.content.BroadcastReceiver
@@ -1179,9 +1194,7 @@ class OtlobhaBgAlarmReceiver : BroadcastReceiver() {{
         val worker = Thread {{
             try {{
                 OtlobhaBgPollEngine.runPollOnce(appCtx)
-                if (!OtlobhaBgPushService.isRunning) {{
-                    OtlobhaBgScheduler.tryStartKeepAliveService(appCtx)
-                }}
+{keep_alive_call}
                 val nextStep = if (step < 15) step + 1 else 15
                 OtlobhaBgScheduler.scheduleFastAlarm(appCtx, nextStep)
             }} catch (e: Throwable) {{
@@ -1205,6 +1218,10 @@ class OtlobhaBgAlarmReceiver : BroadcastReceiver() {{
 }}
 """
 
+job_keep_alive_call = """                    if (!OtlobhaBgPushService.isRunning) {
+                        OtlobhaBgScheduler.tryStartKeepAliveService(appCtx)
+                    }""" if (is_captain or is_merchant) else ""
+
 job_service_kt = f"""package {pkg_name}
 
 import android.app.job.JobParameters
@@ -1223,10 +1240,8 @@ class OtlobhaBgJobService : JobService() {{
             try {{
                 if (!cancelled) {{
                     OtlobhaBgPollEngine.runPollOnce(appCtx)
-                    if (!OtlobhaBgPushService.isRunning) {{
-                        OtlobhaBgScheduler.tryStartKeepAliveService(appCtx)
-                    }}
-                    // Self-heal: revive continuous alarm chain if OEM cleared alarms
+{job_keep_alive_call}
+                    // Self-heal: revive background alarm chain if OEM cleared alarms
                     OtlobhaBgScheduler.scheduleFastAlarm(appCtx, 2)
                 }}
             }} catch (e: Throwable) {{
@@ -1250,6 +1265,42 @@ class OtlobhaBgJobService : JobService() {{
 }}
 """
 
+scheduler_keep_alive_fn = """
+    fun tryStartKeepAliveService(context: Context) {
+        try {
+            val appCtx = context.applicationContext
+            val svcIntent = Intent(appCtx, OtlobhaBgPushService::class.java)
+            if (Build.VERSION.SDK_INT >= Build.VERSION_CODES.O) {
+                appCtx.startForegroundService(svcIntent)
+            } else {
+                appCtx.startService(svcIntent)
+            }
+        } catch (e: Throwable) {
+            // Android 12+ may restrict background FGS start when process was cold; AlarmReceiver & JobService still poll
+        }
+    }
+""" if (is_captain or is_merchant) else """
+    fun tryStartKeepAliveService(context: Context) {
+        // Play-compliant non-FGS mode for Customer & Admin apps: relies on JobScheduler + inexact AllowWhileIdle alarms + FCM.
+    }
+"""
+
+scheduler_alarm_dispatch = """            if (Build.VERSION.SDK_INT >= Build.VERSION_CODES.S) {
+                if (alarmManager.canScheduleExactAlarms()) {
+                    alarmManager.setExactAndAllowWhileIdle(AlarmManager.ELAPSED_REALTIME_WAKEUP, triggerAt, pi)
+                } else {
+                    alarmManager.setAndAllowWhileIdle(AlarmManager.ELAPSED_REALTIME_WAKEUP, triggerAt, pi)
+                }
+            } else if (Build.VERSION.SDK_INT >= Build.VERSION_CODES.M) {
+                alarmManager.setExactAndAllowWhileIdle(AlarmManager.ELAPSED_REALTIME_WAKEUP, triggerAt, pi)
+            } else {
+                alarmManager.set(AlarmManager.ELAPSED_REALTIME_WAKEUP, triggerAt, pi)
+            }""" if (is_captain or is_merchant) else """            if (Build.VERSION.SDK_INT >= Build.VERSION_CODES.M) {
+                alarmManager.setAndAllowWhileIdle(AlarmManager.ELAPSED_REALTIME_WAKEUP, triggerAt, pi)
+            } else {
+                alarmManager.set(AlarmManager.ELAPSED_REALTIME_WAKEUP, triggerAt, pi)
+            }"""
+
 scheduler_kt = f"""package {pkg_name}
 
 import android.annotation.SuppressLint
@@ -1266,21 +1317,7 @@ import android.os.SystemClock
 object OtlobhaBgScheduler {{
     private const val PERIODIC_JOB_ID = 942101
     private const val FAST_ALARM_REQ_CODE = 942109
-
-    fun tryStartKeepAliveService(context: Context) {{
-        try {{
-            val appCtx = context.applicationContext
-            val svcIntent = Intent(appCtx, OtlobhaBgPushService::class.java)
-            if (Build.VERSION.SDK_INT >= Build.VERSION_CODES.O) {{
-                appCtx.startForegroundService(svcIntent)
-            }} else {{
-                appCtx.startService(svcIntent)
-            }}
-        }} catch (e: Throwable) {{
-            // Android 12+ may restrict background FGS start when process was cold; AlarmReceiver & JobService still poll
-        }}
-    }}
-
+{scheduler_keep_alive_fn}
     fun ensureScheduled(context: Context, fastCheck: Boolean = false) {{
         try {{
             val appCtx = context.applicationContext
@@ -1330,23 +1367,15 @@ object OtlobhaBgScheduler {{
             }}
             val pi = PendingIntent.getBroadcast(appCtx, FAST_ALARM_REQ_CODE, intent, flags)
             val triggerAt = SystemClock.elapsedRealtime() + delayMs
-            if (Build.VERSION.SDK_INT >= Build.VERSION_CODES.S) {{
-                if (alarmManager.canScheduleExactAlarms()) {{
-                    alarmManager.setExactAndAllowWhileIdle(AlarmManager.ELAPSED_REALTIME_WAKEUP, triggerAt, pi)
-                }} else {{
-                    alarmManager.setAndAllowWhileIdle(AlarmManager.ELAPSED_REALTIME_WAKEUP, triggerAt, pi)
-                }}
-            }} else if (Build.VERSION.SDK_INT >= Build.VERSION_CODES.M) {{
-                alarmManager.setExactAndAllowWhileIdle(AlarmManager.ELAPSED_REALTIME_WAKEUP, triggerAt, pi)
-            }} else {{
-                alarmManager.set(AlarmManager.ELAPSED_REALTIME_WAKEUP, triggerAt, pi)
-            }}
+{scheduler_alarm_dispatch}
         }} catch (e: Throwable) {{
             // Never crash app on OEM alarm limits
         }}
     }}
 }}
 """
+
+boot_keep_alive = "                OtlobhaBgScheduler.tryStartKeepAliveService(appCtx)" if (is_captain or is_merchant) else ""
 
 boot_receiver_kt = f"""package {pkg_name}
 
@@ -1364,7 +1393,7 @@ class OtlobhaBootReceiver : BroadcastReceiver() {{
             ) {{
                 val appCtx = context.applicationContext
                 OtlobhaBgScheduler.ensureScheduled(appCtx, fastCheck = true)
-                OtlobhaBgScheduler.tryStartKeepAliveService(appCtx)
+{boot_keep_alive}
             }}
         }} catch (e: Throwable) {{
         }}
@@ -1518,31 +1547,25 @@ class MainActivity : FlutterActivity() {{
 }}
 """
 
+(pkg_dir / "OtlobhaBgPollEngine.kt").write_text(poll_engine_kt, encoding="utf-8")
+(pkg_dir / "OtlobhaBgAlarmReceiver.kt").write_text(alarm_receiver_kt, encoding="utf-8")
+(pkg_dir / "OtlobhaBgJobService.kt").write_text(job_service_kt, encoding="utf-8")
+(pkg_dir / "OtlobhaBgScheduler.kt").write_text(scheduler_kt, encoding="utf-8")
+(pkg_dir / "OtlobhaBootReceiver.kt").write_text(boot_receiver_kt, encoding="utf-8")
+
 if is_captain or is_merchant:
-    (pkg_dir / "OtlobhaBgPollEngine.kt").write_text(poll_engine_kt, encoding="utf-8")
     (pkg_dir / "OtlobhaBgPushService.kt").write_text(push_service_kt, encoding="utf-8")
-    (pkg_dir / "OtlobhaBgAlarmReceiver.kt").write_text(alarm_receiver_kt, encoding="utf-8")
-    (pkg_dir / "OtlobhaBgJobService.kt").write_text(job_service_kt, encoding="utf-8")
-    (pkg_dir / "OtlobhaBgScheduler.kt").write_text(scheduler_kt, encoding="utf-8")
-    (pkg_dir / "OtlobhaBootReceiver.kt").write_text(boot_receiver_kt, encoding="utf-8")
     main_kt_path.write_text(main_activity_kt, encoding="utf-8")
     print(f"[FCM Android Setup] Generated Triple-Layer ForegroundService + Exact-Alarm + JobScheduler Background Notification Engine in {pkg_dir} ({pkg_name}) targeting {fallback_api_base}.")
 else:
-    for obsolete_kt in (
-        "OtlobhaBgPollEngine.kt",
-        "OtlobhaBgPushService.kt",
-        "OtlobhaBgAlarmReceiver.kt",
-        "OtlobhaBgJobService.kt",
-        "OtlobhaBgScheduler.kt",
-        "OtlobhaBootReceiver.kt",
-    ):
-        p = pkg_dir / obsolete_kt
-        if p.exists():
-            p.unlink()
+    fgs_kt = pkg_dir / "OtlobhaBgPushService.kt"
+    if fgs_kt.exists():
+        fgs_kt.unlink()
 
     customer_main_kt = f"""package {pkg_name}
 
 import android.content.ContentValues
+import android.content.Context
 import android.content.Intent
 import android.media.MediaScannerConnection
 import android.net.Uri
@@ -1560,13 +1583,17 @@ class MainActivity : FlutterActivity() {{
     private val bgChannelName = "com.otlobha/background_push"
     private val deepLinkChannelName = "com.otlobha.customer/deep_links"
     private val filesChannelName = "com.otlobha/files"
+    private var bgChannel: MethodChannel? = null
     private var deepLinkChannel: MethodChannel? = null
+    private var pendingBgPayload: String? = null
     private var pendingDeepLinkUrl: String? = null
 
     override fun onCreate(savedInstanceState: Bundle?) {{
         super.onCreate(savedInstanceState)
         try {{
+            captureBgPayloadFromIntent(intent, notifyFlutter = false)
             captureDeepLinkFromIntent(intent, notifyFlutter = false)
+            OtlobhaBgScheduler.ensureScheduled(applicationContext, fastCheck = true)
         }} catch (_: Throwable) {{
         }}
     }}
@@ -1575,22 +1602,66 @@ class MainActivity : FlutterActivity() {{
         super.onNewIntent(intent)
         try {{
             setIntent(intent)
+            captureBgPayloadFromIntent(intent, notifyFlutter = true)
             captureDeepLinkFromIntent(intent, notifyFlutter = true)
         }} catch (_: Throwable) {{
         }}
     }}
 
+    override fun onPause() {{
+        super.onPause()
+        try {{
+            OtlobhaBgScheduler.ensureScheduled(applicationContext, fastCheck = true)
+        }} catch (_: Throwable) {{
+        }}
+    }}
+
+    override fun onStop() {{
+        super.onStop()
+        try {{
+            OtlobhaBgScheduler.ensureScheduled(applicationContext, fastCheck = true)
+        }} catch (_: Throwable) {{
+        }}
+    }}
+
+    override fun onDestroy() {{
+        try {{
+            OtlobhaBgScheduler.ensureScheduled(applicationContext, fastCheck = true)
+        }} catch (_: Throwable) {{
+        }}
+        super.onDestroy()
+    }}
+
     override fun configureFlutterEngine(flutterEngine: FlutterEngine) {{
         super.configureFlutterEngine(flutterEngine)
         try {{
-            MethodChannel(flutterEngine.dartExecutor.binaryMessenger, bgChannelName)
-                .setMethodCallHandler {{ call, result ->
+            bgChannel = MethodChannel(flutterEngine.dartExecutor.binaryMessenger, bgChannelName)
+            bgChannel?.setMethodCallHandler {{ call, result ->
+                try {{
                     when (call.method) {{
-                        "consumeInitialNotification" -> result.success(null)
-                        "scheduleBackgroundSync" -> result.success(true)
+                        "consumeInitialNotification" -> {{
+                            val payload = pendingBgPayload
+                            pendingBgPayload = null
+                            result.success(payload)
+                        }}
+                        "scheduleBackgroundSync" -> {{
+                            val apiBase = call.argument<String>("api_base_url")?.trim()
+                            if (!apiBase.isNullOrEmpty()) {{
+                                val prefs = applicationContext.getSharedPreferences(
+                                    OtlobhaBgPollEngine.PREFS_NAME,
+                                    Context.MODE_PRIVATE
+                                )
+                                prefs.edit().putString(OtlobhaBgPollEngine.KEY_API_BASE, apiBase).apply()
+                            }}
+                            OtlobhaBgScheduler.ensureScheduled(applicationContext, fastCheck = true)
+                            result.success(true)
+                        }}
                         else -> result.notImplemented()
                     }}
+                }} catch (_: Throwable) {{
+                    result.success(null)
                 }}
+            }}
             deepLinkChannel = MethodChannel(flutterEngine.dartExecutor.binaryMessenger, deepLinkChannelName)
             deepLinkChannel?.setMethodCallHandler {{ call, result ->
                 when (call.method) {{
@@ -1741,6 +1812,21 @@ class MainActivity : FlutterActivity() {{
         }}
     }}
 
+    private fun captureBgPayloadFromIntent(intent: Intent?, notifyFlutter: Boolean) {{
+        try {{
+            val payload = intent?.getStringExtra(OtlobhaBgPollEngine.EXTRA_PAYLOAD)
+            if (!payload.isNullOrEmpty()) {{
+                intent?.removeExtra(OtlobhaBgPollEngine.EXTRA_PAYLOAD)
+                if (notifyFlutter && bgChannel != null) {{
+                    bgChannel?.invokeMethod("onBackgroundNotificationTap", payload)
+                }} else {{
+                    pendingBgPayload = payload
+                }}
+            }}
+        }} catch (_: Throwable) {{
+        }}
+    }}
+
     private fun captureDeepLinkFromIntent(intent: Intent?, notifyFlutter: Boolean) {{
         val deepUrl = intent?.dataString?.trim() ?: return
         if (deepUrl.startsWith("otlobha://") || deepUrl.contains("/store/")) {{
@@ -1755,5 +1841,5 @@ class MainActivity : FlutterActivity() {{
 }}
 """
     main_kt_path.write_text(customer_main_kt, encoding="utf-8")
-    print(f"[FCM Android Setup] Generated Google Play compliant MainActivity (FCM + deep links + MediaStore downloads) in {pkg_dir} ({pkg_name}).")
+    print(f"[FCM Android Setup] Generated Google Play compliant MainActivity + JobScheduler + InexactAlarm Background Notification Engine in {pkg_dir} ({pkg_name}) targeting {fallback_api_base}.")
 PYEOF

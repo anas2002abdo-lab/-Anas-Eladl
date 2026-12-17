@@ -96,6 +96,14 @@ import {
 } from './src/server/homeServicesSystem.ts';
 import { registerTravelRoutes } from './src/server/travelSystem.ts';
 import {
+  broadcastOpenTaskToAvailableCaptainsWhatsApp,
+  initWhatsappTables,
+  notifyCaptainTaskWhatsApp,
+  notifyMerchantNewOrderWhatsApp,
+  registerWhatsappRoutes,
+  resumeWhatsappSessionOnBoot,
+} from './src/server/whatsappService.ts';
+import {
   assertServiceEnabled,
   DEFAULT_SERVICE_PAUSED_MSG_AR,
   ensureAllPlatformServicesSeeded,
@@ -136,14 +144,12 @@ import {
   canAssignOrReassignOrders,
   closeSocketsForSession,
   compileDelegatedServicesToPermissions,
-  DEDICATED_CAPTAINS_MERCHANT_EMAIL,
   enforceAiOfficeOperatorGuard,
   extractDelegatedServices,
   extractRefreshToken,
   hasAuthPermission,
   isAdminAuth,
   isCustomerAppProductAdmin,
-  isDedicatedCaptainsMerchantEmail,
   isOrderDispatchAdmin,
   isProtectedOwnerEmail,
   issueSessionForUser,
@@ -1228,9 +1234,7 @@ function getOrderDedicatedCaptainRestriction(params: {
   }>;
 
   const restrictedMerchants = merchantRows.filter(
-    (m) =>
-      isDedicatedCaptainsMerchantEmail(m.email != null ? String(m.email) : '') &&
-      Number(m.dedicated_captains_only || 0) === 1
+    (m) => Number(m.dedicated_captains_only || 0) === 1
   );
 
   if (restrictedMerchants.length === 0) {
@@ -1255,7 +1259,10 @@ function getOrderDedicatedCaptainRestriction(params: {
   };
 }
 
-function reconcileAndDispatchSingleOrder(orderId: string): {
+function reconcileAndDispatchSingleOrder(
+  orderId: string,
+  options?: { forceReadyNotify?: boolean }
+): {
   dispatched: boolean;
   waitingForStores?: boolean;
   noCaptain?: boolean;
@@ -1299,6 +1306,9 @@ function reconcileAndDispatchSingleOrder(orderId: string): {
     return { dispatched: false, waitingForStores: true };
   }
 
+  const wasAlreadyReady =
+    !options?.forceReadyNotify &&
+    ['ready_for_pickup', 'pickup_store', 'on_the_way', 'delivered'].includes(String(order.status));
   const nowIso = new Date().toISOString();
   if (['pending_merchant', 'awaiting_quote', 'preparing'].includes(String(order.status))) {
     db.prepare(
@@ -1310,15 +1320,47 @@ function reconcileAndDispatchSingleOrder(orderId: string): {
     const capId = String(order.captain_id);
     const capName = String(order.captain_name || '');
     if (capName) ensureOrderChatStarter(orderId, capName);
+    const nextReadyStatus = String(
+      ['pending_merchant', 'awaiting_quote', 'preparing'].includes(String(order.status))
+        ? 'ready_for_pickup'
+        : order.status
+    );
     broadcastOrderChat(orderId, {
       type: 'order:status',
       order_id: orderId,
-      status: String(
-        ['pending_merchant', 'awaiting_quote', 'preparing'].includes(String(order.status))
-          ? 'ready_for_pickup'
-          : order.status
-      ),
+      status: nextReadyStatus,
     });
+    if (!wasAlreadyReady) {
+      const ordNumReady = String(order.order_number);
+      const anchorReady = getAnchorStoreSection(activeSections);
+      const mNameReady = anchorReady?.merchant_name || String(order.merchant_name || 'المتجر');
+      enqueueSystemPushNotification({
+        targetApp: 'captain',
+        targetZone: String(order.zone_name || 'all'),
+        recipientId: capId,
+        category: 'operational',
+        titleAr: `الطلب جاهز للاستلام الآن #${ordNumReady}`,
+        bodyAr: `تم تجهيز الطلب #${ordNumReady} في ${mNameReady} ويمكنك استلامه الآن.`,
+        deepLink: 'order',
+        orderId,
+        status: 'ready_for_pickup',
+        channelId: 'otlobha_dispatch_channel',
+        sentBy: 'النظام',
+      });
+      notifyCaptainTaskWhatsApp({
+        captainId: capId,
+        eventType: 'order_ready_captain',
+        referenceType: 'order',
+        referenceId: orderId,
+        referenceNumber: ordNumReady,
+        serviceNameAr: `توصيل طلب جاهز من ${mNameReady}`,
+        pickupAddress: mNameReady,
+        dropoffAddress: `${String(order.zone_name || 'المنزلة')}${order.address_landmark ? ` - ${String(order.address_landmark)}` : ''}`,
+        totalAmount: Number(order.total_amount || 0),
+        detailsAr: `الطلب جاهز للاستلام الآن · العميل: ${String(order.customer_name || '')}`,
+        allowBusy: true,
+      });
+    }
     return { dispatched: true, captain_id: capId, captain_name: capName };
   }
 
@@ -1407,6 +1449,19 @@ function reconcileAndDispatchSingleOrder(orderId: string): {
           sentBy: 'النظام',
         });
 
+        notifyCaptainTaskWhatsApp({
+          captainId: winner.captain_id,
+          eventType: 'order_dispatched_captain',
+          referenceType: 'order',
+          referenceId: orderId,
+          referenceNumber: ordNum,
+          serviceNameAr: `توصيل طلب من ${merchantName}`,
+          pickupAddress: merchantName,
+          dropoffAddress: String(order.delivery_address || order.zone_name || 'عنوان العميل'),
+          totalAmount: Number(order.total_amount || 0),
+          detailsAr: `الطلب جاهز للاستلام (${winner.distance_km} كم) · العميل: ${String(order.customer_name || '')}`,
+        });
+
         if (order.customer_id) {
           enqueueSystemPushNotification({
             targetApp: 'customer',
@@ -1482,6 +1537,72 @@ function reconcileAndDispatchSingleOrder(orderId: string): {
     order_number: ordNum,
     merchant_name: merchantName,
   });
+
+  if (!wasAlreadyReady) {
+    const orderTotalReady = Number(order.total_amount || 0);
+    const zoneLabelReady = String(order.zone_name || 'المنزلة');
+    const dropoffReady = `${zoneLabelReady}${order.address_landmark ? ` - ${String(order.address_landmark)}` : ''}`;
+    const custNameReady = String(order.customer_name || 'عميل اطلبها');
+    const isMultiReady = activeSections.length > 1;
+    if (readyRestriction.restricted) {
+      for (const dedicatedCapId of readyRestriction.allowedCaptainIds) {
+        enqueueSystemPushNotification({
+          targetApp: 'captain',
+          targetZone: String(order.zone_name || 'all'),
+          recipientId: dedicatedCapId,
+          category: 'operational',
+          titleAr: isMultiReady ? `طلب مخصص مقسم جاهز للاستلام #${ordNum}` : `طلب مخصص جاهز للاستلام #${ordNum}`,
+          bodyAr: isMultiReady
+            ? `تم تجهيز طلب مقسم (${activeSections.length} متاجر) بقيمة ${orderTotalReady} ج.م في ${zoneLabelReady} — جاهز لطياري المتجر المخصصين.`
+            : `تم تجهيز طلب بقيمة ${orderTotalReady} ج.م من ${merchantName} في ${zoneLabelReady} — جاهز للاستلام.`,
+          deepLink: 'order',
+          orderId,
+          status: 'ready_for_pickup',
+          channelId: 'otlobha_dispatch_channel',
+          sentBy: 'النظام',
+        });
+        notifyCaptainTaskWhatsApp({
+          captainId: dedicatedCapId,
+          eventType: 'order_available_captain',
+          referenceType: 'order',
+          referenceId: orderId,
+          referenceNumber: ordNum,
+          serviceNameAr: isMultiReady ? `طلب متجر مخصص جاهز (${activeSections.length} متاجر)` : `طلب متجر مخصص جاهز (${merchantName})`,
+          pickupAddress: merchantName,
+          dropoffAddress: dropoffReady,
+          totalAmount: orderTotalReady,
+          detailsAr: `تم التجهيز وجاهز للاستلام · العميل: ${custNameReady}`,
+        });
+      }
+    } else {
+      enqueueSystemPushNotification({
+        targetApp: 'captain',
+        targetZone: String(order.zone_name || 'all'),
+        category: 'operational',
+        titleAr: isMultiReady ? `طلب مقسم جاهز للاستلام #${ordNum}` : `طلب جاهز للاستلام #${ordNum}`,
+        bodyAr: isMultiReady
+          ? `تم تجهيز طلب مقسم (${activeSections.length} متاجر) بقيمة ${orderTotalReady} ج.م وجاهز للتوصيل في ${zoneLabelReady}.`
+          : `تم تجهيز الطلب #${ordNum} من ${merchantName} بقيمة ${orderTotalReady} ج.م وجاهز للاستلام في ${zoneLabelReady}.`,
+        deepLink: 'order',
+        orderId,
+        status: 'ready_for_pickup',
+        channelId: 'otlobha_dispatch_channel',
+        sentBy: 'النظام',
+      });
+      broadcastOpenTaskToAvailableCaptainsWhatsApp({
+        eventType: 'order_open_broadcast',
+        referenceType: 'order',
+        referenceId: orderId,
+        referenceNumber: ordNum,
+        serviceType: (anchor?.merchant_type || order.merchant_type) === 'pharmacy' ? 'pharmacy' : 'stores',
+        serviceNameAr: isMultiReady ? `طلب مقسم جاهز (${activeSections.length} متاجر)` : `توصيل طلب جاهز من ${merchantName}`,
+        pickupAddress: merchantName,
+        dropoffAddress: dropoffReady,
+        totalAmount: orderTotalReady,
+        detailsAr: `تم التجهيز وجاهز للاستلام · العميل: ${custNameReady}`,
+      });
+    }
+  }
 
   if (order.customer_id) {
     enqueueSystemPushNotification({
@@ -2837,7 +2958,7 @@ app.patch('/api/captain-docs/:docId', requireAuth, requirePermission('docs.verif
 function sanitizeMerchantRow(m: Record<string, unknown>) {
   const { password_hash: _pw, ...rest } = m;
   const openFlag = Boolean(m.is_open_now);
-  const canManageDedicated = isDedicatedCaptainsMerchantEmail(m.email != null ? String(m.email) : '');
+  const canManageDedicated = String(m.verification_status || '') === 'approved';
   return {
     ...rest,
     is_email_verified: Boolean(m.is_email_verified),
@@ -2846,8 +2967,8 @@ function sanitizeMerchantRow(m: Record<string, unknown>) {
     is_open_now: openFlag,
     is_open: openFlag,
     can_manage_dedicated_captains: canManageDedicated,
-    dedicated_captains_only: canManageDedicated && Number(m.dedicated_captains_only || 0) === 1,
-    dedicated_captain_ids: canManageDedicated ? parseDedicatedCaptainIds(m.dedicated_captain_ids_json) : [],
+    dedicated_captains_only: Number(m.dedicated_captains_only || 0) === 1,
+    dedicated_captain_ids: parseDedicatedCaptainIds(m.dedicated_captain_ids_json),
   };
 }
 
@@ -3155,6 +3276,24 @@ app.patch(
   }
 );
 
+function tryResolveAdminCaptainById(cid: string): Record<string, unknown> | undefined {
+  const clean = String(cid || '').trim();
+  if (!clean.startsWith('cap_admin_')) return undefined;
+  const existingCap = db.prepare('SELECT * FROM captains WHERE id = ?').get(clean) as
+    | Record<string, unknown>
+    | undefined;
+  if (existingCap) return existingCap;
+
+  const admins = db.prepare('SELECT * FROM admin_users WHERE is_active = 1').all() as Array<Record<string, unknown>>;
+  for (const adm of admins) {
+    const expectedCapId = `cap_admin_${String(adm.id || '').replace(/[^a-zA-Z0-9_]/g, '').slice(0, 12)}`;
+    if (expectedCapId === clean) {
+      return ensureSuperAdminCaptainAccount(adm);
+    }
+  }
+  return undefined;
+}
+
 function resolveDedicatedCaptainsMerchant(req: express.Request):
   | { ok: true; merchant: Record<string, unknown> }
   | { ok: false; status: number; error: string } {
@@ -3167,7 +3306,9 @@ function resolveDedicatedCaptainsMerchant(req: express.Request):
     return { ok: false, status: 403, error: 'غير مصرح بالوصول لإعدادات الطيارين المخصصين' };
   }
 
-  const rawRequestedMerId = String(req.query.merchant_id || (req.body as Record<string, unknown> | undefined)?.merchant_id || '').trim();
+  const rawRequestedMerId = String(
+    req.query.merchant_id || (req.body as Record<string, unknown> | undefined)?.merchant_id || ''
+  ).trim();
   let merchant: Record<string, unknown> | undefined;
 
   if (auth.role === 'merchant') {
@@ -3176,31 +3317,24 @@ function resolveDedicatedCaptainsMerchant(req: express.Request):
     }
     merchant = db.prepare('SELECT * FROM merchants WHERE id = ?').get(auth.id) as Record<string, unknown> | undefined;
   } else {
-    if (!isDedicatedCaptainsMerchantEmail(auth.email)) {
-      return {
-        ok: false,
-        status: 403,
-        error: `إدارة الطيارين المخصصين متاحة حصريًا للمتجر صاحب البريد ${DEDICATED_CAPTAINS_MERCHANT_EMAIL}`,
-      };
-    }
     if (rawRequestedMerId) {
-      merchant = db.prepare('SELECT * FROM merchants WHERE id = ?').get(rawRequestedMerId) as Record<string, unknown> | undefined;
-    } else {
+      merchant = db.prepare('SELECT * FROM merchants WHERE id = ?').get(rawRequestedMerId) as
+        | Record<string, unknown>
+        | undefined;
+    } else if (auth.email) {
       merchant = db
         .prepare('SELECT * FROM merchants WHERE LOWER(email) = LOWER(?) LIMIT 1')
-        .get(DEDICATED_CAPTAINS_MERCHANT_EMAIL) as Record<string, unknown> | undefined;
+        .get(auth.email) as Record<string, unknown> | undefined;
+    }
+    if (!merchant && !rawRequestedMerId) {
+      merchant = db
+        .prepare("SELECT * FROM merchants WHERE verification_status = 'approved' ORDER BY created_at DESC LIMIT 1")
+        .get() as Record<string, unknown> | undefined;
     }
   }
 
   if (!merchant) {
     return { ok: false, status: 404, error: 'حساب المتجر غير موجود' };
-  }
-  if (!isDedicatedCaptainsMerchantEmail(merchant.email != null ? String(merchant.email) : '')) {
-    return {
-      ok: false,
-      status: 403,
-      error: `هذه الميزة مفعّلة حصريًا للمتجر المسجّل بالبريد الإلكتروني (${DEDICATED_CAPTAINS_MERCHANT_EMAIL})`,
-    };
   }
   return { ok: true, merchant };
 }
@@ -3215,8 +3349,13 @@ app.get(
       return res.status(target.status).json({ error: target.error });
     }
     const { merchant } = target;
-    const selectedIds = parseDedicatedCaptainIds(merchant.dedicated_captain_ids_json);
-    const selectedSet = new Set(selectedIds);
+    const rawSelectedIds = parseDedicatedCaptainIds(merchant.dedicated_captain_ids_json);
+
+    for (const cid of rawSelectedIds) {
+      if (cid.startsWith('cap_admin_')) {
+        tryResolveAdminCaptainById(cid);
+      }
+    }
 
     const captainRows = db
       .prepare(
@@ -3232,7 +3371,7 @@ app.get(
       .all() as Array<Record<string, unknown>>;
 
     const seenIds = new Set(captainRows.map((c) => String(c.id)));
-    const missingSelected = selectedIds.filter((cid) => !seenIds.has(cid));
+    const missingSelected = rawSelectedIds.filter((cid) => !seenIds.has(cid));
     if (missingSelected.length > 0) {
       const ph = missingSelected.map(() => '?').join(', ');
       const extraRows = db
@@ -3244,8 +3383,31 @@ app.get(
            WHERE id IN (${ph})`
         )
         .all(...missingSelected) as Array<Record<string, unknown>>;
-      captainRows.push(...extraRows);
+      for (const er of extraRows) {
+        if (!seenIds.has(String(er.id))) {
+          captainRows.push(er);
+          seenIds.add(String(er.id));
+        }
+      }
     }
+
+    const validSelectedIds = rawSelectedIds.filter((cid) => seenIds.has(cid));
+    const staleCaptainIdsRemoved = rawSelectedIds.filter((cid) => !seenIds.has(cid));
+    let strictOnly = Number(merchant.dedicated_captains_only || 0) === 1;
+
+    if (staleCaptainIdsRemoved.length > 0) {
+      if (validSelectedIds.length === 0) strictOnly = false;
+      db.prepare(
+        'UPDATE merchants SET dedicated_captain_ids_json = ?, dedicated_captains_only = ? WHERE id = ?'
+      ).run(JSON.stringify(validSelectedIds), strictOnly ? 1 : 0, String(merchant.id));
+      if (isCloudSqlConfigured()) {
+        void syncChangesToCloudSql(db, 'merchant:dedicated_captains_prune', rebuildProductsFtsIndex).catch(
+          () => undefined
+        );
+      }
+    }
+
+    const selectedSet = new Set(validSelectedIds);
 
     const mappedCaptains = captainRows.map((c) => {
       const compat = isCaptainCompatibleWithService(c, 'stores');
@@ -3272,8 +3434,9 @@ app.get(
       ok: true,
       can_manage: true,
       merchant_id: String(merchant.id),
-      dedicated_captains_only: Number(merchant.dedicated_captains_only || 0) === 1,
-      dedicated_captain_ids: selectedIds,
+      dedicated_captains_only: strictOnly,
+      dedicated_captain_ids: validSelectedIds,
+      stale_captain_ids_removed: staleCaptainIdsRemoved,
       captains: mappedCaptains,
     });
   }
@@ -3300,9 +3463,18 @@ app.put(
     }
 
     const cleanIds = parseDedicatedCaptainIds(body.captain_ids);
+    const existingStoredIds = new Set(parseDedicatedCaptainIds(merchant.dedicated_captain_ids_json));
+    const validIds: string[] = [];
+    const removedStaleIds: string[] = [];
     const validatedNames: string[] = [];
 
     if (cleanIds.length > 0) {
+      for (const cid of cleanIds) {
+        if (cid.startsWith('cap_admin_')) {
+          tryResolveAdminCaptainById(cid);
+        }
+      }
+
       const ph = cleanIds.map(() => '?').join(', ');
       const capRows = db
         .prepare(
@@ -3315,6 +3487,10 @@ app.put(
       for (const cid of cleanIds) {
         const cap = capMap.get(cid);
         if (!cap) {
+          if (existingStoredIds.has(cid) || cid.startsWith('cap_admin_')) {
+            removedStaleIds.push(cid);
+            continue;
+          }
           return res.status(404).json({ error: `الطيار المحدد (${cid}) غير موجود` });
         }
         if (String(cap.verification_status || '') !== 'approved') {
@@ -3328,21 +3504,23 @@ app.put(
             error: compat.reason || `الطيار «${String(cap.full_name || cid)}» غير متوافق مع توصيل طلبات المتجر`,
           });
         }
+        validIds.push(String(cap.id));
         validatedNames.push(String(cap.full_name || cid));
       }
     }
 
-    const strictOnly =
+    const requestedStrictOnly =
       body.dedicated_captains_only !== undefined
         ? body.dedicated_captains_only === true ||
           body.dedicated_captains_only === 1 ||
           body.dedicated_captains_only === '1' ||
           body.dedicated_captains_only === 'true'
-        : cleanIds.length > 0;
+        : validIds.length > 0;
+    const strictOnly = validIds.length > 0 ? requestedStrictOnly : false;
 
     db.prepare(
       'UPDATE merchants SET dedicated_captain_ids_json = ?, dedicated_captains_only = ? WHERE id = ?'
-    ).run(JSON.stringify(cleanIds), strictOnly ? 1 : 0, merchantId);
+    ).run(JSON.stringify(validIds), strictOnly ? 1 : 0, merchantId);
 
     const updated = db.prepare('SELECT * FROM merchants WHERE id = ?').get(merchantId) as Record<string, unknown>;
 
@@ -3351,7 +3529,7 @@ app.put(
       merchant_id: merchantId,
       can_manage_dedicated_captains: true,
       dedicated_captains_only: strictOnly,
-      dedicated_captain_ids: cleanIds,
+      dedicated_captain_ids: validIds,
       updated_at: new Date().toISOString(),
     });
 
@@ -3361,7 +3539,7 @@ app.put(
       action: 'MERCHANT_DEDICATED_CAPTAINS_UPDATED',
       entity_type: 'merchants',
       entity_id: merchantId,
-      details: `تحديث الطيارين المخصصين لمتجر (${String(merchant.business_name_ar)}): ${cleanIds.length > 0 ? validatedNames.join('، ') : 'بدون طيارين'} | الحصر الحصري: ${strictOnly ? 'مفعّل' : 'متوقف'}`,
+      details: `تحديث الطيارين المخصصين لمتجر (${String(merchant.business_name_ar)}): ${validIds.length > 0 ? validatedNames.join('، ') : 'بدون طيارين'} | الحصر الحصري: ${strictOnly ? 'مفعّل' : 'متوقف'}${removedStaleIds.length > 0 ? ` | تم تنظيف معرفات قديمة: ${removedStaleIds.join('، ')}` : ''}`,
     });
 
     res.json({
@@ -3369,7 +3547,8 @@ app.put(
       can_manage: true,
       merchant_id: merchantId,
       dedicated_captains_only: strictOnly,
-      dedicated_captain_ids: cleanIds,
+      dedicated_captain_ids: validIds,
+      removed_stale_ids: removedStaleIds,
       merchant: sanitizeMerchantRow(updated),
     });
   }
@@ -4737,13 +4916,7 @@ app.post('/api/orders', allowAnyUserOrGuest, (req, res) => {
     order_id: id,
     status: initialStatus,
   });
-  const singleOrderRestriction = getOrderDedicatedCaptainRestriction({
-    merchantId: merchant_id ? String(merchant_id) : null,
-  });
-  const liveCapRoomsOrder = singleOrderRestriction.restricted
-    ? singleOrderRestriction.allowedCaptainIds.map((cid) => `captain:${cid}`)
-    : Array.from(chatRooms.keys()).filter((k) => k.startsWith('captain:'));
-  broadcastToRooms([`merchant:${String(merchant_id)}`, 'admin:all', ...liveCapRoomsOrder], {
+  broadcastToRooms([...(merchant_id ? [`merchant:${String(merchant_id)}`] : []), 'admin:all'], {
     type: 'order:created',
     order_id: id,
     order_number: orderNum,
@@ -4768,36 +4941,8 @@ app.post('/api/orders', allowAnyUserOrGuest, (req, res) => {
     });
   }
 
-  if (singleOrderRestriction.restricted) {
-    for (const dedicatedCapId of singleOrderRestriction.allowedCaptainIds) {
-      enqueueSystemPushNotification({
-        targetApp: 'captain',
-        targetZone: String(zone.name_ar || 'all'),
-        recipientId: dedicatedCapId,
-        category: 'operational',
-        titleAr: `طلب مخصص متاح #${orderNum}`,
-        bodyAr: `طلب جديد بقيمة ${finalTotal} ج.م من ${String(merchant.business_name_ar)} متاح لطياري المتجر المخصصين في ${String(zone.name_ar)}.`,
-        deepLink: 'order',
-        orderId: id,
-        status: initialStatus,
-        channelId: 'otlobha_dispatch_channel',
-        sentBy: 'النظام',
-      });
-    }
-  } else {
-    enqueueSystemPushNotification({
-      targetApp: 'captain',
-      targetZone: String(zone.name_ar || 'all'),
-      category: 'operational',
-      titleAr: `طلب جديد متاح #${orderNum}`,
-      bodyAr: `طلب جديد بقيمة ${finalTotal} ج.م من ${String(merchant.business_name_ar)} متاح في ${String(zone.name_ar)}.`,
-      deepLink: 'order',
-      orderId: id,
-      status: initialStatus,
-      channelId: 'otlobha_dispatch_channel',
-      sentBy: 'النظام',
-    });
-  }
+  // Captains are NOT notified here while the order is still pending merchant confirmation/preparation.
+  // Captain notifications & smart dispatch trigger only once the merchant marks the order ready_for_pickup.
 
   if (merchant_id) {
     const storeItemCount = Array.isArray(sanitizedItems) ? sanitizedItems.length : 0;
@@ -4827,6 +4972,21 @@ app.post('/api/orders', allowAnyUserOrGuest, (req, res) => {
       status: initialStatus,
       channelId: 'otlobha_dispatch_channel',
       sentBy: 'النظام',
+    });
+
+    notifyMerchantNewOrderWhatsApp({
+      merchantId: String(merchant_id),
+      orderId: id,
+      orderNumber: orderNum,
+      customerName: resolvedCustName,
+      customerPhone: resolvedCustPhone,
+      zoneName: String(zone.name_ar || 'المنزلة'),
+      totalAmount: resolvedSubtotal,
+      paymentMethod: paymentSummaryAr,
+      itemsSummary:
+        storeItemCount > 0
+          ? `${storeItemCount} صنف · العنوان: ${finalAddressLandmark}`
+          : `${resolvedChannel === 'pharmacy_prescription' ? 'طلب روشتة طبية' : 'طلب مخصص'} · ${finalAddressLandmark}`,
     });
   }
 
@@ -5464,14 +5624,8 @@ function handleBundleOrder(req: express.Request, res: express.Response) {
     order_id: orderId,
     status: unifiedStatus,
   });
-  const bundleRestriction = getOrderDedicatedCaptainRestriction({
-    merchantIds: preparedStores.map((p) => String(p.merchant.id || '')),
-  });
-  const liveCapRoomsBundle = bundleRestriction.restricted
-    ? bundleRestriction.allowedCaptainIds.map((cid) => `captain:${cid}`)
-    : Array.from(chatRooms.keys()).filter((k) => k.startsWith('captain:'));
   const bundleMerchantRooms = preparedStores.map((p) => `merchant:${String(p.merchant.id)}`);
-  broadcastToRooms([...bundleMerchantRooms, 'admin:all', ...liveCapRoomsBundle], {
+  broadcastToRooms([...bundleMerchantRooms, 'admin:all'], {
     type: 'order:created',
     order_id: orderId,
     order_number: orderNum,
@@ -5497,40 +5651,7 @@ function handleBundleOrder(req: express.Request, res: express.Response) {
     });
   }
 
-  if (bundleRestriction.restricted) {
-    for (const dedicatedCapId of bundleRestriction.allowedCaptainIds) {
-      enqueueSystemPushNotification({
-        targetApp: 'captain',
-        targetZone: String(zone.name_ar || 'all'),
-        recipientId: dedicatedCapId,
-        category: 'operational',
-        titleAr: isMultiStore ? `طلب مخصص مقسم متاح #${orderNum}` : `طلب مخصص متاح #${orderNum}`,
-        bodyAr: isMultiStore
-          ? `طلب مقسم (${preparedStores.length} متاجر) بقيمة ${combinedFinalTotal} ج.م متاح لطياري المتجر المخصصين في ${String(zone.name_ar)}.`
-          : `طلب جديد بقيمة ${combinedFinalTotal} ج.م من ${String(anchorStore.merchant.business_name_ar)} متاح لطياري المتجر المخصصين في ${String(zone.name_ar)}.`,
-        deepLink: 'order',
-        orderId: orderId,
-        status: unifiedStatus,
-        channelId: 'otlobha_dispatch_channel',
-        sentBy: 'النظام',
-      });
-    }
-  } else {
-    enqueueSystemPushNotification({
-      targetApp: 'captain',
-      targetZone: String(zone.name_ar || 'all'),
-      category: 'operational',
-      titleAr: isMultiStore ? `طلب مقسم متاح #${orderNum}` : `طلب جديد متاح #${orderNum}`,
-      bodyAr: isMultiStore
-        ? `طلب مقسم (${preparedStores.length} متاجر) بقيمة ${combinedFinalTotal} ج.م متاح للكباتن في ${String(zone.name_ar)}.`
-        : `طلب جديد بقيمة ${combinedFinalTotal} ج.م من ${String(anchorStore.merchant.business_name_ar)} متاح في ${String(zone.name_ar)}.`,
-      deepLink: 'order',
-      orderId: orderId,
-      status: unifiedStatus,
-      channelId: 'otlobha_dispatch_channel',
-      sentBy: 'النظام',
-    });
-  }
+  // Captains are NOT notified at bundle order creation; they are notified/dispatched only once merchants mark ready_for_pickup.
 
   // Notify EACH merchant separately with ONLY their own isolated items count & subtotal (never leaking other stores' items/totals)
   const bundlePaymentSummaryAr =
@@ -5563,6 +5684,21 @@ function handleBundleOrder(req: express.Request, res: express.Response) {
       status: p.initialStatus,
       channelId: 'otlobha_dispatch_channel',
       sentBy: 'النظام',
+    });
+
+    notifyMerchantNewOrderWhatsApp({
+      merchantId: storeMerchantId,
+      orderId: orderId,
+      orderNumber: orderNum,
+      customerName: resolvedCustName,
+      customerPhone: resolvedCustPhone,
+      zoneName: String(zone.name_ar || 'المنزلة'),
+      totalAmount: p.subtotal,
+      paymentMethod: bundlePaymentSummaryAr,
+      itemsSummary:
+        myItemsCount > 0
+          ? `${myItemsCount} صنف · العنوان: ${finalAddressLandmark}`
+          : `${p.channel === 'pharmacy_prescription' || p.channel === 'prescription' ? 'طلب روشتة طبية' : 'طلب مخصص'} · ${finalAddressLandmark}`,
     });
   }
 
@@ -6133,6 +6269,7 @@ app.patch(
     notifyBody = `أعلن متجر ${String(order.merchant_name)} أن الطلب جاهز الآن للاستلام والتوصيل.`;
   }
 
+  const wasAlreadyReadyLegacy = ['ready_for_pickup', 'pickup_store', 'on_the_way', 'delivered'].includes(String(order.status));
   const canAssignCaptain = canAssignOrReassignOrders(auth);
   let captainId = order.captain_id as string | null;
   let captainName = order.captain_name as string | null;
@@ -6205,13 +6342,6 @@ app.patch(
           captain_name: captainName,
           distance_km: dispatch.winner.distance_km,
         });
-      } else if (nextStatus === 'ready_for_pickup') {
-        broadcastToRooms(['admins', 'admin:all'], {
-          type: 'ORDER_READY_FOR_DISPATCH',
-          order_id: id,
-          order_number: String(order.order_number),
-          merchant_name: String(order.merchant_name || ''),
-        });
       }
     }
   }
@@ -6271,20 +6401,107 @@ app.patch(
     });
   }
 
-  if (captainId && captainId !== (order.captain_id || null) && nextStatus !== 'cancelled') {
+  if (captainId && (captainId !== (order.captain_id || null) || (nextStatus === 'ready_for_pickup' && !wasAlreadyReadyLegacy)) && nextStatus !== 'cancelled') {
     enqueueSystemPushNotification({
       targetApp: 'captain',
       targetZone: String(order.zone_name || 'all'),
       recipientId: String(captainId),
       category: 'operational',
-      titleAr: `طلب جديد مسند إليك #${String(order.order_number)}`,
-      bodyAr: `تم إسناد الطلب #${String(order.order_number)} من ${String(order.merchant_name || 'المتجر')} إليك — يرجى التوجه للاستلام.`,
+      titleAr: nextStatus === 'ready_for_pickup'
+        ? `الطلب جاهز للاستلام الآن #${String(order.order_number)}`
+        : `طلب جديد مسند إليك #${String(order.order_number)}`,
+      bodyAr: nextStatus === 'ready_for_pickup'
+        ? `الطلب #${String(order.order_number)} من ${String(order.merchant_name || 'المتجر')} جاهز الآن — يرجى التوجه للاستلام.`
+        : `تم إسناد الطلب #${String(order.order_number)} من ${String(order.merchant_name || 'المتجر')} إليك.`,
       deepLink: 'order',
       orderId: id,
       status: String(nextStatus),
       channelId: 'otlobha_dispatch_channel',
       sentBy: 'النظام',
     });
+    notifyCaptainTaskWhatsApp({
+      captainId: String(captainId),
+      eventType: 'order_assigned_captain',
+      referenceType: 'order',
+      referenceId: id,
+      referenceNumber: String(order.order_number),
+      serviceNameAr: `توصيل طلب من ${String(order.merchant_name || 'المتجر')}`,
+      pickupAddress: String(order.merchant_name || 'المتجر'),
+      dropoffAddress: String(order.delivery_address || order.zone_name || 'عنوان العميل'),
+      totalAmount: Number(nextTotal || order.total_amount || 0),
+      detailsAr: `تم تجهيز الطلب وإسناده إليك للاستلام`,
+      allowBusy: true,
+    });
+  } else if (!captainId && nextStatus === 'ready_for_pickup' && !wasAlreadyReadyLegacy) {
+    const legacyRestriction = getOrderDedicatedCaptainRestriction({ orderId: id });
+    const liveCapRoomsLegacy = legacyRestriction.restricted
+      ? legacyRestriction.allowedCaptainIds.map((cid) => `captain:${cid}`)
+      : Array.from(chatRooms.keys()).filter((k) => k.startsWith('captain:'));
+    broadcastToRooms(['admins', 'admin:all', ...liveCapRoomsLegacy], {
+      type: 'ORDER_READY_FOR_DISPATCH',
+      order_id: id,
+      order_number: String(order.order_number),
+      merchant_name: String(order.merchant_name || ''),
+    });
+    const ordNumLeg = String(order.order_number);
+    const mNameLeg = String(order.merchant_name || 'المتجر');
+    const zoneLeg = String(order.zone_name || 'المنزلة');
+    const dropLeg = `${zoneLeg}${order.address_landmark ? ` - ${String(order.address_landmark)}` : ''}`;
+    const totalLeg = Number(nextTotal || order.total_amount || 0);
+    if (legacyRestriction.restricted) {
+      for (const dedicatedCapId of legacyRestriction.allowedCaptainIds) {
+        enqueueSystemPushNotification({
+          targetApp: 'captain',
+          targetZone: String(order.zone_name || 'all'),
+          recipientId: dedicatedCapId,
+          category: 'operational',
+          titleAr: `طلب مخصص جاهز للاستلام #${ordNumLeg}`,
+          bodyAr: `تم تجهيز طلب بقيمة ${totalLeg} ج.م من ${mNameLeg} في ${zoneLeg} — جاهز للاستلام.`,
+          deepLink: 'order',
+          orderId: id,
+          status: 'ready_for_pickup',
+          channelId: 'otlobha_dispatch_channel',
+          sentBy: 'النظام',
+        });
+        notifyCaptainTaskWhatsApp({
+          captainId: dedicatedCapId,
+          eventType: 'order_available_captain',
+          referenceType: 'order',
+          referenceId: id,
+          referenceNumber: ordNumLeg,
+          serviceNameAr: `طلب متجر مخصص جاهز (${mNameLeg})`,
+          pickupAddress: mNameLeg,
+          dropoffAddress: dropLeg,
+          totalAmount: totalLeg,
+          detailsAr: `تم التجهيز وجاهز للاستلام · العميل: ${String(order.customer_name || '')}`,
+        });
+      }
+    } else {
+      enqueueSystemPushNotification({
+        targetApp: 'captain',
+        targetZone: String(order.zone_name || 'all'),
+        category: 'operational',
+        titleAr: `طلب جاهز للاستلام #${ordNumLeg}`,
+        bodyAr: `تم تجهيز الطلب #${ordNumLeg} من ${mNameLeg} بقيمة ${totalLeg} ج.م وجاهز للاستلام في ${zoneLeg}.`,
+        deepLink: 'order',
+        orderId: id,
+        status: 'ready_for_pickup',
+        channelId: 'otlobha_dispatch_channel',
+        sentBy: 'النظام',
+      });
+      broadcastOpenTaskToAvailableCaptainsWhatsApp({
+        eventType: 'order_open_broadcast',
+        referenceType: 'order',
+        referenceId: id,
+        referenceNumber: ordNumLeg,
+        serviceType: String(order.merchant_type) === 'pharmacy' ? 'pharmacy' : 'stores',
+        serviceNameAr: `توصيل طلب جاهز من ${mNameLeg}`,
+        pickupAddress: mNameLeg,
+        dropoffAddress: dropLeg,
+        totalAmount: totalLeg,
+        detailsAr: `تم التجهيز وجاهز للاستلام · العميل: ${String(order.customer_name || '')}`,
+      });
+    }
   }
 
   if (captainId && captainName && nextStatus !== 'cancelled') {
@@ -6341,6 +6558,7 @@ app.patch(
   if (!order) return res.status(404).json({ error: 'الطلب غير موجود' });
 
   const sections = getOrderStoreSections(id);
+  const wasAlreadyReadyAdmin = ['ready_for_pickup', 'pickup_store', 'on_the_way', 'delivered'].includes(String(order.status));
   const nextStatus = mark_all_ready && ['pending_merchant', 'awaiting_quote', 'preparing'].includes(String(order.status))
     ? 'ready_for_pickup'
     : (status ?? String(order.status));
@@ -6631,20 +6849,110 @@ app.patch(
     status: nextStatus,
   });
 
-  if (nextCaptainId && nextCaptainId !== (order.captain_id || null) && nextStatus !== 'cancelled') {
+  if (nextCaptainId && (nextCaptainId !== (order.captain_id || null) || (nextStatus === 'ready_for_pickup' && !wasAlreadyReadyAdmin)) && nextStatus !== 'cancelled') {
     enqueueSystemPushNotification({
       targetApp: 'captain',
       targetZone: String(order.zone_name || 'all'),
       recipientId: String(nextCaptainId),
       category: 'operational',
-      titleAr: `إسناد طلب من الإدارة #${String(order.order_number)}`,
-      bodyAr: `تم إسناد الطلب #${String(order.order_number)} (${String(order.merchant_name || 'متجر')}) إليك بواسطة الإدارة.`,
+      titleAr: nextCaptainId !== (order.captain_id || null)
+        ? `إسناد طلب من الإدارة #${String(order.order_number)}`
+        : `الطلب جاهز للاستلام الآن #${String(order.order_number)}`,
+      bodyAr: nextCaptainId !== (order.captain_id || null)
+        ? `تم إسناد الطلب #${String(order.order_number)} (${String(order.merchant_name || 'متجر')}) إليك بواسطة الإدارة.`
+        : `تم تجهيز الطلب #${String(order.order_number)} (${String(order.merchant_name || 'متجر')}) وأصبح جاهزًا للاستلام.`,
       deepLink: 'order',
       orderId: id,
       status: String(nextStatus),
       channelId: 'otlobha_dispatch_channel',
       sentBy: req.auth!.fullName,
     });
+    notifyCaptainTaskWhatsApp({
+      captainId: String(nextCaptainId),
+      eventType: 'order_admin_assigned_captain',
+      referenceType: 'order',
+      referenceId: id,
+      referenceNumber: String(order.order_number),
+      serviceNameAr: `توصيل طلب من ${String(order.merchant_name || 'متجر')}`,
+      pickupAddress: String(order.merchant_name || 'المتجر'),
+      dropoffAddress: String(order.delivery_address || order.zone_name || 'عنوان العميل'),
+      totalAmount: Number(nextTotal || order.total_amount || 0),
+      detailsAr: `إسناد مباشر من الإدارة`,
+      allowBusy: true,
+    });
+  } else if (!nextCaptainId && nextStatus === 'ready_for_pickup' && !wasAlreadyReadyAdmin && captain_id !== null && captain_id !== '') {
+    if (sections.length > 0) {
+      reconcileAndDispatchSingleOrder(id, { forceReadyNotify: true });
+    } else {
+      const admRestriction = getOrderDedicatedCaptainRestriction({ orderId: id });
+      const liveCapRoomsAdm = admRestriction.restricted
+        ? admRestriction.allowedCaptainIds.map((cid) => `captain:${cid}`)
+        : Array.from(chatRooms.keys()).filter((k) => k.startsWith('captain:'));
+      broadcastToRooms(['admins', 'admin:all', ...liveCapRoomsAdm], {
+        type: 'ORDER_READY_FOR_DISPATCH',
+        order_id: id,
+        order_number: String(order.order_number),
+        merchant_name: String(order.merchant_name || ''),
+      });
+      const ordNumAdm = String(order.order_number);
+      const mNameAdm = String(order.merchant_name || 'المتجر');
+      const zoneAdm = String(order.zone_name || 'المنزلة');
+      const dropAdm = `${zoneAdm}${nextAddress ? ` - ${nextAddress}` : ''}`;
+      if (admRestriction.restricted) {
+        for (const dedicatedCapId of admRestriction.allowedCaptainIds) {
+          enqueueSystemPushNotification({
+            targetApp: 'captain',
+            targetZone: String(order.zone_name || 'all'),
+            recipientId: dedicatedCapId,
+            category: 'operational',
+            titleAr: `طلب مخصص جاهز للاستلام #${ordNumAdm}`,
+            bodyAr: `تم تجهيز طلب بقيمة ${nextTotal} ج.م من ${mNameAdm} في ${zoneAdm} — جاهز للاستلام.`,
+            deepLink: 'order',
+            orderId: id,
+            status: 'ready_for_pickup',
+            channelId: 'otlobha_dispatch_channel',
+            sentBy: req.auth!.fullName,
+          });
+          notifyCaptainTaskWhatsApp({
+            captainId: dedicatedCapId,
+            eventType: 'order_available_captain',
+            referenceType: 'order',
+            referenceId: id,
+            referenceNumber: ordNumAdm,
+            serviceNameAr: `طلب متجر مخصص جاهز (${mNameAdm})`,
+            pickupAddress: mNameAdm,
+            dropoffAddress: dropAdm,
+            totalAmount: nextTotal,
+            detailsAr: `تم التجهيز وجاهز للاستلام · العميل: ${String(order.customer_name || '')}`,
+          });
+        }
+      } else {
+        enqueueSystemPushNotification({
+          targetApp: 'captain',
+          targetZone: String(order.zone_name || 'all'),
+          category: 'operational',
+          titleAr: `طلب جاهز للاستلام #${ordNumAdm}`,
+          bodyAr: `تم تجهيز الطلب #${ordNumAdm} من ${mNameAdm} بقيمة ${nextTotal} ج.م وجاهز للاستلام في ${zoneAdm}.`,
+          deepLink: 'order',
+          orderId: id,
+          status: 'ready_for_pickup',
+          channelId: 'otlobha_dispatch_channel',
+          sentBy: req.auth!.fullName,
+        });
+        broadcastOpenTaskToAvailableCaptainsWhatsApp({
+          eventType: 'order_open_broadcast',
+          referenceType: 'order',
+          referenceId: id,
+          referenceNumber: ordNumAdm,
+          serviceType: String(order.merchant_type) === 'pharmacy' ? 'pharmacy' : 'stores',
+          serviceNameAr: `توصيل طلب جاهز من ${mNameAdm}`,
+          pickupAddress: mNameAdm,
+          dropoffAddress: dropAdm,
+          totalAmount: nextTotal,
+          detailsAr: `تم التجهيز وجاهز للاستلام · العميل: ${String(order.customer_name || '')}`,
+        });
+      }
+    }
   }
 
   if (order.customer_id && sysNote) {
@@ -11020,7 +11328,13 @@ app.get('/api/mobile/notifications/background-poll', (req, res) => {
   }
   const rawRequested = String(req.query.app || '').toLowerCase();
   const requestedApp =
-    rawRequested === 'captain' ? 'captain' : rawRequested === 'merchant' ? 'merchant' : 'customer';
+    rawRequested === 'captain'
+      ? 'captain'
+      : rawRequested === 'merchant'
+      ? 'merchant'
+      : rawRequested === 'admin'
+      ? 'admin'
+      : 'customer';
   const limit = Math.min(Math.max(Number(req.query.limit || 12) || 12, 1), 25);
 
   let appName = requestedApp;
@@ -11028,16 +11342,31 @@ app.get('/api/mobile/notifications/background-poll', (req, res) => {
   let customerIsVerified = false;
   let customerEmail = '';
 
-  if (auth && auth.sessionId !== 'portal_ctx_session' && !isAdminAuth(auth)) {
-    appName = auth.role === 'captain' ? 'captain' : auth.role === 'merchant' ? 'merchant' : 'customer';
-    recipientId = auth.id;
-    if (auth.role === 'customer') {
-      const custRow = db
-        .prepare('SELECT email, is_email_verified FROM customers WHERE id = ?')
-        .get(auth.id) as { email?: string | null; is_email_verified?: number } | undefined;
-      customerIsVerified = Boolean(custRow?.is_email_verified);
-      customerEmail = String(custRow?.email || '').trim();
+  if (auth && auth.sessionId !== 'portal_ctx_session') {
+    if (isAdminAuth(auth)) {
+      appName = 'admin';
+      recipientId = auth.id;
+    } else {
+      appName = auth.role === 'captain' ? 'captain' : auth.role === 'merchant' ? 'merchant' : 'customer';
+      recipientId = auth.id;
+      if (auth.role === 'customer') {
+        const custRow = db
+          .prepare('SELECT email, is_email_verified FROM customers WHERE id = ?')
+          .get(auth.id) as { email?: string | null; is_email_verified?: number } | undefined;
+        customerIsVerified = Boolean(custRow?.is_email_verified);
+        customerEmail = String(custRow?.email || '').trim();
+      }
     }
+  }
+
+  // Never expose internal admin notifications to unauthenticated callers
+  if (appName === 'admin' && !recipientId) {
+    return res.json({
+      ok: true,
+      authenticated: false,
+      app: 'admin',
+      notifications: [],
+    });
   }
 
   const rows = recipientId
@@ -11516,6 +11845,18 @@ app.post('/api/mobile/rides', requireAuth, requireRole('customer', ...ALL_ADMIN_
       channelId: 'otlobha_dispatch_channel',
       sentBy: 'النظام',
     });
+    notifyCaptainTaskWhatsApp({
+      captainId: preferredCapId,
+      eventType: 'trip_preferred_captain',
+      referenceType: 'trip',
+      referenceId: id,
+      referenceNumber: tripNumber,
+      serviceNameAr: 'مشوار مباشر مخصص لك',
+      pickupAddress: String(pickup_address || 'موقعي الحالي (GPS)'),
+      dropoffAddress: String(dropoff_address || 'الوجهة'),
+      totalAmount: Number(proposedFare || 0),
+      detailsAr: `العميل: ${resolvedCustName}`,
+    });
   } else {
     enqueueSystemPushNotification({
       targetApp: 'captain',
@@ -11528,6 +11869,19 @@ app.post('/api/mobile/rides', requireAuth, requireRole('customer', ...ALL_ADMIN_
       status: 'searching',
       channelId: 'otlobha_dispatch_channel',
       sentBy: 'النظام',
+    });
+    broadcastOpenTaskToAvailableCaptainsWhatsApp({
+      eventType: 'trip_open_broadcast',
+      referenceType: 'trip',
+      referenceId: id,
+      referenceNumber: tripNumber,
+      serviceType: 'rides',
+      serviceNameAr: 'طلب مشوار جديد',
+      requiredVehicle: vehicle_type ? String(vehicle_type) : undefined,
+      pickupAddress: String(pickup_address || 'المنزلة'),
+      dropoffAddress: String(dropoff_address || 'المنزلة'),
+      totalAmount: Number(proposedFare || 0),
+      detailsAr: `العميل: ${resolvedCustName}`,
     });
   }
 
@@ -11667,6 +12021,19 @@ app.patch('/api/trips/:id/captain', requireAuth, requirePermission('dispatch.man
       tripId: id,
       channelId: 'otlobha_dispatch_channel',
       sentBy: auth.fullName,
+    });
+    notifyCaptainTaskWhatsApp({
+      captainId: nextPrefId,
+      eventType: 'ride_preferred_captain',
+      referenceType: 'trip',
+      referenceId: id,
+      referenceNumber: String(trip.trip_number),
+      serviceNameAr: 'مشوار موجه إليك من الإدارة',
+      pickupAddress: String(trip.pickup_address || 'موقع العميل'),
+      dropoffAddress: String(trip.dropoff_address || 'وجهة العميل'),
+      totalAmount: Number(trip.final_fare || trip.estimated_fare || 0),
+      detailsAr: `العميل: ${String(trip.customer_name || 'عميل اطلبها')}`,
+      allowBusy: true,
     });
   }
 
@@ -12340,6 +12707,35 @@ app.post('/api/mobile/parcels', requireAuth, requireRole('customer', ...ALL_ADMI
     channelId: 'otlobha_dispatch_channel',
     sentBy: 'النظام',
   });
+
+  if (assignedCapId) {
+    notifyCaptainTaskWhatsApp({
+      captainId: assignedCapId,
+      eventType: 'parcel_assigned_captain',
+      referenceType: 'parcel',
+      referenceId: id,
+      referenceNumber: deliveryNumber,
+      serviceNameAr: `توصيل طرد (${item_category || 'أغراض شخصية'})`,
+      pickupAddress: String(pickup_address || 'وسط المنزلة'),
+      dropoffAddress: String(dropoff_address || 'البصراط'),
+      totalAmount: Number(effectiveFee || 0),
+      detailsAr: `المرسل: ${resolvedSenderName}`,
+    });
+  } else {
+    broadcastOpenTaskToAvailableCaptainsWhatsApp({
+      eventType: 'parcel_open_broadcast',
+      referenceType: 'parcel',
+      referenceId: id,
+      referenceNumber: deliveryNumber,
+      serviceType: 'parcels',
+      serviceNameAr: `طرد جديد (${item_category || 'أغراض شخصية'})`,
+      requiredVehicle: required_vehicle_type ? String(required_vehicle_type) : undefined,
+      pickupAddress: String(pickup_address || 'وسط المنزلة'),
+      dropoffAddress: String(dropoff_address || 'البصراط'),
+      totalAmount: Number(effectiveFee || 0),
+      detailsAr: `المرسل: ${resolvedSenderName}`,
+    });
+  }
 
   const parcelResponsePayload = {
     id,
@@ -16840,6 +17236,9 @@ registerCommissionRoutes(app, {
 // Register Otlobha Intercity Travel Bookings System («حجز للسفر» - Private & Public)
 registerTravelRoutes(app);
 
+// Register Otlobha WhatsApp Automatic Provider Alerts & Control Panel
+registerWhatsappRoutes(app);
+
 // Register Captain-Only Prepaid Wallet & Vodafone Cash / InstaPay Top-Up Chat System
 registerCaptainWalletRoutes(app, {
   postDoubleEntryLedger,
@@ -17305,6 +17704,7 @@ export class ErrorOverlay extends HTMLElement {}
           });
           await purgeExpiredAccountDeletionRecords(accountDeletionMaintenanceDeps).catch(() => undefined);
           await processPendingExternalCleanups(accountDeletionMaintenanceDeps).catch(() => undefined);
+          resumeWhatsappSessionOnBoot();
         })
         .catch((err) => {
           console.warn(
@@ -17320,6 +17720,7 @@ export class ErrorOverlay extends HTMLElement {}
               );
             },
           });
+          resumeWhatsappSessionOnBoot();
         });
     } else {
       reconcileCaptainCashOnHandForDeliveryFees();
@@ -17340,6 +17741,7 @@ export class ErrorOverlay extends HTMLElement {}
           void syncIfSqliteMutated(db, 'startup:prune_notifications', rebuildProductsFtsIndex);
         }
       }
+      resumeWhatsappSessionOnBoot();
     }
   });
 

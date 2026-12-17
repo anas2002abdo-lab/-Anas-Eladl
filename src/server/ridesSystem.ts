@@ -2,6 +2,7 @@ import crypto from 'crypto';
 import type { Express, Request, Response } from 'express';
 import { db, uid } from './db.ts';
 import { assertServiceEnabled } from './serviceControl.ts';
+import { notifyCaptainTaskWhatsApp } from './whatsappService.ts';
 import {
   deductCaptainWalletForCompletedWork,
   getCaptainWalletBalance,
@@ -1037,6 +1038,19 @@ export function registerRidesRoutes(app: Express, deps: RidesSystemDeps) {
       channelId: 'otlobha_dispatch_channel',
       sentBy: 'محرك التوزيع',
       extraData: { offer_id: offerId, expires_at: expiresAtIso },
+    });
+
+    notifyCaptainTaskWhatsApp({
+      captainId: String(chosen.captain.id),
+      eventType: 'ride_offer_captain',
+      referenceType: 'trip',
+      referenceId: tripId,
+      referenceNumber: String(trip.trip_number),
+      serviceNameAr: 'عرض رحلة / مشوار جديد',
+      pickupAddress: String(trip.pickup_address || ''),
+      dropoffAddress: String(trip.dropoff_address || ''),
+      totalAmount: Number(trip.estimated_fare || 0),
+      detailsAr: `يبعد ${chosen.distance_km} كم — مهلة الرد ${cfg.offer_timeout_sec} ثانية`,
     });
 
     // Schedule exact server-side expiration check

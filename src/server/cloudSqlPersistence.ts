@@ -111,6 +111,9 @@ const SYNCED_TABLES: TableRegistryEntry[] = [
   { name: 'customer_rewards', table: schema.customerRewards, pkName: 'id', pkColumn: schema.customerRewards.id },
   { name: 'reward_box_openings', table: schema.rewardBoxOpenings, pkName: 'id', pkColumn: schema.rewardBoxOpenings.id },
   { name: 'reward_audit_logs', table: schema.rewardAuditLogs, pkName: 'id', pkColumn: schema.rewardAuditLogs.id },
+  { name: 'whatsapp_settings', table: schema.whatsappSettings, pkName: 'id', pkColumn: schema.whatsappSettings.id },
+  { name: 'whatsapp_auth_state', table: schema.whatsappAuthState, pkName: 'key', pkColumn: schema.whatsappAuthState.key },
+  { name: 'whatsapp_message_logs', table: schema.whatsappMessageLogs, pkName: 'id', pkColumn: schema.whatsappMessageLogs.id },
 ];
 
 const INITIALIZED_META_KEY = 'initialized_v1';

@@ -101,8 +101,7 @@ class _MerchantHomeScreenState extends State<MerchantHomeScreen> with WidgetsBin
   bool get _isPharmacy => _activityCategory == 'pharmacy';
   bool get _isRestaurantOrCafe => _activityCategory == 'restaurant_cafe';
   bool get _canManageDedicatedCaptains {
-    if (widget.merchant['can_manage_dedicated_captains'] == true) return true;
-    return (widget.merchant['email'] ?? '').toString().trim().toLowerCase() == 'anas2002abdo@gmail.com';
+    return widget.merchant['can_manage_dedicated_captains'] != false;
   }
   String get _activitySubtitle {
     if (_isRestaurantOrCafe) return 'بوابة المطعم والكافيه · قائمة الطعام والطلبات';
@@ -293,12 +292,23 @@ class _MerchantHomeScreenState extends State<MerchantHomeScreen> with WidgetsBin
       if (!mounted) return;
       final idsRaw = data['dedicated_captain_ids'];
       final capsRaw = data['captains'];
+      final catalog = capsRaw is List
+          ? capsRaw.whereType<Map>().map((e) => Map<String, dynamic>.from(e)).toList()
+          : <Map<String, dynamic>>[];
+      final validCapIds = catalog
+          .map((c) => (c['id'] ?? '').toString())
+          .where((id) => id.isNotEmpty)
+          .toSet();
+      final cleanIds = idsRaw is List
+          ? idsRaw
+              .map((e) => e.toString())
+              .where((e) => e.isNotEmpty && validCapIds.contains(e))
+              .toList()
+          : <String>[];
       setState(() {
         _dedicatedCaptainsOnly = data['dedicated_captains_only'] == true || data['dedicated_captains_only'] == 1;
-        _dedicatedCaptainIds = idsRaw is List ? idsRaw.map((e) => e.toString()).where((e) => e.isNotEmpty).toList() : [];
-        _dedicatedCaptainsCatalog = capsRaw is List
-            ? capsRaw.whereType<Map>().map((e) => Map<String, dynamic>.from(e)).toList()
-            : [];
+        _dedicatedCaptainsCatalog = catalog;
+        _dedicatedCaptainIds = cleanIds;
       });
     } catch (_) {
       // ignore transient errors or non-eligible accounts
@@ -3281,7 +3291,13 @@ class _MerchantHomeScreenState extends State<MerchantHomeScreen> with WidgetsBin
     }
     if (!mounted) return;
 
-    final selectedIds = Set<String>.from(_dedicatedCaptainIds);
+    final validCatalogIds = _dedicatedCaptainsCatalog
+        .map((c) => (c['id'] ?? '').toString())
+        .where((id) => id.isNotEmpty)
+        .toSet();
+    final selectedIds = Set<String>.from(
+      _dedicatedCaptainIds.where((id) => validCatalogIds.contains(id)),
+    );
     bool strictOnly = _dedicatedCaptainsOnly;
     bool saving = false;
     String searchQuery = '';
@@ -3448,9 +3464,12 @@ class _MerchantHomeScreenState extends State<MerchantHomeScreen> with WidgetsBin
                             : () async {
                                 setSheetState(() => saving = true);
                                 try {
+                                  final validIdsToSave = selectedIds
+                                      .where((id) => validCatalogIds.contains(id))
+                                      .toList();
                                   final res = await widget.api.updateDedicatedCaptains(
-                                    captainIds: selectedIds.toList(),
-                                    dedicatedCaptainsOnly: strictOnly,
+                                    captainIds: validIdsToSave,
+                                    dedicatedCaptainsOnly: validIdsToSave.isNotEmpty ? strictOnly : false,
                                   );
                                   if (res['merchant'] is Map) {
                                     final updated = Map<String, dynamic>.from(widget.merchant)
@@ -3459,7 +3478,7 @@ class _MerchantHomeScreenState extends State<MerchantHomeScreen> with WidgetsBin
                                   }
                                   if (mounted) {
                                     setState(() {
-                                      _dedicatedCaptainIds = selectedIds.toList();
+                                      _dedicatedCaptainIds = validIdsToSave;
                                       _dedicatedCaptainsOnly = res['dedicated_captains_only'] == true ||
                                           res['dedicated_captains_only'] == 1;
                                     });

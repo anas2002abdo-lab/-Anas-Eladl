@@ -214,8 +214,18 @@ class _AdminShellState extends State<AdminShell> with WidgetsBindingObserver {
 
   @override
   void didChangeAppLifecycleState(AppLifecycleState state) {
+    final push = AdminPushNotificationService.instance;
+    if (state == AppLifecycleState.inactive ||
+        state == AppLifecycleState.paused ||
+        state == AppLifecycleState.detached ||
+        state == AppLifecycleState.hidden) {
+      unawaited(push.scheduleNativeBackgroundSync(fastCheck: true));
+      return;
+    }
     if (state == AppLifecycleState.resumed && mounted) {
-      unawaited(AdminPushNotificationService.instance.syncTokenToBackend(widget.api));
+      unawaited(push.refreshShownIdsFromStorage());
+      unawaited(push.scheduleNativeBackgroundSync(fastCheck: false));
+      unawaited(push.syncTokenToBackend(widget.api));
       _loadDashboard();
       unawaited(_pollActiveAlertsAndNotify());
       if (!_wsConnected) {
@@ -282,6 +292,12 @@ class _AdminShellState extends State<AdminShell> with WidgetsBindingObserver {
       if (triggeredAny && mounted) {
         unawaited(_loadDashboard());
       }
+      try {
+        final inboxList = await widget.api.fetchAdminNotifications();
+        if (inboxList.isNotEmpty) {
+          await AdminPushNotificationService.instance.syncUnreadNotificationsToStatusBar(inboxList);
+        }
+      } catch (_) {}
     } catch (_) {
       // Ignore transient poll errors; next tick will retry
     } finally {

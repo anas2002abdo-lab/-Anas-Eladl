@@ -259,10 +259,17 @@ class CustomerPushNotificationService {
 
   Future<void> scheduleNativeBackgroundSync({bool fastCheck = false}) async {
     if (kIsWeb || !Platform.isAndroid) return;
+    final normalizedBase = OtlobhaCustomerApi.normalizeBaseUrl(OtlobhaCustomerApi.baseUrl);
+    try {
+      final prefs = await SharedPreferences.getInstance();
+      if (normalizedBase.isNotEmpty) {
+        await prefs.setString(_prefBgApiBaseUrlKey, normalizedBase);
+      }
+    } catch (_) {}
     try {
       await _bgChannel.invokeMethod<void>('scheduleBackgroundSync', <String, dynamic>{
         'fast_check': fastCheck,
-        'api_base_url': OtlobhaCustomerApi.normalizeBaseUrl(OtlobhaCustomerApi.baseUrl),
+        'api_base_url': normalizedBase,
         'app': 'customer',
       }).timeout(const Duration(seconds: 3));
     } catch (_) {

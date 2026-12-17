@@ -2112,6 +2112,7 @@ export const api = {
       merchant_id: string;
       dedicated_captains_only: boolean;
       dedicated_captain_ids: string[];
+      stale_captain_ids_removed?: string[];
       captains: Array<{
         id: string;
         full_name: string;
@@ -2142,6 +2143,7 @@ export const api = {
       merchant_id: string;
       dedicated_captains_only: boolean;
       dedicated_captain_ids: string[];
+      removed_stale_ids?: string[];
       merchant: any;
     }>('/api/merchant/dedicated-captains', {
       method: 'PUT',
@@ -3299,7 +3301,118 @@ export const api = {
       method: 'PATCH',
       body: JSON.stringify({ decision }),
     }),
+
+  // =========================================================================
+  // Automatic WhatsApp Provider Alerts Control Panel APIs
+  // =========================================================================
+  getAdminWhatsappStatus: (limit = 60) =>
+    request<{
+      ok: boolean;
+      settings: {
+        id: string;
+        is_enabled: boolean;
+        transport_mode: 'baileys_qr' | 'meta_cloud_api' | 'webhook_gateway';
+        sender_phone: string;
+        default_country_code: string;
+        respect_provider_availability: boolean;
+        notify_merchants: boolean;
+        notify_captains: boolean;
+        notify_service_providers: boolean;
+        broadcast_unassigned_captains: boolean;
+        max_broadcast_recipients: number;
+        meta_phone_number_id: string;
+        meta_access_token: string;
+        meta_access_token_masked?: string;
+        meta_template_name: string;
+        meta_language: string;
+        gateway_url: string;
+        gateway_token: string;
+        gateway_token_masked?: string;
+        merchant_template_ar: string;
+        captain_template_ar: string;
+        service_provider_template_ar: string;
+        updated_by: string;
+        updated_at: string;
+      };
+      connection: {
+        status: 'disconnected' | 'connecting' | 'qr_ready' | 'pairing_code_ready' | 'connected' | 'logged_out' | 'error';
+        has_saved_session: boolean;
+        connected_phone: string | null;
+        connected_jid: string | null;
+        qr_data_url: string | null;
+        qr_raw_present: boolean;
+        pairing_code: string | null;
+        error: string | null;
+      };
+      stats: {
+        total: number;
+        sent_count: number;
+        failed_count: number;
+        skipped_count: number;
+      };
+      logs: Array<{
+        id: string;
+        event_type: string;
+        recipient_role: string;
+        recipient_id: string;
+        recipient_name: string;
+        recipient_phone: string;
+        sender_phone: string;
+        reference_type: string;
+        reference_id: string;
+        reference_number: string;
+        message_text: string;
+        status: 'sent' | 'failed' | 'skipped_unavailable' | 'skipped_disabled';
+        error_message: string;
+        transport_mode: string;
+        created_at: string;
+      }>;
+    }>(`/api/admin/whatsapp/status?limit=${encodeURIComponent(String(limit))}`, { cache: 'no-store' }),
+
+  updateAdminWhatsappSettings: (body: Record<string, unknown>) =>
+    request<{ ok: boolean; settings: any }>('/api/admin/whatsapp/settings', {
+      method: 'PUT',
+      body: JSON.stringify(body),
+    }),
+
+  connectAdminWhatsapp: (body: { mode: 'qr' | 'pairing_code'; phone?: string; force_fresh?: boolean }) =>
+    request<{
+      ok: boolean;
+      connection: {
+        status: string;
+        qr_data_url: string | null;
+        pairing_code: string | null;
+        connected_phone: string | null;
+        error: string | null;
+      };
+    }>('/api/admin/whatsapp/connect', {
+      method: 'POST',
+      body: JSON.stringify(body),
+    }),
+
+  disconnectAdminWhatsapp: (clear_auth = false) =>
+    request<{ ok: boolean }>('/api/admin/whatsapp/disconnect', {
+      method: 'POST',
+      body: JSON.stringify({ clear_auth }),
+    }),
+
+  sendAdminWhatsappTest: (body: { phone: string; message?: string }) =>
+    request<{ ok: boolean; sent_to: string }>('/api/admin/whatsapp/test', {
+      method: 'POST',
+      body: JSON.stringify(body),
+    }),
+
+  retryAdminWhatsappLog: (id: string) =>
+    request<{ ok: boolean; sent_to: string }>(`/api/admin/whatsapp/retry/${encodeURIComponent(id)}`, {
+      method: 'POST',
+    }),
+
+  clearAdminWhatsappLogs: () =>
+    request<{ ok: boolean }>('/api/admin/whatsapp/logs', {
+      method: 'DELETE',
+    }),
 };
+
 
 
 

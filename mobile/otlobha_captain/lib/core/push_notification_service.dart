@@ -166,6 +166,7 @@ class CaptainPushNotificationService {
   bool _vibrationEnabled = true;
   String? _currentToken;
   String? _deviceId;
+  String? _subscribedCaptainTopic;
   OtlobhaCaptainApi? _boundApi;
   void Function(Map<String, dynamic> data)? _onNotificationTap;
   VoidCallback? _onForegroundNotification;
@@ -496,11 +497,36 @@ class CaptainPushNotificationService {
     }
   }
 
-  Future<void> _subscribeDefaultTopics() async {
+  String _captainTopicFor(String captainId) {
+    final clean = captainId.trim().replaceAll(RegExp(r'[^a-zA-Z0-9_.-]'), '_');
+    return 'otlobha_captain_$clean';
+  }
+
+  Future<void> _subscribeDefaultTopics({String? captainId}) async {
     if (!_firebaseReady || kIsWeb) return;
     try {
       await FirebaseMessaging.instance.subscribeToTopic('otlobha_all');
       await FirebaseMessaging.instance.subscribeToTopic('otlobha_captain_all');
+
+      var resolvedCapId = captainId?.trim() ?? '';
+      if (resolvedCapId.isEmpty) {
+        try {
+          final prefs = await SharedPreferences.getInstance();
+          resolvedCapId = (prefs.getString('otlobha_cap_active_id') ?? '').trim();
+        } catch (_) {}
+      }
+      if (resolvedCapId.isNotEmpty) {
+        final desiredTopic = _captainTopicFor(resolvedCapId);
+        if (_subscribedCaptainTopic != desiredTopic) {
+          if (_subscribedCaptainTopic != null && _subscribedCaptainTopic!.isNotEmpty) {
+            try {
+              await FirebaseMessaging.instance.unsubscribeFromTopic(_subscribedCaptainTopic!);
+            } catch (_) {}
+          }
+          await FirebaseMessaging.instance.subscribeToTopic(desiredTopic);
+          _subscribedCaptainTopic = desiredTopic;
+        }
+      }
     } catch (e) {
       debugPrint('[CaptainPush] Topic subscription skipped: $e');
     }
@@ -556,7 +582,7 @@ class CaptainPushNotificationService {
     return granted;
   }
 
-  Future<void> registerForAuthenticatedCaptain(OtlobhaCaptainApi api) async {
+  Future<void> registerForAuthenticatedCaptain(OtlobhaCaptainApi api, {String? captainId}) async {
     _boundApi = api;
     if (!_initialized) {
       await initialize(
@@ -565,13 +591,13 @@ class CaptainPushNotificationService {
       );
     }
     await requestPermission();
-    unawaited(scheduleNativeBackgroundSync(fastCheck: false));
+    unawaited(scheduleNativeBackgroundSync(fastCheck: true));
     if (!_firebaseReady) {
       await _initFirebaseMessaging();
     }
     if (!_firebaseReady || !api.hasTokens) return;
 
-    unawaited(_subscribeDefaultTopics());
+    unawaited(_subscribeDefaultTopics(captainId: captainId));
 
     for (var attempt = 0; attempt < 3; attempt++) {
       try {
@@ -608,8 +634,14 @@ class CaptainPushNotificationService {
 
   Future<void> unregisterOnLogout(OtlobhaCaptainApi api) async {
     try {
+      if (_firebaseReady && _subscribedCaptainTopic != null && _subscribedCaptainTopic!.isNotEmpty) {
+        try {
+          await FirebaseMessaging.instance.unsubscribeFromTopic(_subscribedCaptainTopic!);
+        } catch (_) {}
+      }
       await api.unregisterPushToken(fcmToken: _currentToken, deviceId: _deviceId);
     } catch (_) {}
+    _subscribedCaptainTopic = null;
     _tokenSyncedToBackend = false;
     _boundApi = null;
   }

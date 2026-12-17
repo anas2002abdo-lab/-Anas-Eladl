@@ -63,6 +63,48 @@ Future<void> otlobhaMerchantBackgroundHandler(RemoteMessage message) async {
     const androidInit = AndroidInitializationSettings('@mipmap/ic_launcher');
     const iosInit = DarwinInitializationSettings();
     await local.initialize(const InitializationSettings(android: androidInit, iOS: iosInit));
+    final androidPlugin =
+        local.resolvePlatformSpecificImplementation<AndroidFlutterLocalNotificationsPlugin>();
+    if (androidPlugin != null) {
+      await androidPlugin.createNotificationChannel(
+        AndroidNotificationChannel(
+          MerchantPushChannels.dispatch,
+          'طلبات جديدة لمتجرك',
+          description: 'تنبيهات الطلبات الجديدة وتحديثات التجهيز في اطلبها للتجار',
+          importance: Importance.max,
+          playSound: true,
+          enableVibration: true,
+          vibrationPattern: Int64List.fromList([0, 320, 140, 320, 140, 420]),
+        ),
+      );
+      await androidPlugin.createNotificationChannel(
+        const AndroidNotificationChannel(
+          MerchantPushChannels.orders,
+          'تحديثات الطلبات',
+          importance: Importance.high,
+          playSound: true,
+          enableVibration: true,
+        ),
+      );
+      await androidPlugin.createNotificationChannel(
+        const AndroidNotificationChannel(
+          MerchantPushChannels.chat,
+          'رسائل العملاء والطيارين',
+          importance: Importance.high,
+          playSound: true,
+          enableVibration: true,
+        ),
+      );
+      await androidPlugin.createNotificationChannel(
+        const AndroidNotificationChannel(
+          MerchantPushChannels.admin,
+          'إشعارات إدارة اطلبها',
+          importance: Importance.high,
+          playSound: true,
+          enableVibration: true,
+        ),
+      );
+    }
 
     final channelId = (message.data['channel_id'] ?? MerchantPushChannels.dispatch).toString();
     final androidDetails = AndroidNotificationDetails(
