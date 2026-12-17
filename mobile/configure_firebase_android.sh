@@ -6,7 +6,8 @@ set -euo pipefail
 # Run from inside mobile/otlobha_customer or mobile/otlobha_captain after `flutter create`.
 #
 # Environment variables:
-#   FIREBASE_GOOGLE_SERVICES_JSON_B64 : Base64-encoded contents of google-services.json
+#   FIREBASE_GOOGLE_SERVICES_JSON_B64 : Raw google-services.json contents or Base64-encoded contents
+#                                        (same secret names; raw JSON is accepted for easy mobile setup)
 #   FIREBASE_SECRET_NAME              : Secret name for clear error reporting (never prints value)
 #   EXPECTED_ANDROID_PACKAGE          : Optional expected Android package_name to prevent swapped configs
 #   REQUIRE_GOOGLE_SERVICES           : "1" (default) to fail fast if secret/file is missing; "0" for optional local builds
@@ -17,12 +18,18 @@ cd "$APP_DIR"
 GS_TARGET="android/app/google-services.json"
 SECRET_NAME="${FIREBASE_SECRET_NAME:-FIREBASE_GOOGLE_SERVICES_JSON_B64}"
 REQUIRE_GS="${REQUIRE_GOOGLE_SERVICES:-1}"
+# CI builds must never silently ship an app without push notifications:
+# a missing google-services.json secret fails the build for every app,
+# including merchant/admin, even if the workflow passes REQUIRE_GOOGLE_SERVICES=0.
+if [ "${CI:-}" = "true" ] || [ "${GITHUB_ACTIONS:-}" = "true" ]; then
+  REQUIRE_GS="1"
+fi
 EXPECTED_PKG="${EXPECTED_ANDROID_PACKAGE:-}"
 BG_API_BASE_URL="${OTLOBHA_BG_API_BASE_URL:-https://ais-dev-xcfo2sxsvz6eimo6tdzhrg-565346403151.europe-west2.run.app}"
 
 export GS_TARGET SECRET_NAME REQUIRE_GS EXPECTED_PKG BG_API_BASE_URL
 
-# 1. Decode base64 secret into android/app/google-services.json (never print secret values)
+# 1. Write raw JSON or decode Base64 secret into android/app/google-services.json (never print secret values)
 python3 - <<'PYEOF'
 import base64
 import binascii
@@ -36,19 +43,22 @@ gs_target = Path(os.environ["GS_TARGET"])
 secret_name = os.environ["SECRET_NAME"]
 require_gs = os.environ["REQUIRE_GS"] == "1"
 expected_pkg = os.environ.get("EXPECTED_PKG", "").strip()
-raw_b64 = os.environ.get("FIREBASE_GOOGLE_SERVICES_JSON_B64", "")
-compact_b64 = "".join(raw_b64.split())
+raw_secret = os.environ.get("FIREBASE_GOOGLE_SERVICES_JSON_B64", "")
+compact_b64 = "".join(raw_secret.split())
 
 if compact_b64:
-    try:
-        decoded = base64.b64decode(compact_b64, validate=True)
-    except (binascii.Error, ValueError):
-        print(
-            f"::error::Secret {secret_name} is not valid Base64. "
-            f"Re-encode google-services.json as Base64 and update the secret.",
-            file=sys.stderr,
-        )
-        sys.exit(1)
+    if raw_secret.lstrip().startswith("{"):
+        decoded = raw_secret.strip().encode("utf-8")
+    else:
+        try:
+            decoded = base64.b64decode(compact_b64, validate=True)
+        except (binascii.Error, ValueError):
+            print(
+                f"::error::Secret {secret_name} is neither raw google-services.json "
+                f"nor valid Base64. Paste the raw JSON or Base64 contents and update the secret.",
+                file=sys.stderr,
+            )
+            sys.exit(1)
 
     if not decoded.strip():
         print(

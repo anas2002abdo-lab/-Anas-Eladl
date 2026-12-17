@@ -1392,6 +1392,7 @@ function reconcileAndDispatchSingleOrder(
       pickup_lat: pickupLat,
       pickup_lng: pickupLng,
       prefer_nearest: true,
+      pickup_zone_name: String(order.zone_name || ''),
       allowed_captain_ids: dedicatedRestriction.restricted ? dedicatedRestriction.allowedCaptainIds : undefined,
     });
     if (dispatch.stale_captain_ids.length > 0) {
@@ -6322,6 +6323,7 @@ app.patch(
         pickup_lat: Number(merchantRow?.lat || order.customer_lat || 31.1583),
         pickup_lng: Number(merchantRow?.lng || order.customer_lng || 31.9369),
         prefer_nearest: true,
+        pickup_zone_name: String(order.zone_name || ''),
         allowed_captain_ids: singleRestriction.restricted ? singleRestriction.allowedCaptainIds : undefined,
       });
       if (dispatch.stale_captain_ids.length > 0) {
@@ -6608,6 +6610,7 @@ app.patch(
       service_type: (anchor?.merchant_type || order.merchant_type) === 'pharmacy' ? 'pharmacy' : 'stores',
       pickup_lat: Number(anchor?.merchant_lat || order.customer_lat || 31.1583),
       pickup_lng: Number(anchor?.merchant_lng || order.customer_lng || 31.9369),
+      pickup_zone_name: String(order.zone_name || ''),
       allowed_captain_ids: adminRestriction.restricted ? adminRestriction.allowedCaptainIds : undefined,
     });
     if (dispatch.stale_captain_ids.length > 0) {
