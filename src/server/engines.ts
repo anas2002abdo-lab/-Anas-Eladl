@@ -380,11 +380,21 @@ export function computeOrderEtaSummary(params: {
   };
 }
 
+export function normalizeZoneName(raw: unknown): string {
+  return String(raw || '')
+    .replace(/\([^)]*\)/g, ' ')
+    .replace(/[\u064b-\u0652]/g, '')
+    .replace(/\s+/g, ' ')
+    .trim()
+    .toLowerCase();
+}
+
 export function runSmartDispatch(params: {
   service_type: 'stores' | 'pharmacy' | 'parcels' | 'rides' | 'cargo';
   required_vehicle?: string;
   pickup_lat: number;
   pickup_lng: number;
+  pickup_zone_name?: string;
   prefer_nearest?: boolean;
   max_location_age_min?: number;
   require_fresh_location?: boolean;
@@ -423,6 +433,12 @@ export function runSmartDispatch(params: {
 
   const excluded: Array<{ captain_name: string; reason: string }> = [];
   const staleCaptainIds: string[] = [];
+  const pickupZone = normalizeZoneName(params.pickup_zone_name);
+  // Captains who passed every eligibility check but were excluded only
+  // because their recorded GPS is missing, stale, or implausibly far away.
+  // If no location-valid candidate exists, an available captain registered
+  // in the order's own zone is a safer assignment than leaving the order
+  // unassigned (direct assignment already allows exactly this captain).
   const candidates: Array<{
     captain_id: string;
     full_name: string;
@@ -438,7 +454,34 @@ export function runSmartDispatch(params: {
     cash_on_hand: number;
     cash_limit: number;
     score: number;
+    fallback_reason?: string;
   }> = [];
+  const zoneFallbackCandidates: typeof candidates = [];
+  const pushZoneFallback = (
+    c: (typeof rows)[number],
+    distanceKm: number,
+    locationAgeSec: number | null,
+    reason: string
+  ) => {
+    if (!pickupZone || normalizeZoneName((c as { zone_name?: unknown }).zone_name) !== pickupZone) return;
+    zoneFallbackCandidates.push({
+      captain_id: c.id,
+      full_name: c.full_name,
+      vehicle_type: c.vehicle_type,
+      plate_number: c.plate_number,
+      distance_km: distanceKm,
+      eta_to_pickup_min: estimateEtaMinutes(Math.min(distanceKm, config.max_radius_km), c.vehicle_type),
+      location_age_sec: locationAgeSec,
+      location_fresh: false,
+      acceptance_rate: c.acceptance_rate,
+      rating_avg: c.rating_avg,
+      idle_minutes: c.idle_minutes,
+      cash_on_hand: c.cash_on_hand,
+      cash_limit: c.cash_limit,
+      score: 0,
+      fallback_reason: reason,
+    });
+  };
 
   for (const c of rows) {
     if (allowedCaptainIds && !allowedCaptainIds.has(String(c.id))) {
@@ -485,6 +528,7 @@ export function runSmartDispatch(params: {
     const effLoc = resolveCaptainEffectiveLocation(c);
     if (effLoc.lat === null || effLoc.lng === null) {
       staleCaptainIds.push(String(c.id));
+      pushZoneFallback(c, config.max_radius_km, null, 'موقع غير متوفر، أُسند بمنطقة الطلب');
       excluded.push({ captain_name: c.full_name, reason: 'إحداثيات موقع الكابتن غير صالحة أو غير متوفرة' });
       continue;
     }
@@ -493,6 +537,12 @@ export function runSmartDispatch(params: {
     if (requireFresh && !freshness.fresh) {
       staleCaptainIds.push(String(c.id));
       const ageLabel = freshness.ageMin !== null ? `منذ ${freshness.ageMin} دقيقة` : 'بدون وقت تحديث';
+      pushZoneFallback(
+        c,
+        haversineKm(params.pickup_lat, params.pickup_lng, effLoc.lat, effLoc.lng),
+        freshness.ageSec,
+        'موقع قديم، أُسند بمنطقة الطلب'
+      );
       excluded.push({
         captain_name: c.full_name,
         reason: `موقع الكابتن قديم (${ageLabel}) وتم استبعاده لحين تحديث موقعه`,
@@ -502,6 +552,7 @@ export function runSmartDispatch(params: {
 
     const distanceKm = haversineKm(params.pickup_lat, params.pickup_lng, effLoc.lat, effLoc.lng);
     if (distanceKm > config.max_radius_km) {
+      pushZoneFallback(c, distanceKm, freshness.ageSec, 'موقع مسجل بعيد عن منطقة الطلب، أُسند بمنطقة الطلب');
       excluded.push({ captain_name: c.full_name, reason: `خارج النطاق الأقصى (${distanceKm} كم)` });
       continue;
     }
@@ -543,6 +594,12 @@ export function runSmartDispatch(params: {
     if (b.score !== a.score) return b.score - a.score;
     return a.distance_km - b.distance_km;
   });
+  if (candidates.length === 0 && zoneFallbackCandidates.length > 0) {
+    zoneFallbackCandidates.sort(
+      (a, b) => b.idle_minutes - a.idle_minutes || b.rating_avg - a.rating_avg || b.acceptance_rate - a.acceptance_rate
+    );
+    candidates.push(zoneFallbackCandidates[0]);
+  }
   return {
     config,
     winner: candidates[0] ?? null,
