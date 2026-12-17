@@ -17,6 +17,12 @@ cd "$APP_DIR"
 GS_TARGET="android/app/google-services.json"
 SECRET_NAME="${FIREBASE_SECRET_NAME:-FIREBASE_GOOGLE_SERVICES_JSON_B64}"
 REQUIRE_GS="${REQUIRE_GOOGLE_SERVICES:-1}"
+# CI builds must never silently ship an app without push notifications:
+# a missing google-services.json secret fails the build for every app,
+# including merchant/admin, even if the workflow passes REQUIRE_GOOGLE_SERVICES=0.
+if [ "${CI:-}" = "true" ] || [ "${GITHUB_ACTIONS:-}" = "true" ]; then
+  REQUIRE_GS="1"
+fi
 EXPECTED_PKG="${EXPECTED_ANDROID_PACKAGE:-}"
 BG_API_BASE_URL="${OTLOBHA_BG_API_BASE_URL:-https://ais-dev-xcfo2sxsvz6eimo6tdzhrg-565346403151.europe-west2.run.app}"
 
