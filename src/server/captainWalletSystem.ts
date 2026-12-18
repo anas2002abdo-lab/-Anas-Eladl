@@ -1203,7 +1203,7 @@ export function registerCaptainWalletRoutes(app: Express, deps: CaptainWalletDep
     (_req: Request, res: Response) => {
       const captains = db
         .prepare(
-          `SELECT id, full_name, phone, vehicle_type, plate_number, verification_status, availability_status, completed_count, cash_on_hand, cash_limit
+          `SELECT id, full_name, phone, vehicle_type, plate_number, verification_status, availability_status, completed_count, cash_on_hand
            FROM captains
            ORDER BY rowid DESC`
         )
@@ -1248,7 +1248,7 @@ export function registerCaptainWalletRoutes(app: Express, deps: CaptainWalletDep
           completed_count: Number(c.completed_count || 0),
           cash_on_hand: Number(Number(c.cash_on_hand || 0).toFixed(2)),
           cash_due_to_platform: Number(Number(c.cash_on_hand || 0).toFixed(2)),
-          cash_limit: Number(c.cash_limit || 1000),
+          cash_limit: 1000,
           wallet_id: wallet.id,
           balance: balanceNum,
           wallet_balance: balanceNum,
@@ -1298,7 +1298,7 @@ export function registerCaptainWalletRoutes(app: Express, deps: CaptainWalletDep
     (req: Request, res: Response) => {
       const captainId = String(req.params.captainId);
       const cap = db
-        .prepare('SELECT id, full_name, phone, vehicle_type, plate_number, verification_status, availability_status, cash_on_hand, cash_limit FROM captains WHERE id = ?')
+        .prepare('SELECT id, full_name, phone, vehicle_type, plate_number, verification_status, availability_status, cash_on_hand FROM captains WHERE id = ?')
         .get(captainId) as Record<string, unknown> | undefined;
       if (!cap) return res.status(404).json({ error: 'حساب الطيار غير موجود' });
 
