@@ -500,14 +500,33 @@ export function ensureCaptainWallet(captainId: string, captainName?: string): Ca
     VALUES (?, ?, ?, 'captain', 0, 0, 0)
   `).run(walletId, captainId, resolvedName);
 
-  const created = db
+  let created = db
     .prepare(
       `SELECT * FROM wallets
        WHERE user_id = ?
        ORDER BY CASE WHEN owner_type = 'captain' THEN 0 ELSE 1 END, id ASC
        LIMIT 1`
     )
-    .get(captainId) as Record<string, unknown>;
+    .get(captainId) as Record<string, unknown> | undefined;
+
+  if (!created) {
+    // The deterministic wallet id can already exist under a different
+    // user_id: account deletion anonymizes wallets.user_id to
+    // deleted_captain_* but keeps the wallet id, and a recreated captain
+    // account reuses the same captain id. INSERT OR IGNORE then silently
+    // does nothing and the lookup above finds no row. Create a fresh
+    // wallet with a unique id instead of throwing (which 500s every
+    // captain-wallet endpoint, including the admin list for all captains).
+    // The anonymized wallet and its balance are left untouched.
+    const fallbackWalletId = uid('wal_cap');
+    db.prepare(`
+      INSERT INTO wallets (id, user_id, owner_name, owner_type, available_balance, pending_balance, is_frozen)
+      VALUES (?, ?, ?, 'captain', 0, 0, 0)
+    `).run(fallbackWalletId, captainId, resolvedName);
+    created = db
+      .prepare('SELECT * FROM wallets WHERE id = ?')
+      .get(fallbackWalletId) as Record<string, unknown>;
+  }
 
   return {
     id: String(created.id),
@@ -1211,7 +1230,27 @@ export function registerCaptainWalletRoutes(app: Express, deps: CaptainWalletDep
 
       const rows = captains.map((c) => {
         const capId = String(c.id);
-        const wallet = ensureCaptainWallet(capId, String(c.full_name || ''));
+        let wallet: CaptainWalletRow;
+        try {
+          wallet = ensureCaptainWallet(capId, String(c.full_name || ''));
+        } catch (err) {
+          // Never let one captain's wallet row hide every captain's
+          // top-up chat from the admin list; unread/pending counts below
+          // still come from the chat table.
+          console.error(
+            `[CaptainWallets] ensure wallet failed for ${capId}:`,
+            err instanceof Error ? err.message : err
+          );
+          wallet = {
+            id: '',
+            user_id: capId,
+            owner_name: String(c.full_name || ''),
+            owner_type: 'captain',
+            available_balance: 0,
+            pending_balance: 0,
+            is_frozen: false,
+          };
+        }
         const stats = db
           .prepare(
             `SELECT
