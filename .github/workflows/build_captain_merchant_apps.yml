@@ -143,6 +143,8 @@ jobs:
           flutter pub get
           python3 -c "import pathlib; f=pathlib.Path('pubspec.yaml'); f.write_text(f.read_text().replace('  ios: true','  ios: false'))"
           dart run flutter_launcher_icons
+          flutter build apk --release --dart-define=API_BASE_URL=$API_BASE_URL
+          flutter build appbundle --release --dart-define=API_BASE_URL=$API_BASE_URL
 
       - name: Verify ${{ matrix.app }} APK signature
         run: |
