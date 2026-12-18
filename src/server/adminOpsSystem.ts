@@ -262,6 +262,55 @@ function getAdminTokensForRoles(targetRoles: string[]): string[] {
   return rows.map((r) => r.fcm_token);
 }
 
+
+const FINISHED_ORDER_STATUSES = ['delivered', 'cancelled', 'refunded', 'completed', 'rejected', 'closed'];
+
+function isOrderFinished(orderId: string | null | undefined): boolean {
+  if (!orderId) return false;
+  try {
+    const row = db.prepare('SELECT status FROM orders WHERE id = ? LIMIT 1').get(orderId) as
+      | { status?: string }
+      | undefined;
+    return Boolean(row && FINISHED_ORDER_STATUSES.includes(String(row.status || '').toLowerCase()));
+  } catch {
+    return false;
+  }
+}
+
+function isAlertProblemResolved(params: {
+  entityType: string;
+  entityId: string;
+  orderId?: string | null;
+}): boolean {
+  if (isOrderFinished(params.orderId)) return true;
+  try {
+    if (params.entityType === 'orders') return isOrderFinished(params.entityId);
+    if (params.entityType === 'complaints') {
+      const row = db.prepare('SELECT status FROM complaints WHERE id = ? LIMIT 1').get(params.entityId) as
+        | { status?: string }
+        | undefined;
+      return Boolean(row && ['resolved', 'closed', 'cancelled'].includes(String(row.status || '').toLowerCase()));
+    }
+    if (params.entityType === 'settlements') {
+      const row = db.prepare('SELECT status FROM settlements WHERE id = ? LIMIT 1').get(params.entityId) as
+        | { status?: string }
+        | undefined;
+      return Boolean(row && String(row.status || '').toLowerCase() !== 'requested');
+    }
+    if (params.entityType === 'admin_tasks') {
+      const row = db.prepare('SELECT status FROM admin_tasks WHERE id = ? LIMIT 1').get(params.entityId) as
+        | { status?: string }
+        | undefined;
+      return Boolean(
+        row && ['done', 'completed', 'cancelled', 'closed'].includes(String(row.status || '').toLowerCase())
+      );
+    }
+  } catch {
+    return false;
+  }
+  return false;
+}
+
 function dispatchAdminAlertPushAndWs(
   alertRow: Record<string, unknown>,
   deps?: Pick<AdminOpsDeps, 'broadcastAdminEvent'>
@@ -269,6 +318,8 @@ function dispatchAdminAlertPushAndWs(
   const targetRole = String(alertRow.target_role || 'operations_manager');
   const tokens = getAdminTokensForRoles([targetRole]);
   const orderId = alertRow.order_id ? String(alertRow.order_id) : null;
+  // Never push a problem alert for a delivered/cancelled/finished order.
+  if (isOrderFinished(orderId)) return;
   const severity = String(alertRow.severity || 'important');
   const titleAr = String(alertRow.title_ar || 'تنبيه إداري – اطلبها');
   const bodyAr = String(alertRow.body_ar || '');
@@ -357,6 +408,26 @@ export function createOrUpdateAdminAlert(
   const existing = db
     .prepare('SELECT * FROM admin_alerts WHERE dedupe_key = ? LIMIT 1')
     .get(params.dedupeKey) as Record<string, unknown> | undefined;
+
+  // Problem solved / order delivered or cancelled: no new alert and no escalation.
+  if (isAlertProblemResolved(params)) {
+    if (existing && String(existing.status) !== 'resolved') {
+      autoResolveAdminAlerts(
+        { orderId: params.orderId || undefined, entityType: params.entityType, entityId: params.entityId },
+        deps
+      );
+      const resolved = db.prepare('SELECT * FROM admin_alerts WHERE id = ?').get(String(existing.id)) as Record<
+        string,
+        unknown
+      >;
+      return { created: false, escalated: false, alert: resolved };
+    }
+    return {
+      created: false,
+      escalated: false,
+      alert: existing || { id: '', status: 'resolved', dedupe_key: params.dedupeKey },
+    };
+  }
 
   if (!existing) {
     const id = uid('alt');
@@ -494,6 +565,16 @@ export function autoResolveAdminAlerts(
     ...args
   );
 
+  if (params.orderId) {
+    try {
+      db.prepare(
+        "UPDATE notifications SET is_read = 1 WHERE deep_link = ? AND category = 'alert' AND is_read = 0"
+      ).run(`order:${params.orderId}`);
+    } catch {
+      // inbox cleanup is best-effort; alert resolution already succeeded
+    }
+  }
+
   for (const r of rows) {
     const resolved = db.prepare('SELECT * FROM admin_alerts WHERE id = ?').get(r.id) as Record<string, unknown>;
     deps?.broadcastAdminEvent({ type: 'admin:alert_resolved', alert: resolved });
@@ -548,12 +629,35 @@ export function runAdminOpsAlertSweep(
       `SELECT DISTINCT a.order_id
        FROM admin_alerts a
        JOIN orders o ON o.id = a.order_id
-       WHERE a.status != 'resolved' AND o.status IN ('delivered', 'cancelled', 'refunded')`
+       WHERE a.status != 'resolved' AND o.status IN ('delivered', 'cancelled', 'refunded', 'completed', 'rejected', 'closed')`
     )
     .all() as Array<{ order_id: string }>;
   for (const row of finishedOrders) {
     autoResolved += autoResolveAdminAlerts(
       { orderId: row.order_id, actionTaken: 'اكتمل الطلب أو تم إلغاؤه' },
+      deps
+    );
+  }
+
+  // 1b. Auto-resolve alerts whose problem is already solved.
+  const solvedAlerts = db
+    .prepare(
+      `SELECT a.entity_type, a.entity_id
+       FROM admin_alerts a
+       WHERE a.status != 'resolved'
+         AND (
+           (a.entity_type = 'complaints' AND EXISTS (
+             SELECT 1 FROM complaints c WHERE c.id = a.entity_id AND c.status IN ('resolved', 'closed', 'cancelled')))
+           OR (a.entity_type = 'settlements' AND EXISTS (
+             SELECT 1 FROM settlements st WHERE st.id = a.entity_id AND st.status != 'requested'))
+           OR (a.entity_type = 'admin_tasks' AND EXISTS (
+             SELECT 1 FROM admin_tasks t WHERE t.id = a.entity_id AND t.status IN ('done', 'completed', 'cancelled', 'closed')))
+         )`
+    )
+    .all() as Array<{ entity_type: string; entity_id: string }>;
+  for (const row of solvedAlerts) {
+    autoResolved += autoResolveAdminAlerts(
+      { entityType: row.entity_type, entityId: row.entity_id, actionTaken: 'تم حل المشكلة' },
       deps
     );
   }
@@ -564,7 +668,7 @@ export function runAdminOpsAlertSweep(
       `SELECT o.*, c.location_updated_at as captain_location_updated_at
        FROM orders o
        LEFT JOIN captains c ON c.id = o.captain_id
-       WHERE o.status NOT IN ('delivered', 'cancelled', 'refunded')`
+       WHERE o.status NOT IN ('delivered', 'cancelled', 'refunded', 'completed', 'rejected', 'closed')`
     )
     .all() as Array<Record<string, unknown>>;
 
