@@ -675,6 +675,36 @@ export function buildFcmDataMap(payload: PushPayloadInput, channelId: PushChanne
   return data;
 }
 
+export function buildAndroidPushConfig(payload: PushPayloadInput, channelId: PushChannelId) {
+  if (payload.urgentOrder) {
+    // Truly data-only: an android.notification block makes Android render a
+    // normal tray notification itself and the app background handler (which
+    // raises the full-screen swipe alert) is not invoked while closed.
+    return {
+      priority: 'high' as const,
+      ttl: 5 * 60 * 1000,
+      directBootOk: true,
+    };
+  }
+  return {
+    priority: 'high' as const,
+    ttl: 3600 * 1000,
+    notification: {
+      channelId,
+      sound: 'default',
+      defaultVibrateTimings: true,
+      visibility: 'public' as const,
+      priority: 'max' as const,
+      clickAction: 'FLUTTER_NOTIFICATION_CLICK',
+      tag: payload.orderId
+        ? `order_${payload.orderId}`
+        : payload.tripId
+        ? `trip_${payload.tripId}`
+        : payload.notificationId || undefined,
+    },
+  };
+}
+
 export async function sendPushToTokens(
   tokens: string[],
   payload: PushPayloadInput
@@ -727,23 +757,7 @@ export async function sendPushToTokens(
             ? {}
             : { notification: { title: payload.title, body: payload.body } }),
           data: dataMap,
-          android: {
-            priority: 'high',
-            ttl: payload.urgentOrder ? 5 * 60 * 1000 : 3600 * 1000,
-            notification: {
-              channelId,
-              sound: 'default',
-              defaultVibrateTimings: true,
-              visibility: 'public',
-              priority: 'max',
-              clickAction: 'FLUTTER_NOTIFICATION_CLICK',
-              tag: payload.orderId
-                ? `order_${payload.orderId}`
-                : payload.tripId
-                ? `trip_${payload.tripId}`
-                : payload.notificationId || undefined,
-            },
-          },
+          android: buildAndroidPushConfig(payload, channelId),
           apns: {
             headers: {
               'apns-priority': '10',
@@ -852,23 +866,7 @@ export async function sendPushToTopic(
         ? {}
         : { notification: { title: payload.title, body: payload.body } }),
       data: dataMap,
-      android: {
-        priority: 'high',
-        ttl: payload.urgentOrder ? 5 * 60 * 1000 : 3600 * 1000,
-        notification: {
-          channelId,
-          sound: 'default',
-          defaultVibrateTimings: true,
-          visibility: 'public',
-          priority: 'max',
-          clickAction: 'FLUTTER_NOTIFICATION_CLICK',
-          tag: payload.orderId
-            ? `order_${payload.orderId}`
-            : payload.tripId
-            ? `trip_${payload.tripId}`
-            : payload.notificationId || undefined,
-        },
-      },
+      android: buildAndroidPushConfig(payload, channelId),
       apns: {
         headers: {
           'apns-priority': '10',
