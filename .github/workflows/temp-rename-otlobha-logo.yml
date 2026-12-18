@@ -1,0 +1,19 @@
+name: Temp rename Otlobha logo
+on:
+  workflow_dispatch:
+permissions:
+  contents: write
+jobs:
+  rename:
+    runs-on: ubuntu-latest
+    steps:
+      - uses: actions/checkout@v4
+      - name: Replace logos
+        run: |
+          mv -f mobile/otlobha_captain/assets/images/otlobha-logo-square.jpg mobile/otlobha_captain/assets/images/otlobha_logo.jpg
+          mv -f mobile/otlobha_merchant/assets/images/otlobha-logo-square.jpg mobile/otlobha_merchant/assets/images/otlobha_logo.jpg
+          git config user.name "github-actions[bot]"
+          git config user.email "41898282+github-actions[bot]@users.noreply.github.com"
+          git add mobile/otlobha_captain/assets/images mobile/otlobha_merchant/assets/images
+          git commit -m "Replace captain and merchant logos with official square logo"
+          git push
