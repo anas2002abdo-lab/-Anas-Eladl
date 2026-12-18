@@ -24,6 +24,8 @@ import 'screens/captain_travel_screen.dart';
 import 'screens/captain_trip_chat_screen.dart';
 import 'screens/captain_wallet_chat_screen.dart';
 import 'screens/register_kyc_screen.dart';
+import 'widgets/captain_order_details_block.dart';
+import 'widgets/urgent_order_alert.dart';
 
 class _OtlobhaHttpOverrides extends HttpOverrides {
   @override
