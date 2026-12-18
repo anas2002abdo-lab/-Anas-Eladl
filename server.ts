@@ -1100,6 +1100,29 @@ function getAnchorStoreSection(sections: ServerOrderStoreSection[]): ServerOrder
   return best;
 }
 
+// Attach each product's current image to order line items so customer and
+// merchant apps can show the product photo next to every item, including
+// orders placed before image snapshots existed.
+function enrichOrderItemsWithImages<T>(items: T): T {
+  if (!Array.isArray(items)) return items;
+  return items.map((raw) => {
+    if (!raw || typeof raw !== 'object') return raw;
+    const it = raw as Record<string, unknown>;
+    if (typeof it.image_url === 'string' && it.image_url.trim()) return it;
+    const pid = it.product_id ? String(it.product_id).trim() : '';
+    if (!pid) return it;
+    try {
+      const row = db
+        .prepare('SELECT image_url FROM products WHERE id = ?')
+        .get(pid) as { image_url?: string | null } | undefined;
+      const img = (row?.image_url || '').toString().trim();
+      return img ? { ...it, image_url: img } : it;
+    } catch {
+      return it;
+    }
+  }) as T;
+}
+
 function mapOrderRowWithSections(
   o: Record<string, unknown>,
   sections: ServerOrderStoreSection[],
@@ -1119,7 +1142,7 @@ function mapOrderRowWithSections(
           merchant_name: my.merchant_name,
           merchant_type: my.merchant_type,
           order_channel: my.order_channel,
-          items: my.items,
+          items: enrichOrderItemsWithImages(my.items),
           subtotal: Number(my.subtotal || 0),
           delivery_fee: 0,
           discount_amount: 0,
@@ -1133,7 +1156,7 @@ function mapOrderRowWithSections(
           status: effectiveStatus,
           my_section_status: my.prep_status,
           is_multi_store: sections.length > 1,
-          store_sections: mySections,
+          store_sections: mySections.map((sec) => ({ ...sec, items: enrichOrderItemsWithImages(sec.items) })),
         };
       }
     }
@@ -1162,9 +1185,10 @@ function mapOrderRowWithSections(
   if (isUnassignedCaptain) {
     base.prescription_image_url = null;
   }
-  const safeSections = isUnassignedCaptain
+  const safeSections = (isUnassignedCaptain
     ? sections.map((s) => ({ ...s, prescription_image_url: null }))
-    : sections;
+    : sections
+  ).map((sec) => ({ ...sec, items: enrichOrderItemsWithImages(sec.items) }));
   return {
     ...base,
     store_sections: safeSections,
@@ -3014,7 +3038,7 @@ function mapOrderRow(o: Record<string, unknown>) {
   return {
     ...o,
     is_express: Boolean(o.is_express),
-    items: parseOrderItems(o.items_json),
+    items: enrichOrderItemsWithImages(parseOrderItems(o.items_json)),
   };
 }
 
