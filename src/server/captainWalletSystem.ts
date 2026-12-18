@@ -1203,9 +1203,9 @@ export function registerCaptainWalletRoutes(app: Express, deps: CaptainWalletDep
     (_req: Request, res: Response) => {
       const captains = db
         .prepare(
-          `SELECT id, full_name, phone, vehicle_type, plate_number, verification_status, availability_status, completed_count, cash_on_hand
+          `SELECT id, full_name, phone, vehicle_type, plate_number, verification_status, availability_status, cash_on_hand
            FROM captains
-           ORDER BY rowid DESC`
+           ORDER BY full_name ASC`
         )
         .all() as Array<Record<string, unknown>>;
 
@@ -1245,7 +1245,7 @@ export function registerCaptainWalletRoutes(app: Express, deps: CaptainWalletDep
           plate_number: c.plate_number,
           verification_status: c.verification_status,
           availability_status: c.availability_status,
-          completed_count: Number(c.completed_count || 0),
+          completed_count: 0,
           cash_on_hand: Number(Number(c.cash_on_hand || 0).toFixed(2)),
           cash_due_to_platform: Number(Number(c.cash_on_hand || 0).toFixed(2)),
           cash_limit: 1000,
