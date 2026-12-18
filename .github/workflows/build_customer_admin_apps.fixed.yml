@@ -1,0 +1,186 @@
+name: Build Otlobha Customer and Admin Apps
+
+on:
+  workflow_dispatch:
+    inputs:
+      api_base_url:
+        description: "Public API base URL (for example https://api.example.com)"
+        required: false
+        type: string
+      customer_portal_url:
+        description: "Public customer portal URL"
+        required: false
+        type: string
+  push:
+    branches:
+      - main
+    paths:
+      - ".github/workflows/build_customer_admin_apps.yml"
+
+permissions:
+  contents: read
+
+concurrency:
+  group: build-customer-admin-apps-${{ github.ref }}
+  cancel-in-progress: false
+
+jobs:
+  build_android:
+    name: Build ${{ matrix.app }} Android app
+    runs-on: ubuntu-latest
+    timeout-minutes: 90
+    strategy:
+      fail-fast: false
+      matrix:
+        include:
+          - app: customer
+            dir: mobile/otlobha_customer
+            org: com.otlobha.customer
+            project: otlobha_customer
+            package: com.otlobha.otlobha_customer
+          - app: admin
+            dir: mobile/otlobha_admin
+            org: com.otlobha.admin
+            project: otlobha_admin
+            package: com.otlobha.otlobha_admin
+    env:
+      GRADLE_OPTS: -Dorg.gradle.daemon=false -Dorg.gradle.parallel=false -Dorg.gradle.workers.max=1 -Dorg.gradle.jvmargs=-Xmx3g
+      API_BASE_URL: ${{ inputs.api_base_url || vars.OTLOBHA_API_BASE_URL }}
+      CUSTOMER_PORTAL_URL: ${{ inputs.customer_portal_url || vars.APP_PUBLIC_BASE_URL }}
+    steps:
+      - name: Checkout
+        uses: actions/checkout@v4
+
+      - name: Verify required secrets are configured
+        env:
+          GOOGLE_SERVICES_B64: ${{ matrix.app == 'customer' && secrets.FIREBASE_CUSTOMER_GOOGLE_SERVICES_JSON_B64 || secrets.FIREBASE_ADMIN_GOOGLE_SERVICES_JSON_B64 }}
+          CUSTOMER_KEYSTORE_BASE64: ${{ secrets.CUSTOMER_KEYSTORE_BASE64 }}
+          CUSTOMER_KEY_ALIAS: ${{ secrets.CUSTOMER_KEY_ALIAS }}
+          CUSTOMER_KEY_PASSWORD: ${{ secrets.CUSTOMER_KEY_PASSWORD }}
+          CUSTOMER_STORE_PASSWORD: ${{ secrets.CUSTOMER_STORE_PASSWORD }}
+        run: |
+          if [ -z "$GOOGLE_SERVICES_B64" ]; then
+            echo "::error::Missing google-services secret for ${{ matrix.app }}"
+            exit 1
+          fi
+          if [ "${{ matrix.app }}" = "customer" ]; then
+            missing=0
+            for name in CUSTOMER_KEYSTORE_BASE64 CUSTOMER_KEY_ALIAS CUSTOMER_KEY_PASSWORD CUSTOMER_STORE_PASSWORD; do
+              if [ -z "${!name:-}" ]; then
+                echo "::error::Missing required secret: $name"
+                missing=1
+              fi
+            done
+            exit "$missing"
+          fi
+
+      - name: Set up Java 21
+        uses: actions/setup-java@v4
+        with:
+          distribution: temurin
+          java-version: "21"
+
+      - name: Set up Flutter
+        uses: subosito/flutter-action@v2
+        with:
+          channel: stable
+          cache: true
+
+      - name: Verify Android toolchain
+        run: |
+          flutter --version
+          java -version
+          SDK_ROOT="${ANDROID_HOME:-${ANDROID_SDK_ROOT:-$HOME/Android/Sdk}}"
+          echo "ANDROID_HOME=$SDK_ROOT" >> "$GITHUB_ENV"
+          yes | "$SDK_ROOT/cmdline-tools/latest/bin/sdkmanager" --licenses >/dev/null || true
+          "$SDK_ROOT/cmdline-tools/latest/bin/sdkmanager" "platforms;android-35" "build-tools;35.0.0"
+
+      - name: Build ${{ matrix.app }} Android APK and AAB
+        working-directory: ${{ matrix.dir }}
+        env:
+          GOOGLE_SERVICES_B64: ${{ matrix.app == 'customer' && secrets.FIREBASE_CUSTOMER_GOOGLE_SERVICES_JSON_B64 || secrets.FIREBASE_ADMIN_GOOGLE_SERVICES_JSON_B64 }}
+          EXPECTED_PACKAGE: ${{ matrix.package }}
+          KEYSTORE_BASE64: ${{ matrix.app == 'customer' && secrets.CUSTOMER_KEYSTORE_BASE64 || '' }}
+          KEY_ALIAS: ${{ secrets.CUSTOMER_KEY_ALIAS }}
+          KEY_PASSWORD: ${{ secrets.CUSTOMER_KEY_PASSWORD }}
+          STORE_PASSWORD: ${{ secrets.CUSTOMER_STORE_PASSWORD }}
+        run: |
+          if [ ! -f android/settings.gradle ] && [ ! -f android/settings.gradle.kts ]; then
+            cp pubspec.yaml /tmp/app_pubspec.yaml
+            cp -R lib /tmp/app_lib
+            flutter create --platforms=android --org ${{ matrix.org }} --project-name ${{ matrix.project }} .
+            cp /tmp/app_pubspec.yaml pubspec.yaml
+            rm -rf lib
+            cp -R /tmp/app_lib lib
+          fi
+          git show HEAD:${{ matrix.dir }}/android/app/src/main/AndroidManifest.xml > android/app/src/main/AndroidManifest.xml || true
+          python3 - <<'PY'
+          import base64, json, os, pathlib, re
+          app = pathlib.Path("android/app")
+          raw = os.environ["GOOGLE_SERVICES_B64"].strip()
+          data = raw.encode() if raw.startswith("{") else base64.b64decode(raw)
+          (app / "google-services.json").write_bytes(data)
+          cfg = json.loads(data)
+          expected = os.environ["EXPECTED_PACKAGE"]
+          packages = [c["client_info"]["android_client_info"]["package_name"] for c in cfg.get("client", [])]
+          if expected not in packages:
+              raise SystemExit(f"::error::google-services.json has no client for {expected}; found {packages}")
+          package = expected
+          print("Configured Firebase for", package)
+          gradle = app / "build.gradle.kts"
+          text = gradle.read_text()
+          if "com.google.gms.google-services" not in text:
+              text = text.replace("plugins {", 'plugins {\n    id("com.google.gms.google-services") version "4.4.2"', 1)
+          text = re.sub(r'applicationId\s*=\s*"[^"]*"', 'applicationId = "' + package + '"', text, count=1)
+          if "isCoreLibraryDesugaringEnabled" not in text:
+              text = text.replace("compileOptions {", "compileOptions {\n        isCoreLibraryDesugaringEnabled = true", 1)
+          if "desugar_jdk_libs" not in text:
+              text += '\ndependencies {\n    coreLibraryDesugaring("com.android.tools:desugar_jdk_libs:2.1.4")\n}\n'
+          if os.environ.get("KEYSTORE_BASE64"):
+              (app / "upload-keystore.jks").write_bytes(base64.b64decode(os.environ["KEYSTORE_BASE64"]))
+              signing = (
+                  "    signingConfigs {\n"
+                  '        create("release") {\n'
+                  "            keyAlias = " + json.dumps(os.environ["KEY_ALIAS"]) + "\n"
+                  "            keyPassword = " + json.dumps(os.environ["KEY_PASSWORD"]) + "\n"
+                  '            storeFile = file("upload-keystore.jks")\n'
+                  "            storePassword = " + json.dumps(os.environ["STORE_PASSWORD"]) + "\n"
+                  "        }\n"
+                  "    }\n"
+              )
+              if 'create("release")' not in text:
+                  text = text.replace("    buildTypes {", signing + "    buildTypes {", 1)
+              text = text.replace('signingConfigs.getByName("debug")', 'signingConfigs.getByName("release")')
+          gradle.write_text(text)
+          PY
+          grep -q "applicationId = \"$EXPECTED_PACKAGE\"" android/app/build.gradle.kts || { echo "::error::applicationId is not $EXPECTED_PACKAGE"; grep applicationId android/app/build.gradle.kts; exit 1; }
+          flutter pub get
+          dart run flutter_launcher_icons
+          if [ "${{ matrix.app }}" = "customer" ]; then
+            flutter build apk --release --dart-define=API_BASE_URL="$API_BASE_URL" --dart-define=CUSTOMER_PORTAL_URL="$CUSTOMER_PORTAL_URL"
+            flutter build appbundle --release --dart-define=API_BASE_URL="$API_BASE_URL" --dart-define=CUSTOMER_PORTAL_URL="$CUSTOMER_PORTAL_URL"
+          else
+            flutter build apk --release --dart-define=API_BASE_URL="$API_BASE_URL"
+            flutter build appbundle --release --dart-define=API_BASE_URL="$API_BASE_URL"
+          fi
+
+      - name: Verify ${{ matrix.app }} APK signature
+        run: |
+          APKSIGNER="$(find "$ANDROID_HOME/build-tools" -name apksigner -type f | sort | tail -n 1)"
+          "$APKSIGNER" verify --verbose --print-certs ${{ matrix.dir }}/build/app/outputs/flutter-apk/app-release.apk
+
+      - name: Upload ${{ matrix.app }} APK
+        uses: actions/upload-artifact@v4
+        with:
+          name: otlobha-${{ matrix.app }}-apk
+          path: ${{ matrix.dir }}/build/app/outputs/flutter-apk/app-release.apk
+          if-no-files-found: error
+          retention-days: 30
+
+      - name: Upload ${{ matrix.app }} AAB
+        uses: actions/upload-artifact@v4
+        with:
+          name: otlobha-${{ matrix.app }}-aab
+          path: ${{ matrix.dir }}/build/app/outputs/bundle/release/app-release.aab
+          if-no-files-found: error
+          retention-days: 30
