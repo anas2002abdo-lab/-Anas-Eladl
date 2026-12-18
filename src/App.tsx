@@ -1660,7 +1660,7 @@ export default function App() {
                 <MarketFinanceSection lang={lang} mode="market" onNotify={notify} onRefreshOverview={refreshCore} />
               )}
               {activeTab === 'finance' && (
-                <MarketFinanceSection lang={lang} mode="finance" onNotify={notify} onRefreshOverview={refreshCore} />
+                <MarketFinanceSection lang={lang} mode="finance" isSuperAdmin={adminUser?.role === 'super_admin'} onNotify={notify} onRefreshOverview={refreshCore} />
               )}
               {activeTab === 'cloud_db' && (
                 <CloudDatabaseSection

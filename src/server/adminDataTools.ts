@@ -34,7 +34,8 @@ export const ADMIN_DATA_SECTIONS: Record<string, SectionDef> = {
   whatsapp_alerts: { labelAr: 'إشعارات الواتساب', tables: [['whatsapp_settings', 'الإعدادات'], ['whatsapp_message_logs', 'سجل الرسائل']] },
   pricing: { labelAr: 'التسعير والتوزيع', tables: [['pricing_rules', 'قواعد التسعير'], ['dispatch_config', 'إعدادات التوزيع'], ['commission_settings', 'إعدادات العمولة'], ['financial_model_settings', 'النموذج المالي']] },
   services: { labelAr: 'الخدمات والمناطق', tables: [['service_configs', 'الخدمات'], ['service_zones', 'مناطق التوصيل']] },
-  finance: { labelAr: 'الدفتر المالي والمحافظ', tables: [['ledger_entries', 'قيود الدفتر'], ['wallets', 'المحافظ'], ['settlements', 'التسويات'], ['driver_earnings_ledger', 'أرباح الكباتن'], ['pos_invoices', 'فواتير نقاط البيع'], ['coupons', 'الكوبونات']] },
+  finance: { labelAr: 'الدفتر المالي والمحافظ', tables: [['ledger_entries', 'قيود الدفتر'], ['wallets', 'المحافظ'], ['settlements', 'التسويات'], ['driver_earnings_ledger', 'أرباح الكباتن'], ['pos_invoices', 'فواتير نقاط البيع'], ['coupons', 'الكوبونات'], ['daily_shift_operations', 'سجل عمليات الوردية']] },
+  daily_shift: { labelAr: 'سجل عمليات الوردية اليومية', tables: [['daily_shift_operations', 'سجل عمليات الوردية']] },
   cloud_db: { labelAr: 'قاعدة البيانات السحابية', tables: [['audit_logs', 'سجل التدقيق']] },
   governance: { labelAr: 'الصلاحيات والشكاوى والتدقيق', tables: [['audit_logs', 'سجل التدقيق'], ['complaints', 'الشكاوى'], ['admin_tasks', 'المهام'], ['admin_task_events', 'أحداث المهام']] },
 };
