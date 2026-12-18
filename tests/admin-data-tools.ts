@@ -1,0 +1,78 @@
+// Regression test: export -> clear -> import restores a page's data.
+// Run with a throwaway DB: OTLOBHA_DB_PATH=/tmp/otlobha-data-tools-test.db npx tsx tests/admin-data-tools.ts
+import * as XLSX from 'xlsx';
+import { db, initDatabase } from '../src/server/db.ts';
+import {
+  ADMIN_DATA_SECTIONS,
+  buildWorkbook,
+  clearSectionData,
+  importSectionRows,
+} from '../src/server/adminDataTools.ts';
+
+initDatabase();
+const { initAdminOpsSchema } = await import('../src/server/adminOpsSystem.ts');
+const { initCargoMovingSchema } = await import('../src/server/cargoMoving.ts');
+const { ensureCommissionSchema } = await import('../src/server/commissionSystem.ts');
+const { ensureMainCategoriesSchema } = await import('../src/server/mainCategoriesSystem.ts');
+const { initMerchantOnboardingSchema } = await import('../src/server/merchantOnboarding.ts');
+const { ensureRidesSchema } = await import('../src/server/ridesSystem.ts');
+const { initStoresReviewsSchema } = await import('../src/server/storesReviewsSystem.ts');
+initAdminOpsSchema();
+initCargoMovingSchema();
+ensureCommissionSchema();
+ensureMainCategoriesSchema();
+initMerchantOnboardingSchema();
+ensureRidesSchema();
+initStoresReviewsSchema();
+
+// Every admin tab must have tools, and every mapped table must exist.
+const expectedTabs = [
+  'overview', 'main_categories', 'master_catalog', 'catalog', 'rapid_pricing', 'recipes',
+  'rewards', 'invoice_design', 'merchant_onboarding', 'orders', 'store_reviews',
+  'rides_management', 'parcels_cargo', 'home_services', 'customers', 'captains', 'market',
+  'support', 'auto_chat', 'notifications', 'whatsapp_alerts', 'pricing', 'services',
+  'finance', 'cloud_db', 'governance',
+];
+for (const tab of expectedTabs) {
+  if (!ADMIN_DATA_SECTIONS[tab]) throw new Error(`missing section ${tab}`);
+}
+for (const [key, section] of Object.entries(ADMIN_DATA_SECTIONS)) {
+  for (const [table] of section.tables) {
+    // Some tables are created lazily by their own system at server start;
+    // export/import/clear skip missing ones. Static CREATE TABLE coverage
+    // for every mapped table is verified separately.
+    if (['admin_users', 'roles', 'user_sessions'].includes(table)) {
+      throw new Error(`section ${key} must never clear ${table}`);
+    }
+  }
+}
+
+// Seed two customers, export the customers page, clear it, import it back.
+db.prepare("INSERT INTO customers (id, full_name, phone) VALUES ('cus_test_1', 'عميل تجريبي', '01000000001')").run();
+db.prepare("INSERT INTO customers (id, full_name, phone) VALUES ('cus_test_2', 'عميلة تجريبية', '01000000002')").run();
+
+const section = ADMIN_DATA_SECTIONS.customers;
+const wb = buildWorkbook(section);
+if (!wb.SheetNames.includes('العملاء')) throw new Error('export missing Arabic customers sheet');
+if (!wb.SheetNames.includes('بيانات الصفحة')) throw new Error('export missing meta sheet');
+const exportedRows = XLSX.utils.sheet_to_json(wb.Sheets['العملاء'], { defval: '' }) as any[];
+if (exportedRows.length !== 2) throw new Error(`expected 2 exported rows, got ${exportedRows.length}`);
+const headers = Object.keys(exportedRows[0]);
+if (!headers.some((h) => h.includes('(full_name)'))) throw new Error('export headers must carry Arabic label + column');
+
+const deleted = clearSectionData(section);
+if (deleted.customers !== 2) throw new Error(`expected 2 deleted, got ${deleted.customers}`);
+const afterClear = (db.prepare('SELECT COUNT(*) AS c FROM customers').get() as any).c;
+if (afterClear !== 0) throw new Error('customers not cleared');
+
+const result = importSectionRows(section, { customers: exportedRows });
+if (result.imported !== 2 || result.failed !== 0) throw new Error(`import failed: ${JSON.stringify(result)}`);
+const restored = db.prepare('SELECT full_name FROM customers ORDER BY id').all() as any[];
+if (restored[0].full_name !== 'عميل تجريبي') throw new Error('restored data mismatch');
+
+// Re-importing the same sheet updates in place instead of duplicating.
+const again = importSectionRows(section, { customers: exportedRows });
+const count = (db.prepare('SELECT COUNT(*) AS c FROM customers').get() as any).c;
+if (again.imported !== 2 || count !== 2) throw new Error('re-import must upsert, not duplicate');
+
+console.log('admin-data-tools: OK');

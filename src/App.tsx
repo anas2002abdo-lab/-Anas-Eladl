@@ -73,6 +73,7 @@ import { AdminRecipesSection } from './components/AdminRecipesSection.tsx';
 import { AdminRewardsSection } from './components/AdminRewardsSection.tsx';
 import { AdminAutoChatConfigSection } from './components/AdminAutoChatConfigSection.tsx';
 import { AdminWhatsappSection } from './components/AdminWhatsappSection.tsx';
+import { AdminDataTools } from './components/AdminDataTools.tsx';
 import { AdminMainCategoriesSection } from './components/AdminMainCategoriesSection.tsx';
 import { PWAInstallButton, OfflineIndicator } from './components/PWAInstallButton.tsx';
 import type { User as FirebaseUser } from 'firebase/auth';
@@ -1517,6 +1518,14 @@ export default function App() {
             />
           ) : (
             <>
+              {portalMode === 'admin' && adminUser?.role === 'super_admin' && activeNav && (
+                <AdminDataTools
+                  section={activeTab}
+                  label={activeNav.label}
+                  onNotify={notify}
+                  onRefresh={refreshCore}
+                />
+              )}
               {activeTab === 'overview' && (
                 <OverviewSection
                   lang={lang}
