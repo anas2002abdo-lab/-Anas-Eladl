@@ -117,7 +117,7 @@ class _CustomerShellState extends State<CustomerShell> with WidgetsBindingObserv
   static bool _coldStartSplashShown = false;
   final OtlobhaCustomerApi api = OtlobhaCustomerApi();
   bool _sessionRestored = false;
-  late bool _splashFinished = _coldStartSplashShown;
+  bool _splashFinished = true;
   bool _isAuthenticated = false;
   bool _isGuest = false;
   bool _showAuthScreen = true;
