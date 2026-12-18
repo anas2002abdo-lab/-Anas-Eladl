@@ -1475,9 +1475,8 @@ class _CaptainShellState extends State<CaptainShell> with WidgetsBindingObserver
     if (!mounted) return;
     setState(() {
       _urgentAlert = null;
-      _tabIndex = 1;
-      _ordersFilter = 'all';
     });
+    _switchTab(1, ordersFilter: 'all');
     await _loadAll();
     if (!mounted) return;
     Map<String, dynamic>? order;
@@ -1501,7 +1500,7 @@ class _CaptainShellState extends State<CaptainShell> with WidgetsBindingObserver
             backgroundColor: const Color(0xFFF8FAFC),
             appBar: AppBar(
               title: Text('تفاصيل الطلب #${details['order_number'] ?? alert.orderNumber}'),
-              backgroundColor: _primaryRed,
+              backgroundColor: CaptainBrand.crimson,
               foregroundColor: Colors.white,
             ),
             body: ListView(
