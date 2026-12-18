@@ -3,15 +3,17 @@ import { Camera, ImagePlus, Trash2 } from 'lucide-react';
 import { api } from '../lib/api.ts';
 import type { CategoryRecord, CouponRecord, Language, MarketListingRecord } from '../shared/types.ts';
 import { CaptainWalletsAdminPanel } from './CaptainWalletsAdminPanel.tsx';
+import { DailyShiftSection } from './DailyShiftSection.tsx';
 
 interface Props {
   lang: Language;
   mode: 'market' | 'finance';
+  isSuperAdmin?: boolean;
   onNotify: (msg: string) => void;
   onRefreshOverview: () => Promise<void>;
 }
 
-export const MarketFinanceSection: React.FC<Props> = ({ lang, mode, onNotify, onRefreshOverview }) => {
+export const MarketFinanceSection: React.FC<Props> = ({ lang, mode, isSuperAdmin = false, onNotify, onRefreshOverview }) => {
   const isAr = lang === 'ar';
   const [listings, setListings] = useState<MarketListingRecord[]>([]);
   const [marketCategories, setMarketCategories] = useState<CategoryRecord[]>([]);
@@ -31,7 +33,7 @@ export const MarketFinanceSection: React.FC<Props> = ({ lang, mode, onNotify, on
   });
 
   const [financeData, setFinanceData] = useState<any>(null);
-  const [financeSubTab, setFinanceSubTab] = useState<'captain_wallets' | 'ledger'>('captain_wallets');
+  const [financeSubTab, setFinanceSubTab] = useState<'captain_wallets' | 'ledger' | 'daily_shift'>('captain_wallets');
   const [coupons, setCoupons] = useState<CouponRecord[]>([]);
 
   const [adjustForm, setAdjustForm] = useState({
@@ -452,7 +454,27 @@ export const MarketFinanceSection: React.FC<Props> = ({ lang, mode, onNotify, on
         >
           {isAr ? 'الدفتر المالي والتسويات والكوبونات' : 'Ledger, Settlements & Coupons'}
         </button>
+        <button
+          type="button"
+          onClick={() => setFinanceSubTab('daily_shift')}
+          className={`px-4 py-2 rounded-lg text-xs font-extrabold transition-colors cursor-pointer ${
+            financeSubTab === 'daily_shift'
+              ? 'bg-teal-700 text-white'
+              : 'text-slate-600 hover:bg-slate-100'
+          }`}
+        >
+          {isAr ? 'الوردية اليومية' : 'Daily Shift'}
+        </button>
       </div>
+
+      {financeSubTab === 'daily_shift' && (
+        <DailyShiftSection
+          isAr={isAr}
+          isSuperAdmin={isSuperAdmin}
+          onNotify={onNotify}
+          onRefreshOverview={onRefreshOverview}
+        />
+      )}
 
       {financeSubTab === 'captain_wallets' && (
         <CaptainWalletsAdminPanel

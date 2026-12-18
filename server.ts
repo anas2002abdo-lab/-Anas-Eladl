@@ -174,6 +174,7 @@ import {
   stopAdminAlertMonitor,
 } from './src/server/adminOpsSystem.ts';
 import { registerAdminDataToolsRoutes } from './src/server/adminDataTools.ts';
+import { registerDailyShiftRoutes } from './src/server/dailyShift.ts';
 import {
   calculateFinancialModel,
   calculateServicePrice,
@@ -17309,6 +17310,9 @@ registerAdminOpsRoutes(app, {
 
 // Export / import / clear tools on every admin page (super_admin only)
 registerAdminDataToolsRoutes(app);
+
+// Daily shift accounts (الوردية اليومية) in the finance section
+registerDailyShiftRoutes(app);
 
 async function startServer() {
   const PORT = Number(process.env.PORT || 3000);
