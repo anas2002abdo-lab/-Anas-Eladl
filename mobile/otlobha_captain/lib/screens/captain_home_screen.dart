@@ -71,6 +71,7 @@ class _CaptainHomeScreenState extends State<CaptainHomeScreen> {
   final WsBackoffController _wsBackoff = WsBackoffController();
   Timer? _tickTimer;
   Timer? _pollTimer;
+  Timer? _gpsTimer;
   bool _disposed = false;
 
   @override
@@ -83,8 +84,13 @@ class _CaptainHomeScreenState extends State<CaptainHomeScreen> {
     }
     _loadRideState();
     _connectCaptainWs();
-    // Single on-demand location check on open (no continuous high-frequency GPS stream).
     unawaited(_sendFreshLocationFix());
+    // Keep the captain position fresh while available or delivering so the
+    // customer's expected arrival time counts down as the captain approaches.
+    _gpsTimer = Timer.periodic(
+      const Duration(seconds: 25),
+      (_) => unawaited(_sendFreshLocationFix()),
+    );
     _tickTimer = Timer.periodic(const Duration(seconds: 1), (_) {
       if (mounted) setState(() => _now = DateTime.now());
     });
@@ -96,6 +102,7 @@ class _CaptainHomeScreenState extends State<CaptainHomeScreen> {
     _disposed = true;
     _tickTimer?.cancel();
     _pollTimer?.cancel();
+    _gpsTimer?.cancel();
     _wsBackoff.dispose();
     _wsSub?.cancel();
     _wsChannel?.sink.close();
@@ -215,7 +222,12 @@ class _CaptainHomeScreenState extends State<CaptainHomeScreen> {
       return st == 'captain_assigned' || st == 'driver_on_the_way' || st == 'loading' || st == 'in_transit';
     });
     final isAvailable = widget.captain['availability_status'] == 'available';
-    if (!force && !isAvailable && !hasActiveRide && !hasActiveCargo) return;
+    final hasActiveOrder = widget.orders.any((o) {
+      if (o is! Map) return false;
+      final st = o['status']?.toString() ?? '';
+      return st == 'ready_for_pickup' || st == 'picked_up' || st == 'on_the_way';
+    });
+    if (!force && !isAvailable && !hasActiveRide && !hasActiveCargo && !hasActiveOrder) return;
 
     try {
       final perm = await Geolocator.checkPermission();

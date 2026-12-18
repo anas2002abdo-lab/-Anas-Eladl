@@ -329,9 +329,27 @@ export function computeOrderEtaSummary(params: {
     : { lat: null, lng: null, updated_at: null };
 
   const freshness = getCaptainLocationFreshness(eff.updated_at, params.maxLocationAgeMin ?? CAPTAIN_GPS_MAX_AGE_MIN);
-  const hasCap = eff.lat !== null && eff.lng !== null && freshness.fresh;
   const hasMer = isValidGpsCoord(params.merchantLat, params.merchantLng);
   const hasCust = isValidGpsCoord(params.customerLat, params.customerLng);
+  // Use the captain's last known position for the customer ETA whenever it is
+  // plausible for the service area, even if the last GPS fix is older than the
+  // dispatch freshness window; a stale-but-nearby fix still tracks the captain
+  // getting closer, while an implausibly far fix (e.g. an old location in
+  // another city) is ignored so it never produces a nonsense ETA.
+  const capDistToCust =
+    eff.lat !== null && eff.lng !== null && hasCust
+      ? haversineKm(eff.lat, eff.lng, Number(params.customerLat), Number(params.customerLng))
+      : null;
+  const capDistToMer =
+    eff.lat !== null && eff.lng !== null && hasMer
+      ? haversineKm(eff.lat, eff.lng, Number(params.merchantLat), Number(params.merchantLng))
+      : null;
+  const MAX_PLAUSIBLE_CAPTAIN_DISTANCE_KM = 60;
+  const hasCap =
+    eff.lat !== null &&
+    eff.lng !== null &&
+    ((capDistToCust !== null && capDistToCust <= MAX_PLAUSIBLE_CAPTAIN_DISTANCE_KM) ||
+      (capDistToMer !== null && capDistToMer <= MAX_PLAUSIBLE_CAPTAIN_DISTANCE_KM));
   const vType = params.captainVehicleType || 'moto';
 
   let distToStore: number | null = null;
@@ -348,7 +366,19 @@ export function computeOrderEtaSummary(params: {
       etaToStore = estimateEtaMinutes(distToStore, vType);
     }
     if (isPickedUpOrLater && hasCap && hasCust) {
-      distToCustomer = haversineKm(eff.lat!, eff.lng!, Number(params.customerLat), Number(params.customerLng));
+      // Captain -> customer distance: shrinks as the captain approaches.
+      distToCustomer = capDistToCust;
+      etaToCustomer = estimateEtaMinutes(distToCustomer!, vType);
+    } else if (isPickedUpOrLater && hasMer && hasCust) {
+      // No usable captain fix yet: estimate the remaining leg from the store
+      // so the customer sees minutes instead of a stuck "calculating" label;
+      // it switches to the live captain distance once a fix arrives.
+      distToCustomer = haversineKm(
+        Number(params.merchantLat),
+        Number(params.merchantLng),
+        Number(params.customerLat),
+        Number(params.customerLng)
+      );
       etaToCustomer = estimateEtaMinutes(distToCustomer, vType);
     } else if (!isPickedUpOrLater && hasMer && hasCust) {
       distToCustomer = haversineKm(
@@ -369,10 +399,11 @@ export function computeOrderEtaSummary(params: {
     tracking_mode: 'eta_only',
     is_approximate: true,
     captain_assigned: captainAssigned,
-    location_fresh: hasCap,
+    location_fresh: hasCap && freshness.fresh,
     eta_to_store_min: etaToStore,
     eta_to_customer_min: etaToCustomer,
-    eta_min: isPickedUpOrLater ? etaToCustomer : etaToStore ?? etaToCustomer,
+    // Headline ETA is arrival at the customer (store leg + customer leg before pickup).
+    eta_min: etaToCustomer ?? etaToStore,
     distance_to_store_km: distToStore,
     distance_to_customer_km: distToCustomer,
     note_ar: noteAr,
