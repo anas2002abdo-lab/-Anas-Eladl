@@ -1,10 +1,13 @@
+import 'dart:math' as math;
+
 import 'package:flutter/material.dart';
 import 'package:flutter/services.dart';
 
-/// Animated cold-launch splash screen for Otlobha Customer App.
-/// Uses the official project logo asset (`assets/images/otlobha_logo.jpg`),
-/// plays a lightweight ~2-second sequence (logo scale+fade -> tagline reveal -> smooth fade-out),
-/// and invokes [onFinished] automatically without blocking session restoration.
+/// Animated opening intro for the Otlobha customer app.
+///
+/// Brand-crimson/amber animated background with floating shapes, the
+/// official logo, and copy about ordering in Al-Manzala. Plays for about
+/// three seconds, then calls [onFinished] without blocking session restore.
 class OtlobhaSplashScreen extends StatefulWidget {
   final VoidCallback onFinished;
 
@@ -20,18 +23,11 @@ class OtlobhaSplashScreen extends StatefulWidget {
 class _OtlobhaSplashScreenState extends State<OtlobhaSplashScreen>
     with SingleTickerProviderStateMixin {
   static const Color _brandCrimson = Color(0xFFA92224);
+  static const Color _brandDeep = Color(0xFF6E1216);
   static const Color _brandAmber = Color(0xFFF5A623);
-  static const Color _taglineColor = Color(0xFF1E293B);
+  static const Color _cream = Color(0xFFFFF7EC);
 
   late final AnimationController _controller;
-  late final Animation<double> _logoOpacity;
-  late final Animation<double> _logoScale;
-  late final Animation<double> _dividerScaleX;
-  late final Animation<double> _dividerOpacity;
-  late final Animation<double> _taglineOpacity;
-  late final Animation<double> _taglineOffsetY;
-  late final Animation<double> _exitOpacity;
-
   bool _didNotifyFinished = false;
 
   @override
@@ -39,203 +35,196 @@ class _OtlobhaSplashScreenState extends State<OtlobhaSplashScreen>
     super.initState();
     _controller = AnimationController(
       vsync: this,
-      duration: const Duration(milliseconds: 2100),
+      duration: const Duration(milliseconds: 3000),
     );
-
-    _logoOpacity = Tween<double>(begin: 0.0, end: 1.0).animate(
-      CurvedAnimation(
-        parent: _controller,
-        curve: const Interval(0.0, 0.34, curve: Curves.easeOut),
-      ),
-    );
-
-    _logoScale = Tween<double>(begin: 0.82, end: 1.0).animate(
-      CurvedAnimation(
-        parent: _controller,
-        curve: const Interval(0.0, 0.44, curve: Curves.easeOutCubic),
-      ),
-    );
-
-    _dividerScaleX = Tween<double>(begin: 0.0, end: 1.0).animate(
-      CurvedAnimation(
-        parent: _controller,
-        curve: const Interval(0.32, 0.54, curve: Curves.easeOutCubic),
-      ),
-    );
-
-    _dividerOpacity = Tween<double>(begin: 0.0, end: 1.0).animate(
-      CurvedAnimation(
-        parent: _controller,
-        curve: const Interval(0.32, 0.50, curve: Curves.easeOut),
-      ),
-    );
-
-    _taglineOpacity = Tween<double>(begin: 0.0, end: 1.0).animate(
-      CurvedAnimation(
-        parent: _controller,
-        curve: const Interval(0.36, 0.62, curve: Curves.easeOut),
-      ),
-    );
-
-    _taglineOffsetY = Tween<double>(begin: 14.0, end: 0.0).animate(
-      CurvedAnimation(
-        parent: _controller,
-        curve: const Interval(0.36, 0.64, curve: Curves.easeOutCubic),
-      ),
-    );
-
-    _exitOpacity = Tween<double>(begin: 1.0, end: 0.0).animate(
-      CurvedAnimation(
-        parent: _controller,
-        curve: const Interval(0.84, 1.0, curve: Curves.easeInOut),
-      ),
-    );
-
-    _controller.addStatusListener(_handleAnimationStatus);
+    _controller.addStatusListener((status) {
+      if (status == AnimationStatus.completed) {
+        _notifyFinished();
+      }
+    });
     _controller.forward();
   }
 
-  void _handleAnimationStatus(AnimationStatus status) {
-    if (status == AnimationStatus.completed && !_didNotifyFinished) {
-      _didNotifyFinished = true;
-      widget.onFinished();
-    }
+  void _notifyFinished() {
+    if (_didNotifyFinished) return;
+    _didNotifyFinished = true;
+    widget.onFinished();
   }
 
   @override
   void dispose() {
-    _controller.removeStatusListener(_handleAnimationStatus);
     _controller.dispose();
     super.dispose();
   }
 
+  double _interval(double begin, double end, Curve curve) {
+    final animation = CurvedAnimation(
+      parent: _controller,
+      curve: Interval(begin, end, curve: curve),
+    );
+    return animation.value;
+  }
+
+  Widget _bubble(double size, double left, double top, double phase) {
+    final drift = math.sin((_controller.value * math.pi * 2) + phase) * 14;
+    return Positioned(
+      left: left,
+      top: top + drift,
+      child: Container(
+        width: size,
+        height: size,
+        decoration: BoxDecoration(
+          shape: BoxShape.circle,
+          color: Colors.white.withValues(alpha: 0.10),
+          border: Border.all(color: Colors.white.withValues(alpha: 0.16)),
+        ),
+      ),
+    );
+  }
+
   @override
   Widget build(BuildContext context) {
-    final media = MediaQuery.of(context);
-    final reduceMotion = media.disableAnimations;
-    final shortestSide = media.size.shortestSide;
-    final logoSize = (shortestSide * 0.54).clamp(172.0, 236.0).toDouble();
-
     return AnnotatedRegion<SystemUiOverlayStyle>(
-      value: const SystemUiOverlayStyle(
-        statusBarColor: Colors.transparent,
-        statusBarIconBrightness: Brightness.dark,
-        statusBarBrightness: Brightness.light,
-        systemNavigationBarColor: Colors.white,
-        systemNavigationBarIconBrightness: Brightness.dark,
-      ),
-      child: Directionality(
-        textDirection: TextDirection.rtl,
+      value: SystemUiOverlayStyle.light,
+      child: Material(
+        color: _brandCrimson,
         child: AnimatedBuilder(
           animation: _controller,
           builder: (context, child) {
-            final exitAlpha = _exitOpacity.value.clamp(0.0, 1.0).toDouble();
-            final logoAlpha = reduceMotion ? 1.0 : _logoOpacity.value.clamp(0.0, 1.0).toDouble();
-            final logoZoom = reduceMotion ? 1.0 : _logoScale.value;
-            final lineAlpha = reduceMotion ? 1.0 : _dividerOpacity.value.clamp(0.0, 1.0).toDouble();
-            final lineScale = reduceMotion ? 1.0 : _dividerScaleX.value;
-            final textAlpha = reduceMotion ? 1.0 : _taglineOpacity.value.clamp(0.0, 1.0).toDouble();
-            final textShiftY = reduceMotion ? 0.0 : _taglineOffsetY.value;
-
-            return IgnorePointer(
-              ignoring: _controller.value >= 0.84,
-              child: Opacity(
-                opacity: exitAlpha,
-                child: Material(
-                  color: Colors.white,
-                  child: Stack(
-                    fit: StackFit.expand,
-                    children: [
-                      // Subtle bottom brand warmth while keeping center pure white to seamlessly blend official logo
-                      Positioned(
-                        left: 0,
-                        right: 0,
-                        bottom: 0,
-                        height: media.size.height * 0.28,
-                        child: IgnorePointer(
-                          child: DecoratedBox(
-                            decoration: BoxDecoration(
-                              gradient: LinearGradient(
-                                begin: Alignment.bottomCenter,
-                                end: Alignment.topCenter,
-                                colors: [
-                                  _brandCrimson.withOpacity(0.045),
-                                  _brandAmber.withOpacity(0.015),
-                                  Colors.white.withOpacity(0.0),
-                                ],
-                              ),
-                            ),
-                          ),
-                        ),
+            final t = _controller.value;
+            final logoOpacity = _interval(0.05, 0.35, Curves.easeOut);
+            final logoScale = 0.72 + (0.28 * _interval(0.05, 0.45, Curves.easeOutBack));
+            final titleOpacity = _interval(0.30, 0.55, Curves.easeOut);
+            final titleOffset = 24 * (1 - _interval(0.30, 0.60, Curves.easeOutCubic));
+            final taglineOpacity = _interval(0.48, 0.72, Curves.easeOut);
+            final exitOpacity = 1 - _interval(0.88, 1.0, Curves.easeIn);
+            final size = MediaQuery.sizeOf(context);
+            return Opacity(
+              opacity: exitOpacity.clamp(0.0, 1.0),
+              child: Container(
+                width: double.infinity,
+                height: double.infinity,
+                decoration: BoxDecoration(
+                  gradient: LinearGradient(
+                    begin: Alignment(-1 + (t * 0.6), -1),
+                    end: Alignment(1, 1 - (t * 0.4)),
+                    colors: const [_brandDeep, _brandCrimson, _brandAmber],
+                    stops: const [0.0, 0.55, 1.0],
+                  ),
+                ),
+                child: Stack(
+                  children: [
+                    _bubble(190, -70, -40, 0),
+                    _bubble(120, size.width - 70, 90, 1.4),
+                    _bubble(86, 34, size.height * 0.62, 2.6),
+                    _bubble(150, size.width - 110, size.height * 0.74, 4.0),
+                    Positioned(
+                      left: -40 + (t * 60),
+                      bottom: 120,
+                      child: Container(
+                        width: size.width * 0.72,
+                        height: 3,
+                        color: Colors.white.withValues(alpha: 0.22),
                       ),
-                      SafeArea(
-                        child: Center(
-                          child: Padding(
-                            padding: const EdgeInsets.symmetric(horizontal: 28),
-                            child: Column(
-                              mainAxisSize: MainAxisSize.min,
-                              children: [
-                                Opacity(
-                                  opacity: logoAlpha,
-                                  child: Transform.scale(
-                                    scale: logoZoom,
+                    ),
+                    Center(
+                      child: Padding(
+                        padding: const EdgeInsets.symmetric(horizontal: 32),
+                        child: Column(
+                          mainAxisSize: MainAxisSize.min,
+                          children: [
+                            Opacity(
+                              opacity: logoOpacity.clamp(0.0, 1.0),
+                              child: Transform.scale(
+                                scale: logoScale,
+                                child: Container(
+                                  width: 168,
+                                  height: 168,
+                                  padding: const EdgeInsets.all(14),
+                                  decoration: BoxDecoration(
+                                    color: _cream,
+                                    borderRadius: BorderRadius.circular(40),
+                                    boxShadow: [
+                                      BoxShadow(
+                                        color: Colors.black.withValues(alpha: 0.22),
+                                        blurRadius: 28,
+                                        offset: const Offset(0, 14),
+                                      ),
+                                    ],
+                                  ),
+                                  child: ClipRRect(
+                                    borderRadius: BorderRadius.circular(28),
                                     child: Image.asset(
                                       'assets/images/otlobha_logo.jpg',
-                                      width: logoSize,
-                                      height: logoSize,
-                                      fit: BoxFit.contain,
-                                      filterQuality: FilterQuality.high,
-                                      semanticLabel: 'شعار اطلبها',
+                                      fit: BoxFit.cover,
                                     ),
                                   ),
                                 ),
-                                const SizedBox(height: 10),
-                                Opacity(
-                                  opacity: lineAlpha,
-                                  child: Transform(
-                                    alignment: Alignment.center,
-                                    transform: Matrix4.diagonal3Values(
-                                      lineScale.clamp(0.01, 1.0).toDouble(),
-                                      1.0,
-                                      1.0,
-                                    ),
-                                    child: Container(
-                                      width: 44,
-                                      height: 3,
-                                      decoration: BoxDecoration(
-                                        borderRadius: BorderRadius.circular(999),
-                                        gradient: const LinearGradient(
-                                          colors: [_brandAmber, _brandCrimson],
-                                        ),
-                                      ),
-                                    ),
-                                  ),
-                                ),
-                                const SizedBox(height: 14),
-                                Opacity(
-                                  opacity: textAlpha,
-                                  child: Transform.translate(
-                                    offset: Offset(0, textShiftY),
-                                    child: const Text(
-                                      'كل حاجة أقرب ليك',
-                                      textAlign: TextAlign.center,
-                                      style: TextStyle(
-                                        fontSize: 19,
-                                        fontWeight: FontWeight.w800,
-                                        color: _taglineColor,
-                                        height: 1.4,
-                                        letterSpacing: 0.1,
-                                      ),
-                                    ),
-                                  ),
-                                ),
-                              ],
+                              ),
                             ),
-                          ),
+                            const SizedBox(height: 28),
+                            Opacity(
+                              opacity: titleOpacity.clamp(0.0, 1.0),
+                              child: Transform.translate(
+                                offset: Offset(0, titleOffset),
+                                child: const Text(
+                                  'اطلبها',
+                                  textAlign: TextAlign.center,
+                                  style: TextStyle(
+                                    color: Colors.white,
+                                    fontSize: 44,
+                                    fontWeight: FontWeight.w900,
+                                    height: 1.1,
+                                  ),
+                                ),
+                              ),
+                            ),
+                            const SizedBox(height: 12),
+                            Opacity(
+                              opacity: taglineOpacity.clamp(0.0, 1.0),
+                              child: const Text(
+                                'طلبك من قلب المنزلة… يوصل لباب بيتك',
+                                textAlign: TextAlign.center,
+                                style: TextStyle(
+                                  color: _cream,
+                                  fontSize: 19,
+                                  fontWeight: FontWeight.w700,
+                                  height: 1.5,
+                                ),
+                              ),
+                            ),
+                            const SizedBox(height: 8),
+                            Opacity(
+                              opacity: taglineOpacity.clamp(0.0, 1.0),
+                              child: Text(
+                                'أكل ومشتريات وخدمات أهل المنزلة في مكان واحد',
+                                textAlign: TextAlign.center,
+                                style: TextStyle(
+                                  color: Colors.white.withValues(alpha: 0.88),
+                                  fontSize: 14.5,
+                                  fontWeight: FontWeight.w500,
+                                  height: 1.5,
+                                ),
+                              ),
+                            ),
+                            const SizedBox(height: 34),
+                            SizedBox(
+                              width: 150,
+                              child: ClipRRect(
+                                borderRadius: BorderRadius.circular(99),
+                                child: LinearProgressIndicator(
+                                  value: t.clamp(0.0, 1.0),
+                                  minHeight: 5,
+                                  backgroundColor: Colors.white.withValues(alpha: 0.28),
+                                  valueColor: const AlwaysStoppedAnimation<Color>(_cream),
+                                ),
+                              ),
+                            ),
+                          ],
                         ),
                       ),
-                    ],
-                  ),
+                    ),
+                  ],
                 ),
               ),
             );
