@@ -148,7 +148,7 @@ jobs:
           # If FIREBASE_SERVICE_ACCOUNT_JSON_B64 secret is set in GitHub, sync it into Google Secret Manager automatically
           if [ -n "${FIREBASE_SA_JSON_B64:-}" ]; then
             echo "Syncing FIREBASE_SERVICE_ACCOUNT_JSON_B64 into Secret Manager (otlobha-firebase-sa-json)..."
-            python3 -c 'import base64, json, os; raw="".join(os.environ.get("FIREBASE_SA_JSON_B64","").split()); decoded=base64.b64decode(raw, validate=True); data=json.loads(decoded.decode("utf-8")); assert all(data.get(k) for k in ("project_id","client_email","private_key")), "Invalid Firebase SA JSON"; open("/tmp/otlobha-firebase-sa.json","wb").write(decoded); print("Validated Firebase Admin SA for project_id=" + str(data["project_id"]))'
+            python3 deploy/prepare_firebase_sa_secret.py
             if ! gcloud secrets describe "otlobha-firebase-sa-json" --project "$GCP_PROJECT_ID" >/dev/null 2>&1; then
               gcloud secrets create "otlobha-firebase-sa-json" --replication-policy="automatic" --project "$GCP_PROJECT_ID" >/dev/null
             fi
