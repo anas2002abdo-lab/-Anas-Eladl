@@ -37,21 +37,17 @@ jobs:
       - name: Checkout
         uses: actions/checkout@v4
 
-      - name: Verify required customer secrets are configured
+      - name: Verify required secrets are configured
         env:
-          OTLOBHA_FIREBASE_API_KEY: ${{ secrets.OTLOBHA_FIREBASE_API_KEY }}
-          OTLOBHA_FIREBASE_APP_ID: ${{ secrets.OTLOBHA_FIREBASE_APP_ID }}
-          OTLOBHA_FIREBASE_MESSAGING_SENDER_ID: ${{ secrets.OTLOBHA_FIREBASE_MESSAGING_SENDER_ID }}
-          OTLOBHA_FIREBASE_PROJECT_ID: ${{ secrets.OTLOBHA_FIREBASE_PROJECT_ID }}
-          OTLOBHA_FIREBASE_STORAGE_BUCKET: ${{ secrets.OTLOBHA_FIREBASE_STORAGE_BUCKET }}
-          OTLOBHA_CUSTOMER_GOOGLE_SERVICES_JSON: ${{ secrets.OTLOBHA_CUSTOMER_GOOGLE_SERVICES_JSON }}
-          OTLOBHA_ANDROID_KEYSTORE_BASE64: ${{ secrets.OTLOBHA_ANDROID_KEYSTORE_BASE64 }}
-          OTLOBHA_ANDROID_KEYSTORE_PASSWORD: ${{ secrets.OTLOBHA_ANDROID_KEYSTORE_PASSWORD }}
-          OTLOBHA_ANDROID_KEY_ALIAS: ${{ secrets.OTLOBHA_ANDROID_KEY_ALIAS }}
-          OTLOBHA_ANDROID_KEY_PASSWORD: ${{ secrets.OTLOBHA_ANDROID_KEY_PASSWORD }}
+          FIREBASE_CUSTOMER_GOOGLE_SERVICES_JSON_B64: ${{ secrets.FIREBASE_CUSTOMER_GOOGLE_SERVICES_JSON_B64 }}
+          FIREBASE_ADMIN_GOOGLE_SERVICES_JSON_B64: ${{ secrets.FIREBASE_ADMIN_GOOGLE_SERVICES_JSON_B64 }}
+          CUSTOMER_KEYSTORE_BASE64: ${{ secrets.CUSTOMER_KEYSTORE_BASE64 }}
+          CUSTOMER_KEY_ALIAS: ${{ secrets.CUSTOMER_KEY_ALIAS }}
+          CUSTOMER_KEY_PASSWORD: ${{ secrets.CUSTOMER_KEY_PASSWORD }}
+          CUSTOMER_STORE_PASSWORD: ${{ secrets.CUSTOMER_STORE_PASSWORD }}
         run: |
           missing=0
-          for name in OTLOBHA_FIREBASE_API_KEY OTLOBHA_FIREBASE_APP_ID OTLOBHA_FIREBASE_MESSAGING_SENDER_ID OTLOBHA_FIREBASE_PROJECT_ID OTLOBHA_FIREBASE_STORAGE_BUCKET OTLOBHA_CUSTOMER_GOOGLE_SERVICES_JSON OTLOBHA_ANDROID_KEYSTORE_BASE64 OTLOBHA_ANDROID_KEYSTORE_PASSWORD OTLOBHA_ANDROID_KEY_ALIAS OTLOBHA_ANDROID_KEY_PASSWORD; do
+          for name in FIREBASE_CUSTOMER_GOOGLE_SERVICES_JSON_B64 FIREBASE_ADMIN_GOOGLE_SERVICES_JSON_B64 CUSTOMER_KEYSTORE_BASE64 CUSTOMER_KEY_ALIAS CUSTOMER_KEY_PASSWORD CUSTOMER_STORE_PASSWORD; do
             if [ -z "${!name:-}" ]; then
               echo "::error::Missing required secret: $name"
               missing=1
@@ -84,39 +80,58 @@ jobs:
       - name: Build customer Android APK and AAB
         working-directory: mobile/otlobha_customer
         env:
-          REQUIRE_FIREBASE_CONFIG: "1"
-          OTLOBHA_BG_API_BASE_URL: ${{ inputs.api_base_url || vars.OTLOBHA_API_BASE_URL }}
-          OTLOBHA_BG_SHARED_SECRET: ${{ secrets.OTLOBHA_BG_SHARED_SECRET }}
-          OTLOBHA_GOOGLE_SERVICES_JSON: ${{ secrets.OTLOBHA_CUSTOMER_GOOGLE_SERVICES_JSON }}
-          OTLOBHA_FIREBASE_API_KEY: ${{ secrets.OTLOBHA_FIREBASE_API_KEY }}
-          OTLOBHA_FIREBASE_APP_ID: ${{ secrets.OTLOBHA_FIREBASE_APP_ID }}
-          OTLOBHA_FIREBASE_MESSAGING_SENDER_ID: ${{ secrets.OTLOBHA_FIREBASE_MESSAGING_SENDER_ID }}
-          OTLOBHA_FIREBASE_PROJECT_ID: ${{ secrets.OTLOBHA_FIREBASE_PROJECT_ID }}
-          OTLOBHA_FIREBASE_STORAGE_BUCKET: ${{ secrets.OTLOBHA_FIREBASE_STORAGE_BUCKET }}
-          OTLOBHA_ANDROID_KEYSTORE_BASE64: ${{ secrets.OTLOBHA_ANDROID_KEYSTORE_BASE64 }}
-          OTLOBHA_ANDROID_KEYSTORE_PASSWORD: ${{ secrets.OTLOBHA_ANDROID_KEYSTORE_PASSWORD }}
-          OTLOBHA_ANDROID_KEY_ALIAS: ${{ secrets.OTLOBHA_ANDROID_KEY_ALIAS }}
-          OTLOBHA_ANDROID_KEY_PASSWORD: ${{ secrets.OTLOBHA_ANDROID_KEY_PASSWORD }}
+          GOOGLE_SERVICES_B64: ${{ secrets.FIREBASE_CUSTOMER_GOOGLE_SERVICES_JSON_B64 }}
+          KEYSTORE_BASE64: ${{ secrets.CUSTOMER_KEYSTORE_BASE64 }}
+          KEY_ALIAS: ${{ secrets.CUSTOMER_KEY_ALIAS }}
+          KEY_PASSWORD: ${{ secrets.CUSTOMER_KEY_PASSWORD }}
+          STORE_PASSWORD: ${{ secrets.CUSTOMER_STORE_PASSWORD }}
         run: |
           if [ ! -f android/settings.gradle ] && [ ! -f android/settings.gradle.kts ]; then
-            mkdir -p /tmp/customer_android_backup
-            cp -R android/app/src/main /tmp/customer_android_backup/main 2>/dev/null || true
+            cp pubspec.yaml /tmp/customer_pubspec.yaml
+            cp -R lib /tmp/customer_lib
             flutter create --platforms=android --org com.otlobha.customer --project-name otlobha_customer .
-            if [ -d /tmp/customer_android_backup/main ]; then
-              mkdir -p android/app/src
-              rm -rf android/app/src/main
-              cp -R /tmp/customer_android_backup/main android/app/src/main
-            fi
+            cp /tmp/customer_pubspec.yaml pubspec.yaml
+            rm -rf lib
+            cp -R /tmp/customer_lib lib
           fi
-          for file in android/app/src/main/AndroidManifest.xml android/app/src/main/kotlin/com/otlobha/customer/otlobha_customer/MainActivity.kt android/app/build.gradle android/app/build.gradle.kts android/build.gradle android/build.gradle.kts android/settings.gradle android/settings.gradle.kts; do
-            if git cat-file -e "HEAD:mobile/otlobha_customer/$file" 2>/dev/null; then
-              mkdir -p "$(dirname "$file")"
-              git show "HEAD:mobile/otlobha_customer/$file" > "$file"
-            fi
-          done
+          git show HEAD:mobile/otlobha_customer/android/app/src/main/AndroidManifest.xml > android/app/src/main/AndroidManifest.xml || true
+          python3 - <<'PY'
+          import base64, json, os, pathlib, re
+          app = pathlib.Path("android/app")
+          raw = os.environ["GOOGLE_SERVICES_B64"].strip()
+          data = raw.encode() if raw.startswith("{") else base64.b64decode(raw)
+          (app / "google-services.json").write_bytes(data)
+          cfg = json.loads(data)
+          package = cfg["client"][0]["client_info"]["android_client_info"]["package_name"]
+          print("Configured Firebase for", package)
+          root = pathlib.Path("android/build.gradle.kts")
+          text = root.read_text()
+          if "com.google.gms.google-services" not in text:
+              text = text.replace("plugins {", 'plugins {\n    id("com.google.gms.google-services") version "4.4.2" apply false', 1)
+              root.write_text(text)
+          gradle = app / "build.gradle.kts"
+          text = gradle.read_text()
+          if "com.google.gms.google-services" not in text:
+              text = text.replace("plugins {", 'plugins {\n    id("com.google.gms.google-services")', 1)
+          text = re.sub(r'applicationId\s*=\s*"[^"]*"', 'applicationId = "' + package + '"', text, count=1)
+          if os.environ.get("KEYSTORE_BASE64"):
+              (app / "upload-keystore.jks").write_bytes(base64.b64decode(os.environ["KEYSTORE_BASE64"]))
+              signing = (
+                  "    signingConfigs {\n"
+                  '        create("release") {\n'
+                  "            keyAlias = " + json.dumps(os.environ["KEY_ALIAS"]) + "\n"
+                  "            keyPassword = " + json.dumps(os.environ["KEY_PASSWORD"]) + "\n"
+                  '            storeFile = file("upload-keystore.jks")\n'
+                  "            storePassword = " + json.dumps(os.environ["STORE_PASSWORD"]) + "\n"
+                  "        }\n"
+                  "    }\n"
+              )
+              if 'create("release")' not in text:
+                  text = text.replace("    buildTypes {", signing + "    buildTypes {", 1)
+              text = text.replace('signingConfigs.getByName("debug")', 'signingConfigs.getByName("release")')
+          gradle.write_text(text)
+          PY
           flutter pub get
-          python3 tool/configure_customer_signing.py
-          python3 tool/configure_firebase.py
           flutter build apk --release --dart-define=API_BASE_URL="$API_BASE_URL" --dart-define=CUSTOMER_PORTAL_URL="$CUSTOMER_PORTAL_URL"
           flutter build appbundle --release --dart-define=API_BASE_URL="$API_BASE_URL" --dart-define=CUSTOMER_PORTAL_URL="$CUSTOMER_PORTAL_URL"
 
@@ -128,38 +143,39 @@ jobs:
       - name: Build admin Android APK and AAB
         working-directory: mobile/otlobha_admin
         env:
-          REQUIRE_FIREBASE_CONFIG: "0"
-          REQUIRE_ANDROID_SIGNING: "0"
-          OTLOBHA_GOOGLE_SERVICES_JSON: ${{ secrets.OTLOBHA_ADMIN_GOOGLE_SERVICES_JSON }}
-          OTLOBHA_FIREBASE_API_KEY: ${{ secrets.OTLOBHA_ADMIN_FIREBASE_API_KEY }}
-          OTLOBHA_FIREBASE_APP_ID: ${{ secrets.OTLOBHA_ADMIN_FIREBASE_APP_ID }}
-          OTLOBHA_FIREBASE_MESSAGING_SENDER_ID: ${{ secrets.OTLOBHA_ADMIN_FIREBASE_MESSAGING_SENDER_ID }}
-          OTLOBHA_FIREBASE_PROJECT_ID: ${{ secrets.OTLOBHA_ADMIN_FIREBASE_PROJECT_ID }}
-          OTLOBHA_FIREBASE_STORAGE_BUCKET: ${{ secrets.OTLOBHA_ADMIN_FIREBASE_STORAGE_BUCKET }}
-          OTLOBHA_ANDROID_KEYSTORE_BASE64: ${{ secrets.OTLOBHA_ADMIN_ANDROID_KEYSTORE_BASE64 }}
-          OTLOBHA_ANDROID_KEYSTORE_PASSWORD: ${{ secrets.OTLOBHA_ADMIN_ANDROID_KEYSTORE_PASSWORD }}
-          OTLOBHA_ANDROID_KEY_ALIAS: ${{ secrets.OTLOBHA_ADMIN_ANDROID_KEY_ALIAS }}
-          OTLOBHA_ANDROID_KEY_PASSWORD: ${{ secrets.OTLOBHA_ADMIN_ANDROID_KEY_PASSWORD }}
+          GOOGLE_SERVICES_B64: ${{ secrets.FIREBASE_ADMIN_GOOGLE_SERVICES_JSON_B64 }}
         run: |
           if [ ! -f android/settings.gradle ] && [ ! -f android/settings.gradle.kts ]; then
-            mkdir -p /tmp/admin_android_backup
-            cp -R android/app/src/main /tmp/admin_android_backup/main 2>/dev/null || true
+            cp pubspec.yaml /tmp/admin_pubspec.yaml
+            cp -R lib /tmp/admin_lib
             flutter create --platforms=android --org com.otlobha.admin --project-name otlobha_admin .
-            if [ -d /tmp/admin_android_backup/main ]; then
-              mkdir -p android/app/src
-              rm -rf android/app/src/main
-              cp -R /tmp/admin_android_backup/main android/app/src/main
-            fi
+            cp /tmp/admin_pubspec.yaml pubspec.yaml
+            rm -rf lib
+            cp -R /tmp/admin_lib lib
           fi
-          for file in android/app/src/main/AndroidManifest.xml android/app/src/main/kotlin/com/otlobha/admin/otlobha_admin/MainActivity.kt android/app/build.gradle android/app/build.gradle.kts android/build.gradle android/build.gradle.kts android/settings.gradle android/settings.gradle.kts; do
-            if git cat-file -e "HEAD:mobile/otlobha_admin/$file" 2>/dev/null; then
-              mkdir -p "$(dirname "$file")"
-              git show "HEAD:mobile/otlobha_admin/$file" > "$file"
-            fi
-          done
+          git show HEAD:mobile/otlobha_admin/android/app/src/main/AndroidManifest.xml > android/app/src/main/AndroidManifest.xml || true
+          python3 - <<'PY'
+          import base64, json, os, pathlib, re
+          app = pathlib.Path("android/app")
+          raw = os.environ["GOOGLE_SERVICES_B64"].strip()
+          data = raw.encode() if raw.startswith("{") else base64.b64decode(raw)
+          (app / "google-services.json").write_bytes(data)
+          cfg = json.loads(data)
+          package = cfg["client"][0]["client_info"]["android_client_info"]["package_name"]
+          print("Configured Firebase for", package)
+          root = pathlib.Path("android/build.gradle.kts")
+          text = root.read_text()
+          if "com.google.gms.google-services" not in text:
+              text = text.replace("plugins {", 'plugins {\n    id("com.google.gms.google-services") version "4.4.2" apply false', 1)
+              root.write_text(text)
+          gradle = app / "build.gradle.kts"
+          text = gradle.read_text()
+          if "com.google.gms.google-services" not in text:
+              text = text.replace("plugins {", 'plugins {\n    id("com.google.gms.google-services")', 1)
+          text = re.sub(r'applicationId\s*=\s*"[^"]*"', 'applicationId = "' + package + '"', text, count=1)
+          gradle.write_text(text)
+          PY
           flutter pub get
-          python3 tool/configure_admin_signing.py
-          python3 tool/configure_firebase.py
           flutter build apk --release --dart-define=API_BASE_URL="$API_BASE_URL"
           flutter build appbundle --release --dart-define=API_BASE_URL="$API_BASE_URL"
 
