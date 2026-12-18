@@ -173,6 +173,7 @@ import {
   startAdminAlertMonitor,
   stopAdminAlertMonitor,
 } from './src/server/adminOpsSystem.ts';
+import { registerAdminDataToolsRoutes } from './src/server/adminDataTools.ts';
 import {
   calculateFinancialModel,
   calculateServicePrice,
@@ -17305,6 +17306,9 @@ registerAdminOpsRoutes(app, {
   isCaptainCompatibleWithService,
   mapOrderRowWithSections,
 });
+
+// Export / import / clear tools on every admin page (super_admin only)
+registerAdminDataToolsRoutes(app);
 
 async function startServer() {
   const PORT = Number(process.env.PORT || 3000);
