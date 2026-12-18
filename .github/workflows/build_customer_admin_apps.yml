@@ -1,4 +1,4 @@
-name: Build Otlobha Customer and Admin Apps
+name: Build Otlobha Customer App
 
 on:
   workflow_dispatch:
@@ -38,11 +38,6 @@ jobs:
             org: com.otlobha.customer
             project: otlobha_customer
             package: com.otlobha.otlobha_customer
-          - app: admin
-            dir: mobile/otlobha_admin
-            org: com.otlobha.admin
-            project: otlobha_admin
-            package: com.otlobha.otlobha_admin
     env:
       GRADLE_OPTS: -Dorg.gradle.daemon=false -Dorg.gradle.parallel=false -Dorg.gradle.workers.max=1 -Dorg.gradle.jvmargs=-Xmx3g
       API_BASE_URL: ${{ inputs.api_base_url || vars.OTLOBHA_API_BASE_URL }}
