@@ -1,0 +1,201 @@
+name: Build Otlobha Customer and Admin Apps
+
+on:
+  workflow_dispatch:
+    inputs:
+      api_base_url:
+        description: "Public API base URL (for example https://api.example.com)"
+        required: false
+        type: string
+      customer_portal_url:
+        description: "Public customer portal URL"
+        required: false
+        type: string
+  push:
+    branches:
+      - main
+    paths:
+      - ".github/workflows/build_customer_admin_apps.yml"
+
+permissions:
+  contents: read
+
+concurrency:
+  group: build-customer-admin-apps-${{ github.ref }}
+  cancel-in-progress: false
+
+jobs:
+  build_android:
+    name: Build customer and admin Android apps
+    runs-on: ubuntu-latest
+    timeout-minutes: 90
+    env:
+      GRADLE_OPTS: -Dorg.gradle.daemon=false -Dorg.gradle.parallel=false -Dorg.gradle.workers.max=1 -Dorg.gradle.jvmargs=-Xmx3g
+      API_BASE_URL: ${{ inputs.api_base_url || vars.OTLOBHA_API_BASE_URL }}
+      CUSTOMER_PORTAL_URL: ${{ inputs.customer_portal_url || vars.APP_PUBLIC_BASE_URL }}
+    steps:
+      - name: Checkout
+        uses: actions/checkout@v4
+
+      - name: Verify required customer secrets are configured
+        env:
+          OTLOBHA_FIREBASE_API_KEY: ${{ secrets.OTLOBHA_FIREBASE_API_KEY }}
+          OTLOBHA_FIREBASE_APP_ID: ${{ secrets.OTLOBHA_FIREBASE_APP_ID }}
+          OTLOBHA_FIREBASE_MESSAGING_SENDER_ID: ${{ secrets.OTLOBHA_FIREBASE_MESSAGING_SENDER_ID }}
+          OTLOBHA_FIREBASE_PROJECT_ID: ${{ secrets.OTLOBHA_FIREBASE_PROJECT_ID }}
+          OTLOBHA_FIREBASE_STORAGE_BUCKET: ${{ secrets.OTLOBHA_FIREBASE_STORAGE_BUCKET }}
+          OTLOBHA_CUSTOMER_GOOGLE_SERVICES_JSON: ${{ secrets.OTLOBHA_CUSTOMER_GOOGLE_SERVICES_JSON }}
+          OTLOBHA_ANDROID_KEYSTORE_BASE64: ${{ secrets.OTLOBHA_ANDROID_KEYSTORE_BASE64 }}
+          OTLOBHA_ANDROID_KEYSTORE_PASSWORD: ${{ secrets.OTLOBHA_ANDROID_KEYSTORE_PASSWORD }}
+          OTLOBHA_ANDROID_KEY_ALIAS: ${{ secrets.OTLOBHA_ANDROID_KEY_ALIAS }}
+          OTLOBHA_ANDROID_KEY_PASSWORD: ${{ secrets.OTLOBHA_ANDROID_KEY_PASSWORD }}
+        run: |
+          missing=0
+          for name in OTLOBHA_FIREBASE_API_KEY OTLOBHA_FIREBASE_APP_ID OTLOBHA_FIREBASE_MESSAGING_SENDER_ID OTLOBHA_FIREBASE_PROJECT_ID OTLOBHA_FIREBASE_STORAGE_BUCKET OTLOBHA_CUSTOMER_GOOGLE_SERVICES_JSON OTLOBHA_ANDROID_KEYSTORE_BASE64 OTLOBHA_ANDROID_KEYSTORE_PASSWORD OTLOBHA_ANDROID_KEY_ALIAS OTLOBHA_ANDROID_KEY_PASSWORD; do
+            if [ -z "${!name:-}" ]; then
+              echo "::error::Missing required secret: $name"
+              missing=1
+            fi
+          done
+          exit "$missing"
+
+      - name: Set up Java 21
+        uses: actions/setup-java@v4
+        with:
+          distribution: temurin
+          java-version: "21"
+
+      - name: Set up Flutter
+        uses: subosito/flutter-action@v2
+        with:
+          channel: stable
+          cache: true
+
+      - name: Verify Android toolchain
+        run: |
+          flutter --version
+          java -version
+          SDK_ROOT="${ANDROID_HOME:-${ANDROID_SDK_ROOT:-$HOME/Android/Sdk}}"
+          echo "ANDROID_HOME=$SDK_ROOT" >> "$GITHUB_ENV"
+          yes | "$SDK_ROOT/cmdline-tools/latest/bin/sdkmanager" --licenses >/dev/null || true
+          "$SDK_ROOT/cmdline-tools/latest/bin/sdkmanager" "platforms;android-35" "build-tools;35.0.0"
+          flutter doctor -v || true
+
+      - name: Build customer Android APK and AAB
+        working-directory: mobile/otlobha_customer
+        env:
+          REQUIRE_FIREBASE_CONFIG: "1"
+          OTLOBHA_BG_API_BASE_URL: ${{ inputs.api_base_url || vars.OTLOBHA_API_BASE_URL }}
+          OTLOBHA_BG_SHARED_SECRET: ${{ secrets.OTLOBHA_BG_SHARED_SECRET }}
+          OTLOBHA_GOOGLE_SERVICES_JSON: ${{ secrets.OTLOBHA_CUSTOMER_GOOGLE_SERVICES_JSON }}
+          OTLOBHA_FIREBASE_API_KEY: ${{ secrets.OTLOBHA_FIREBASE_API_KEY }}
+          OTLOBHA_FIREBASE_APP_ID: ${{ secrets.OTLOBHA_FIREBASE_APP_ID }}
+          OTLOBHA_FIREBASE_MESSAGING_SENDER_ID: ${{ secrets.OTLOBHA_FIREBASE_MESSAGING_SENDER_ID }}
+          OTLOBHA_FIREBASE_PROJECT_ID: ${{ secrets.OTLOBHA_FIREBASE_PROJECT_ID }}
+          OTLOBHA_FIREBASE_STORAGE_BUCKET: ${{ secrets.OTLOBHA_FIREBASE_STORAGE_BUCKET }}
+          OTLOBHA_ANDROID_KEYSTORE_BASE64: ${{ secrets.OTLOBHA_ANDROID_KEYSTORE_BASE64 }}
+          OTLOBHA_ANDROID_KEYSTORE_PASSWORD: ${{ secrets.OTLOBHA_ANDROID_KEYSTORE_PASSWORD }}
+          OTLOBHA_ANDROID_KEY_ALIAS: ${{ secrets.OTLOBHA_ANDROID_KEY_ALIAS }}
+          OTLOBHA_ANDROID_KEY_PASSWORD: ${{ secrets.OTLOBHA_ANDROID_KEY_PASSWORD }}
+        run: |
+          if [ ! -f android/settings.gradle ] && [ ! -f android/settings.gradle.kts ]; then
+            mkdir -p /tmp/customer_android_backup
+            cp -R android/app/src/main /tmp/customer_android_backup/main 2>/dev/null || true
+            flutter create --platforms=android --org com.otlobha.customer --project-name otlobha_customer .
+            if [ -d /tmp/customer_android_backup/main ]; then
+              mkdir -p android/app/src
+              rm -rf android/app/src/main
+              cp -R /tmp/customer_android_backup/main android/app/src/main
+            fi
+          fi
+          for file in android/app/src/main/AndroidManifest.xml android/app/src/main/kotlin/com/otlobha/customer/otlobha_customer/MainActivity.kt android/app/build.gradle android/app/build.gradle.kts android/build.gradle android/build.gradle.kts android/settings.gradle android/settings.gradle.kts; do
+            if git cat-file -e "HEAD:mobile/otlobha_customer/$file" 2>/dev/null; then
+              mkdir -p "$(dirname "$file")"
+              git show "HEAD:mobile/otlobha_customer/$file" > "$file"
+            fi
+          done
+          flutter pub get
+          python3 tool/configure_customer_signing.py
+          python3 tool/configure_firebase.py
+          flutter build apk --release --dart-define=API_BASE_URL="$API_BASE_URL" --dart-define=CUSTOMER_PORTAL_URL="$CUSTOMER_PORTAL_URL"
+          flutter build appbundle --release --dart-define=API_BASE_URL="$API_BASE_URL" --dart-define=CUSTOMER_PORTAL_URL="$CUSTOMER_PORTAL_URL"
+
+      - name: Verify customer APK signature
+        run: |
+          APKSIGNER="$(find "$ANDROID_HOME/build-tools" -name apksigner -type f | sort | tail -n 1)"
+          "$APKSIGNER" verify --verbose --print-certs mobile/otlobha_customer/build/app/outputs/flutter-apk/app-release.apk
+
+      - name: Build admin Android APK and AAB
+        working-directory: mobile/otlobha_admin
+        env:
+          REQUIRE_FIREBASE_CONFIG: "0"
+          REQUIRE_ANDROID_SIGNING: "0"
+          OTLOBHA_GOOGLE_SERVICES_JSON: ${{ secrets.OTLOBHA_ADMIN_GOOGLE_SERVICES_JSON }}
+          OTLOBHA_FIREBASE_API_KEY: ${{ secrets.OTLOBHA_ADMIN_FIREBASE_API_KEY }}
+          OTLOBHA_FIREBASE_APP_ID: ${{ secrets.OTLOBHA_ADMIN_FIREBASE_APP_ID }}
+          OTLOBHA_FIREBASE_MESSAGING_SENDER_ID: ${{ secrets.OTLOBHA_ADMIN_FIREBASE_MESSAGING_SENDER_ID }}
+          OTLOBHA_FIREBASE_PROJECT_ID: ${{ secrets.OTLOBHA_ADMIN_FIREBASE_PROJECT_ID }}
+          OTLOBHA_FIREBASE_STORAGE_BUCKET: ${{ secrets.OTLOBHA_ADMIN_FIREBASE_STORAGE_BUCKET }}
+          OTLOBHA_ANDROID_KEYSTORE_BASE64: ${{ secrets.OTLOBHA_ADMIN_ANDROID_KEYSTORE_BASE64 }}
+          OTLOBHA_ANDROID_KEYSTORE_PASSWORD: ${{ secrets.OTLOBHA_ADMIN_ANDROID_KEYSTORE_PASSWORD }}
+          OTLOBHA_ANDROID_KEY_ALIAS: ${{ secrets.OTLOBHA_ADMIN_ANDROID_KEY_ALIAS }}
+          OTLOBHA_ANDROID_KEY_PASSWORD: ${{ secrets.OTLOBHA_ADMIN_ANDROID_KEY_PASSWORD }}
+        run: |
+          if [ ! -f android/settings.gradle ] && [ ! -f android/settings.gradle.kts ]; then
+            mkdir -p /tmp/admin_android_backup
+            cp -R android/app/src/main /tmp/admin_android_backup/main 2>/dev/null || true
+            flutter create --platforms=android --org com.otlobha.admin --project-name otlobha_admin .
+            if [ -d /tmp/admin_android_backup/main ]; then
+              mkdir -p android/app/src
+              rm -rf android/app/src/main
+              cp -R /tmp/admin_android_backup/main android/app/src/main
+            fi
+          fi
+          for file in android/app/src/main/AndroidManifest.xml android/app/src/main/kotlin/com/otlobha/admin/otlobha_admin/MainActivity.kt android/app/build.gradle android/app/build.gradle.kts android/build.gradle android/build.gradle.kts android/settings.gradle android/settings.gradle.kts; do
+            if git cat-file -e "HEAD:mobile/otlobha_admin/$file" 2>/dev/null; then
+              mkdir -p "$(dirname "$file")"
+              git show "HEAD:mobile/otlobha_admin/$file" > "$file"
+            fi
+          done
+          flutter pub get
+          python3 tool/configure_admin_signing.py
+          python3 tool/configure_firebase.py
+          flutter build apk --release --dart-define=API_BASE_URL="$API_BASE_URL"
+          flutter build appbundle --release --dart-define=API_BASE_URL="$API_BASE_URL"
+
+      - name: Verify admin APK signature
+        run: |
+          APKSIGNER="$(find "$ANDROID_HOME/build-tools" -name apksigner -type f | sort | tail -n 1)"
+          "$APKSIGNER" verify --verbose --print-certs mobile/otlobha_admin/build/app/outputs/flutter-apk/app-release.apk
+
+      - name: Upload customer APK
+        uses: actions/upload-artifact@v4
+        with:
+          name: otlobha-customer-apk
+          path: mobile/otlobha_customer/build/app/outputs/flutter-apk/app-release.apk
+          if-no-files-found: error
+          retention-days: 30
+
+      - name: Upload customer AAB
+        uses: actions/upload-artifact@v4
+        with:
+          name: otlobha-customer-aab
+          path: mobile/otlobha_customer/build/app/outputs/bundle/release/app-release.aab
+          if-no-files-found: error
+          retention-days: 30
+
+      - name: Upload admin APK
+        uses: actions/upload-artifact@v4
+        with:
+          name: otlobha-admin-apk
+          path: mobile/otlobha_admin/build/app/outputs/flutter-apk/app-release.apk
+          if-no-files-found: error
+          retention-days: 30
+
+      - name: Upload admin AAB
+        uses: actions/upload-artifact@v4
+        with:
+          name: otlobha-admin-aab
+          path: mobile/otlobha_admin/build/app/outputs/bundle/release/app-release.aab
+          if-no-files-found: error
+          retention-days: 30
