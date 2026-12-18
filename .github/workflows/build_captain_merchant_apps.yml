@@ -1,4 +1,4 @@
-name: Build Otlobha Captain and Merchant Apps
+name: Build Otlobha Merchant App
 
 on:
   workflow_dispatch:
@@ -29,12 +29,6 @@ jobs:
       fail-fast: false
       matrix:
         include:
-          - app: captain
-            dir: mobile/otlobha_captain
-            org: com.otlobha.captain
-            project: otlobha_captain
-            package: com.otlobha.otlobha_captain
-            secret_name: FIREBASE_CAPTAIN_GOOGLE_SERVICES_JSON_B64
           - app: merchant
             dir: mobile/otlobha_merchant
             org: com.otlobha.merchant
