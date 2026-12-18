@@ -1,4 +1,4 @@
-name: Build Otlobha Merchant App
+name: Build Otlobha Captain and Merchant Apps
 
 on:
   workflow_dispatch:
@@ -12,6 +12,8 @@ on:
       - main
     paths:
       - ".github/workflows/build_captain_merchant_apps.yml"
+      - "mobile/otlobha_captain/**"
+      - "mobile/otlobha_merchant/**"
 
 permissions:
   contents: read
@@ -29,6 +31,12 @@ jobs:
       fail-fast: false
       matrix:
         include:
+          - app: captain
+            dir: mobile/otlobha_captain
+            org: com.otlobha.captain
+            project: otlobha_captain
+            package: com.otlobha.otlobha_captain
+            secret_name: FIREBASE_CAPTAIN_GOOGLE_SERVICES_JSON_B64
           - app: merchant
             dir: mobile/otlobha_merchant
             org: com.otlobha.merchant
