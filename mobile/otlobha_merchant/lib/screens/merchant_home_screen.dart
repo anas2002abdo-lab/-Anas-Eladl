@@ -1109,6 +1109,8 @@ class _MerchantHomeScreenState extends State<MerchantHomeScreen> with WidgetsBin
                   ),
                   child: Row(
                     children: [
+                      _merchantItemThumb(item['image_url']),
+                      const SizedBox(width: 8),
                       Expanded(
                         child: Column(
                           crossAxisAlignment: CrossAxisAlignment.start,
@@ -4294,6 +4296,31 @@ class _MerchantHomeScreenState extends State<MerchantHomeScreen> with WidgetsBin
           },
         );
       },
+    );
+  }
+
+  Widget _merchantItemThumb(dynamic rawUrl) {
+    final resolved = MerchantApiClient.resolveMediaUrl(rawUrl);
+    Widget fallback() => Container(
+          width: 44,
+          height: 44,
+          decoration: BoxDecoration(
+            color: const Color(0xFFF1F5F9),
+            borderRadius: BorderRadius.circular(10),
+          ),
+          child: const Icon(Icons.shopping_bag_outlined, size: 20, color: Color(0xFF94A3B8)),
+        );
+    if (resolved.isEmpty) return fallback();
+    return ClipRRect(
+      borderRadius: BorderRadius.circular(10),
+      child: Image.network(
+        resolved,
+        width: 44,
+        height: 44,
+        fit: BoxFit.cover,
+        cacheWidth: 120,
+        errorBuilder: (_, __, ___) => fallback(),
+      ),
     );
   }
 

@@ -246,6 +246,7 @@ class _CustomerOrderDetailsScreenState
             lineTotal: total,
             rejected: (it['status'] ?? '').toString() == 'rejected',
             rejectionReason: it['rejection_reason']?.toString(),
+            imageUrl: (it['image_url'] ?? '').toString(),
           ));
         }
       }
@@ -268,9 +269,35 @@ class _CustomerOrderDetailsScreenState
         lineTotal: total,
         rejected: (it['status'] ?? '').toString() == 'rejected',
         rejectionReason: it['rejection_reason']?.toString(),
+        imageUrl: (it['image_url'] ?? '').toString(),
       ));
     }
     return result;
+  }
+
+  Widget _itemThumb(String rawUrl) {
+    final resolved = OtlobhaCustomerApi.resolveMediaUrl(rawUrl);
+    Widget fallback() => Container(
+          width: 44,
+          height: 44,
+          decoration: BoxDecoration(
+            color: const Color(0xFFF1F5F9),
+            borderRadius: BorderRadius.circular(10),
+          ),
+          child: const Icon(Icons.shopping_bag_outlined, size: 20, color: Color(0xFF94A3B8)),
+        );
+    if (resolved.isEmpty) return fallback();
+    return ClipRRect(
+      borderRadius: BorderRadius.circular(10),
+      child: Image.network(
+        resolved,
+        width: 44,
+        height: 44,
+        fit: BoxFit.cover,
+        cacheWidth: 120,
+        errorBuilder: (_, __, ___) => fallback(),
+      ),
+    );
   }
 
   Widget _buildCard({required Widget child, EdgeInsets padding = const EdgeInsets.all(16)}) {
@@ -1008,6 +1035,7 @@ class _CustomerOrderDetailsScreenState
                   padding: EdgeInsets.only(bottom: 6),
                   child: Row(
                     children: [
+                      const SizedBox(width: 52),
                       Expanded(
                         flex: 5,
                         child: Text(
@@ -1074,6 +1102,8 @@ class _CustomerOrderDetailsScreenState
                       child: Row(
                         crossAxisAlignment: CrossAxisAlignment.start,
                         children: [
+                          _itemThumb(it.imageUrl),
+                          const SizedBox(width: 8),
                           Expanded(
                             flex: 5,
                             child: Column(
@@ -1620,6 +1650,7 @@ class _OrderLineItem {
   final double lineTotal;
   final bool rejected;
   final String? rejectionReason;
+  final String imageUrl;
 
   const _OrderLineItem({
     required this.name,
@@ -1630,5 +1661,6 @@ class _OrderLineItem {
     required this.lineTotal,
     required this.rejected,
     this.rejectionReason,
+    this.imageUrl = '',
   });
 }

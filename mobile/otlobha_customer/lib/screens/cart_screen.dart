@@ -775,6 +775,31 @@ class _CartScreenState extends State<CartScreen> {
     return rounded.toString().replaceFirst(RegExp(r'\.?0+$'), '');
   }
 
+  Widget _cartItemThumb(dynamic rawUrl) {
+    final resolved = OtlobhaCustomerApi.resolveMediaUrl(rawUrl);
+    Widget fallback() => Container(
+          width: 48,
+          height: 48,
+          decoration: BoxDecoration(
+            color: const Color(0xFFF1F5F9),
+            borderRadius: BorderRadius.circular(10),
+          ),
+          child: const Icon(Icons.shopping_bag_outlined, size: 22, color: Color(0xFF94A3B8)),
+        );
+    if (resolved.isEmpty) return fallback();
+    return ClipRRect(
+      borderRadius: BorderRadius.circular(10),
+      child: Image.network(
+        resolved,
+        width: 48,
+        height: 48,
+        fit: BoxFit.cover,
+        cacheWidth: 140,
+        errorBuilder: (_, __, ___) => fallback(),
+      ),
+    );
+  }
+
   @override
   Widget build(BuildContext context) {
     final allProducts = (widget.bootstrap['products'] as List?) ?? [];
@@ -1168,6 +1193,7 @@ class _CartScreenState extends State<CartScreen> {
                         final unit = item['unit'] as double;
                         final unitStr = unit == unit.roundToDouble() ? unit.toInt().toString() : unit.toStringAsFixed(2);
                         return ListTile(
+                          leading: _cartItemThumb(p['image_url']),
                           title: Text('${p['name_ar']}', style: const TextStyle(fontWeight: FontWeight.bold, fontSize: 13)),
                           subtitle: Column(
                             crossAxisAlignment: CrossAxisAlignment.start,
