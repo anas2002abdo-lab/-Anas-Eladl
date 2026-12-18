@@ -3,7 +3,7 @@ import 'package:flutter/material.dart';
 class MerchantAppConfig {
   static const String apiBaseUrl = String.fromEnvironment(
     'API_BASE_URL',
-    defaultValue: 'https://ais-dev-xcfo2sxsvz6eimo6tdzhrg-565346403151.europe-west2.run.app',
+    defaultValue: 'https://otlobha.ai.studio',
   );
 
   static String get normalizedBaseUrl => apiBaseUrl.endsWith('/')

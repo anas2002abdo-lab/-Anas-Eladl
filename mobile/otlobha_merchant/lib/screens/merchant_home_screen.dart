@@ -12,6 +12,7 @@ import '../core/config.dart';
 import '../core/push_notification_service.dart';
 import '../core/ws_backoff.dart';
 import '../widgets/merchant_terms_dialog.dart';
+import '../widgets/urgent_order_alert.dart';
 import 'merchant_invoice_screen.dart';
 import 'merchant_product_tools.dart';
 
@@ -80,6 +81,8 @@ class _MerchantHomeScreenState extends State<MerchantHomeScreen> with WidgetsBin
 
   String? _bannerTitle;
   String? _bannerBody;
+  UrgentOrderAlertData? _urgentAlert;
+  String? _highlightOrderId;
   bool _soundEnabled = true;
   bool _vibrationEnabled = true;
 
@@ -398,16 +401,26 @@ class _MerchantHomeScreenState extends State<MerchantHomeScreen> with WidgetsBin
     await push.init(
       onTap: (payload) {
         if (!mounted) return;
-        setState(() {
-          _tabIndex = 0;
-          _orderFilter = 'active';
-        });
+        final urgent = UrgentOrderAlertData.tryParse(payload);
+        if (urgent != null) {
+          setState(() => _urgentAlert = urgent);
+        } else {
+          setState(() {
+            _tabIndex = 0;
+            _orderFilter = 'active';
+          });
+        }
         _refreshOrders();
         _refreshNotifications();
       },
       onForeground: (title, body, data) {
         if (!mounted) return;
-        _showInAppBanner(title, body);
+        final urgent = UrgentOrderAlertData.tryParse(data, title: title, body: body);
+        if (urgent != null) {
+          setState(() => _urgentAlert = urgent);
+        } else {
+          _showInAppBanner(title, body);
+        }
         _refreshOrders();
         _refreshNotifications();
       },
@@ -463,18 +476,38 @@ class _MerchantHomeScreenState extends State<MerchantHomeScreen> with WidgetsBin
     }
   }
 
-  Future<void> _showNewOrderNotification(String orderNumber, {double? subtotal, int? itemsCount}) async {
+  Future<void> _showNewOrderNotification(String orderNumber, {double? subtotal, int? itemsCount, String? orderId}) async {
     final title = 'طلب جديد لمتجرك #$orderNumber';
     final body = (itemsCount != null && itemsCount > 0 && subtotal != null)
         ? 'وصلك طلب جديد ($itemsCount صنف) بقيمة ${subtotal.toStringAsFixed(subtotal.truncateToDouble() == subtotal ? 0 : 2)} ج.م — افتح لتجهيزه الآن.'
         : 'وصلك طلب جديد #$orderNumber — افتح التطبيق لتجهيز أصناف متجرك الآن.';
-    _showInAppBanner(title, body);
+    final urgent = UrgentOrderAlertData.tryParse(
+      {
+        'deep_link': 'order',
+        'order_id': orderId ?? '',
+        'order_number': orderNumber,
+        'urgent_order': '1',
+      },
+      title: title,
+      body: body,
+    );
+    if (urgent != null && mounted) {
+      setState(() => _urgentAlert = urgent);
+    } else {
+      _showInAppBanner(title, body);
+    }
     await MerchantPushNotificationService.instance.showSystemNotification(
       title: title,
       body: body,
-      channelId: MerchantPushChannels.dispatch,
-      payload: {'deep_link': 'order', 'order_number': orderNumber},
+      channelId: MerchantPushChannels.urgent,
+      payload: {
+        'deep_link': 'order',
+        'order_id': orderId ?? '',
+        'order_number': orderNumber,
+        'urgent_order': '1',
+      },
       dedupeKey: 'local_order_$orderNumber',
+      urgent: true,
     );
   }
 
@@ -513,14 +546,19 @@ class _MerchantHomeScreenState extends State<MerchantHomeScreen> with WidgetsBin
                   final body = (n['body_ar'] ?? '').toString().trim();
                   final nId = (n['id'] ?? '').toString().trim();
                   if (title.isNotEmpty) {
-                    _showInAppBanner(title, body);
-                    MerchantPushNotificationService.instance.showSystemNotification(
-                      title: title,
-                      body: body,
-                      channelId: (n['channel_id'] ?? MerchantPushChannels.dispatch).toString(),
-                      payload: n,
-                      dedupeKey: nId.isNotEmpty ? nId : '${title}_$body',
-                    );
+                    final urgent = UrgentOrderAlertData.tryParse(n, title: title, body: body);
+                    if (urgent != null) {
+                      if (mounted) setState(() => _urgentAlert = urgent);
+                    } else {
+                      _showInAppBanner(title, body);
+                      MerchantPushNotificationService.instance.showSystemNotification(
+                        title: title,
+                        body: body,
+                        channelId: (n['channel_id'] ?? MerchantPushChannels.dispatch).toString(),
+                        payload: n,
+                        dedupeKey: nId.isNotEmpty ? nId : '${title}_$body',
+                      );
+                    }
                   }
                   _refreshNotifications();
                   _refreshOrders(force: true);
@@ -657,6 +695,7 @@ class _MerchantHomeScreenState extends State<MerchantHomeScreen> with WidgetsBin
                 ord['order_number']?.toString() ?? oid,
                 subtotal: mySubtotal,
                 itemsCount: myItems.length,
+                orderId: oid,
               );
             }
           }
@@ -896,6 +935,13 @@ class _MerchantHomeScreenState extends State<MerchantHomeScreen> with WidgetsBin
       if (_orderFilter == 'cancelled') return st == 'cancelled';
       return true;
     }).toList();
+    if (_highlightOrderId != null && _highlightOrderId!.isNotEmpty) {
+      filtered.sort((a, b) {
+        final aHit = a['id']?.toString() == _highlightOrderId ? 0 : 1;
+        final bHit = b['id']?.toString() == _highlightOrderId ? 0 : 1;
+        return aHit.compareTo(bHit);
+      });
+    }
 
     return RefreshIndicator(
       onRefresh: () => _refreshOrders(),
@@ -985,7 +1031,10 @@ class _MerchantHomeScreenState extends State<MerchantHomeScreen> with WidgetsBin
       shape: RoundedRectangleBorder(
         borderRadius: BorderRadius.circular(18),
         side: BorderSide(
-          color: myStatus == 'cancelled'
+          width: orderId == _highlightOrderId ? 2.4 : 1,
+          color: orderId == _highlightOrderId
+              ? MerchantAppConfig.brandRed
+              : myStatus == 'cancelled'
               ? const Color(0xFFFECDD3)
               : isReadyOrFurther
                   ? const Color(0xFF99F6E4)
@@ -4339,7 +4388,9 @@ class _MerchantHomeScreenState extends State<MerchantHomeScreen> with WidgetsBin
       _buildStoreProfileTab(),
     ];
 
-    return Scaffold(
+    return Stack(
+      children: [
+        Scaffold(
       backgroundColor: MerchantAppConfig.surfaceBg,
       appBar: AppBar(
         backgroundColor: MerchantAppConfig.brandSlate,
@@ -4497,6 +4548,30 @@ class _MerchantHomeScreenState extends State<MerchantHomeScreen> with WidgetsBin
           ),
         ],
       ),
+        ),
+        if (_urgentAlert != null)
+          UrgentOrderAlert(
+            data: _urgentAlert!,
+            roleLabel: 'طلب جديد لمتجرك',
+            soundEnabled: _soundEnabled,
+            vibrationEnabled: _vibrationEnabled,
+            onDismiss: () {
+              if (mounted) setState(() => _urgentAlert = null);
+            },
+            onOpen: () {
+              final alert = _urgentAlert;
+              if (!mounted || alert == null) return;
+              setState(() {
+                _urgentAlert = null;
+                _highlightOrderId = alert.orderId.isNotEmpty ? alert.orderId : null;
+                _tabIndex = 0;
+                _orderFilter = 'all';
+              });
+              _refreshOrders(force: true);
+              _refreshNotifications();
+            },
+          ),
+      ],
     );
   }
 }

@@ -11,8 +11,10 @@ import 'package:flutter_local_notifications/flutter_local_notifications.dart';
 import 'package:shared_preferences/shared_preferences.dart';
 import 'api_client.dart';
 import 'config.dart';
+import '../widgets/urgent_order_alert.dart';
 
 class MerchantPushChannels {
+  static const String urgent = 'otlobha_urgent_orders_channel';
   static const String dispatch = 'otlobha_dispatch_channel';
   static const String orders = 'otlobha_orders_channel';
   static const String chat = 'otlobha_chat_channel';
@@ -56,8 +58,15 @@ Future<void> otlobhaMerchantBackgroundHandler(RemoteMessage message) async {
       } catch (_) {}
     }
 
+    final urgent = UrgentOrderAlertData.tryParse(
+      Map<String, dynamic>.from(message.data),
+      title: title,
+      body: body,
+    );
     // If FCM already carried a `notification` block, Android renders it automatically when app is closed.
-    if (message.notification != null) return;
+    // Urgent orders are sent data-only by the server so this handler can
+    // raise the full-screen alert; older payloads keep the system tray path.
+    if (message.notification != null && urgent == null) return;
 
     final local = FlutterLocalNotificationsPlugin();
     const androidInit = AndroidInitializationSettings('@mipmap/ic_launcher');
@@ -66,6 +75,17 @@ Future<void> otlobhaMerchantBackgroundHandler(RemoteMessage message) async {
     final androidPlugin =
         local.resolvePlatformSpecificImplementation<AndroidFlutterLocalNotificationsPlugin>();
     if (androidPlugin != null) {
+      await androidPlugin.createNotificationChannel(
+        AndroidNotificationChannel(
+          MerchantPushChannels.urgent,
+          'طلبات عاجلة لمتجرك',
+          description: 'تنبيه عاجل بصوت مميز واهتزاز متكرر عند وصول طلب جديد',
+          importance: Importance.max,
+          playSound: true,
+          enableVibration: true,
+          vibrationPattern: Int64List.fromList([0, 500, 160, 500, 160, 700]),
+        ),
+      );
       await androidPlugin.createNotificationChannel(
         AndroidNotificationChannel(
           MerchantPushChannels.dispatch,
@@ -106,7 +126,7 @@ Future<void> otlobhaMerchantBackgroundHandler(RemoteMessage message) async {
       );
     }
 
-    final channelId = (message.data['channel_id'] ?? MerchantPushChannels.dispatch).toString();
+    final channelId = urgent != null ? MerchantPushChannels.urgent : (message.data['channel_id'] ?? MerchantPushChannels.dispatch).toString();
     final androidDetails = AndroidNotificationDetails(
       channelId,
       'طلبات جديدة لمتجرك',
@@ -118,6 +138,12 @@ Future<void> otlobhaMerchantBackgroundHandler(RemoteMessage message) async {
       vibrationPattern: Int64List.fromList([0, 320, 140, 320, 140, 420]),
       visibility: NotificationVisibility.public,
       category: AndroidNotificationCategory.alarm,
+      fullScreenIntent: urgent != null,
+      ongoing: urgent != null,
+      autoCancel: urgent == null,
+      timeoutAfter: urgent != null ? 60000 : null,
+      additionalFlags: urgent != null ? Int32List.fromList([4]) : null,
+      tag: urgent != null && urgent.orderId.isNotEmpty ? 'order_${urgent.orderId}' : null,
       styleInformation: BigTextStyleInformation(body),
     );
     const iosDetails = DarwinNotificationDetails(
@@ -312,6 +338,17 @@ class MerchantPushNotificationService {
       if (androidPlugin != null) {
         await androidPlugin.createNotificationChannel(
           AndroidNotificationChannel(
+            MerchantPushChannels.urgent,
+            'طلبات عاجلة لمتجرك',
+            description: 'تنبيه عاجل بصوت مميز واهتزاز متكرر عند وصول طلب جديد',
+            importance: Importance.max,
+            playSound: true,
+            enableVibration: true,
+            vibrationPattern: Int64List.fromList([0, 500, 160, 500, 160, 700]),
+          ),
+        );
+        await androidPlugin.createNotificationChannel(
+          AndroidNotificationChannel(
             MerchantPushChannels.dispatch,
             'طلبات جديدة لمتجرك',
             description: 'إشعارات فورية مع صوت واهتزاز عند وصول طلب جديد للمتجر',
@@ -404,14 +441,22 @@ class MerchantPushNotificationService {
         }
         if (title.isEmpty && body.isEmpty) return;
 
-        final channelId = _resolveChannel(message.data);
-        await showSystemNotification(
+        final urgent = UrgentOrderAlertData.tryParse(
+          Map<String, dynamic>.from(message.data),
+          title: title,
+          body: body,
+        );
+        final channelId = urgent != null ? MerchantPushChannels.urgent : _resolveChannel(message.data);
+        if (urgent == null || onForegroundMessage == null) {
+          await showSystemNotification(
           title: title.isEmpty ? 'طلب جديد لمتجرك!' : title,
           body: body,
           channelId: channelId,
           payload: message.data,
-          dedupeKey: notifId.isEmpty ? '${title}_$body' : notifId,
-        );
+            dedupeKey: notifId.isEmpty ? '${title}_$body' : notifId,
+            urgent: urgent != null,
+          );
+        }
         onForegroundMessage?.call(
           title.isEmpty ? 'طلب جديد لمتجرك!' : title,
           body,
@@ -473,6 +518,14 @@ class MerchantPushNotificationService {
             _local.resolvePlatformSpecificImplementation<AndroidFlutterLocalNotificationsPlugin>();
         final androidGranted = await androidPlugin?.requestNotificationsPermission();
         if (androidGranted != null) granted = androidGranted;
+        // Android 14+ may require the user to allow full-screen intents in
+        // system settings. Ask once; if denied, urgent orders still arrive
+        // as heads-up notifications and the in-app alert still works.
+        final prefs = await SharedPreferences.getInstance();
+        if (!(prefs.getBool('otlobha_urgent_fullscreen_requested_v1') ?? false)) {
+          await prefs.setBool('otlobha_urgent_fullscreen_requested_v1', true);
+          await androidPlugin?.requestFullScreenIntentPermission();
+        }
       } else if (!kIsWeb && Platform.isIOS) {
         final iosPlugin = _local.resolvePlatformSpecificImplementation<IOSFlutterLocalNotificationsPlugin>();
         final iosGranted = await iosPlugin?.requestPermissions(alert: true, badge: true, sound: true);
@@ -636,16 +689,26 @@ class MerchantPushNotificationService {
           shownNow++;
           final title = (n['title_ar'] ?? 'طلب جديد لمتجرك').toString().trim();
           final body = (n['body_ar'] ?? '').toString().trim();
+          final urgentData = UrgentOrderAlertData.tryParse(
+            <String, dynamic>{...n, 'title_ar': title, 'body_ar': body},
+          );
+          final isVeryRecent = createdAt != null &&
+              DateTime.now().toUtc().difference(createdAt.toUtc()).inMinutes <= 5;
           await showSystemNotification(
             title: title,
             body: body,
-            channelId: _resolveChannel(n),
+            channelId: urgentData != null && isVeryRecent
+                ? MerchantPushChannels.urgent
+                : _resolveChannel(n),
             payload: {
               'notification_id': id,
               'deep_link': (n['deep_link'] ?? 'order').toString(),
               'category': (n['category'] ?? 'operational').toString(),
+              'order_id': (n['order_id'] ?? '').toString(),
+              if (urgentData != null) 'urgent_order': '1',
             },
             dedupeKey: id,
+            urgent: urgentData != null && isVeryRecent,
           );
         }
       }
@@ -661,16 +724,22 @@ class MerchantPushNotificationService {
 
       final title = (n['title_ar'] ?? 'طلب جديد لمتجرك').toString().trim();
       final body = (n['body_ar'] ?? '').toString().trim();
+      final urgentData = UrgentOrderAlertData.tryParse(
+        <String, dynamic>{...n, 'title_ar': title, 'body_ar': body},
+      );
       await showSystemNotification(
         title: title,
         body: body,
-        channelId: _resolveChannel(n),
+        channelId: urgentData != null ? MerchantPushChannels.urgent : _resolveChannel(n),
         payload: {
           'notification_id': id,
           'deep_link': (n['deep_link'] ?? 'order').toString(),
           'category': (n['category'] ?? 'operational').toString(),
+          'order_id': (n['order_id'] ?? '').toString(),
+          if (urgentData != null) 'urgent_order': '1',
         },
         dedupeKey: id,
+        urgent: urgentData != null,
       );
     }
   }
@@ -681,6 +750,7 @@ class MerchantPushNotificationService {
     String channelId = MerchantPushChannels.dispatch,
     Map<String, dynamic>? payload,
     String? dedupeKey,
+    bool urgent = false,
   }) async {
     if (dedupeKey != null && dedupeKey.isNotEmpty) {
       if (_shownLocalIds.contains(dedupeKey)) return;
@@ -707,6 +777,14 @@ class MerchantPushNotificationService {
             : null,
         visibility: NotificationVisibility.public,
         category: AndroidNotificationCategory.alarm,
+        fullScreenIntent: urgent,
+        ongoing: urgent,
+        autoCancel: !urgent,
+        timeoutAfter: urgent ? 60000 : null,
+        additionalFlags: urgent ? Int32List.fromList([4]) : null,
+        tag: urgent && (payload?['order_id']?.toString().isNotEmpty ?? false)
+            ? 'order_${payload!['order_id']}'
+            : null,
         styleInformation: BigTextStyleInformation(body),
       );
       final iosDetails = DarwinNotificationDetails(

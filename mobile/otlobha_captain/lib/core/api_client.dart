@@ -20,7 +20,7 @@ class ApiException implements Exception {
 class OtlobhaCaptainApi {
   static const String baseUrl = String.fromEnvironment(
     'API_BASE_URL',
-    defaultValue: 'https://ais-dev-xcfo2sxsvz6eimo6tdzhrg-565346403151.europe-west2.run.app',
+    defaultValue: 'https://otlobha.ai.studio',
   );
 
   static const Duration _defaultTimeout = Duration(seconds: 15);

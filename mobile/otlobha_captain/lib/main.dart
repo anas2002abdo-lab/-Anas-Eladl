@@ -102,6 +102,7 @@ class _CaptainShellState extends State<CaptainShell> with WidgetsBindingObserver
   List<dynamic> _parcels = [];
   List<dynamic> _trips = [];
   List<dynamic> _notifications = [];
+  UrgentOrderAlertData? _urgentAlert;
   List<dynamic> _settlements = [];
   Timer? _pollTimer;
   Timer? _gpsTimer;
@@ -544,9 +545,14 @@ class _CaptainShellState extends State<CaptainShell> with WidgetsBindingObserver
             }
             if (type == 'notification:new' && payload['notification'] is Map) {
               final notifMap = Map<String, dynamic>.from(payload['notification'] as Map);
-              HapticFeedback.heavyImpact();
-              SystemSound.play(SystemSoundType.alert);
-              CaptainPushNotificationService.instance.showSystemNotificationFromRecord(notifMap);
+              final urgent = UrgentOrderAlertData.tryParse(notifMap);
+              if (urgent != null && mounted) {
+                setState(() => _urgentAlert = urgent);
+              } else {
+                HapticFeedback.heavyImpact();
+                SystemSound.play(SystemSoundType.alert);
+                CaptainPushNotificationService.instance.showSystemNotificationFromRecord(notifMap);
+              }
               _silentSync();
               return;
             }
@@ -1463,6 +1469,57 @@ class _CaptainShellState extends State<CaptainShell> with WidgetsBindingObserver
     );
   }
 
+  Future<void> _openUrgentOrder(UrgentOrderAlertData alert) async {
+    if (!mounted) return;
+    setState(() {
+      _urgentAlert = null;
+      _tabIndex = 1;
+      _ordersFilter = 'all';
+    });
+    await _loadAll();
+    if (!mounted) return;
+    Map<String, dynamic>? order;
+    for (final raw in _orders) {
+      if (raw is Map) {
+        final candidate = Map<String, dynamic>.from(raw);
+        if (candidate['id']?.toString() == alert.orderId ||
+            candidate['order_number']?.toString() == alert.orderNumber) {
+          order = candidate;
+          break;
+        }
+      }
+    }
+    if (order == null) return;
+    final details = order;
+    await Navigator.of(context).push(
+      MaterialPageRoute<void>(
+        builder: (context) => Directionality(
+          textDirection: TextDirection.rtl,
+          child: Scaffold(
+            backgroundColor: const Color(0xFFF8FAFC),
+            appBar: AppBar(
+              title: Text('تفاصيل الطلب #${details['order_number'] ?? alert.orderNumber}'),
+              backgroundColor: _primaryRed,
+              foregroundColor: Colors.white,
+            ),
+            body: ListView(
+              padding: const EdgeInsets.all(16),
+              children: [
+                CaptainOrderDetailsBlock(order: details),
+                const SizedBox(height: 16),
+                const Text(
+                  'فتح التفاصيل لا يقبل الطلب تلقائيًا. ارجع لقائمة الطلبات لاتخاذ القرار.',
+                  textAlign: TextAlign.center,
+                  style: TextStyle(color: Color(0xFF64748B), fontWeight: FontWeight.w600),
+                ),
+              ],
+            ),
+          ),
+        ),
+      ),
+    );
+  }
+
   @override
   Widget build(BuildContext context) {
     if (_activeCaptainId == null) {
@@ -1489,7 +1546,9 @@ class _CaptainShellState extends State<CaptainShell> with WidgetsBindingObserver
                 o['status'] != 'cancelled')
             .length;
 
-    return PopScope(
+    return Stack(
+      children: [
+        PopScope(
       canPop: false,
       onPopInvokedWithResult: (didPop, _) {
         if (didPop) return;
@@ -1608,6 +1667,20 @@ class _CaptainShellState extends State<CaptainShell> with WidgetsBindingObserver
           bottomNavigationBar: _buildFloatingBottomNav(safeIndex, openCount),
         ),
       ),
+        ),
+        if (_urgentAlert != null)
+          UrgentOrderAlert(
+            data: _urgentAlert!,
+            roleLabel: 'طلب جديد للكابتن',
+            onDismiss: () {
+              if (mounted) setState(() => _urgentAlert = null);
+            },
+            onOpen: () {
+              final alert = _urgentAlert;
+              if (alert != null) _openUrgentOrder(alert);
+            },
+          ),
+      ],
     );
   }
 }
