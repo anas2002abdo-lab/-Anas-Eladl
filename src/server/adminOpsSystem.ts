@@ -265,6 +265,24 @@ function getAdminTokensForRoles(targetRoles: string[]): string[] {
 
 const FINISHED_ORDER_STATUSES = ['delivered', 'cancelled', 'refunded', 'completed', 'rejected', 'closed'];
 
+// A problem is announced exactly once, when it first appears. Orders stuck
+// for more than a day are stale/test leftovers: they must never (re)alert,
+// and any open alerts for them are auto-resolved by the sweep.
+const STALE_ORDER_ALERT_MAX_AGE_MIN = 24 * 60;
+
+function isOrderStaleForAlerts(orderId: string | null | undefined, nowMs: number = Date.now()): boolean {
+  if (!orderId) return false;
+  try {
+    const row = db.prepare('SELECT created_at FROM orders WHERE id = ? LIMIT 1').get(orderId) as
+      | { created_at?: string }
+      | undefined;
+    const createdMs = parseSqlDateMs(row?.created_at);
+    return createdMs !== null && nowMs - createdMs > STALE_ORDER_ALERT_MAX_AGE_MIN * 60000;
+  } catch {
+    return false;
+  }
+}
+
 function isOrderFinished(orderId: string | null | undefined): boolean {
   if (!orderId) return false;
   try {
@@ -281,10 +299,13 @@ function isAlertProblemResolved(params: {
   entityType: string;
   entityId: string;
   orderId?: string | null;
+  nowMs?: number;
 }): boolean {
   if (isOrderFinished(params.orderId)) return true;
+  if (isOrderStaleForAlerts(params.orderId, params.nowMs)) return true;
   try {
-    if (params.entityType === 'orders') return isOrderFinished(params.entityId);
+    if (params.entityType === 'orders')
+      return isOrderFinished(params.entityId) || isOrderStaleForAlerts(params.entityId, params.nowMs);
     if (params.entityType === 'complaints') {
       const row = db.prepare('SELECT status FROM complaints WHERE id = ? LIMIT 1').get(params.entityId) as
         | { status?: string }
@@ -318,8 +339,9 @@ function dispatchAdminAlertPushAndWs(
   const targetRole = String(alertRow.target_role || 'operations_manager');
   const tokens = getAdminTokensForRoles([targetRole]);
   const orderId = alertRow.order_id ? String(alertRow.order_id) : null;
-  // Never push a problem alert for a delivered/cancelled/finished order.
-  if (isOrderFinished(orderId)) return;
+  // Never push a problem alert for a delivered/cancelled/finished order,
+  // nor for a stale order stuck for more than a day.
+  if (isOrderFinished(orderId) || isOrderStaleForAlerts(orderId)) return;
   const severity = String(alertRow.severity || 'important');
   const titleAr = String(alertRow.title_ar || 'تنبيه إداري – اطلبها');
   const bodyAr = String(alertRow.body_ar || '');
@@ -410,7 +432,7 @@ export function createOrUpdateAdminAlert(
     .get(params.dedupeKey) as Record<string, unknown> | undefined;
 
   // Problem solved / order delivered or cancelled: no new alert and no escalation.
-  if (isAlertProblemResolved(params)) {
+  if (isAlertProblemResolved({ ...params, nowMs })) {
     if (existing && String(existing.status) !== 'resolved') {
       autoResolveAdminAlerts(
         { orderId: params.orderId || undefined, entityType: params.entityType, entityId: params.entityId },
@@ -460,57 +482,63 @@ export function createOrUpdateAdminAlert(
     return { created: true, escalated: false, alert: saved };
   }
 
-  // Stop escalation or duplicate notifications once resolved
+  // The problem was solved before and has now come back: that is a new
+  // problem, so reopen the alert and announce it once again.
   if (String(existing.status) === 'resolved') {
-    return { created: false, escalated: false, alert: existing };
-  }
-
-  const intervalMin = Math.max(1, params.escalationIntervalMin ?? 5);
-  const lastNotifiedMs = parseSqlDateMs(existing.last_notified_at) ?? nowMs;
-  const elapsedMin = (nowMs - lastNotifiedMs) / 60000;
-
-  if (elapsedMin >= intervalMin) {
-    const nextEscLevel = Number(existing.escalation_level || 0) + 1;
-    const nextSeverity: AlertSeverity =
-      existing.severity === 'normal'
-        ? 'important'
-        : 'urgent';
-    const nextRole = nextEscLevel >= 2 ? 'super_admin' : String(existing.target_role);
     db.prepare(`
       UPDATE admin_alerts
-      SET escalation_level = ?,
-          severity = ?,
+      SET severity = ?,
           target_role = ?,
-          status = 'escalated',
-          last_notified_at = ?,
+          title_ar = ?,
           body_ar = ?,
+          occurred_at = ?,
+          first_notified_at = ?,
+          last_notified_at = ?,
+          escalation_level = 0,
+          status = 'open',
+          action_taken = NULL,
+          resolved_by_id = NULL,
+          resolved_by_name = NULL,
+          resolved_at = NULL,
           metadata_json = ?,
           updated_at = ?
       WHERE id = ?
     `).run(
-      nextEscLevel,
-      nextSeverity,
-      nextRole,
+      params.severity,
+      params.targetRole,
+      params.titleAr,
+      params.bodyAr,
+      occurredAt,
       nowIso,
-      `${params.bodyAr} (تصعيد تلقائي مستوى ${nextEscLevel})`,
+      nowIso,
       JSON.stringify(params.metadata || {}),
       nowIso,
       String(existing.id)
     );
-    const updated = db.prepare('SELECT * FROM admin_alerts WHERE id = ?').get(String(existing.id)) as Record<string, unknown>;
-    dispatchAdminAlertPushAndWs(updated, deps);
-    recordAuditLog({
-      actor_name: 'محرك التصعيد الذكي',
-      actor_role: 'system',
-      action: 'ADMIN_ALERT_ESCALATED',
-      entity_type: 'admin_alerts',
-      entity_id: String(existing.id),
-      details: `تصعيد تلقائي للتنبيه (${String(existing.title_ar)}) إلى المستوى ${nextEscLevel}`,
-    });
-    return { created: false, escalated: true, alert: updated };
+    const reopened = db.prepare('SELECT * FROM admin_alerts WHERE id = ?').get(String(existing.id)) as Record<
+      string,
+      unknown
+    >;
+    dispatchAdminAlertPushAndWs(reopened, deps);
+    return { created: true, escalated: false, alert: reopened };
   }
 
-  return { created: false, escalated: false, alert: existing };
+  // Same still-open problem: announced once already. Refresh the alert
+  // silently (latest wording/metadata for the dashboard) and never push
+  // or escalate it again, however long it stays unresolved.
+  db.prepare(`
+    UPDATE admin_alerts
+    SET title_ar = ?,
+        body_ar = ?,
+        metadata_json = ?,
+        updated_at = ?
+    WHERE id = ?
+  `).run(params.titleAr, params.bodyAr, JSON.stringify(params.metadata || {}), nowIso, String(existing.id));
+  const refreshed = db.prepare('SELECT * FROM admin_alerts WHERE id = ?').get(String(existing.id)) as Record<
+    string,
+    unknown
+  >;
+  return { created: false, escalated: false, alert: refreshed };
 }
 
 export function autoResolveAdminAlerts(
@@ -545,6 +573,18 @@ export function autoResolveAdminAlerts(
   const rows = db
     .prepare(`SELECT id FROM admin_alerts WHERE ${clauses.join(' AND ')}`)
     .all(...args) as Array<{ id: string }>;
+
+  // Clear this order's alert notifications from the admin inbox even if the
+  // alert rows were already resolved, so stale alerts stop resurfacing.
+  if (params.orderId) {
+    try {
+      db.prepare(
+        "UPDATE notifications SET is_read = 1 WHERE deep_link = ? AND category = 'alert' AND is_read = 0"
+      ).run(`order:${params.orderId}`);
+    } catch {
+      // inbox cleanup is best-effort
+    }
+  }
   if (rows.length === 0) return 0;
 
   db.prepare(`
@@ -564,16 +604,6 @@ export function autoResolveAdminAlerts(
     nowIso,
     ...args
   );
-
-  if (params.orderId) {
-    try {
-      db.prepare(
-        "UPDATE notifications SET is_read = 1 WHERE deep_link = ? AND category = 'alert' AND is_read = 0"
-      ).run(`order:${params.orderId}`);
-    } catch {
-      // inbox cleanup is best-effort; alert resolution already succeeded
-    }
-  }
 
   for (const r of rows) {
     const resolved = db.prepare('SELECT * FROM admin_alerts WHERE id = ?').get(r.id) as Record<string, unknown>;
@@ -683,6 +713,17 @@ export function runAdminOpsAlertSweep(
     const pickedMs = parseSqlDateMs(order.captain_picked_up_at ?? order.picked_up_at);
     const waitingMin = Math.max(0, Math.floor((nowMs - createdMs) / 60000));
     const prepStageMin = Math.max(0, Math.floor((nowMs - (preparingMs ?? createdMs)) / 60000));
+
+    // Stale order stuck for more than a day (old/test leftover): close its
+    // alerts and inbox notifications, and never alert about it again. The
+    // order itself is left untouched.
+    if (waitingMin > STALE_ORDER_ALERT_MAX_AGE_MIN) {
+      autoResolved += autoResolveAdminAlerts(
+        { orderId, actionTaken: 'طلب قديم عالق منذ أكثر من يوم؛ أُوقف التصعيد عنه' },
+        deps
+      );
+      continue;
+    }
 
     const attemptsCount = (
       db.prepare('SELECT COUNT(*) as c FROM order_dispatch_attempts WHERE order_id = ?').get(orderId) as { c: number }
