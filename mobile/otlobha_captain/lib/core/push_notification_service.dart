@@ -10,8 +10,10 @@ import 'package:flutter/services.dart';
 import 'package:flutter_local_notifications/flutter_local_notifications.dart';
 import 'package:shared_preferences/shared_preferences.dart';
 import 'api_client.dart';
+import '../widgets/urgent_order_alert.dart';
 
 class CaptainPushChannels {
+  static const String urgent = 'otlobha_urgent_orders_channel';
   static const String dispatch = 'otlobha_dispatch_channel';
   static const String orders = 'otlobha_orders_channel';
   static const String chat = 'otlobha_chat_channel';
@@ -20,6 +22,15 @@ class CaptainPushChannels {
   static const String silent = 'otlobha_silent_channel';
 
   static List<AndroidNotificationChannel> all() => [
+        AndroidNotificationChannel(
+          urgent,
+          'طلبات عاجلة للكابتن',
+          description: 'تنبيه عاجل بصوت مميز واهتزاز متكرر عند إسناد طلب جديد',
+          importance: Importance.max,
+          playSound: true,
+          enableVibration: true,
+          vibrationPattern: Int64List.fromList([0, 500, 160, 500, 160, 700]),
+        ),
         AndroidNotificationChannel(
           dispatch,
           'طلبات جديدة وإسناد الكباتن',
@@ -99,7 +110,12 @@ Future<void> otlobhaCaptainBackgroundHandler(RemoteMessage message) async {
       } catch (_) {}
     }
 
-    if (message.notification == null && message.data.isNotEmpty) {
+    final urgent = UrgentOrderAlertData.tryParse(
+      Map<String, dynamic>.from(message.data),
+      title: message.notification?.title ?? message.data['title_ar']?.toString(),
+      body: message.notification?.body ?? message.data['body_ar']?.toString(),
+    );
+    if ((message.notification == null || urgent != null) && message.data.isNotEmpty) {
       final title = message.data['title_ar']?.toString() ?? message.data['title']?.toString() ?? '';
       final body = message.data['body_ar']?.toString() ?? message.data['body']?.toString() ?? '';
       if (title.isNotEmpty || body.isNotEmpty) {
@@ -116,7 +132,7 @@ Future<void> otlobhaCaptainBackgroundHandler(RemoteMessage message) async {
             await androidPlugin.createNotificationChannel(channel);
           }
         }
-        final channelId = message.data['channel_id']?.toString() ?? CaptainPushChannels.dispatch;
+        final channelId = urgent != null ? CaptainPushChannels.urgent : (message.data['channel_id']?.toString() ?? CaptainPushChannels.dispatch);
         await localPlugin.show(
           DateTime.now().millisecondsSinceEpoch.remainder(1000000),
           title.isNotEmpty ? title : 'اطلبها كابتن',
@@ -129,6 +145,19 @@ Future<void> otlobhaCaptainBackgroundHandler(RemoteMessage message) async {
               priority: Priority.max,
               playSound: true,
               enableVibration: true,
+              vibrationPattern: urgent != null
+                  ? Int64List.fromList([0, 500, 160, 500, 160, 700])
+                  : null,
+              visibility: NotificationVisibility.public,
+              category: AndroidNotificationCategory.alarm,
+              fullScreenIntent: urgent != null,
+              ongoing: urgent != null,
+              autoCancel: urgent == null,
+              timeoutAfter: urgent != null ? 60000 : null,
+              additionalFlags: urgent != null ? Int32List.fromList([4]) : null,
+              tag: urgent != null && urgent.orderId.isNotEmpty
+                  ? 'order_${urgent.orderId}'
+                  : null,
               icon: '@mipmap/ic_launcher',
               styleInformation: BigTextStyleInformation(body),
             ),
@@ -170,6 +199,7 @@ class CaptainPushNotificationService {
   OtlobhaCaptainApi? _boundApi;
   void Function(Map<String, dynamic> data)? _onNotificationTap;
   VoidCallback? _onForegroundNotification;
+  void Function(Map<String, dynamic> data)? _onUrgentOrder;
   Map<String, dynamic>? _pendingTapData;
   StreamSubscription<RemoteMessage>? _onMessageSub;
   StreamSubscription<RemoteMessage>? _onMessageOpenedSub;
@@ -187,9 +217,11 @@ class CaptainPushNotificationService {
   Future<void> initialize({
     void Function(Map<String, dynamic> data)? onNotificationTap,
     VoidCallback? onForegroundNotification,
+    void Function(Map<String, dynamic> data)? onUrgentOrder,
   }) async {
     _onNotificationTap = onNotificationTap;
     _onForegroundNotification = onForegroundNotification;
+    _onUrgentOrder = onUrgentOrder;
 
     if (_initialized) {
       _flushPendingTap();
@@ -449,7 +481,13 @@ class CaptainPushNotificationService {
 
       _onMessageSub?.cancel();
       _onMessageSub = FirebaseMessaging.onMessage.listen((RemoteMessage msg) async {
-        await showForegroundSystemNotification(msg);
+        final data = _extractMessageData(msg);
+        final urgent = UrgentOrderAlertData.tryParse(data);
+        if (urgent != null && _onUrgentOrder != null) {
+          _onUrgentOrder!(data);
+        } else {
+          await showForegroundSystemNotification(msg);
+        }
         _onForegroundNotification?.call();
       });
 
@@ -556,6 +594,11 @@ class CaptainPushNotificationService {
           handledOnAndroid = true;
           final androidGranted = await androidPlugin.requestNotificationsPermission();
           if (androidGranted != null) granted = androidGranted;
+          final prefs = await SharedPreferences.getInstance();
+          if (!(prefs.getBool('otlobha_urgent_fullscreen_requested_v1') ?? false)) {
+            await prefs.setBool('otlobha_urgent_fullscreen_requested_v1', true);
+            await androidPlugin.requestFullScreenIntentPermission();
+          }
         }
       } catch (e) {
         debugPrint('[CaptainPush] Android permission request error: $e');
@@ -588,6 +631,7 @@ class CaptainPushNotificationService {
       await initialize(
         onNotificationTap: _onNotificationTap,
         onForegroundNotification: _onForegroundNotification,
+        onUrgentOrder: _onUrgentOrder,
       );
     }
     await requestPermission();
@@ -657,7 +701,9 @@ class CaptainPushNotificationService {
       await _markNotificationIdShown(notifId);
     }
 
-    final requestedChannel = data['channel_id']?.toString() ?? CaptainPushChannels.dispatch;
+    final urgent = UrgentOrderAlertData.tryParse(data, title: title, body: body);
+    final requestedChannel =
+        urgent != null ? CaptainPushChannels.urgent : (data['channel_id']?.toString() ?? CaptainPushChannels.dispatch);
     final useSilent = !_soundEnabled && !_vibrationEnabled;
     final effectiveChannel = useSilent ? CaptainPushChannels.silent : requestedChannel;
 
@@ -676,7 +722,20 @@ class CaptainPushNotificationService {
             priority: Priority.max,
             playSound: _soundEnabled,
             enableVibration: _vibrationEnabled,
-            vibrationPattern: _vibrationEnabled ? Int64List.fromList([0, 400, 180, 400]) : null,
+            vibrationPattern: _vibrationEnabled
+                ? Int64List.fromList(
+                    urgent != null ? [0, 500, 160, 500, 160, 700] : [0, 400, 180, 400])
+                : null,
+            visibility: NotificationVisibility.public,
+            category: AndroidNotificationCategory.alarm,
+            fullScreenIntent: urgent != null,
+            ongoing: urgent != null,
+            autoCancel: urgent == null,
+            timeoutAfter: urgent != null ? 60000 : null,
+            additionalFlags: urgent != null ? Int32List.fromList([4]) : null,
+            tag: urgent != null && urgent.orderId.isNotEmpty
+                ? 'order_${urgent.orderId}'
+                : null,
             icon: '@mipmap/ic_launcher',
             styleInformation: BigTextStyleInformation(body),
           ),
@@ -707,9 +766,12 @@ class CaptainPushNotificationService {
     }
 
     final deepLink = (record['deep_link'] ?? 'orders').toString();
-    final requestedChannel = (record['channel_id'] ?? '').toString().isNotEmpty
-        ? record['channel_id'].toString()
-        : (deepLink.contains('chat') ? CaptainPushChannels.chat : CaptainPushChannels.dispatch);
+    final urgent = UrgentOrderAlertData.tryParse(record, title: title, body: body);
+    final requestedChannel = urgent != null
+        ? CaptainPushChannels.urgent
+        : (record['channel_id'] ?? '').toString().isNotEmpty
+            ? record['channel_id'].toString()
+            : (deepLink.contains('chat') ? CaptainPushChannels.chat : CaptainPushChannels.dispatch);
     final useSilent = !_soundEnabled && !_vibrationEnabled;
     final effectiveChannel = useSilent ? CaptainPushChannels.silent : requestedChannel;
 
@@ -728,7 +790,20 @@ class CaptainPushNotificationService {
             priority: Priority.max,
             playSound: _soundEnabled,
             enableVibration: _vibrationEnabled,
-            vibrationPattern: _vibrationEnabled ? Int64List.fromList([0, 400, 180, 400]) : null,
+            vibrationPattern: _vibrationEnabled
+                ? Int64List.fromList(
+                    urgent != null ? [0, 500, 160, 500, 160, 700] : [0, 400, 180, 400])
+                : null,
+            visibility: NotificationVisibility.public,
+            category: AndroidNotificationCategory.alarm,
+            fullScreenIntent: urgent != null,
+            ongoing: urgent != null,
+            autoCancel: urgent == null,
+            timeoutAfter: urgent != null ? 60000 : null,
+            additionalFlags: urgent != null ? Int32List.fromList([4]) : null,
+            tag: urgent != null && urgent.orderId.isNotEmpty
+                ? 'order_${urgent.orderId}'
+                : null,
             icon: '@mipmap/ic_launcher',
             styleInformation: BigTextStyleInformation(body),
           ),
@@ -745,6 +820,7 @@ class CaptainPushNotificationService {
           'trip_id': record['trip_id']?.toString() ?? '',
           'title_ar': title,
           'body_ar': body,
+          if (urgent != null) 'urgent_order': '1',
         }),
       );
     } catch (e) {
@@ -767,6 +843,8 @@ class CaptainPushNotificationService {
 
   String _channelDisplayName(String channelId) {
     switch (channelId) {
+      case CaptainPushChannels.urgent:
+        return 'طلبات عاجلة للكابتن';
       case CaptainPushChannels.orders:
         return 'تحديثات الطلبات والمشاوير';
       case CaptainPushChannels.chat:

@@ -21,7 +21,8 @@ export type PushChannelId =
   | 'otlobha_chat_channel'
   | 'otlobha_admin_channel'
   | 'otlobha_tasks_channel'
-  | 'otlobha_promos_channel';
+  | 'otlobha_promos_channel'
+  | 'otlobha_urgent_orders_channel';
 
 export interface PushDeliverySummary {
   fcm_enabled: boolean;
@@ -47,6 +48,7 @@ export interface PushPayloadInput {
   parcelId?: string | null;
   status?: string | null;
   targetApp?: string;
+  urgentOrder?: boolean;
   extraData?: Record<string, string>;
 }
 
@@ -661,6 +663,10 @@ export function buildFcmDataMap(payload: PushPayloadInput, channelId: PushChanne
   if (payload.tripId) data.trip_id = String(payload.tripId);
   if (payload.parcelId) data.parcel_id = String(payload.parcelId);
   if (payload.status) data.status = String(payload.status);
+  if (payload.urgentOrder) {
+    data.urgent_order = '1';
+    data.urgent_timeout_seconds = '60';
+  }
   if (payload.extraData) {
     for (const [k, v] of Object.entries(payload.extraData)) {
       if (v !== undefined && v !== null) data[k] = String(v);
@@ -685,7 +691,7 @@ export async function sendPushToTokens(
     };
   }
 
-  const channelId = payload.channelId || resolveChannelId(payload.category, payload.deepLink, payload.targetApp);
+  const channelId = payload.urgentOrder ? 'otlobha_urgent_orders_channel' : payload.channelId || resolveChannelId(payload.category, payload.deepLink, payload.targetApp);
   const app = customTransportForTests ? null : ensureFirebaseAdmin();
 
   if (!customTransportForTests && (!app || fcmApiDisabled)) {
@@ -715,14 +721,15 @@ export async function sendPushToTokens(
       } else {
         const res = await getMessaging(app!).sendEachForMulticast({
           tokens: chunk,
-          notification: {
-            title: payload.title,
-            body: payload.body,
-          },
+          // Urgent merchant/captain orders are data-only so the app can
+          // raise its full-screen swipe alert instead of a tray notice.
+          ...(payload.urgentOrder
+            ? {}
+            : { notification: { title: payload.title, body: payload.body } }),
           data: dataMap,
           android: {
             priority: 'high',
-            ttl: 3600 * 1000,
+            ttl: payload.urgentOrder ? 5 * 60 * 1000 : 3600 * 1000,
             notification: {
               channelId,
               sound: 'default',
@@ -827,7 +834,7 @@ export async function sendPushToTopic(
   if (!cleanTopic) {
     return { ok: false, topic: '', errorCode: 'invalid_topic', errorMessage: 'Empty FCM topic' };
   }
-  const channelId = payload.channelId || resolveChannelId(payload.category, payload.deepLink, payload.targetApp);
+  const channelId = payload.urgentOrder ? 'otlobha_urgent_orders_channel' : payload.channelId || resolveChannelId(payload.category, payload.deepLink, payload.targetApp);
   const app = customTransportForTests ? null : ensureFirebaseAdmin();
   if (!app || fcmApiDisabled) {
     return {
@@ -841,14 +848,13 @@ export async function sendPushToTopic(
   try {
     const messageId = await getMessaging(app).send({
       topic: cleanTopic,
-      notification: {
-        title: payload.title,
-        body: payload.body,
-      },
+      ...(payload.urgentOrder
+        ? {}
+        : { notification: { title: payload.title, body: payload.body } }),
       data: dataMap,
       android: {
         priority: 'high',
-        ttl: 3600 * 1000,
+        ttl: payload.urgentOrder ? 5 * 60 * 1000 : 3600 * 1000,
         notification: {
           channelId,
           sound: 'default',
@@ -982,6 +988,7 @@ export async function createAndSendNotification(params: {
   parcelId?: string | null;
   status?: string | null;
   channelId?: PushChannelId;
+  urgentOrder?: boolean;
   extraData?: Record<string, string>;
 }): Promise<{
   id: string;
@@ -997,7 +1004,24 @@ export async function createAndSendNotification(params: {
   const fcmTopic = `otlobha_${appTarget}_${zoneTarget === 'all' ? 'all' : 'zone'}`;
   const titleClean = String(params.titleAr || '').trim();
   const bodyClean = String(params.bodyAr || '').trim();
-  const resolvedChannel = params.channelId || resolveChannelId(category, deepLink, appTarget);
+  // Urgent order reception: a new merchant order or a captain assignment /
+  // ready-for-pickup order must wake the phone like a call. Chat and normal
+  // status updates never become urgent. Recipients and order distribution
+  // are unchanged; only the push presentation changes.
+  const urgentOrder =
+    params.urgentOrder ??
+    ((appTarget === 'merchant' || appTarget === 'captain') &&
+      Boolean(params.orderId) &&
+      !deepLink.toLowerCase().includes('chat') &&
+      (titleClean.includes('طلب جديد') ||
+        titleClean.includes('مسند إليك') ||
+        titleClean.includes('إسناد طلب') ||
+        titleClean.includes('جاهز للاستلام') ||
+        titleClean.includes('طلب مخصص') ||
+        titleClean.includes('طلب مقسم')));
+  const resolvedChannel = urgentOrder
+    ? 'otlobha_urgent_orders_channel'
+    : params.channelId || resolveChannelId(category, deepLink, appTarget);
 
   const tokens = getActiveTokensForAudience({
     targetApp: appTarget,
@@ -1048,7 +1072,10 @@ export async function createAndSendNotification(params: {
       tripId: params.tripId,
       parcelId: params.parcelId,
       status: params.status,
-      extraData: params.extraData,
+      extraData: {
+        ...(params.extraData || {}),
+        ...(urgentOrder ? { urgent_order: '1', urgent_timeout_seconds: '60' } : {}),
+      },
       createdAt: new Date().toISOString(),
     });
   } catch (err) {
@@ -1067,6 +1094,7 @@ export async function createAndSendNotification(params: {
     parcelId: params.parcelId,
     status: params.status,
     targetApp: appTarget,
+    urgentOrder,
     extraData: params.extraData,
   };
 
