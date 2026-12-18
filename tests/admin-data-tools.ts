@@ -70,6 +70,18 @@ if (result.imported !== 2 || result.failed !== 0) throw new Error(`import failed
 const restored = db.prepare('SELECT full_name FROM customers ORDER BY id').all() as any[];
 if (restored[0].full_name !== 'عميل تجريبي') throw new Error('restored data mismatch');
 
+// Regression: a cell longer than Excel's 32767-char cap (base64 receipt /
+// avatar images in live rows) must not kill the whole export.
+db.prepare("UPDATE customers SET full_name = ? WHERE id = 'cus_test_1'").run('x'.repeat(200000));
+const longWb = buildWorkbook(section);
+const longBuf = XLSX.write(longWb, { type: 'buffer', bookType: 'xlsx' }) as Buffer;
+if (!longBuf.length) throw new Error('export with over-long cell produced empty file');
+const longRows = XLSX.utils.sheet_to_json(longWb.Sheets['العملاء'], { defval: '' }) as any[];
+const nameHeader = headers.find((h) => h.includes('(full_name)'))!;
+if (String(longRows[0][nameHeader]).length > 32767) throw new Error('over-long cell was not truncated to Excel cap');
+if (!String(longRows[0][nameHeader]).includes('مقتطع')) throw new Error('truncated cell must carry a visible marker');
+db.prepare("UPDATE customers SET full_name = 'عميل تجريبي' WHERE id = 'cus_test_1'").run();
+
 // Re-importing the same sheet updates in place instead of duplicating.
 const again = importSectionRows(section, { customers: exportedRows });
 const count = (db.prepare('SELECT COUNT(*) AS c FROM customers').get() as any).c;
