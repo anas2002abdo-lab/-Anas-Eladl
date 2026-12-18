@@ -77,18 +77,47 @@ function columnFromHeader(header: string): string {
   return byAr ? byAr[0] : String(header || '').trim();
 }
 
+// Excel cells cap at 32767 characters; live rows carry base64 receipt/avatar
+// images far beyond that, and SheetJS throws on them, killing the whole
+// export (and clear, which exports first). Truncate with a visible marker.
+const MAX_CELL_CHARS = 32000;
+export function cellValue(value: unknown): string | number | boolean {
+  if (value === null || value === undefined) return '';
+  if (typeof value === 'string') {
+    return value.length > MAX_CELL_CHARS
+      ? `${value.slice(0, MAX_CELL_CHARS)}…[مقتطع: النص الأصلي ${value.length} حرفًا، أطول من حد خلية إكسل]`
+      : value;
+  }
+  if (typeof value === 'number' || typeof value === 'boolean') return value;
+  if (typeof value === 'bigint') return value.toString();
+  if (Buffer.isBuffer(value)) return `[بيانات ثنائية ${value.length} بايت]`;
+  return String(value);
+}
+
+function uniqueSheetName(wb: XLSX.WorkBook, wanted: string): string {
+  const clean = wanted.replace(/[\\/?*[\]:]/g, ' ').trim().slice(0, 31) || 'شيت';
+  if (!wb.SheetNames.includes(clean)) return clean;
+  for (let i = 2; ; i += 1) {
+    const suffix = ` ${i}`;
+    const candidate = `${clean.slice(0, 31 - suffix.length)}${suffix}`;
+    if (!wb.SheetNames.includes(candidate)) return candidate;
+  }
+}
+
 export function buildWorkbook(section: SectionDef): XLSX.WorkBook {
   const wb = XLSX.utils.book_new();
   const meta: any[][] = [['الصفحة', section.labelAr], ['تاريخ التصدير', new Date().toISOString()], [], ['اسم الشيت', 'الجدول', 'عدد الصفوف']];
   for (const [table, sheetAr] of section.tables) {
     if (!tableExists(table)) continue;
     const cols = tableColumns(table).map((c) => c.name);
+    if (!cols.length) continue;
     const rows = db.prepare(`SELECT ${cols.map((c) => `"${c}"`).join(', ')} FROM "${table}"`).all() as any[];
-    const aoa = [cols.map(headerFor), ...rows.map((r) => cols.map((c) => (r[c] === null || r[c] === undefined ? '' : r[c])))];
+    const aoa = [cols.map(headerFor), ...rows.map((r) => cols.map((c) => cellValue(r[c])))];
     const ws = XLSX.utils.aoa_to_sheet(aoa);
     (ws as any)['!cols'] = cols.map((c) => ({ wch: Math.min(42, Math.max(14, headerFor(c).length + 4)) }));
-    XLSX.utils.book_append_sheet(wb, ws, sheetAr.slice(0, 31));
-    meta.push([sheetAr, table, rows.length]);
+    const sheetName = uniqueSheetName(wb, sheetAr);
+    XLSX.utils.book_append_sheet(wb, ws, sheetName);
+    meta.push([sheetName, table, rows.length]);
   }
   const metaWs = XLSX.utils.aoa_to_sheet(meta);
   (metaWs as any)['!cols'] = [{ wch: 28 }, { wch: 34 }, { wch: 16 }];
@@ -102,16 +131,26 @@ export function registerAdminDataToolsRoutes(app: Express): void {
   app.get('/api/admin/data-tools/:section/export.xlsx', ...guard, (req, res) => {
     const section = ADMIN_DATA_SECTIONS[String(req.params.section)];
     if (!section) return res.status(404).json({ error: 'صفحة غير معروفة' });
-    const wb = buildWorkbook(section);
-    const buf = XLSX.write(wb, { type: 'buffer', bookType: 'xlsx' }) as Buffer;
-    recordAuditLog({
-      actor_name: (req as any).auth?.fullName || 'الإدارة العليا',
-      actor_role: 'super_admin',
-      action: 'admin_data_export',
-      entity_type: 'admin_page',
-      entity_id: String(req.params.section),
-      details: `تصدير إكسل لصفحة ${section.labelAr}`,
-    });
+    let buf: Buffer;
+    try {
+      const wb = buildWorkbook(section);
+      buf = XLSX.write(wb, { type: 'buffer', bookType: 'xlsx' }) as Buffer;
+    } catch (err: any) {
+      console.error('[admin-data-tools] export failed', req.params.section, err);
+      return res.status(500).json({ error: `فشل تصدير إكسل لصفحة ${section.labelAr}: ${err?.message || 'خطأ غير معروف'}` });
+    }
+    try {
+      recordAuditLog({
+        actor_name: (req as any).auth?.fullName || 'الإدارة العليا',
+        actor_role: 'super_admin',
+        action: 'admin_data_export',
+        entity_type: 'admin_page',
+        entity_id: String(req.params.section),
+        details: `تصدير إكسل لصفحة ${section.labelAr}`,
+      });
+    } catch (err) {
+      console.error('[admin-data-tools] export audit failed', err);
+    }
     res.setHeader('Content-Type', 'application/vnd.openxmlformats-officedocument.spreadsheetml.sheet');
     res.setHeader('Content-Disposition', `attachment; filename="otlobha-${req.params.section}-${new Date().toISOString().slice(0, 10)}.xlsx"`);
     return res.send(buf);
@@ -123,15 +162,26 @@ export function registerAdminDataToolsRoutes(app: Express): void {
     const section = ADMIN_DATA_SECTIONS[String(req.params.section)];
     if (!section) return res.status(404).json({ error: 'صفحة غير معروفة' });
     const sheets = (req.body?.sheets || {}) as Record<string, Array<Record<string, unknown>>>;
-    const { imported, failed, perTable } = importSectionRows(section, sheets);
-    recordAuditLog({
-      actor_name: (req as any).auth?.fullName || 'الإدارة العليا',
-      actor_role: 'super_admin',
-      action: 'admin_data_import',
-      entity_type: 'admin_page',
-      entity_id: String(req.params.section),
-      details: `استيراد إكسل لصفحة ${section.labelAr}: ${imported} صف، فشل ${failed}`,
-    });
+    let result: ReturnType<typeof importSectionRows>;
+    try {
+      result = importSectionRows(section, sheets);
+    } catch (err: any) {
+      console.error('[admin-data-tools] import failed', req.params.section, err);
+      return res.status(500).json({ error: `فشل استيراد إكسل لصفحة ${section.labelAr}: ${err?.message || 'خطأ غير معروف'}` });
+    }
+    const { imported, failed, perTable } = result;
+    try {
+      recordAuditLog({
+        actor_name: (req as any).auth?.fullName || 'الإدارة العليا',
+        actor_role: 'super_admin',
+        action: 'admin_data_import',
+        entity_type: 'admin_page',
+        entity_id: String(req.params.section),
+        details: `استيراد إكسل لصفحة ${section.labelAr}: ${imported} صف، فشل ${failed}`,
+      });
+    } catch (err) {
+      console.error('[admin-data-tools] import audit failed', err);
+    }
     return res.json({ ok: true, imported, failed, per_table: perTable });
   });
 
@@ -149,14 +199,18 @@ export function registerAdminDataToolsRoutes(app: Express): void {
     } catch (err: any) {
       return res.status(500).json({ error: err?.message || 'فشل مسح البيانات' });
     }
-    recordAuditLog({
-      actor_name: (req as any).auth?.fullName || 'الإدارة العليا',
-      actor_role: 'super_admin',
-      action: 'admin_data_clear',
-      entity_type: 'admin_page',
-      entity_id: String(req.params.section),
-      details: `مسح بيانات صفحة ${section.labelAr} بعد تصدير إكسل: ${JSON.stringify(deleted)}`,
-    });
+    try {
+      recordAuditLog({
+        actor_name: (req as any).auth?.fullName || 'الإدارة العليا',
+        actor_role: 'super_admin',
+        action: 'admin_data_clear',
+        entity_type: 'admin_page',
+        entity_id: String(req.params.section),
+        details: `مسح بيانات صفحة ${section.labelAr} بعد تصدير إكسل: ${JSON.stringify(deleted)}`,
+      });
+    } catch (err) {
+      console.error('[admin-data-tools] clear audit failed', err);
+    }
     return res.json({ ok: true, deleted });
   });
 }
@@ -222,6 +276,12 @@ export function clearSectionData(section: SectionDef): Record<string, number> {
       }
     });
     run();
-    db.exec('VACUUM');
+    try {
+      db.exec('VACUUM');
+    } catch (err) {
+      // Rows are already deleted; a failed VACUUM only delays reclaiming
+      // space and must not report the clear itself as failed.
+      console.error('[admin-data-tools] VACUUM after clear failed', err);
+    }
     return deleted;
 }
