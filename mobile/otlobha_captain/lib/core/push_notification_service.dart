@@ -509,8 +509,13 @@ class CaptainPushNotificationService {
       _onMessageSub = FirebaseMessaging.onMessage.listen((RemoteMessage msg) async {
         final data = _extractMessageData(msg);
         final urgent = UrgentOrderAlertData.tryParse(data);
-        if (urgent != null && _onUrgentOrder != null) {
-          _onUrgentOrder!(data);
+        if (urgent != null &&
+            await tryShowUrgentOverlay(
+              urgent: urgent,
+              appPackage: 'com.otlobha.otlobha_captain',
+              roleLabel: 'طلب جديد للكابتن',
+            )) {
+          // Floating window only; no in-app urgent screen.
         } else {
           await showForegroundSystemNotification(msg);
         }

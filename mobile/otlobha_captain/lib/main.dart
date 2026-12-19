@@ -25,6 +25,7 @@ import 'screens/captain_trip_chat_screen.dart';
 import 'screens/captain_wallet_chat_screen.dart';
 import 'screens/register_kyc_screen.dart';
 import 'widgets/captain_order_details_block.dart';
+import 'core/urgent_overlay.dart';
 import 'widgets/urgent_order_alert.dart';
 
 class _OtlobhaHttpOverrides extends HttpOverrides {
@@ -104,7 +105,6 @@ class _CaptainShellState extends State<CaptainShell> with WidgetsBindingObserver
   List<dynamic> _parcels = [];
   List<dynamic> _trips = [];
   List<dynamic> _notifications = [];
-  UrgentOrderAlertData? _urgentAlert;
   List<dynamic> _settlements = [];
   Timer? _pollTimer;
   Timer? _gpsTimer;
@@ -557,8 +557,18 @@ class _CaptainShellState extends State<CaptainShell> with WidgetsBindingObserver
             if (type == 'notification:new' && payload['notification'] is Map) {
               final notifMap = Map<String, dynamic>.from(payload['notification'] as Map);
               final urgent = UrgentOrderAlertData.tryParse(notifMap);
-              if (urgent != null && mounted) {
-                setState(() => _urgentAlert = urgent);
+              if (urgent != null) {
+                // Floating window only; no in-app urgent screen.
+                tryShowUrgentOverlay(
+                  urgent: urgent,
+                  appPackage: 'com.otlobha.otlobha_captain',
+                  roleLabel: 'طلب جديد للكابتن',
+                ).then((shown) {
+                  if (!shown) {
+                    CaptainPushNotificationService.instance
+                        .showSystemNotificationFromRecord(notifMap);
+                  }
+                });
               } else {
                 HapticFeedback.heavyImpact();
                 SystemSound.play(SystemSoundType.alert);
@@ -1482,9 +1492,6 @@ class _CaptainShellState extends State<CaptainShell> with WidgetsBindingObserver
 
   Future<void> _openUrgentOrder(UrgentOrderAlertData alert) async {
     if (!mounted) return;
-    setState(() {
-      _urgentAlert = null;
-    });
     _switchTab(1, ordersFilter: 'all');
     await _loadAll();
     if (!mounted) return;
@@ -1678,18 +1685,6 @@ class _CaptainShellState extends State<CaptainShell> with WidgetsBindingObserver
         ),
       ),
         ),
-        if (_urgentAlert != null)
-          UrgentOrderAlert(
-            data: _urgentAlert!,
-            roleLabel: 'طلب جديد للكابتن',
-            onDismiss: () {
-              if (mounted) setState(() => _urgentAlert = null);
-            },
-            onOpen: () {
-              final alert = _urgentAlert;
-              if (alert != null) _openUrgentOrder(alert);
-            },
-          ),
       ],
     );
   }

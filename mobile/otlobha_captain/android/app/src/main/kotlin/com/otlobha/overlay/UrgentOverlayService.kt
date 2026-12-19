@@ -1,6 +1,8 @@
 package com.otlobha.overlay
 
+import android.app.Activity
 import android.app.Notification
+import android.app.PendingIntent
 import android.app.NotificationChannel
 import android.app.NotificationManager
 import android.app.Service
@@ -79,10 +81,10 @@ class UrgentOverlayService : Service() {
     override fun onStartCommand(intent: Intent?, flags: Int, startId: Int): Int {
         finished = false
         payloadJson = intent?.getStringExtra("payload_json") ?: ""
+        acquireWakeLock()
         startForegroundWithNotification(intent)
         showOverlay(intent)
         startSoundAndVibration()
-        acquireWakeLock()
         handler.removeCallbacksAndMessages(null)
         handler.postDelayed({ finishAlert(openApp = false) }, 60_000L)
         return START_NOT_STICKY
@@ -100,7 +102,7 @@ class UrgentOverlayService : Service() {
     ).toInt()
 
     private fun startForegroundWithNotification(intent: Intent?) {
-        val channelId = "otlobha_urgent_overlay_channel"
+        val channelId = "otlobha_urgent_wake_v2_channel"
         if (Build.VERSION.SDK_INT >= Build.VERSION_CODES.O) {
             val manager = getSystemService(NotificationManager::class.java)
             if (manager.getNotificationChannel(channelId) == null) {
@@ -108,9 +110,10 @@ class UrgentOverlayService : Service() {
                     NotificationChannel(
                         channelId,
                         "نافذة الطلب العاجل",
-                        NotificationManager.IMPORTANCE_LOW,
+                        NotificationManager.IMPORTANCE_HIGH,
                     ).apply {
                         description = "نافذة عائمة لطلب جديد في اطلبها"
+                        lockscreenVisibility = Notification.VISIBILITY_PUBLIC
                         setSound(null, null)
                         enableVibration(false)
                     },
@@ -124,11 +127,21 @@ class UrgentOverlayService : Service() {
             @Suppress("DEPRECATION")
             Notification.Builder(this)
         }
+        val wakeIntent = Intent(this, UrgentWakeActivity::class.java).apply {
+            addFlags(Intent.FLAG_ACTIVITY_NEW_TASK or Intent.FLAG_ACTIVITY_CLEAR_TOP)
+        }
+        val wakePending = PendingIntent.getActivity(
+            this, 9483, wakeIntent,
+            PendingIntent.FLAG_UPDATE_CURRENT or PendingIntent.FLAG_IMMUTABLE,
+        )
         val notification = builder
             .setContentTitle(intent?.getStringExtra("title") ?: "طلب جديد في اطلبها")
             .setContentText("اسحب لفتح الطلب")
             .setSmallIcon(if (iconId != 0) iconId else android.R.drawable.ic_dialog_alert)
             .setOngoing(true)
+            .setCategory(Notification.CATEGORY_CALL)
+            .setVisibility(Notification.VISIBILITY_PUBLIC)
+            .setFullScreenIntent(wakePending, true)
             .build()
         try {
             if (Build.VERSION.SDK_INT >= 34) {
@@ -360,7 +373,12 @@ class UrgentOverlayService : Service() {
                 WindowManager.LayoutParams.TYPE_PHONE
             },
             WindowManager.LayoutParams.FLAG_NOT_FOCUSABLE or
-                WindowManager.LayoutParams.FLAG_LAYOUT_IN_SCREEN,
+                WindowManager.LayoutParams.FLAG_LAYOUT_IN_SCREEN or
+                WindowManager.LayoutParams.FLAG_SHOW_WHEN_LOCKED or
+                WindowManager.LayoutParams.FLAG_TURN_SCREEN_ON or
+                WindowManager.LayoutParams.FLAG_KEEP_SCREEN_ON or
+                @Suppress("DEPRECATION")
+                WindowManager.LayoutParams.FLAG_DISMISS_KEYGUARD,
             PixelFormat.TRANSLUCENT,
         ).apply {
             gravity = Gravity.TOP or Gravity.CENTER_HORIZONTAL
@@ -417,8 +435,11 @@ class UrgentOverlayService : Service() {
         try {
             val pm = getSystemService(POWER_SERVICE) as PowerManager
             wakeLock?.release()
+            @Suppress("DEPRECATION")
             wakeLock = pm.newWakeLock(
-                PowerManager.PARTIAL_WAKE_LOCK,
+                PowerManager.SCREEN_BRIGHT_WAKE_LOCK or
+                    PowerManager.ACQUIRE_CAUSES_WAKEUP or
+                    PowerManager.ON_AFTER_RELEASE,
                 "otlobha:urgent-overlay",
             ).apply {
                 setReferenceCounted(false)
@@ -493,5 +514,26 @@ class UrgentOverlayService : Service() {
         } catch (_: Exception) {
         }
         wakeLock = null
+    }
+}
+
+/** Transparent activity launched by the full-screen intent: turns the
+ * screen on and shows over the lock screen like a call, then finishes.
+ * The floating window itself carries the swipe; the app stays closed. */
+class UrgentWakeActivity : Activity() {
+    override fun onCreate(savedInstanceState: android.os.Bundle?) {
+        super.onCreate(savedInstanceState)
+        if (Build.VERSION.SDK_INT >= Build.VERSION_CODES.O_MR1) {
+            setShowWhenLocked(true)
+            setTurnScreenOn(true)
+        }
+        @Suppress("DEPRECATION")
+        window.addFlags(
+            WindowManager.LayoutParams.FLAG_SHOW_WHEN_LOCKED or
+                WindowManager.LayoutParams.FLAG_TURN_SCREEN_ON or
+                WindowManager.LayoutParams.FLAG_KEEP_SCREEN_ON or
+                WindowManager.LayoutParams.FLAG_DISMISS_KEYGUARD,
+        )
+        Handler(Looper.getMainLooper()).postDelayed({ finish() }, 400L)
     }
 }
