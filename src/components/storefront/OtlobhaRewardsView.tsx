@@ -20,6 +20,7 @@ import {
   Crown,
 } from 'lucide-react';
 import { api } from '../../lib/api';
+import { RadarChallengeCard } from './RadarChallengeCard';
 
 interface OtlobhaRewardsViewProps {
   isLoggedIn: boolean;
@@ -294,7 +295,7 @@ export const OtlobhaRewardsView: React.FC<OtlobhaRewardsViewProps> = ({
 
   if (disabled) {
     return (
-      <div className="min-h-[60vh] bg-[#F6F7F9] flex flex-col items-center justify-center p-6 text-center">
+      <div className="min-h-[60vh] bg-[#F6F7F9] p-3"><RadarChallengeCard /><div className="flex flex-col items-center justify-center p-6 text-center">
         <div className="w-16 h-16 rounded-2xl bg-slate-200 flex items-center justify-center mb-4">
           <Lock className="w-7 h-7 text-slate-500" />
         </div>
@@ -306,7 +307,7 @@ export const OtlobhaRewardsView: React.FC<OtlobhaRewardsViewProps> = ({
         >
           العودة للرئيسية
         </button>
-      </div>
+      </div></div>
     );
   }
 
@@ -415,6 +416,8 @@ export const OtlobhaRewardsView: React.FC<OtlobhaRewardsViewProps> = ({
           </div>
         </div>
       </div>
+
+      <RadarChallengeCard onAnswered={() => void loadRewards()} />
 
       {/* Navigation Tabs */}
       <div className="bg-white border-b border-slate-200 px-3 py-2 flex gap-2 sticky top-[61px] z-10">

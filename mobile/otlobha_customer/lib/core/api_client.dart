@@ -2755,8 +2755,25 @@ class OtlobhaCustomerApi {
     );
     return _decode(res, endpointHint: '/api/rewards/cart/evaluate');
   }
+
+  // «رادار اطلبها – تحدي المفتاح» APIs
+  Future<Map<String, dynamic>> getMyRadarChallenge() async {
+    final res = await _sendWithAuth(
+      (h) => http.get(_apiUri('/api/radar/me'), headers: h),
+    );
+    return _decode(res, endpointHint: '/api/radar/me');
+  }
+
+  Future<Map<String, dynamic>> answerRadarChallenge(String challengeId, bool hasOrder) async {
+    final enc = Uri.encodeComponent(challengeId);
+    final res = await _sendWithAuth(
+      (h) => http.post(
+        _apiUri('/api/radar/challenges/$enc/answer'),
+        headers: h,
+        body: jsonEncode({'has_order': hasOrder}),
+      ),
+      json: true,
+    );
+    return _decode(res, endpointHint: '/api/radar/challenges/$challengeId/answer');
+  }
 }
-
-
-
-

@@ -79,6 +79,7 @@ import {
   handleOrderDeliveredForRewards,
   handleOrderCancelledForRewards,
 } from './src/server/rewardsSystem.ts';
+import { registerRadarRoutes } from './src/server/radarSystem.ts';
 import {
   linkMerchantOffersToMainCategory,
   registerMainCategoriesRoutes,
@@ -17237,6 +17238,9 @@ registerRecipesRoutes(app);
 
 // Register Otlobha Rewards System («افتحها من اطلبها»)
 registerRewardsRoutes(app, { enqueueSystemPushNotification });
+
+// Register «رادار اطلبها – تحدي المفتاح» (ships disabled; keys land in افتحها balance)
+registerRadarRoutes(app, { enqueueSystemPushNotification });
 
 // Register Platform Main Categories & Store Internal Categories System
 registerMainCategoriesRoutes(app);

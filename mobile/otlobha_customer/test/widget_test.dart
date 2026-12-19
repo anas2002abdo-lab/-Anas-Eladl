@@ -15,10 +15,10 @@ void main() {
 
     // Splash screen should be visible on cold launch with official logo & tagline
     expect(find.byType(OtlobhaSplashScreen), findsOneWidget);
-    expect(find.text('كل حاجة أقرب ليك'), findsOneWidget);
+    expect(find.text('طلبك من قلب المنزلة… يوصل لباب بيتك'), findsOneWidget);
 
-    // After ~2.1s animation finishes, splash dismisses automatically to Login/Register
-    await tester.pump(const Duration(milliseconds: 2200));
+    // After ~3s animation finishes, splash dismisses automatically to Login/Register
+    await tester.pump(const Duration(milliseconds: 3200));
     await tester.pumpAndSettle();
     expect(find.byType(OtlobhaSplashScreen), findsNothing);
     expect(find.byType(OtlobhaCustomerApp), findsOneWidget);
@@ -62,9 +62,9 @@ void main() {
     await tester.pump(const Duration(milliseconds: 200));
 
     expect(find.byType(OtlobhaSplashScreen), findsOneWidget);
-    expect(find.text('كل حاجة أقرب ليك'), findsOneWidget);
+    expect(find.text('طلبك من قلب المنزلة… يوصل لباب بيتك'), findsOneWidget);
 
-    await tester.pump(const Duration(milliseconds: 2200));
+    await tester.pump(const Duration(milliseconds: 3200));
     await tester.pump(const Duration(milliseconds: 200));
     expect(find.byType(OtlobhaSplashScreen), findsNothing);
     expect(find.byType(HomeScreen), findsOneWidget);
