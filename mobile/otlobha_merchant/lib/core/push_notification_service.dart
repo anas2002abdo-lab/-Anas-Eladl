@@ -50,11 +50,14 @@ Future<void> otlobhaMerchantBackgroundHandler(RemoteMessage message) async {
             .map((e) => e.trim())
             .where((e) => e.isNotEmpty)
             .toList();
-        if (!existing.contains(notifId)) {
-          existing.add(notifId);
-          final trimmed = existing.length > 200 ? existing.sublist(existing.length - 200) : existing;
-          await prefs.setString(_kMerchantShownBgIdsKey, trimmed.join(','));
+        if (existing.contains(notifId)) {
+          // Same notification delivered twice (direct token + topic):
+          // showing it again would replace/cancel the full-screen alert.
+          return;
         }
+        existing.add(notifId);
+        final trimmed = existing.length > 200 ? existing.sublist(existing.length - 200) : existing;
+        await prefs.setString(_kMerchantShownBgIdsKey, trimmed.join(','));
       } catch (_) {}
     }
 
@@ -135,7 +138,7 @@ Future<void> otlobhaMerchantBackgroundHandler(RemoteMessage message) async {
       priority: Priority.max,
       playSound: true,
       enableVibration: true,
-      vibrationPattern: Int64List.fromList([0, 320, 140, 320, 140, 420]),
+      vibrationPattern: Int64List.fromList(urgent != null ? [0, 500, 160, 500, 160, 700] : [0, 320, 140, 320, 140, 420]),
       visibility: NotificationVisibility.public,
       category: AndroidNotificationCategory.alarm,
       fullScreenIntent: urgent != null,
@@ -152,7 +155,9 @@ Future<void> otlobhaMerchantBackgroundHandler(RemoteMessage message) async {
       presentSound: true,
     );
     await local.show(
-      DateTime.now().millisecondsSinceEpoch ~/ 1000,
+      notifId.isNotEmpty
+          ? (notifId.hashCode & 0x7fffffff)
+          : DateTime.now().millisecondsSinceEpoch ~/ 1000,
       title.isEmpty ? 'طلب جديد لمتجرك!' : title,
       body,
       NotificationDetails(android: androidDetails, iOS: iosDetails),
@@ -185,6 +190,28 @@ class MerchantPushNotificationService {
 
   void Function(Map<String, dynamic> payload)? onNotificationTap;
   void Function(String title, String body, Map<String, dynamic> data)? onForegroundMessage;
+  Map<String, dynamic>? _pendingTapPayload;
+
+  void _dispatchTap(Map<String, dynamic> payload) {
+    final cb = onNotificationTap;
+    if (cb != null) {
+      cb(payload);
+    } else {
+      // App was launched by the full-screen urgent alert before the home
+      // screen registered its callback: keep the payload instead of
+      // dropping the urgent order on the floor.
+      _pendingTapPayload = payload;
+    }
+  }
+
+  void _flushPendingTap() {
+    final pending = _pendingTapPayload;
+    final cb = onNotificationTap;
+    if (pending != null && cb != null) {
+      _pendingTapPayload = null;
+      cb(pending);
+    }
+  }
 
   bool get soundEnabled => _soundEnabled;
   bool get vibrationEnabled => _vibrationEnabled;
@@ -195,9 +222,12 @@ class MerchantPushNotificationService {
     void Function(Map<String, dynamic> payload)? onTap,
     void Function(String title, String body, Map<String, dynamic> data)? onForeground,
   }) async {
-    onNotificationTap = onTap;
-    onForegroundMessage = onForeground;
-    if (_initialized) return;
+    if (onTap != null) onNotificationTap = onTap;
+    if (onForeground != null) onForegroundMessage = onForeground;
+    if (_initialized) {
+      _flushPendingTap();
+      return;
+    }
     _initialized = true;
 
     try {
@@ -228,6 +258,7 @@ class MerchantPushNotificationService {
     await _initFirebaseMessaging();
     await scheduleNativeBackgroundSync();
     await _checkNativeLaunchPayload();
+    _flushPendingTap();
   }
 
   Future<void> _persistShownId(String id) async {
@@ -294,7 +325,7 @@ class MerchantPushNotificationService {
             try {
               final decoded = jsonDecode(raw);
               if (decoded is Map) {
-                onNotificationTap?.call(Map<String, dynamic>.from(decoded));
+                _dispatchTap(Map<String, dynamic>.from(decoded));
               }
             } catch (_) {}
           }
@@ -306,7 +337,7 @@ class MerchantPushNotificationService {
       if (raw != null && raw.trim().isNotEmpty) {
         final decoded = jsonDecode(raw);
         if (decoded is Map) {
-          onNotificationTap?.call(Map<String, dynamic>.from(decoded));
+          _dispatchTap(Map<String, dynamic>.from(decoded));
         }
       }
     } catch (_) {}
@@ -465,14 +496,14 @@ class MerchantPushNotificationService {
       });
 
       FirebaseMessaging.onMessageOpenedApp.listen((RemoteMessage message) {
-        onNotificationTap?.call(Map<String, dynamic>.from(message.data));
+        _dispatchTap(Map<String, dynamic>.from(message.data));
       });
 
       final initialMsg = await messaging
           .getInitialMessage()
           .timeout(const Duration(seconds: 3), onTimeout: () => null);
       if (initialMsg != null) {
-        onNotificationTap?.call(Map<String, dynamic>.from(initialMsg.data));
+        _dispatchTap(Map<String, dynamic>.from(initialMsg.data));
       }
 
       unawaited(() async {
@@ -522,9 +553,9 @@ class MerchantPushNotificationService {
         // system settings. Ask once; if denied, urgent orders still arrive
         // as heads-up notifications and the in-app alert still works.
         final prefs = await SharedPreferences.getInstance();
-        if (!(prefs.getBool('otlobha_urgent_fullscreen_requested_v1') ?? false)) {
-          await prefs.setBool('otlobha_urgent_fullscreen_requested_v1', true);
+        if (!(prefs.getBool('otlobha_urgent_fullscreen_requested_v2') ?? false)) {
           await androidPlugin?.requestFullScreenIntentPermission();
+          await prefs.setBool('otlobha_urgent_fullscreen_requested_v2', true);
         }
       } else if (!kIsWeb && Platform.isIOS) {
         final iosPlugin = _local.resolvePlatformSpecificImplementation<IOSFlutterLocalNotificationsPlugin>();

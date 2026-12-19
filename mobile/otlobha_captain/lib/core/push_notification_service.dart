@@ -100,13 +100,16 @@ Future<void> otlobhaCaptainBackgroundHandler(RemoteMessage message) async {
         final prefs = await SharedPreferences.getInstance();
         final existingCsv = prefs.getString('otlobha_bg_shown_ids_csv') ?? '';
         final parts = existingCsv.split(',').where((e) => e.trim().isNotEmpty).toList();
-        if (!parts.contains(incomingId)) {
-          parts.add(incomingId);
-          while (parts.length > 150) {
-            parts.removeAt(0);
-          }
-          await prefs.setString('otlobha_bg_shown_ids_csv', parts.join(','));
+        if (parts.contains(incomingId)) {
+          // Same notification delivered twice (direct token + topic):
+          // showing it again would replace/cancel the full-screen alert.
+          return;
         }
+        parts.add(incomingId);
+        while (parts.length > 150) {
+          parts.removeAt(0);
+        }
+        await prefs.setString('otlobha_bg_shown_ids_csv', parts.join(','));
       } catch (_) {}
     }
 
@@ -134,7 +137,9 @@ Future<void> otlobhaCaptainBackgroundHandler(RemoteMessage message) async {
         }
         final channelId = urgent != null ? CaptainPushChannels.urgent : (message.data['channel_id']?.toString() ?? CaptainPushChannels.dispatch);
         await localPlugin.show(
-          DateTime.now().millisecondsSinceEpoch.remainder(1000000),
+          incomingId.isNotEmpty
+              ? (incomingId.hashCode & 0x7fffffff)
+              : DateTime.now().millisecondsSinceEpoch.remainder(1000000),
           title.isNotEmpty ? title : 'اطلبها كابتن',
           body,
           NotificationDetails(
@@ -219,9 +224,11 @@ class CaptainPushNotificationService {
     VoidCallback? onForegroundNotification,
     void Function(Map<String, dynamic> data)? onUrgentOrder,
   }) async {
-    _onNotificationTap = onNotificationTap;
-    _onForegroundNotification = onForegroundNotification;
-    _onUrgentOrder = onUrgentOrder;
+    if (onNotificationTap != null) _onNotificationTap = onNotificationTap;
+    if (onForegroundNotification != null) {
+      _onForegroundNotification = onForegroundNotification;
+    }
+    if (onUrgentOrder != null) _onUrgentOrder = onUrgentOrder;
 
     if (_initialized) {
       _flushPendingTap();
@@ -595,9 +602,9 @@ class CaptainPushNotificationService {
           final androidGranted = await androidPlugin.requestNotificationsPermission();
           if (androidGranted != null) granted = androidGranted;
           final prefs = await SharedPreferences.getInstance();
-          if (!(prefs.getBool('otlobha_urgent_fullscreen_requested_v1') ?? false)) {
-            await prefs.setBool('otlobha_urgent_fullscreen_requested_v1', true);
+          if (!(prefs.getBool('otlobha_urgent_fullscreen_requested_v2') ?? false)) {
             await androidPlugin.requestFullScreenIntentPermission();
+            await prefs.setBool('otlobha_urgent_fullscreen_requested_v2', true);
           }
         }
       } catch (e) {

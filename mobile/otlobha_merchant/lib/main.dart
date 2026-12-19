@@ -94,7 +94,7 @@ class _OtlobhaMerchantAppState extends State<OtlobhaMerchantApp> with WidgetsBin
   Future<void> _initPushInBackground(String merchantId) async {
     try {
       await MerchantPushNotificationService.instance.init().timeout(const Duration(seconds: 8));
-      await MerchantPushNotificationService.instance.requestPermissions().timeout(const Duration(seconds: 5));
+      await MerchantPushNotificationService.instance.requestPermissions().timeout(const Duration(seconds: 60));
       await MerchantPushNotificationService.instance
           .syncGuestTokenWithBackend(_api)
           .timeout(const Duration(seconds: 10));
