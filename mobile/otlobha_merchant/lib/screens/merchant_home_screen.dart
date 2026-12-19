@@ -12,6 +12,7 @@ import '../core/config.dart';
 import '../core/push_notification_service.dart';
 import '../core/ws_backoff.dart';
 import '../widgets/merchant_terms_dialog.dart';
+import '../core/urgent_overlay.dart';
 import '../widgets/urgent_order_alert.dart';
 import 'merchant_invoice_screen.dart';
 import 'merchant_product_tools.dart';
@@ -81,7 +82,6 @@ class _MerchantHomeScreenState extends State<MerchantHomeScreen> with WidgetsBin
 
   String? _bannerTitle;
   String? _bannerBody;
-  UrgentOrderAlertData? _urgentAlert;
   String? _highlightOrderId;
   bool _soundEnabled = true;
   bool _vibrationEnabled = true;
@@ -406,13 +406,17 @@ class _MerchantHomeScreenState extends State<MerchantHomeScreen> with WidgetsBin
         if (urgent != null && payload['overlay_opened']?.toString() == '1') {
           // Already swiped on the floating window: open the order directly.
           setState(() {
-            _urgentAlert = null;
             _highlightOrderId = urgent.orderId.isNotEmpty ? urgent.orderId : null;
             _tabIndex = 0;
             _orderFilter = 'all';
           });
         } else if (urgent != null) {
-          setState(() => _urgentAlert = urgent);
+          // Floating window only; no in-app urgent screen.
+          tryShowUrgentOverlay(
+            urgent: urgent,
+            appPackage: 'com.otlobha.otlobha_merchant',
+            roleLabel: 'طلب جديد لمتجرك',
+          );
         } else {
           setState(() {
             _tabIndex = 0;
@@ -426,7 +430,11 @@ class _MerchantHomeScreenState extends State<MerchantHomeScreen> with WidgetsBin
         if (!mounted) return;
         final urgent = UrgentOrderAlertData.tryParse(data, title: title, body: body);
         if (urgent != null) {
-          setState(() => _urgentAlert = urgent);
+          tryShowUrgentOverlay(
+            urgent: urgent,
+            appPackage: 'com.otlobha.otlobha_merchant',
+            roleLabel: 'طلب جديد لمتجرك',
+          );
         } else {
           _showInAppBanner(title, body);
         }
@@ -501,7 +509,11 @@ class _MerchantHomeScreenState extends State<MerchantHomeScreen> with WidgetsBin
       body: body,
     );
     if (urgent != null && mounted) {
-      setState(() => _urgentAlert = urgent);
+      tryShowUrgentOverlay(
+        urgent: urgent,
+        appPackage: 'com.otlobha.otlobha_merchant',
+        roleLabel: 'طلب جديد لمتجرك',
+      );
     } else {
       _showInAppBanner(title, body);
     }
@@ -557,7 +569,11 @@ class _MerchantHomeScreenState extends State<MerchantHomeScreen> with WidgetsBin
                   if (title.isNotEmpty) {
                     final urgent = UrgentOrderAlertData.tryParse(n, title: title, body: body);
                     if (urgent != null) {
-                      if (mounted) setState(() => _urgentAlert = urgent);
+                      tryShowUrgentOverlay(
+                        urgent: urgent,
+                        appPackage: 'com.otlobha.otlobha_merchant',
+                        roleLabel: 'طلب جديد لمتجرك',
+                      );
                     } else {
                       _showInAppBanner(title, body);
                       MerchantPushNotificationService.instance.showSystemNotification(
@@ -4558,28 +4574,6 @@ class _MerchantHomeScreenState extends State<MerchantHomeScreen> with WidgetsBin
         ],
       ),
         ),
-        if (_urgentAlert != null)
-          UrgentOrderAlert(
-            data: _urgentAlert!,
-            roleLabel: 'طلب جديد لمتجرك',
-            soundEnabled: _soundEnabled,
-            vibrationEnabled: _vibrationEnabled,
-            onDismiss: () {
-              if (mounted) setState(() => _urgentAlert = null);
-            },
-            onOpen: () {
-              final alert = _urgentAlert;
-              if (!mounted || alert == null) return;
-              setState(() {
-                _urgentAlert = null;
-                _highlightOrderId = alert.orderId.isNotEmpty ? alert.orderId : null;
-                _tabIndex = 0;
-                _orderFilter = 'all';
-              });
-              _refreshOrders(force: true);
-              _refreshNotifications();
-            },
-          ),
       ],
     );
   }
