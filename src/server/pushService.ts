@@ -648,6 +648,63 @@ const INVALID_TOKEN_CODES = new Set([
   'messaging/invalid-argument',
 ]);
 
+
+const PAYMENT_LABELS_AR: Record<string, string> = {
+  cash: 'كاش عند الاستلام',
+  vodafone_cash: 'فودافون كاش',
+  instapay: 'إنستا باي',
+  network: 'شبكة / POS عند الاستلام',
+  wallet: 'محفظة إلكترونية',
+};
+
+/** Details shown on the floating urgent-order window (merchant/captain):
+ * order number, zone, items count, payment method and order time. */
+export function urgentOrderOverlayData(orderId: string): Record<string, string> {
+  try {
+    const row = db
+      .prepare(
+        `SELECT order_number, zone_name, payment_method, items_json, created_at
+         FROM orders WHERE id = ?`
+      )
+      .get(orderId) as
+      | {
+          order_number?: string;
+          zone_name?: string;
+          payment_method?: string;
+          items_json?: string;
+          created_at?: string;
+        }
+      | undefined;
+    if (!row) return {};
+    let itemsCount = 0;
+    try {
+      const items = JSON.parse(String(row.items_json || '[]'));
+      if (Array.isArray(items)) itemsCount = items.length;
+    } catch {}
+    let orderTime = '';
+    if (row.created_at) {
+      const parsed = new Date(row.created_at);
+      if (!Number.isNaN(parsed.getTime())) {
+        orderTime = new Intl.DateTimeFormat('ar-EG', {
+          hour: '2-digit',
+          minute: '2-digit',
+          timeZone: 'Africa/Cairo',
+        }).format(parsed);
+      }
+    }
+    const payment = String(row.payment_method || 'cash').trim().toLowerCase();
+    return {
+      order_number: String(row.order_number || ''),
+      zone_name: String(row.zone_name || ''),
+      items_count: itemsCount > 0 ? String(itemsCount) : '',
+      payment_method: PAYMENT_LABELS_AR[payment] || payment,
+      order_time: orderTime,
+    };
+  } catch {
+    return {};
+  }
+}
+
 export function buildFcmDataMap(payload: PushPayloadInput, channelId: PushChannelId): Record<string, string> {
   const data: Record<string, string> = {
     click_action: 'FLUTTER_NOTIFICATION_CLICK',
@@ -1080,6 +1137,8 @@ export async function createAndSendNotification(params: {
     console.warn('[PushService] NotificationCreatedListener error:', err instanceof Error ? err.message : err);
   }
 
+  const overlayData =
+    urgentOrder && params.orderId ? urgentOrderOverlayData(String(params.orderId)) : {};
   const pushPayload: PushPayloadInput = {
     title: titleClean,
     body: bodyClean,
@@ -1093,7 +1152,7 @@ export async function createAndSendNotification(params: {
     status: params.status,
     targetApp: appTarget,
     urgentOrder,
-    extraData: params.extraData,
+    extraData: { ...overlayData, ...(params.extraData || {}) },
   };
 
   const cleanRecipientTopicSegment = params.recipientId

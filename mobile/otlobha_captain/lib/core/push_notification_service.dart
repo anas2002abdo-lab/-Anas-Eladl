@@ -11,6 +11,7 @@ import 'package:flutter_local_notifications/flutter_local_notifications.dart';
 import 'package:shared_preferences/shared_preferences.dart';
 import 'api_client.dart';
 import '../widgets/urgent_order_alert.dart';
+import 'urgent_overlay.dart';
 
 class CaptainPushChannels {
   static const String urgent = 'otlobha_urgent_orders_channel';
@@ -118,6 +119,16 @@ Future<void> otlobhaCaptainBackgroundHandler(RemoteMessage message) async {
       title: message.notification?.title ?? message.data['title_ar']?.toString(),
       body: message.notification?.body ?? message.data['body_ar']?.toString(),
     );
+    // Floating window over other apps first: the app itself stays closed
+    // until the captain swipes «اسحب لفتح الطلب» on the overlay.
+    if (urgent != null &&
+        await tryShowUrgentOverlay(
+          urgent: urgent,
+          appPackage: 'com.otlobha.otlobha_captain',
+          roleLabel: 'طلب جديد للكابتن',
+        )) {
+      return;
+    }
     if ((message.notification == null || urgent != null) && message.data.isNotEmpty) {
       final title = message.data['title_ar']?.toString() ?? message.data['title']?.toString() ?? '';
       final body = message.data['body_ar']?.toString() ?? message.data['body']?.toString() ?? '';
@@ -249,7 +260,15 @@ class CaptainPushNotificationService {
       await _initFirebaseMessaging();
     } catch (_) {}
     unawaited(scheduleNativeBackgroundSync(fastCheck: false));
+    await checkUrgentOverlayOpen();
     _flushPendingTap();
+  }
+
+  /// If the floating urgent window was swiped open, route its payload
+  /// exactly like a notification tap.
+  Future<void> checkUrgentOverlayOpen() async {
+    final payload = await consumeUrgentOverlayOpenPayload();
+    if (payload != null) _dispatchTap(payload);
   }
 
   Future<void> _initNativeBackgroundBridge() async {
@@ -606,6 +625,8 @@ class CaptainPushNotificationService {
             await androidPlugin.requestFullScreenIntentPermission();
             await prefs.setBool('otlobha_urgent_fullscreen_requested_v2', true);
           }
+          // «الظهور فوق التطبيقات» for the floating urgent-order window.
+          await requestUrgentOverlayPermissionOnce();
         }
       } catch (e) {
         debugPrint('[CaptainPush] Android permission request error: $e');

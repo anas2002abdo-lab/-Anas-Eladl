@@ -356,6 +356,7 @@ class _MerchantHomeScreenState extends State<MerchantHomeScreen> with WidgetsBin
       return;
     }
     if (state == AppLifecycleState.resumed) {
+      unawaited(MerchantPushNotificationService.instance.checkUrgentOverlayOpen());
       widget.api.resetConnectionPool();
       if (mounted) {
         setState(() {
@@ -402,7 +403,15 @@ class _MerchantHomeScreenState extends State<MerchantHomeScreen> with WidgetsBin
       onTap: (payload) {
         if (!mounted) return;
         final urgent = UrgentOrderAlertData.tryParse(payload);
-        if (urgent != null) {
+        if (urgent != null && payload['overlay_opened']?.toString() == '1') {
+          // Already swiped on the floating window: open the order directly.
+          setState(() {
+            _urgentAlert = null;
+            _highlightOrderId = urgent.orderId.isNotEmpty ? urgent.orderId : null;
+            _tabIndex = 0;
+            _orderFilter = 'all';
+          });
+        } else if (urgent != null) {
           setState(() => _urgentAlert = urgent);
         } else {
           setState(() {

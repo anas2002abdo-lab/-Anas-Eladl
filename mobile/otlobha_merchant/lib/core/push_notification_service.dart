@@ -12,6 +12,7 @@ import 'package:shared_preferences/shared_preferences.dart';
 import 'api_client.dart';
 import 'config.dart';
 import '../widgets/urgent_order_alert.dart';
+import 'urgent_overlay.dart';
 
 class MerchantPushChannels {
   static const String urgent = 'otlobha_urgent_orders_channel';
@@ -66,6 +67,16 @@ Future<void> otlobhaMerchantBackgroundHandler(RemoteMessage message) async {
       title: title,
       body: body,
     );
+    // Floating window over other apps first: the app itself stays closed
+    // until the merchant swipes «اسحب لفتح الطلب» on the overlay.
+    if (urgent != null &&
+        await tryShowUrgentOverlay(
+          urgent: urgent,
+          appPackage: 'com.otlobha.otlobha_merchant',
+          roleLabel: 'طلب جديد للتاجر',
+        )) {
+      return;
+    }
     // If FCM already carried a `notification` block, Android renders it automatically when app is closed.
     // Urgent orders are sent data-only by the server so this handler can
     // raise the full-screen alert; older payloads keep the system tray path.
@@ -213,6 +224,13 @@ class MerchantPushNotificationService {
     }
   }
 
+  /// If the floating urgent window was swiped open, route its payload
+  /// exactly like a notification tap.
+  Future<void> checkUrgentOverlayOpen() async {
+    final payload = await consumeUrgentOverlayOpenPayload();
+    if (payload != null) _dispatchTap(payload);
+  }
+
   bool get soundEnabled => _soundEnabled;
   bool get vibrationEnabled => _vibrationEnabled;
   bool get firebaseAvailable => _firebaseAvailable;
@@ -258,6 +276,7 @@ class MerchantPushNotificationService {
     await _initFirebaseMessaging();
     await scheduleNativeBackgroundSync();
     await _checkNativeLaunchPayload();
+    await checkUrgentOverlayOpen();
     _flushPendingTap();
   }
 
@@ -557,6 +576,8 @@ class MerchantPushNotificationService {
           await androidPlugin?.requestFullScreenIntentPermission();
           await prefs.setBool('otlobha_urgent_fullscreen_requested_v2', true);
         }
+        // «الظهور فوق التطبيقات» for the floating urgent-order window.
+        await requestUrgentOverlayPermissionOnce();
       } else if (!kIsWeb && Platform.isIOS) {
         final iosPlugin = _local.resolvePlatformSpecificImplementation<IOSFlutterLocalNotificationsPlugin>();
         final iosGranted = await iosPlugin?.requestPermissions(alert: true, badge: true, sound: true);
