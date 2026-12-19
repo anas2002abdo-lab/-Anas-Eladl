@@ -3133,6 +3133,38 @@ export const api = {
       body: JSON.stringify(body),
     }),
 
+  // «رادار اطلبها – تحدي المفتاح» APIs
+  getMyRadarChallenge: () =>
+    request<{
+      ok: boolean;
+      enabled: boolean;
+      challenge: {
+        id: string;
+        question_ar: string;
+        options: Array<{ value: boolean; label_ar: string }>;
+        expires_at: string;
+      } | null;
+      cycle: { sent: number; monthly_limit: number; correct: number; keys_won: number };
+    }>('/api/radar/me', { cache: 'no-store' }),
+
+  answerRadarChallenge: (challengeId: string, hasOrder: boolean) =>
+    request<{ ok: boolean; correct?: boolean; key_granted?: boolean; message_ar?: string; available_keys?: number; error?: string }>(
+      `/api/radar/challenges/${encodeURIComponent(challengeId)}/answer`,
+      { method: 'POST', body: JSON.stringify({ has_order: hasOrder }) }
+    ),
+
+  getAdminRadar: (customerId?: string) =>
+    request<{ ok: boolean; settings: any; stats: any; log: any[] }>(
+      `/api/admin/radar${customerId ? `?customer_id=${encodeURIComponent(customerId)}` : ''}`,
+      { cache: 'no-store' }
+    ),
+
+  updateAdminRadarSettings: (body: Record<string, unknown>) =>
+    request<{ ok: boolean; settings: any }>('/api/admin/radar/settings', {
+      method: 'PUT',
+      body: JSON.stringify(body),
+    }),
+
   // Admin Rewards Management APIs
   getAdminRewardsOverview: () =>
     request<{

@@ -869,6 +869,10 @@ class _CustomerShellState extends State<CustomerShell> with WidgetsBindingObserv
       api.markNotificationRead(notifId).catchError((_) {});
     }
 
+    if (deepLink.startsWith('radar')) {
+      _openRewards(force: true);
+      return;
+    }
     if (deepLink == 'verify_email') {
       _openExternalVerifyEmailPage(email: data['email']?.toString());
       return;
@@ -1684,8 +1688,8 @@ class _CustomerShellState extends State<CustomerShell> with WidgetsBindingObserv
     }
   }
 
-  void _openRewards() {
-    if (_rewardsConfig == null || _rewardsConfig!['enabled'] != true) return;
+  void _openRewards({bool force = false}) {
+    if (!force && (_rewardsConfig == null || _rewardsConfig!['enabled'] != true)) return;
     Navigator.of(context).push(
       MaterialPageRoute(
         builder: (_) => RewardsScreen(

@@ -33,6 +33,9 @@ class _RewardsScreenState extends State<RewardsScreen> with TickerProviderStateM
   bool _isOpening = false;
   Map<String, dynamic>? _revealedOpening;
   String _currentOpenIdemKey = '';
+  Map<String, dynamic>? _radarChallenge;
+  String _radarResult = '';
+  bool _radarBusy = false;
 
   late final AnimationController _ambientCtrl;
   late final AnimationController _openCtrl;
@@ -63,6 +66,12 @@ class _RewardsScreenState extends State<RewardsScreen> with TickerProviderStateM
       _loading = true;
       _error = null;
     });
+    try {
+      final radar = await widget.api.getMyRadarChallenge();
+      if (mounted && radar['enabled'] == true && radar['challenge'] is Map) {
+        setState(() => _radarChallenge = Map<String, dynamic>.from(radar['challenge'] as Map));
+      }
+    } catch (_) {}
     try {
       final res = await widget.api.getMyRewards();
       if (!mounted) return;
@@ -283,6 +292,8 @@ class _RewardsScreenState extends State<RewardsScreen> with TickerProviderStateM
                       child: Column(
                         mainAxisSize: MainAxisSize.min,
                         children: [
+                          _buildRadarCard(),
+                          const SizedBox(height: 16),
                           const Icon(Icons.lock_outline_rounded, size: 52, color: Colors.grey),
                           const SizedBox(height: 12),
                           const Text(
@@ -301,6 +312,7 @@ class _RewardsScreenState extends State<RewardsScreen> with TickerProviderStateM
                   )
                 : Column(
                     children: [
+                      _buildRadarCard(),
                       // Tabs bar
                       Container(
                         color: Colors.white,
@@ -340,6 +352,90 @@ class _RewardsScreenState extends State<RewardsScreen> with TickerProviderStateM
                       ),
                     ],
                   ),
+      ),
+    );
+  }
+
+
+  Future<void> _answerRadar(bool hasOrder) async {
+    final ch = _radarChallenge;
+    if (ch == null || _radarBusy) return;
+    setState(() => _radarBusy = true);
+    try {
+      final res = await widget.api.answerRadarChallenge('${ch['id']}', hasOrder);
+      if (!mounted) return;
+      setState(() {
+        _radarResult = '${res['message_ar'] ?? res['error'] ?? ''}';
+        _radarChallenge = null;
+        _radarBusy = false;
+      });
+      widget.onDataChanged?.call();
+      await _load();
+    } catch (_) {
+      if (mounted) {
+        setState(() {
+          _radarResult = 'حصلت مشكلة، حاول تاني.';
+          _radarBusy = false;
+        });
+      }
+    }
+  }
+
+  Widget _buildRadarCard() {
+    if (_radarChallenge == null && _radarResult.isEmpty) return const SizedBox.shrink();
+    final options = ((_radarChallenge?['options'] as List?) ?? const [])
+        .whereType<Map>()
+        .map((e) => Map<String, dynamic>.from(e))
+        .toList();
+    return Container(
+      width: double.infinity,
+      margin: const EdgeInsets.fromLTRB(12, 10, 12, 0),
+      padding: const EdgeInsets.all(14),
+      decoration: BoxDecoration(
+        gradient: const LinearGradient(colors: [Color(0xFFA92224), Color(0xFFD97706)]),
+        borderRadius: BorderRadius.circular(20),
+      ),
+      child: Column(
+        crossAxisAlignment: CrossAxisAlignment.start,
+        children: [
+          const Row(
+            children: [
+              Icon(Icons.radar_rounded, color: Colors.white, size: 20),
+              SizedBox(width: 6),
+              Text('رادار اطلبها – تحدي المفتاح 🔑',
+                  style: TextStyle(color: Colors.white, fontWeight: FontWeight.w900, fontSize: 15)),
+            ],
+          ),
+          const SizedBox(height: 8),
+          if (_radarResult.isNotEmpty)
+            Text(_radarResult,
+                style: const TextStyle(color: Colors.white, fontWeight: FontWeight.w800, fontSize: 14))
+          else ...[
+            Text('${_radarChallenge?['question_ar'] ?? ''}',
+                style: const TextStyle(color: Colors.white, fontWeight: FontWeight.w800, fontSize: 14)),
+            const SizedBox(height: 10),
+            Row(
+              children: [
+                for (final opt in options) ...[
+                  Expanded(
+                    child: ElevatedButton(
+                      style: ElevatedButton.styleFrom(
+                        backgroundColor: Colors.white,
+                        foregroundColor: const Color(0xFFA92224),
+                        padding: const EdgeInsets.symmetric(vertical: 12),
+                        shape: RoundedRectangleBorder(borderRadius: BorderRadius.circular(14)),
+                      ),
+                      onPressed: _radarBusy ? null : () => _answerRadar(opt['value'] == true),
+                      child: Text('${opt['label_ar'] ?? ''}',
+                          style: const TextStyle(fontWeight: FontWeight.w900)),
+                    ),
+                  ),
+                  const SizedBox(width: 8),
+                ],
+              ],
+            ),
+          ],
+        ],
       ),
     );
   }
