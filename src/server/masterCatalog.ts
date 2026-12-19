@@ -32,6 +32,10 @@ import {
 import { notifyStoreFollowers } from './storesReviewsSystem.ts';
 import { normalizeArabicText } from './geoService.ts';
 import {
+  pickCheaperAlternatives,
+  pickComplementaryProducts,
+} from './productRecommendations.ts';
+import {
   getActiveMainCategoriesForStorefront,
   resolveMainCategoryLinkedCategories,
   resolveMainCategoryProductIds,
@@ -2195,6 +2199,8 @@ export function getStorefrontProductDetailsData(productId: string) {
         m.image_url AS merchant_image_url,
         m.working_hours AS merchant_working_hours,
         c.name_ar AS category_name,
+        c.parent_id AS category_parent_id,
+        c.full_path_ar AS category_path,
         c.group_key AS category_group_key,
         mp.canonical_name_ar AS master_name_ar,
         mp.canonical_name_en AS master_name_en,
@@ -2428,32 +2434,65 @@ export function getStorefrontProductDetailsData(productId: string) {
         .all(row.id, brand, brand, row.master_product_id || null)
     : [];
 
-  const cheaperAlternatives = db
-    .prepare(`
-      SELECT p.id, p.name_ar, p.brand, p.size_label, p.image_url, p.base_price, p.sale_price, p.is_offer,
-             p.merchant_id, p.category_id, p.master_product_id, m.business_name_ar AS merchant_name
-      FROM products p
-      JOIN merchants m ON m.id = p.merchant_id
-      WHERE p.is_available = 1 AND p.id != ? AND p.category_id = ?
-        AND COALESCE(p.sale_price, p.base_price) < ?
-        AND (p.master_product_id IS NULL OR p.master_product_id != COALESCE(?, '__none__'))
-      ORDER BY COALESCE(p.sale_price, p.base_price) ASC
-      LIMIT 8
-    `)
-    .all(row.id, row.category_id, effectivePrice, row.master_product_id || null);
+  // Alternatives & complementary: same-kind / logically-paired only.
+  // Fetch a bounded pool, then rank/filter in productRecommendations.ts.
+  // An empty result hides the section in the UI instead of showing
+  // unrelated products (cookies must not suggest wafer or liver).
+  const recommendationProduct = {
+    id: row.id,
+    name_ar: displayNameAr,
+    brand,
+    category_id: row.category_id,
+    category_name: row.category_name || '',
+    category_parent_id: row.category_parent_id || null,
+    category_path: row.category_path || '',
+    master_product_id: row.master_product_id || null,
+    effective_price: effectivePrice,
+  };
 
-  const complementaryProducts = db
+  const alternativePool = db
     .prepare(`
       SELECT p.id, p.name_ar, p.brand, p.size_label, p.image_url, p.base_price, p.sale_price, p.is_offer,
-             p.merchant_id, p.category_id, p.master_product_id, m.business_name_ar AS merchant_name
+             p.merchant_id, p.category_id, p.master_product_id, p.purchase_count,
+             m.business_name_ar AS merchant_name,
+             c.name_ar AS category_name, c.parent_id AS category_parent_id, c.full_path_ar AS category_path
       FROM products p
       JOIN merchants m ON m.id = p.merchant_id
-      WHERE p.is_available = 1 AND p.id != ? AND p.merchant_id = ?
-        AND p.category_id != ?
-      ORDER BY p.is_offer DESC, p.purchase_count DESC, p.updated_at DESC
-      LIMIT 8
+      LEFT JOIN categories c ON c.id = p.category_id
+      WHERE p.is_available = 1 AND p.id != ?
+        AND (p.category_id = ? OR (? IS NOT NULL AND c.parent_id = ?))
+        AND COALESCE(p.sale_price, p.base_price) < ?
+        AND COALESCE(p.sale_price, p.base_price) >= ?
+        AND (p.master_product_id IS NULL OR p.master_product_id != COALESCE(?, '__none__'))
+      ORDER BY COALESCE(p.sale_price, p.base_price) DESC
+      LIMIT 300
     `)
-    .all(row.id, row.merchant_id, row.category_id);
+    .all(
+      row.id,
+      row.category_id,
+      row.category_parent_id || null,
+      row.category_parent_id || null,
+      effectivePrice,
+      effectivePrice * 0.3,
+      row.master_product_id || null
+    ) as Array<Record<string, any>>;
+  const cheaperAlternatives = pickCheaperAlternatives(recommendationProduct, alternativePool as any);
+
+  const complementaryPool = db
+    .prepare(`
+      SELECT p.id, p.name_ar, p.brand, p.size_label, p.image_url, p.base_price, p.sale_price, p.is_offer,
+             p.merchant_id, p.category_id, p.master_product_id, p.purchase_count,
+             m.business_name_ar AS merchant_name,
+             c.name_ar AS category_name, c.parent_id AS category_parent_id, c.full_path_ar AS category_path
+      FROM products p
+      JOIN merchants m ON m.id = p.merchant_id
+      LEFT JOIN categories c ON c.id = p.category_id
+      WHERE p.is_available = 1 AND p.id != ? AND p.merchant_id = ?
+      ORDER BY p.is_offer DESC, p.purchase_count DESC, p.updated_at DESC
+      LIMIT 500
+    `)
+    .all(row.id, row.merchant_id) as Array<Record<string, any>>;
+  const complementaryProducts = pickComplementaryProducts(recommendationProduct, complementaryPool as any);
 
   const lowestAvailable = availableStores.length > 0 ? availableStores[0].effective_price : effectivePrice;
   const highestAvailable =
