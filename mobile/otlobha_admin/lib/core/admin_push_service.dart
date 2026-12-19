@@ -14,7 +14,7 @@ import 'admin_api_client.dart';
 class AdminPushChannels {
   static const String tasks = 'otlobha_tasks_channel';
   static const String dispatch = 'otlobha_dispatch_channel';
-  static const String admin = 'otlobha_admin_channel';
+  static const String admin = 'otlobha_admin_alerts_v2_channel';
   static const String orders = 'otlobha_orders_channel';
   static const String chat = 'otlobha_chat_channel';
   static const String silent = 'otlobha_silent_channel';
@@ -42,7 +42,7 @@ class AdminPushChannels {
           admin,
           'تنبيهات الإدارة والتصعيد',
           description: 'تنبيهات الشكاوى، التسويات المالية، وتحديثات مركز العمليات',
-          importance: Importance.high,
+          importance: Importance.max,
           playSound: true,
           enableVibration: true,
           vibrationPattern: Int64List.fromList([0, 300, 150, 300]),
