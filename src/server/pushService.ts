@@ -20,6 +20,7 @@ export type PushChannelId =
   | 'otlobha_dispatch_channel'
   | 'otlobha_chat_channel'
   | 'otlobha_admin_channel'
+  | 'otlobha_admin_alerts_v2_channel'
   | 'otlobha_tasks_channel'
   | 'otlobha_promos_channel'
   | 'otlobha_urgent_orders_channel';
@@ -353,7 +354,7 @@ export function resolveChannelId(category?: string, deepLink?: string, targetApp
     return 'otlobha_dispatch_channel';
   }
   if (targetApp === 'admin') {
-    return cat === 'alert' ? 'otlobha_dispatch_channel' : 'otlobha_admin_channel';
+    return 'otlobha_admin_alerts_v2_channel';
   }
   if (
     cat === 'compliance' ||
@@ -743,9 +744,16 @@ export function buildAndroidPushConfig(payload: PushPayloadInput, channelId: Pus
       directBootOk: true,
     };
   }
+  const collapseTag = payload.orderId
+    ? `order_${payload.orderId}`
+    : payload.tripId
+    ? `trip_${payload.tripId}`
+    : payload.notificationId || undefined;
   return {
     priority: 'high' as const,
     ttl: 3600 * 1000,
+    collapseKey: collapseTag,
+    directBootOk: true,
     notification: {
       channelId,
       sound: 'default',
@@ -753,11 +761,7 @@ export function buildAndroidPushConfig(payload: PushPayloadInput, channelId: Pus
       visibility: 'public' as const,
       priority: 'max' as const,
       clickAction: 'FLUTTER_NOTIFICATION_CLICK',
-      tag: payload.orderId
-        ? `order_${payload.orderId}`
-        : payload.tripId
-        ? `trip_${payload.tripId}`
-        : payload.notificationId || undefined,
+      tag: collapseTag,
     },
   };
 }
@@ -1161,7 +1165,9 @@ export async function createAndSendNotification(params: {
   const eagerTargetedRecipientTopic =
     Boolean(cleanRecipientTopicSegment) &&
     (appTarget === 'merchant' || appTarget === 'captain' || appTarget === 'admin') &&
-    (category === 'operational' || category === 'alert' || appTarget === 'admin' || tokens.length === 0)
+    (appTarget === 'admin'
+      ? tokens.length === 0
+      : category === 'operational' || category === 'alert' || tokens.length === 0)
       ? appTarget === 'merchant'
         ? `otlobha_merchant_${cleanRecipientTopicSegment}`
         : appTarget === 'captain'
@@ -1185,7 +1191,7 @@ export async function createAndSendNotification(params: {
       : 'otlobha_customer_all';
   const eagerBroadcastTopic =
     !params.recipientId &&
-    (isCaptainOperationalBroadcast || appTarget === 'admin' || (zoneTarget === 'all' && tokens.length === 0))
+    (isCaptainOperationalBroadcast || (zoneTarget === 'all' && tokens.length === 0))
       ? broadcastTopicName
       : null;
 

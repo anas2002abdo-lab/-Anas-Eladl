@@ -162,7 +162,7 @@ class AdminSessionUser {
 class OtlobhaAdminApi {
   static const String baseUrl = String.fromEnvironment(
     'API_BASE_URL',
-    defaultValue: 'https://ais-dev-xcfo2sxsvz6eimo6tdzhrg-565346403151.europe-west2.run.app',
+    defaultValue: 'https://otlobha.ai.studio',
   );
 
   static const String _prefAccessKey = 'otlobha_admin_access_token';

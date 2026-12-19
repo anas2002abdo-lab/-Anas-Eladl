@@ -368,9 +368,9 @@ function dispatchAdminAlertPushAndWs(
   const pushPayload = {
     title: titleAr,
     body: bodyAr,
-    channelId: (severity === 'urgent' ? 'otlobha_dispatch_channel' : 'otlobha_admin_channel') as
+    channelId: (severity === 'urgent' ? 'otlobha_dispatch_channel' : 'otlobha_admin_alerts_v2_channel') as
       | 'otlobha_dispatch_channel'
-      | 'otlobha_admin_channel',
+      | 'otlobha_admin_alerts_v2_channel',
     category: 'alert',
     deepLink,
     notificationId: String(alertRow.id),

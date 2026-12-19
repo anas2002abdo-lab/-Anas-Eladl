@@ -2957,7 +2957,7 @@ app.patch('/api/captains/:id/status', requireAuth, requirePermission('captains.r
         bodyAr: msg.body,
         deepLink: 'profile',
         status: String(nextStatus),
-        channelId: 'otlobha_admin_channel',
+        channelId: 'otlobha_admin_alerts_v2_channel',
         sentBy: req.auth!.fullName,
       });
     }
@@ -16674,7 +16674,7 @@ app.post('/api/support/tickets/:id/messages', requireAuth, (req, res) => {
       titleAr: `رد جديد من الإدارة (${String(ticket.ticket_number)})`,
       bodyAr: text.slice(0, 140),
       deepLink: 'notifications',
-      channelId: 'otlobha_admin_channel',
+      channelId: 'otlobha_admin_alerts_v2_channel',
       sentBy: 'إدارة اطلبها',
     });
   }
