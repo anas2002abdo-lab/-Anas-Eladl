@@ -14,6 +14,10 @@ class UrgentOrderAlertData {
     required this.body,
     required this.orderId,
     required this.orderNumber,
+    this.zoneName = '',
+    this.itemsCount = '',
+    this.paymentMethod = '',
+    this.orderTime = '',
   });
 
   final Map<String, dynamic> payload;
@@ -21,6 +25,10 @@ class UrgentOrderAlertData {
   final String body;
   final String orderId;
   final String orderNumber;
+  final String zoneName;
+  final String itemsCount;
+  final String paymentMethod;
+  final String orderTime;
 
   static bool isUrgentOrder(Map<String, dynamic> data, {String? title}) {
     final flag = (data['urgent_order'] ?? '').toString().trim().toLowerCase();
@@ -56,12 +64,40 @@ class UrgentOrderAlertData {
       final match = RegExp(r'#([A-Za-z0-9_-]+)').firstMatch(resolvedTitle);
       orderNumber = match?.group(1) ?? '';
     }
+    String pick(List<String> keys) {
+      for (final key in keys) {
+        final value = (data[key] ?? '').toString().trim();
+        if (value.isNotEmpty) return value;
+      }
+      return '';
+    }
+
+    // Fallbacks parsed from the notification body for payloads sent before
+    // the server started carrying these fields explicitly.
+    var itemsCount = pick(['items_count', 'item_count', 'items']);
+    if (itemsCount.isEmpty) {
+      itemsCount =
+          RegExp(r'\((\d+)\s*صنف\)').firstMatch(resolvedBody)?.group(1) ?? '';
+    }
+    var paymentMethod =
+        pick(['payment_method_ar', 'payment_method', 'payment']);
+    if (paymentMethod.isEmpty) {
+      paymentMethod = RegExp(r'الدفع:\s*([^·.]+)')
+              .firstMatch(resolvedBody)
+              ?.group(1)
+              ?.trim() ??
+          '';
+    }
     return UrgentOrderAlertData(
       payload: Map<String, dynamic>.from(data),
       title: resolvedTitle.isEmpty ? 'طلب جديد في اطلبها' : resolvedTitle,
       body: resolvedBody,
       orderId: (data['order_id'] ?? '').toString().trim(),
       orderNumber: orderNumber,
+      zoneName: pick(['zone_name', 'zone', 'area_name']),
+      itemsCount: itemsCount,
+      paymentMethod: paymentMethod,
+      orderTime: pick(['order_time', 'created_at_time']),
     );
   }
 }
@@ -251,23 +287,61 @@ class _UrgentOrderAlertState extends State<UrgentOrderAlert> {
                             children: [
                               Expanded(
                                 child: _DetailChip(
-                                  icon: Icons.receipt_long_rounded,
-                                  label: 'رقم الطلب',
-                                  value: widget.data.orderNumber.isEmpty
-                                      ? 'طلب جديد'
-                                      : '#${widget.data.orderNumber}',
+                                  icon: Icons.schedule_rounded,
+                                  label: 'وقت الطلب',
+                                  value: widget.data.orderTime.isEmpty
+                                      ? now
+                                      : widget.data.orderTime,
                                 ),
                               ),
                               const SizedBox(width: 10),
                               Expanded(
                                 child: _DetailChip(
-                                  icon: Icons.schedule_rounded,
-                                  label: 'وقت الطلب',
-                                  value: now,
+                                  icon: Icons.location_on_rounded,
+                                  label: 'منطقة الطلب',
+                                  value: widget.data.zoneName.isEmpty
+                                      ? '—'
+                                      : widget.data.zoneName,
                                 ),
                               ),
                             ],
                           ),
+                          const SizedBox(height: 10),
+                          Row(
+                            children: [
+                              Expanded(
+                                child: _DetailChip(
+                                  icon: Icons.shopping_cart_rounded,
+                                  label: 'عدد الأصناف',
+                                  value: widget.data.itemsCount.isEmpty
+                                      ? '—'
+                                      : '${widget.data.itemsCount} أصناف',
+                                ),
+                              ),
+                              const SizedBox(width: 10),
+                              Expanded(
+                                child: _DetailChip(
+                                  icon: Icons.account_balance_wallet_rounded,
+                                  label: 'طريقة الدفع',
+                                  value: widget.data.paymentMethod.isEmpty
+                                      ? '—'
+                                      : widget.data.paymentMethod,
+                                ),
+                              ),
+                            ],
+                          ),
+                          if (widget.data.orderNumber.isNotEmpty) ...[
+                            const SizedBox(height: 10),
+                            Text(
+                              'رقم الطلب: #${widget.data.orderNumber}',
+                              textAlign: TextAlign.center,
+                              style: const TextStyle(
+                                fontSize: 14,
+                                fontWeight: FontWeight.w900,
+                                color: Color(0xFFA92224),
+                              ),
+                            ),
+                          ],
                           const SizedBox(height: 12),
                           const Text(
                             'صوت مميز للطلبات الجديدة — السحب يفتح التفاصيل فقط ولا يقبل الطلب تلقائيًا.',

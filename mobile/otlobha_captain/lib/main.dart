@@ -253,6 +253,7 @@ class _CaptainShellState extends State<CaptainShell> with WidgetsBindingObserver
       api.resetConnectionPool();
       _startForegroundTimers();
       push.refreshShownIdsFromStorage();
+      unawaited(push.checkUrgentOverlayOpen());
       if (_activeCaptainId != null && api.hasTokens) {
         unawaited(
           api.reloadTokensFromStorage().then((_) {
@@ -388,6 +389,14 @@ class _CaptainShellState extends State<CaptainShell> with WidgetsBindingObserver
       return;
     }
 
+    if (data['overlay_opened']?.toString() == '1') {
+      // Already swiped on the floating window: open the order directly.
+      final urgent = UrgentOrderAlertData.tryParse(data);
+      if (urgent != null) {
+        _openUrgentOrder(urgent);
+        return;
+      }
+    }
     final rawDeepLink = (data['deep_link'] ?? '').toString().trim();
     final deepLink = rawDeepLink.toLowerCase();
     final orderId = (data['order_id'] ?? '').toString().trim();
