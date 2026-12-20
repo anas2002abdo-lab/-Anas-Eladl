@@ -3165,6 +3165,17 @@ export const api = {
       body: JSON.stringify(body),
     }),
 
+  getAdminAbandonedCart: () =>
+    request<{ ok: boolean; settings: any; stats: any; log: any[] }>('/api/admin/abandoned-cart', {
+      cache: 'no-store',
+    }),
+
+  updateAdminAbandonedCartSettings: (body: Record<string, unknown>) =>
+    request<{ ok: boolean; settings: any }>('/api/admin/abandoned-cart/settings', {
+      method: 'PUT',
+      body: JSON.stringify(body),
+    }),
+
   // Admin Rewards Management APIs
   getAdminRewardsOverview: () =>
     request<{

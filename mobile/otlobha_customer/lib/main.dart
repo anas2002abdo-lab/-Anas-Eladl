@@ -172,6 +172,8 @@ class _CustomerShellState extends State<CustomerShell> with WidgetsBindingObserv
   static const String _prefGuestMode = 'otlobha_cust_is_guest';
   static const String _prefTabIndex = 'otlobha_cust_tab_index';
   static const String _prefServiceSubView = 'otlobha_cust_service_sub_view';
+  static const String _prefSavedCart = 'otlobha_cust_saved_cart';
+  Timer? _cartSyncTimer;
 
   Future<void> _refreshStorefrontCategories() async {
     try {
@@ -717,6 +719,123 @@ class _CustomerShellState extends State<CustomerShell> with WidgetsBindingObserv
     } catch (_) {}
   }
 
+  // «السلة المتروكة»: keep the cart on the phone and sync it to the server
+  // so it survives closing the app and reminders can be sent.
+  List<Map<String, dynamic>> _cartSnapshotItems() {
+    final allProducts = (_bootstrap['products'] as List?) ?? const [];
+    final bootstrapById = <String, Map<String, dynamic>>{};
+    for (final p in allProducts) {
+      if (p is Map && p['id'] != null) {
+        bootstrapById[p['id'].toString()] = Map<String, dynamic>.from(p);
+      }
+    }
+    final items = <Map<String, dynamic>>[];
+    for (final entry in _quickCart.entries) {
+      if (entry.value <= 0) continue;
+      final basePid = baseProductIdFromCartKey(entry.key);
+      final p = _cartProductsCache[entry.key] ?? _cartProductsCache[basePid] ?? bootstrapById[basePid];
+      if (p == null) continue;
+      final rawUnit = p['effective_price'] ?? p['sale_price'] ?? p['base_price'] ?? p['price'] ?? 0;
+      final baseUnit = rawUnit is num ? rawUnit.toDouble() : (double.tryParse('$rawUnit') ?? 0.0);
+      final unit = baseUnit + computeAddonsTotal(extractSelectedAddons(p));
+      final isWeighted = p['is_weighted'] == true || p['is_weighted'] == 1;
+      final rawStep = p['weight_step'];
+      final parsedStep = rawStep is num ? rawStep.toDouble() : (double.tryParse('${rawStep ?? ''}') ?? 0.25);
+      final weightStep = isWeighted ? (parsedStep > 0 && parsedStep <= 10 ? parsedStep : 0.25) : 1.0;
+      items.add({
+        'cart_key': entry.key,
+        'product_id': basePid,
+        'merchant_id': (p['merchant_id'] ?? '').toString(),
+        'name_ar': (p['name_ar'] ?? '').toString(),
+        'quantity': entry.value,
+        'unit_price': double.parse((unit * weightStep).toStringAsFixed(2)),
+        'product': p,
+      });
+    }
+    return items;
+  }
+
+  void _persistCart() {
+    _cartSyncTimer?.cancel();
+    _cartSyncTimer = Timer(const Duration(milliseconds: 600), () async {
+      try {
+        final prefs = await SharedPreferences.getInstance();
+        await prefs.setString(
+          _prefSavedCart,
+          jsonEncode({
+            'cart': _quickCart,
+            'cache': _cartProductsCache,
+            'merchant_id': _quickMerchantId,
+          }),
+        );
+      } catch (_) {}
+      if (_isAuthenticated && !_isGuest && api.hasTokens) {
+        try {
+          await api.syncSavedCart(_cartSnapshotItems());
+        } catch (_) {}
+      }
+    });
+  }
+
+  Future<void> _restoreSavedCart() async {
+    try {
+      final prefs = await SharedPreferences.getInstance();
+      final raw = prefs.getString(_prefSavedCart);
+      if (raw != null && raw.isNotEmpty) {
+        final decoded = jsonDecode(raw);
+        if (decoded is Map) {
+          final cartRaw = decoded['cart'];
+          final cacheRaw = decoded['cache'];
+          if (cartRaw is Map && cacheRaw is Map && mounted) {
+            setState(() {
+              _quickCart.clear();
+              cartRaw.forEach((k, v) {
+                final qty = v is num ? v.toInt() : int.tryParse('$v') ?? 0;
+                if (qty > 0) _quickCart['$k'] = qty;
+              });
+              _cartProductsCache.clear();
+              cacheRaw.forEach((k, v) {
+                if (v is Map) {
+                  _cartProductsCache['$k'] = Map<String, dynamic>.from(v);
+                }
+              });
+              final mid = (decoded['merchant_id'] ?? '').toString();
+              if (mid.isNotEmpty) _quickMerchantId = mid;
+            });
+          }
+        }
+      }
+      if (_quickCart.isEmpty && _isAuthenticated && !_isGuest && api.hasTokens) {
+        final res = await api.getSavedCart();
+        final items = (res['items'] as List?) ?? const [];
+        if (items.isNotEmpty && mounted) {
+          setState(() {
+            for (final rawItem in items) {
+              if (rawItem is! Map) continue;
+              final item = Map<String, dynamic>.from(rawItem);
+              final key = (item['cart_key'] ?? item['product_id'] ?? '').toString();
+              final qty = item['quantity'] is num
+                  ? (item['quantity'] as num).toInt()
+                  : int.tryParse('${item['quantity'] ?? 0}') ?? 0;
+              if (key.isEmpty || qty <= 0) continue;
+              _quickCart[key] = qty;
+              final product = item['product'];
+              if (product is Map) {
+                _cartProductsCache[key] = Map<String, dynamic>.from(product);
+                final mid = (product['merchant_id'] ?? item['merchant_id'] ?? '').toString();
+                if (mid.isNotEmpty) _quickMerchantId = mid;
+              }
+            }
+          });
+          _persistCart();
+        }
+      } else if (_quickCart.isNotEmpty) {
+        // Re-syncing the same cart keeps the abandonment clock untouched.
+        _persistCart();
+      }
+    } catch (_) {}
+  }
+
   bool _checkNeedsProfileCompletion(Map<String, dynamic> user) {
     if (user['needs_profile_completion'] == true) return true;
     if (user['profile_completed'] == false) return true;
@@ -757,6 +876,7 @@ class _CustomerShellState extends State<CustomerShell> with WidgetsBindingObserv
           if (needsProfile) _loading = false;
         });
         if (!needsProfile) {
+          _restoreSavedCart();
           _loadData();
           _syncCustomerGps(requestPermission: false);
           CustomerPushNotificationService.instance.registerForAuthenticatedUser(api);
@@ -773,6 +893,7 @@ class _CustomerShellState extends State<CustomerShell> with WidgetsBindingObserv
           if (_isFlutterTest) _loading = false;
         });
         if (!_isFlutterTest) {
+          _restoreSavedCart();
           _loadData();
         }
       } else {
@@ -1669,6 +1790,7 @@ class _CustomerShellState extends State<CustomerShell> with WidgetsBindingObserv
         }
       }
     });
+    _persistCart();
   }
 
   Future<void> _refreshRewardsConfig() async {
@@ -2921,6 +3043,7 @@ class _CustomerShellState extends State<CustomerShell> with WidgetsBindingObserv
               api.persistUserSnapshot(user);
               _persistNavState(guest: false, tabIndex: _index);
               if (!needsProfile) {
+                _restoreSavedCart();
                 _loadData();
                 _syncCustomerGps(requestPermission: false);
                 CustomerPushNotificationService.instance.registerForAuthenticatedUser(api);
@@ -3110,10 +3233,13 @@ class _CustomerShellState extends State<CustomerShell> with WidgetsBindingObserv
           _couponCode = code;
           _appliedDiscount = disc;
         }),
-        onClearCart: () => setState(() {
-          _quickCart.clear();
-          _cartProductsCache.clear();
-        }),
+        onClearCart: () {
+          setState(() {
+            _quickCart.clear();
+            _cartProductsCache.clear();
+          });
+          _persistCart();
+        },
         onOrderPlaced: () async {
           await _loadData();
           if (mounted) _switchTab(4);

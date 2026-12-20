@@ -81,6 +81,12 @@ import {
 } from './src/server/rewardsSystem.ts';
 import { registerRadarRoutes } from './src/server/radarSystem.ts';
 import {
+  registerAbandonedCartRoutes,
+  peekAbandonedCartDiscount,
+  redeemAbandonedCartDiscountInTx,
+  clearCustomerCartInTx,
+} from './src/server/abandonedCartSystem.ts';
+import {
   linkMerchantOffersToMainCategory,
   registerMainCategoriesRoutes,
 } from './src/server/mainCategoriesSystem.ts';
@@ -4734,6 +4740,13 @@ app.post('/api/orders', allowAnyUserOrGuest, (req, res) => {
     }
   }
 
+  // «السلة المتروكة»: one-time platform-funded discount, applied automatically.
+  const abandonedCartDiscount = peekAbandonedCartDiscount(rawCustId, resolvedSubtotal);
+  if (abandonedCartDiscount > 0) {
+    discountAmt = Math.min(rawTotal, Number((discountAmt + abandonedCartDiscount).toFixed(2)));
+    rewardNoteSuffix = `${rewardNoteSuffix} | 🛒 خصم السلة المتروكة (${abandonedCartDiscount} ج.م)`;
+  }
+
   const finalTotal = Math.max(0, Number((rawTotal - discountAmt).toFixed(2)));
   const id = uid('ord');
   const orderNum = generateUniqueOrderNumber();
@@ -4844,6 +4857,14 @@ app.post('/api/orders', allowAnyUserOrGuest, (req, res) => {
         appliedDiscountAmount: appliedReward.discountAmount,
         actorName: resolvedCustName,
       });
+    }
+
+    if (abandonedCartDiscount > 0 && rawCustId) {
+      if (!redeemAbandonedCartDiscountInTx(rawCustId, id)) {
+        throw new Error('ABANDONED_CART_DISCOUNT_EXHAUSTED');
+      }
+    } else {
+      clearCustomerCartInTx(rawCustId);
     }
 
     if (resolvedChannel === 'catalog' && sanitizedItems.length > 0) {
@@ -5416,6 +5437,16 @@ function handleBundleOrder(req: express.Request, res: express.Response) {
     }
   }
 
+  // «السلة المتروكة»: one-time platform-funded discount, applied automatically.
+  const abandonedCartDiscount = peekAbandonedCartDiscount(rawCustId, combinedSubtotal);
+  if (abandonedCartDiscount > 0) {
+    totalDiscount = Math.min(
+      combinedRawTotal,
+      Number((totalDiscount + abandonedCartDiscount).toFixed(2))
+    );
+    bundleRewardNoteSuffix = `${bundleRewardNoteSuffix} | 🛒 خصم السلة المتروكة (${abandonedCartDiscount} ج.م)`;
+  }
+
   const combinedFinalTotal = Math.max(0, Number((combinedRawTotal - totalDiscount).toFixed(2)));
 
   // Pick anchor store (most item quantities, tie-break max subtotal)
@@ -5520,6 +5551,14 @@ function handleBundleOrder(req: express.Request, res: express.Response) {
         appliedDiscountAmount: appliedBundleReward.discountAmount,
         actorName: resolvedCustName,
       });
+    }
+
+    if (abandonedCartDiscount > 0 && rawCustId) {
+      if (!redeemAbandonedCartDiscountInTx(rawCustId, orderId)) {
+        throw new Error('ABANDONED_CART_DISCOUNT_EXHAUSTED');
+      }
+    } else {
+      clearCustomerCartInTx(rawCustId);
     }
 
     for (const p of preparedStores) {
@@ -17327,6 +17366,9 @@ registerRewardsRoutes(app, { enqueueSystemPushNotification });
 
 // Register «رادار اطلبها – تحدي المفتاح» (ships disabled; keys land in افتحها balance)
 registerRadarRoutes(app, { enqueueSystemPushNotification });
+
+// Register «السلة المتروكة» (saved cart + reminders + one-time discount)
+registerAbandonedCartRoutes(app, { enqueueSystemPushNotification });
 
 // Register Platform Main Categories & Store Internal Categories System
 registerMainCategoriesRoutes(app);
