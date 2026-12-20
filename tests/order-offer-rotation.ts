@@ -8,6 +8,7 @@ import { initAdminOpsSchema } from '../src/server/adminOpsSystem.ts';
 import {
   ensureOrderOfferSchema,
   expireOrderOffer,
+  getOrderOfferTimeoutSec,
   offerOrderToCaptain,
   respondToOrderOffer,
   type OrderOfferDeps,
@@ -59,6 +60,7 @@ function addOrder(id: string, zone: string) {
      VALUES (?, ?, 'mer_offer_test', 'متجر اختبار', 'stores', 'عميل', '01000000000', ?, 'علامة', 'app', 'ready_for_pickup', 100, '[]')`
   ).run(id, id.toUpperCase(), zone);
 }
+assert.equal(getOrderOfferTimeoutSec(), 90, 'captain acceptance window must be 90 seconds');
 const offeredTo: string[] = [];
 const deps: OrderOfferDeps = {
   notifyCaptainOffer: ({ captainId }) => offeredTo.push(captainId),

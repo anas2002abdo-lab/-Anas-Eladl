@@ -723,7 +723,7 @@ export function buildFcmDataMap(payload: PushPayloadInput, channelId: PushChanne
   if (payload.status) data.status = String(payload.status);
   if (payload.urgentOrder) {
     data.urgent_order = '1';
-    data.urgent_timeout_seconds = '60';
+    data.urgent_timeout_seconds = '90';
   }
   if (payload.extraData) {
     for (const [k, v] of Object.entries(payload.extraData)) {
@@ -1133,7 +1133,7 @@ export async function createAndSendNotification(params: {
       status: params.status,
       extraData: {
         ...(params.extraData || {}),
-        ...(urgentOrder ? { urgent_order: '1', urgent_timeout_seconds: '60' } : {}),
+        ...(urgentOrder ? { urgent_order: '1', urgent_timeout_seconds: '90' } : {}),
       },
       createdAt: new Date().toISOString(),
     });
