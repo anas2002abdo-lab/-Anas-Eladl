@@ -175,6 +175,16 @@ import {
   stopAdminAlertMonitor,
 } from './src/server/adminOpsSystem.ts';
 import { registerAdminDataToolsRoutes } from './src/server/adminDataTools.ts';
+import {
+  ensureOrderOfferSchema,
+  getOrderOfferExcludedCaptainIds,
+  markOrderOfferAccepted,
+  offerOrderToCaptain,
+  respondToOrderOffer,
+  startOfferForAssignedCaptain,
+  startOrderOfferSweep,
+  type OrderOfferDeps,
+} from './src/server/orderOfferSystem.ts';
 import { registerDailyShiftRoutes } from './src/server/dailyShift.ts';
 import {
   calculateFinancialModel,
@@ -219,6 +229,7 @@ initDatabase();
 ensureAllPlatformServicesSeeded();
 initCaptainWalletTables();
 initAdminOpsSchema();
+ensureOrderOfferSchema();
 ensureBootstrapSuperAdmin();
 if (!isCloudSqlConfigured()) {
   try {
@@ -709,6 +720,33 @@ function parseLocalizedNumber(val: unknown): number {
 
 // Real-time Chat & GPS Tracking WebSocket room registry
 const chatRooms = new Map<string, Set<WebSocket>>();
+
+const orderOfferDeps: OrderOfferDeps = {
+  notifyCaptainOffer: ({ orderId, orderNumber, captainId, merchantName, timeoutSec }) => {
+    const orderRow = db.prepare('SELECT zone_name FROM orders WHERE id = ?').get(orderId) as
+      | { zone_name?: string }
+      | undefined;
+    enqueueSystemPushNotification({
+      targetApp: 'captain',
+      targetZone: String(orderRow?.zone_name || 'all'),
+      recipientId: captainId,
+      category: 'operational',
+      titleAr: `طلب جديد مسند إليك #${orderNumber}`,
+      bodyAr: `الطلب #${orderNumber} جاهز في ${merchantName}. عندك ${timeoutSec} ثانية للموافقة، ولو ما وافقتش هيتحول لكابتن غيرك.`,
+      deepLink: 'order',
+      orderId,
+      status: 'ready_for_pickup',
+      channelId: 'otlobha_dispatch_channel',
+      sentBy: 'النظام',
+    });
+  },
+  broadcast: (rooms, payload) => broadcastToRooms(rooms, payload),
+  getAllowedCaptainIds: (orderId) => {
+    const restriction = getOrderDedicatedCaptainRestriction({ orderId });
+    return restriction.restricted ? restriction.allowedCaptainIds : undefined;
+  },
+};
+startOrderOfferSweep(orderOfferDeps);
 
 function broadcastToRooms(roomKeys: string[], payload: Record<string, unknown>) {
   const serialized = JSON.stringify(payload);
@@ -1420,6 +1458,7 @@ function reconcileAndDispatchSingleOrder(
       pickup_lng: pickupLng,
       prefer_nearest: true,
       allowed_captain_ids: dedicatedRestriction.restricted ? dedicatedRestriction.allowedCaptainIds : undefined,
+      exclude_captain_ids: getOrderOfferExcludedCaptainIds(orderId),
     });
     if (dispatch.stale_captain_ids.length > 0) {
       requestFreshLocationFromCaptains(dispatch.stale_captain_ids, `order_dispatch:${orderId}`);
@@ -1431,13 +1470,15 @@ function reconcileAndDispatchSingleOrder(
         dedicatedRestriction.allowedCaptainIds.includes(dispatch.winner.captain_id))
     ) {
       const winner = dispatch.winner;
-      const upd = db
-        .prepare(
-          "UPDATE orders SET captain_id = ?, captain_name = ?, captain_assigned_at = COALESCE(captain_assigned_at, datetime('now')) WHERE id = ? AND captain_id IS NULL"
-        )
-        .run(winner.captain_id, winner.full_name, orderId);
+      const offer = offerOrderToCaptain({
+        orderId,
+        captainId: winner.captain_id,
+        captainName: winner.full_name,
+        triggeredBy: 'auto_dispatch',
+        deps: orderOfferDeps,
+      });
 
-      if (upd.changes > 0) {
+      if (offer.offered) {
         ensureOrderChatStarter(orderId, winner.full_name);
         broadcastOrderChat(orderId, {
           type: 'order:status',
@@ -1460,20 +1501,6 @@ function reconcileAndDispatchSingleOrder(
           order_id: orderId,
           order_number: ordNum,
           captain_id: winner.captain_id,
-        });
-
-        enqueueSystemPushNotification({
-          targetApp: 'captain',
-          targetZone: String(order.zone_name || 'all'),
-          recipientId: winner.captain_id,
-          category: 'operational',
-          titleAr: `طلب جديد مسند إليك #${ordNum}`,
-          bodyAr: `الطلب #${ordNum} جاهز في ${merchantName} وتم إسناده إليك تلقائيًا (${winner.distance_km} كم) — يرجى التوجه للاستلام.`,
-          deepLink: 'order',
-          orderId,
-          status: 'ready_for_pickup',
-          channelId: 'otlobha_dispatch_channel',
-          sentBy: 'النظام',
         });
 
         notifyCaptainTaskWhatsApp({
@@ -1508,14 +1535,6 @@ function reconcileAndDispatchSingleOrder(
           });
         }
 
-        recordOrderDispatchAttempt({
-          orderId,
-          captainId: winner.captain_id,
-          captainName: winner.full_name,
-          status: 'accepted',
-          reason: `إسناد تلقائي عبر التوزيع الذكي (${winner.distance_km} كم)`,
-          triggeredBy: 'auto_dispatch',
-        });
         autoResolveAdminAlerts({
           orderId,
           alertTypes: ['order_unassigned_5m', 'order_unassigned_urgent'],
@@ -5741,6 +5760,30 @@ function handleBundleOrder(req: express.Request, res: express.Response) {
 
 app.post('/api/orders/bundle', allowAnyUserOrGuest, handleBundleOrder);
 
+app.post('/api/orders/:id/captain-response', requireAuth, requireRole('captain'), (req, res) => {
+  const action = String(req.body?.action || '');
+  if (action !== 'accept' && action !== 'reject') {
+    return res.status(400).json({ error: 'الرد لازم يكون قبول أو رفض' });
+  }
+  const result = respondToOrderOffer({
+    orderId: String(req.params.id),
+    captainId: String(req.auth!.id),
+    action,
+    deps: orderOfferDeps,
+  });
+  if (!result.ok) return res.status(409).json({ error: result.error || 'تعذر تسجيل الرد' });
+  const updated = db.prepare('SELECT * FROM orders WHERE id = ?').get(String(req.params.id)) as
+    | Record<string, unknown>
+    | undefined;
+  return res.json({
+    ok: true,
+    action,
+    rotated_to_captain_id: result.rotatedTo || null,
+    urgent_admin_alert: Boolean(result.urgentAdminAlert),
+    order: updated ? mapOrderRowWithSections(updated, getOrderStoreSections(String(req.params.id)), req.auth) : null,
+  });
+});
+
 app.patch(
   '/api/orders/:id/merchant-action',
   requireAuth,
@@ -6301,6 +6344,7 @@ app.patch(
   let captainId = order.captain_id as string | null;
   let captainName = order.captain_name as string | null;
   let dispatchExcluded: Array<{ captain_id: string; captain_name: string; code: string; reason: string }> = [];
+  let autoOfferedCaptainId: string | null = null;
 
   if (captain_id !== undefined) {
     if (!canAssignCaptain) {
@@ -6351,6 +6395,7 @@ app.patch(
         pickup_lng: Number(merchantRow?.lng || order.customer_lng || 31.9369),
         prefer_nearest: true,
         allowed_captain_ids: singleRestriction.restricted ? singleRestriction.allowedCaptainIds : undefined,
+        exclude_captain_ids: getOrderOfferExcludedCaptainIds(id),
       });
       dispatchExcluded = dispatch.excluded;
       if (dispatch.stale_captain_ids.length > 0) {
@@ -6359,6 +6404,7 @@ app.patch(
       if (dispatch.winner) {
         captainId = dispatch.winner.captain_id;
         captainName = dispatch.winner.full_name;
+        autoOfferedCaptainId = dispatch.winner.captain_id;
         if (action === 'ready') {
           notifyBody = `أعلن متجر ${String(order.merchant_name)} أن الطلب جاهز وتم إسناده تلقائيًا للطيار ${captainName} للاستلام.`;
         }
@@ -6414,6 +6460,20 @@ app.patch(
     handleOrderDeliveredForRewards(id);
   }
 
+  // Auto-dispatched captain gets an offer deadline; a captain chosen
+  // manually by admin/merchant action is accepted directly.
+  if (autoOfferedCaptainId && captainId === autoOfferedCaptainId && nextStatus !== 'cancelled') {
+    startOfferForAssignedCaptain({
+      orderId: id,
+      captainId: autoOfferedCaptainId,
+      captainName: String(captainName || ''),
+      triggeredBy: 'auto_dispatch',
+      deps: orderOfferDeps,
+    });
+  } else if (captain_id !== undefined && captainId) {
+    markOrderOfferAccepted(id);
+  }
+
   if (notifyTitle && notifyBody) {
     enqueueSystemPushNotification({
       targetApp: 'customer',
@@ -6430,7 +6490,7 @@ app.patch(
     });
   }
 
-  if (captainId && (captainId !== (order.captain_id || null) || (nextStatus === 'ready_for_pickup' && !wasAlreadyReadyLegacy)) && nextStatus !== 'cancelled') {
+  if (captainId && captainId !== autoOfferedCaptainId && (captainId !== (order.captain_id || null) || (nextStatus === 'ready_for_pickup' && !wasAlreadyReadyLegacy)) && nextStatus !== 'cancelled') {
     enqueueSystemPushNotification({
       targetApp: 'captain',
       targetZone: String(order.zone_name || 'all'),
@@ -6612,6 +6672,7 @@ app.patch(
   let nextCaptainId: string | null = order.captain_id ? String(order.captain_id) : null;
   let nextCaptainName: string | null = order.captain_name ? String(order.captain_name) : null;
   let adminDispatchExcluded: Array<{ captain_id: string; captain_name: string; code: string; reason: string }> = [];
+  let adminAutoOfferedCaptainId: string | null = null;
 
   if (captain_id === null || captain_id === '') {
     nextCaptainId = null;
@@ -6644,6 +6705,7 @@ app.patch(
       pickup_lat: Number(anchor?.merchant_lat || order.customer_lat || 31.1583),
       pickup_lng: Number(anchor?.merchant_lng || order.customer_lng || 31.9369),
       allowed_captain_ids: adminRestriction.restricted ? adminRestriction.allowedCaptainIds : undefined,
+      exclude_captain_ids: getOrderOfferExcludedCaptainIds(id),
     });
     adminDispatchExcluded = dispatch.excluded;
     if (dispatch.stale_captain_ids.length > 0) {
@@ -6652,6 +6714,7 @@ app.patch(
     if (dispatch.winner) {
       nextCaptainId = dispatch.winner.captain_id;
       nextCaptainName = dispatch.winner.full_name;
+      adminAutoOfferedCaptainId = dispatch.winner.captain_id;
     }
   }
 
@@ -6723,9 +6786,21 @@ app.patch(
     );
   })();
 
+  if (adminAutoOfferedCaptainId && nextCaptainId === adminAutoOfferedCaptainId) {
+    startOfferForAssignedCaptain({
+      orderId: id,
+      captainId: adminAutoOfferedCaptainId,
+      captainName: String(nextCaptainName || ''),
+      triggeredBy: 'auto_dispatch',
+      deps: orderOfferDeps,
+    });
+  } else if (captain_id !== undefined && nextCaptainId) {
+    markOrderOfferAccepted(id);
+  }
+
   if (nextCaptainId && nextCaptainName) {
     ensureOrderChatStarter(id, nextCaptainName);
-    if (nextCaptainId !== (order.captain_id || null)) {
+    if (nextCaptainId !== (order.captain_id || null) && nextCaptainId !== adminAutoOfferedCaptainId) {
       recordOrderDispatchAttempt({
         orderId: id,
         captainId: nextCaptainId,

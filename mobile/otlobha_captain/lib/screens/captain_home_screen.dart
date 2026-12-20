@@ -12,6 +12,7 @@ import '../core/api_client.dart';
 import '../core/captain_theme.dart';
 import '../core/ws_backoff.dart';
 import '../widgets/captain_order_details_block.dart';
+import '../widgets/captain_order_offer_actions.dart';
 import 'captain_order_chat_screen.dart';
 import 'captain_trip_chat_screen.dart';
 
@@ -1513,6 +1514,10 @@ class _CaptainHomeScreenState extends State<CaptainHomeScreen> {
                               child: CaptainOrderDetailsBlock(order: o),
                             ),
                             const SizedBox(height: 10),
+                            if (CaptainOrderOfferActions.isOffered(o)) ...[
+                              CaptainOrderOfferActions(api: widget.api, order: o, onRefresh: widget.onRefresh),
+                              const SizedBox(height: 10),
+                            ],
                             Wrap(
                               spacing: 8,
                               runSpacing: 8,
@@ -1528,7 +1533,7 @@ class _CaptainHomeScreenState extends State<CaptainHomeScreen> {
                                   icon: const Icon(Icons.chat_bubble_outline_rounded, size: 15),
                                   label: Text('الشات (${o['chat_count'] ?? 0})', style: const TextStyle(fontSize: 12, fontWeight: FontWeight.w800)),
                                 ),
-                                if (o['status'] != 'on_the_way')
+                                if (o['status'] != 'on_the_way' && !CaptainOrderOfferActions.isOffered(o))
                                   ElevatedButton.icon(
                                     style: ElevatedButton.styleFrom(
                                       backgroundColor: CaptainBrand.ink,

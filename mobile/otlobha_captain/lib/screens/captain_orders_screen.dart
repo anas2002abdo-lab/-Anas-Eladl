@@ -2,6 +2,7 @@ import 'package:flutter/material.dart';
 import '../core/api_client.dart';
 import '../core/captain_theme.dart';
 import '../widgets/captain_order_details_block.dart';
+import '../widgets/captain_order_offer_actions.dart';
 import 'captain_order_chat_screen.dart';
 
 class CaptainOrdersScreen extends StatefulWidget {
@@ -275,6 +276,10 @@ class _CaptainOrdersScreenState extends State<CaptainOrdersScreen> {
                       ),
                     ),
                     const SizedBox(height: 10),
+                    if (CaptainOrderOfferActions.isOffered(o)) ...[
+                      CaptainOrderOfferActions(api: widget.api, order: o, onRefresh: widget.onRefresh),
+                      const SizedBox(height: 10),
+                    ],
                     Wrap(
                       spacing: 8,
                       runSpacing: 8,
@@ -291,7 +296,7 @@ class _CaptainOrdersScreenState extends State<CaptainOrdersScreen> {
                           label: Text('الشات (${o['chat_count'] ?? 0})', style: const TextStyle(fontSize: 12, fontWeight: FontWeight.w700)),
                         ),
                         if (!isDelivered) ...[
-                          if (o['status'] != 'on_the_way')
+                          if (o['status'] != 'on_the_way' && !CaptainOrderOfferActions.isOffered(o))
                             ElevatedButton.icon(
                               style: ElevatedButton.styleFrom(
                                 backgroundColor: CaptainBrand.crimson,
