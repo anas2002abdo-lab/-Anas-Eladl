@@ -651,6 +651,18 @@ class OtlobhaCaptainApi {
     _decode(res, endpointHint: '/api/mobile/captain/$captainId/availability');
   }
 
+  Future<Map<String, dynamic>> respondToOrderOffer(String orderId, String action) async {
+    final res = await _sendWithAuth(
+      (h) => http.post(
+        _apiUri('/api/orders/${Uri.encodeComponent(orderId)}/captain-response'),
+        headers: h,
+        body: jsonEncode({'action': action}),
+      ),
+      json: true,
+    );
+    return _decode(res, endpointHint: '/api/orders/$orderId/captain-response');
+  }
+
   Future<void> updateOrderStatus(
     String captainId,
     String orderId,
