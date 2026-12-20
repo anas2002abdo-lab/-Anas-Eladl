@@ -2776,4 +2776,24 @@ class OtlobhaCustomerApi {
     );
     return _decode(res, endpointHint: '/api/radar/challenges/$challengeId/answer');
   }
+
+  // «السلة المتروكة»: saved cart sync so the cart survives closing the app.
+  Future<Map<String, dynamic>> getSavedCart() async {
+    final res = await _sendWithAuth(
+      (h) => http.get(_apiUri('/api/customer/cart'), headers: h),
+    );
+    return _decode(res, endpointHint: '/api/customer/cart');
+  }
+
+  Future<Map<String, dynamic>> syncSavedCart(List<Map<String, dynamic>> items) async {
+    final res = await _sendWithAuth(
+      (h) => http.put(
+        _apiUri('/api/customer/cart'),
+        headers: h,
+        body: jsonEncode({'items': items}),
+      ),
+      json: true,
+    );
+    return _decode(res, endpointHint: '/api/customer/cart');
+  }
 }
