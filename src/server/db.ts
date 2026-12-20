@@ -189,7 +189,7 @@ export function initDatabase(): void {
       weight_acceptance REAL NOT NULL DEFAULT 0.25,
       weight_rating REAL NOT NULL DEFAULT 0.15,
       weight_idle_time REAL NOT NULL DEFAULT 0.10,
-      offer_timeout_sec INTEGER NOT NULL DEFAULT 25,
+      offer_timeout_sec INTEGER NOT NULL DEFAULT 90,
       initial_radius_km REAL NOT NULL DEFAULT 2.0,
       expanded_radius_km REAL NOT NULL DEFAULT 5.0,
       max_radius_km REAL NOT NULL DEFAULT 12.0,
@@ -1925,7 +1925,7 @@ function seedInitialData(): void {
         id, weight_proximity, weight_acceptance, weight_rating, weight_idle_time,
         offer_timeout_sec, initial_radius_km, expanded_radius_km, max_radius_km,
         max_rejections_before_alert, default_cash_limit
-      ) VALUES ('default', 0.50, 0.25, 0.15, 0.10, 25, 2.0, 5.0, 12.0, 3, 1000)
+      ) VALUES ('default', 0.50, 0.25, 0.15, 0.10, 90, 2.0, 5.0, 12.0, 3, 1000)
     `).run();
 
     // 5. Core 4 Canonical RBAC Roles + Legacy Compatibility Roles

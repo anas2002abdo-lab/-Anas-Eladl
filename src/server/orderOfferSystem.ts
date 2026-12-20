@@ -38,11 +38,30 @@ export function ensureOrderOfferSchema(): void {
   if (!has('captain_offer_expires_at')) {
     db.exec('ALTER TABLE orders ADD COLUMN captain_offer_expires_at TEXT');
   }
+  // Anas chose a 90-second captain acceptance window (2026-12-20).
+  // Apply it once to the live dispatch settings; afterwards admin can
+  // change مهلة رد الكابتن freely and restarts will not override it.
+  db.exec(
+    `CREATE TABLE IF NOT EXISTS order_offer_migrations (
+       key TEXT PRIMARY KEY, applied_at TEXT NOT NULL DEFAULT (datetime('now')))`
+  );
+  const applied = db
+    .prepare("SELECT key FROM order_offer_migrations WHERE key = 'offer_timeout_90s'")
+    .get();
+  if (!applied) {
+    try {
+      db.prepare("UPDATE dispatch_config SET offer_timeout_sec = 90 WHERE id = 'default'").run();
+    } catch {
+      // dispatch_config not initialized yet; seed default is 90
+    }
+    db.prepare("INSERT INTO order_offer_migrations (key) VALUES ('offer_timeout_90s')").run();
+  }
 }
 
 /**
- * Seconds a captain has to accept an offered order. Controlled by admin
- * in dispatch settings (مهلة رد الكابتن) — dispatch_config.offer_timeout_sec.
+ * Seconds a captain has to accept an offered order: 90 seconds (دقيقة
+ * ونص) as chosen by Anas. Controlled by admin in dispatch settings
+ * (مهلة رد الكابتن) — dispatch_config.offer_timeout_sec.
  */
 export function getOrderOfferTimeoutSec(): number {
   try {
@@ -54,7 +73,7 @@ export function getOrderOfferTimeoutSec(): number {
   } catch {
     // dispatch_config not initialized yet
   }
-  return 45;
+  return 90;
 }
 
 /** Captains who already rejected or timed out on this order. */
