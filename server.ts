@@ -1419,7 +1419,6 @@ function reconcileAndDispatchSingleOrder(
       pickup_lat: pickupLat,
       pickup_lng: pickupLng,
       prefer_nearest: true,
-      pickup_zone_name: String(order.zone_name || ''),
       allowed_captain_ids: dedicatedRestriction.restricted ? dedicatedRestriction.allowedCaptainIds : undefined,
     });
     if (dispatch.stale_captain_ids.length > 0) {
@@ -6301,6 +6300,7 @@ app.patch(
   const canAssignCaptain = canAssignOrReassignOrders(auth);
   let captainId = order.captain_id as string | null;
   let captainName = order.captain_name as string | null;
+  let dispatchExcluded: Array<{ captain_id: string; captain_name: string; code: string; reason: string }> = [];
 
   if (captain_id !== undefined) {
     if (!canAssignCaptain) {
@@ -6350,9 +6350,9 @@ app.patch(
         pickup_lat: Number(merchantRow?.lat || order.customer_lat || 31.1583),
         pickup_lng: Number(merchantRow?.lng || order.customer_lng || 31.9369),
         prefer_nearest: true,
-        pickup_zone_name: String(order.zone_name || ''),
         allowed_captain_ids: singleRestriction.restricted ? singleRestriction.allowedCaptainIds : undefined,
       });
+      dispatchExcluded = dispatch.excluded;
       if (dispatch.stale_captain_ids.length > 0) {
         requestFreshLocationFromCaptains(dispatch.stale_captain_ids, `order_ready_dispatch:${id}`);
       }
@@ -6554,7 +6554,12 @@ app.patch(
   });
 
   const updatedOrder = db.prepare('SELECT * FROM orders WHERE id = ?').get(id) as Record<string, unknown>;
-  res.json({ ok: true, assigned_captain: captainName, order: mapOrderRowWithSections(updatedOrder, [], auth) });
+  res.json({
+    ok: true,
+    assigned_captain: captainName,
+    dispatch_excluded: dispatchExcluded,
+    order: mapOrderRowWithSections(updatedOrder, [], auth),
+  });
 });
 
 app.patch(
@@ -6606,6 +6611,7 @@ app.patch(
 
   let nextCaptainId: string | null = order.captain_id ? String(order.captain_id) : null;
   let nextCaptainName: string | null = order.captain_name ? String(order.captain_name) : null;
+  let adminDispatchExcluded: Array<{ captain_id: string; captain_name: string; code: string; reason: string }> = [];
 
   if (captain_id === null || captain_id === '') {
     nextCaptainId = null;
@@ -6637,9 +6643,9 @@ app.patch(
       service_type: (anchor?.merchant_type || order.merchant_type) === 'pharmacy' ? 'pharmacy' : 'stores',
       pickup_lat: Number(anchor?.merchant_lat || order.customer_lat || 31.1583),
       pickup_lng: Number(anchor?.merchant_lng || order.customer_lng || 31.9369),
-      pickup_zone_name: String(order.zone_name || ''),
       allowed_captain_ids: adminRestriction.restricted ? adminRestriction.allowedCaptainIds : undefined,
     });
+    adminDispatchExcluded = dispatch.excluded;
     if (dispatch.stale_captain_ids.length > 0) {
       requestFreshLocationFromCaptains(dispatch.stale_captain_ids, `order_admin_dispatch:${id}`);
     }
@@ -7024,7 +7030,12 @@ app.patch(
     )
     .get(id) as Record<string, unknown>;
 
-  res.json({ ok: true, order: mapOrderRowWithSections(updated, getOrderStoreSections(id), req.auth) });
+  res.json({
+    ok: true,
+    assigned_captain: nextCaptainName,
+    dispatch_excluded: adminDispatchExcluded,
+    order: mapOrderRowWithSections(updated, getOrderStoreSections(id), req.auth),
+  });
 });
 
 app.delete('/api/orders/:id', requireAuth, requirePermission('orders.delete'), (req, res) => {

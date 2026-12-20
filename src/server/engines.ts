@@ -425,6 +425,11 @@ export function runSmartDispatch(params: {
   required_vehicle?: string;
   pickup_lat: number;
   pickup_lng: number;
+  // Accepted for call-site compatibility only. Anas's rule (2026-12-20):
+  // all captains are based in Manzala and deliver anywhere at the app's
+  // zone pricing (العزيزة، الطوابرة، المطرية، ...), so neither the
+  // delivery zone nor the captain's registered zone may restrict
+  // assignment. This value must never be used as an eligibility filter.
   pickup_zone_name?: string;
   prefer_nearest?: boolean;
   max_location_age_min?: number;
@@ -462,14 +467,16 @@ export function runSmartDispatch(params: {
   const maxAgeMin = params.max_location_age_min ?? CAPTAIN_GPS_MAX_AGE_MIN;
   const requireFresh = params.require_fresh_location !== false;
 
-  const excluded: Array<{ captain_name: string; reason: string }> = [];
+  const excluded: Array<{ captain_id: string; captain_name: string; code: string; reason: string }> = [];
+  const exclude = (c: (typeof rows)[number], code: string, reason: string) =>
+    excluded.push({ captain_id: String(c.id), captain_name: c.full_name, code, reason });
   const staleCaptainIds: string[] = [];
-  const pickupZone = normalizeZoneName(params.pickup_zone_name);
-  // Captains who passed every eligibility check but were excluded only
-  // because their recorded GPS is missing, stale, or implausibly far away.
-  // If no location-valid candidate exists, an available captain registered
-  // in the order's own zone is a safer assignment than leaving the order
-  // unassigned (direct assignment already allows exactly this captain).
+  // Captains who passed every eligibility check (approved, available,
+  // financially eligible, service-compatible) but whose recorded GPS is
+  // missing, stale, or implausibly far away. If no location-valid
+  // candidate exists, any such captain takes the order regardless of
+  // the delivery zone or his registered zone: captains are based in
+  // Manzala and deliver to every zone at the app's pricing.
   const candidates: Array<{
     captain_id: string;
     full_name: string;
@@ -487,15 +494,14 @@ export function runSmartDispatch(params: {
     score: number;
     fallback_reason?: string;
   }> = [];
-  const zoneFallbackCandidates: typeof candidates = [];
-  const pushZoneFallback = (
+  const eligibleFallbackCandidates: typeof candidates = [];
+  const pushEligibleFallback = (
     c: (typeof rows)[number],
     distanceKm: number,
     locationAgeSec: number | null,
     reason: string
   ) => {
-    if (!pickupZone || normalizeZoneName((c as { zone_name?: unknown }).zone_name) !== pickupZone) return;
-    zoneFallbackCandidates.push({
+    eligibleFallbackCandidates.push({
       captain_id: c.id,
       full_name: c.full_name,
       vehicle_type: c.vehicle_type,
@@ -516,75 +522,78 @@ export function runSmartDispatch(params: {
 
   for (const c of rows) {
     if (allowedCaptainIds && !allowedCaptainIds.has(String(c.id))) {
-      excluded.push({ captain_name: c.full_name, reason: 'المتجر مخصص لطيارين محددين فقط' });
+      exclude(c, 'dedicated_captains_only', 'المتجر مخصص لطيارين محددين فقط');
       continue;
     }
     if (manualExcludedIds.has(String(c.id))) {
-      excluded.push({ captain_name: c.full_name, reason: 'تم استبعاده في محاولة ترشيح سابقة' });
+      exclude(c, 'excluded_previous_attempt', 'تم استبعاده في محاولة ترشيح سابقة');
       continue;
     }
     if (c.verification_status !== 'approved') {
-      excluded.push({ captain_name: c.full_name, reason: `الحساب غير معتمد (${c.verification_status})` });
+      exclude(c, 'not_approved', `الحساب غير معتمد (${c.verification_status})`);
       continue;
     }
     if (c.availability_status !== 'available') {
-      excluded.push({ captain_name: c.full_name, reason: `الحالة ليست متاح (${c.availability_status})` });
+      exclude(c, 'not_available', `الحالة ليست متاح (${c.availability_status})`);
       continue;
     }
     if (busyRideCaptainIds.has(String(c.id))) {
-      excluded.push({ captain_name: c.full_name, reason: 'مشغول حاليًا في مشوار نشط' });
+      exclude(c, 'busy_ride', 'مشغول حاليًا في مشوار نشط');
       continue;
     }
     const compat = isCaptainCompatibleWithService(c, params.service_type);
     if (!compat.compatible) {
-      excluded.push({
-        captain_name: c.full_name,
-        reason: compat.reason || `المركبة أو الحساب غير متوافق مع خدمة ${params.service_type}`,
-      });
+      exclude(
+        c,
+        'service_incompatible',
+        compat.reason || `المركبة أو الحساب غير متوافق مع خدمة ${params.service_type}`
+      );
       continue;
     }
     if (params.required_vehicle && String(c.vehicle_type) !== String(params.required_vehicle)) {
-      excluded.push({ captain_name: c.full_name, reason: `نوع المركبة (${c.vehicle_type}) لا يطابق المطلوب` });
+      exclude(c, 'vehicle_mismatch', `نوع المركبة (${c.vehicle_type}) لا يطابق المطلوب`);
       continue;
     }
     if (c.cash_on_hand >= c.cash_limit) {
-      excluded.push({ captain_name: c.full_name, reason: 'تجاوز السقف النقدي المسموح (Cash Cap)' });
+      exclude(
+        c,
+        'cash_cap_reached',
+        `تجاوز السقف النقدي المسموح: معاه ${c.cash_on_hand} ج.م والسقف ${c.cash_limit} ج.م — لازم يسوي قبل طلبات جديدة`
+      );
       continue;
     }
-    if (getCaptainWalletBalance(String(c.id)) <= 0) {
-      excluded.push({ captain_name: c.full_name, reason: 'رصيد المحفظة 0 ج.م — متوقف عن استقبال الطلبات لحين الشحن' });
+    const walletBalance = getCaptainWalletBalance(String(c.id));
+    if (walletBalance <= 0) {
+      exclude(
+        c,
+        'wallet_zero_balance',
+        `رصيد المحفظة ${walletBalance} ج.م — متوقف عن استقبال الطلبات لحين الشحن`
+      );
       continue;
     }
 
     const effLoc = resolveCaptainEffectiveLocation(c);
     if (effLoc.lat === null || effLoc.lng === null) {
       staleCaptainIds.push(String(c.id));
-      pushZoneFallback(c, config.max_radius_km, null, 'موقع غير متوفر، أُسند بمنطقة الطلب');
-      excluded.push({ captain_name: c.full_name, reason: 'إحداثيات موقع الكابتن غير صالحة أو غير متوفرة' });
+      pushEligibleFallback(c, config.max_radius_km, null, 'موقع غير متوفر، أُسند لأنه متاح ومؤهل');
       continue;
     }
 
     const freshness = getCaptainLocationFreshness(effLoc.updated_at, maxAgeMin);
     if (requireFresh && !freshness.fresh) {
       staleCaptainIds.push(String(c.id));
-      const ageLabel = freshness.ageMin !== null ? `منذ ${freshness.ageMin} دقيقة` : 'بدون وقت تحديث';
-      pushZoneFallback(
+      pushEligibleFallback(
         c,
         haversineKm(params.pickup_lat, params.pickup_lng, effLoc.lat, effLoc.lng),
         freshness.ageSec,
-        'موقع قديم، أُسند بمنطقة الطلب'
+        'موقع قديم، أُسند لأنه متاح ومؤهل مهما كانت منطقة التوصيل'
       );
-      excluded.push({
-        captain_name: c.full_name,
-        reason: `موقع الكابتن قديم (${ageLabel}) وتم استبعاده لحين تحديث موقعه`,
-      });
       continue;
     }
 
     const distanceKm = haversineKm(params.pickup_lat, params.pickup_lng, effLoc.lat, effLoc.lng);
     if (distanceKm > config.max_radius_km) {
-      pushZoneFallback(c, distanceKm, freshness.ageSec, 'موقع مسجل بعيد عن منطقة الطلب، أُسند بمنطقة الطلب');
-      excluded.push({ captain_name: c.full_name, reason: `خارج النطاق الأقصى (${distanceKm} كم)` });
+      pushEligibleFallback(c, distanceKm, freshness.ageSec, 'موقع مسجل بعيد، أُسند لأنه متاح ومؤهل مهما كانت منطقة التوصيل');
       continue;
     }
 
@@ -625,11 +634,11 @@ export function runSmartDispatch(params: {
     if (b.score !== a.score) return b.score - a.score;
     return a.distance_km - b.distance_km;
   });
-  if (candidates.length === 0 && zoneFallbackCandidates.length > 0) {
-    zoneFallbackCandidates.sort(
+  if (candidates.length === 0 && eligibleFallbackCandidates.length > 0) {
+    eligibleFallbackCandidates.sort(
       (a, b) => b.idle_minutes - a.idle_minutes || b.rating_avg - a.rating_avg || b.acceptance_rate - a.acceptance_rate
     );
-    candidates.push(zoneFallbackCandidates[0]);
+    candidates.push(eligibleFallbackCandidates[0]);
   }
   return {
     config,
