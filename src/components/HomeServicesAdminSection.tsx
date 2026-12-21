@@ -2,6 +2,10 @@ import React, { useEffect, useState } from 'react';
 import {
   CheckCircle2,
   ClipboardList,
+  Eye,
+  EyeOff,
+  FileSignature,
+  LayoutGrid,
   Plus,
   RefreshCw,
   ShieldCheck,
@@ -18,7 +22,7 @@ interface Props {
   notify: (msg: string) => void;
 }
 
-type SubTab = 'providers' | 'requests' | 'categories';
+type SubTab = 'providers' | 'requests' | 'categories' | 'catalog' | 'contract';
 
 const PROVIDER_STATUS_META: Record<string, { ar: string; cls: string }> = {
   pending_review: { ar: 'بانتظار موافقة الإدارة', cls: 'bg-amber-100 text-amber-800' },
@@ -32,6 +36,8 @@ const REQUEST_STATUS_META: Record<string, { ar: string; cls: string }> = {
   assigned: { ar: 'تم الإسناد لفني', cls: 'bg-sky-100 text-sky-800' },
   accepted: { ar: 'وافق الفني', cls: 'bg-indigo-100 text-indigo-800' },
   on_the_way: { ar: 'الفني في الطريق', cls: 'bg-purple-100 text-purple-800' },
+  arrived: { ar: 'وصل الفني', cls: 'bg-cyan-100 text-cyan-800' },
+  rejected: { ar: 'رفضه الفني', cls: 'bg-rose-100 text-rose-800' },
   in_progress: { ar: 'جاري التنفيذ', cls: 'bg-teal-100 text-teal-800' },
   completed: { ar: 'مكتمل', cls: 'bg-emerald-100 text-emerald-800' },
   cancelled: { ar: 'ملغي', cls: 'bg-rose-100 text-rose-800' },
@@ -45,6 +51,23 @@ export function HomeServicesAdminSection({ lang, notify }: Props) {
   const [categories, setCategories] = useState<any[]>([]);
   const [providers, setProviders] = useState<any[]>([]);
   const [requests, setRequests] = useState<any[]>([]);
+  const [catalogSections, setCatalogSections] = useState<any[]>([]);
+  const [catalogServices, setCatalogServices] = useState<any[]>([]);
+  const [contractVersion, setContractVersion] = useState('');
+  const [contractText, setContractText] = useState('');
+  const [contractSaving, setContractSaving] = useState(false);
+  const [catalogSearch, setCatalogSearch] = useState('');
+  const [catalogSectionFilter, setCatalogSectionFilter] = useState('all');
+  const [newSection, setNewSection] = useState({ name_ar: '', icon_key: 'handyman', sort_order: '' });
+  const [newService, setNewService] = useState({
+    name_ar: '',
+    section_id: '',
+    icon_key: 'handyman',
+    sort_order: '',
+    warranty_allowed: false,
+  });
+  const [sectionDrafts, setSectionDrafts] = useState<Record<string, { name_ar: string; icon_key: string; sort_order: string }>>({});
+  const [serviceDrafts, setServiceDrafts] = useState<Record<string, { name_ar: string; icon_key: string; sort_order: string; section_id: string }>>({});
 
   const [providerStatusFilter, setProviderStatusFilter] = useState('all');
   const [rejectionReasons, setRejectionReasons] = useState<Record<string, string>>({});
@@ -68,6 +91,20 @@ export function HomeServicesAdminSection({ lang, notify }: Props) {
       setCategories(catRes.categories || []);
       setProviders(provRes.providers || []);
       setRequests(reqRes.requests || []);
+      // Catalog + contract load separately so provider review still works
+      // even if those endpoints are not deployed yet.
+      const [secRes, svcRes, contractRes] = await Promise.allSettled([
+        api.getAdminHomeServicesCatalogSections(),
+        api.getAdminHomeServicesCatalogServices(),
+        api.getAdminHomeServicesContract(),
+      ]);
+      if (secRes.status === 'fulfilled') setCatalogSections(secRes.value.sections || []);
+      if (svcRes.status === 'fulfilled') setCatalogServices(svcRes.value.services || []);
+      if (contractRes.status === 'fulfilled') {
+        const c: any = contractRes.value;
+        setContractVersion(String(c.version ?? c.contract?.version ?? ''));
+        setContractText(String(c.text ?? c.contract?.text ?? ''));
+      }
     } catch (err) {
       notify(err instanceof Error ? err.message : 'تعذر تحميل بيانات اطلبها خدمات');
     } finally {
@@ -140,6 +177,143 @@ export function HomeServicesAdminSection({ lang, notify }: Props) {
     }
   };
 
+
+  const sectionIdOfService = (svc: any) => String(svc.section_id ?? svc.category_id ?? '');
+  const sectionNameOf = (id: string) =>
+    catalogSections.find((x: any) => String(x.id) === id)?.name_ar || 'قسم غير معروف';
+  const isTruthy = (v: any) => v === true || v === 1 || v === '1';
+
+  const handleToggleSection = async (section: any) => {
+    try {
+      await api.updateAdminHomeServicesCatalogSection(section.id, { is_active: !section.is_active });
+      notify(`تم ${!section.is_active ? 'إظهار' : 'إخفاء'} قسم «${section.name_ar}»`);
+      await loadAll();
+    } catch (err) {
+      notify(err instanceof Error ? err.message : 'تعذر تحديث القسم');
+    }
+  };
+
+  const handleSaveSection = async (section: any) => {
+    const draft = sectionDrafts[section.id] || {
+      name_ar: section.name_ar || '',
+      icon_key: section.icon_key || 'handyman',
+      sort_order: String(section.sort_order ?? ''),
+    };
+    if (!draft.name_ar.trim()) return notify('اسم القسم مطلوب');
+    try {
+      await api.updateAdminHomeServicesCatalogSection(section.id, {
+        name_ar: draft.name_ar.trim(),
+        icon_key: draft.icon_key.trim() || 'handyman',
+        ...(draft.sort_order.trim() !== '' ? { sort_order: Number(draft.sort_order) } : {}),
+      });
+      notify(`تم حفظ قسم «${draft.name_ar.trim()}»`);
+      await loadAll();
+    } catch (err) {
+      notify(err instanceof Error ? err.message : 'تعذر حفظ القسم');
+    }
+  };
+
+  const handleCreateSection = async (e: React.FormEvent) => {
+    e.preventDefault();
+    if (!newSection.name_ar.trim()) return;
+    try {
+      await api.createAdminHomeServicesCatalogSection({
+        name_ar: newSection.name_ar.trim(),
+        icon_key: newSection.icon_key.trim() || 'handyman',
+        ...(newSection.sort_order.trim() !== '' ? { sort_order: Number(newSection.sort_order) } : {}),
+        is_active: true,
+      });
+      setNewSection({ name_ar: '', icon_key: 'handyman', sort_order: '' });
+      notify('تمت إضافة القسم الجديد');
+      await loadAll();
+    } catch (err) {
+      notify(err instanceof Error ? err.message : 'تعذر إضافة القسم');
+    }
+  };
+
+  const handleToggleService = async (svc: any, field: 'is_active' | 'warranty_allowed') => {
+    try {
+      await api.updateAdminHomeServicesCatalogService(svc.id, { [field]: !isTruthy(svc[field]) });
+      notify(
+        field === 'is_active'
+          ? `تم ${!isTruthy(svc.is_active) ? 'إظهار' : 'إخفاء'} خدمة «${svc.name_ar}»`
+          : `تم ${!isTruthy(svc.warranty_allowed) ? 'تفعيل' : 'إيقاف'} الضمان على «${svc.name_ar}»`
+      );
+      await loadAll();
+    } catch (err) {
+      notify(err instanceof Error ? err.message : 'تعذر تحديث الخدمة');
+    }
+  };
+
+  const handleSaveService = async (svc: any) => {
+    const draft = serviceDrafts[svc.id] || {
+      name_ar: svc.name_ar || '',
+      icon_key: svc.icon_key || 'handyman',
+      sort_order: String(svc.sort_order ?? ''),
+      section_id: sectionIdOfService(svc),
+    };
+    if (!draft.name_ar.trim()) return notify('اسم الخدمة مطلوب');
+    try {
+      await api.updateAdminHomeServicesCatalogService(svc.id, {
+        name_ar: draft.name_ar.trim(),
+        icon_key: draft.icon_key.trim() || 'handyman',
+        section_id: draft.section_id,
+        category_id: draft.section_id,
+        ...(draft.sort_order.trim() !== '' ? { sort_order: Number(draft.sort_order) } : {}),
+      });
+      notify(`تم حفظ خدمة «${draft.name_ar.trim()}»`);
+      await loadAll();
+    } catch (err) {
+      notify(err instanceof Error ? err.message : 'تعذر حفظ الخدمة');
+    }
+  };
+
+  const handleCreateService = async (e: React.FormEvent) => {
+    e.preventDefault();
+    const sectionId = newService.section_id || String(catalogSections[0]?.id ?? '');
+    if (!newService.name_ar.trim() || !sectionId) return notify('اكتب اسم الخدمة واختار قسمها');
+    try {
+      await api.createAdminHomeServicesCatalogService({
+        name_ar: newService.name_ar.trim(),
+        section_id: sectionId,
+        category_id: sectionId,
+        icon_key: newService.icon_key.trim() || 'handyman',
+        ...(newService.sort_order.trim() !== '' ? { sort_order: Number(newService.sort_order) } : {}),
+        is_active: true,
+        warranty_allowed: newService.warranty_allowed,
+      });
+      setNewService({ name_ar: '', section_id: '', icon_key: 'handyman', sort_order: '', warranty_allowed: false });
+      notify('تمت إضافة الخدمة الجديدة');
+      await loadAll();
+    } catch (err) {
+      notify(err instanceof Error ? err.message : 'تعذر إضافة الخدمة');
+    }
+  };
+
+  const handleSaveContract = async () => {
+    if (!contractText.trim()) return notify('نص العقد لا يمكن أن يكون فارغًا');
+    if (!window.confirm('حفظ العقد هيعمل نسخة جديدة تسري على اللي هيسجلوا بعد كده بس، والمسجلين الحاليين يفضلوا على نسختهم. متأكد؟')) return;
+    setContractSaving(true);
+    try {
+      const res: any = await api.updateAdminHomeServicesContract(contractText);
+      setContractVersion(String(res.version ?? res.contract?.version ?? contractVersion));
+      if (res.text ?? res.contract?.text) setContractText(String(res.text ?? res.contract?.text));
+      notify('تم حفظ نسخة العقد الجديدة — تسري على التسجيلات الجديدة فقط');
+      await loadAll();
+    } catch (err) {
+      notify(err instanceof Error ? err.message : 'تعذر حفظ العقد');
+    } finally {
+      setContractSaving(false);
+    }
+  };
+
+  const filteredCatalogServices = catalogServices.filter((svc: any) => {
+    if (catalogSectionFilter !== 'all' && sectionIdOfService(svc) !== catalogSectionFilter) return false;
+    const q = catalogSearch.trim();
+    if (!q) return true;
+    return String(svc.name_ar || '').includes(q) || sectionNameOf(sectionIdOfService(svc)).includes(q);
+  });
+
   const pendingProvidersCount = providers.filter((p) => p.approval_status === 'pending_review').length;
   const approvedProviders = providers.filter((p) => p.approval_status === 'approved');
   const filteredProviders = providers.filter(
@@ -200,6 +374,8 @@ export function HomeServicesAdminSection({ lang, notify }: Props) {
             { id: 'providers', label: `مقدمو الخدمات والصنايعية (${providers.length})`, icon: UserCheck },
             { id: 'requests', label: `طلبات «اطلبها خدمات» (${requests.length})`, icon: ClipboardList },
             { id: 'categories', label: `التخصصات (${categories.length})`, icon: Wrench },
+            { id: 'catalog', label: `أقسام وخدمات الـ135 (${catalogServices.length})`, icon: LayoutGrid },
+            { id: 'contract', label: 'عقد مقدم الخدمة', icon: FileSignature },
           ] as const
         ).map((t) => {
           const Icon = t.icon;
@@ -313,6 +489,27 @@ export function HomeServicesAdminSection({ lang, notify }: Props) {
                             />
                           </a>
                         ))}
+                      </div>
+                    )}
+
+                    {(p.provider_mode || p.warranty_days != null || p.contract_version ||
+                      (Array.isArray(p.services) && p.services.length > 0) ||
+                      (Array.isArray(p.service_names) && p.service_names.length > 0)) && (
+                      <div className="text-xs text-slate-600 space-y-1 bg-teal-50/60 border border-teal-100 rounded-lg p-2">
+                        <div>
+                          النوع: <b>{p.provider_mode === 'fixed' ? 'ثابت (ورشة/محل)' : 'متنقل'}</b>
+                          {p.warranty_days != null && <> · الضمان: <b>{p.warranty_days} يوم</b></>}
+                          {p.contract_version && <> · نسخة العقد الموافق عليها: <b>{p.contract_version}</b></>}
+                        </div>
+                        {((p.services || p.service_names || []) as any[]).length > 0 && (
+                          <div className="flex flex-wrap gap-1">
+                            {((p.services || p.service_names) as any[]).map((svc: any, i: number) => (
+                              <span key={i} className="px-2 py-0.5 bg-white border border-teal-200 rounded text-[11px] text-teal-800">
+                                {typeof svc === 'string' ? svc : svc.name_ar || svc.id}
+                              </span>
+                            ))}
+                          </div>
+                        )}
                       </div>
                     )}
 
@@ -536,6 +733,205 @@ export function HomeServicesAdminSection({ lang, notify }: Props) {
               <Plus className="w-4 h-4" /> إضافة تخصص
             </button>
           </form>
+        </div>
+      )}
+
+      {/* TAB 4: CATALOG SECTIONS + 135 SERVICES */}
+      {subTab === 'catalog' && (
+        <div className="space-y-4">
+          <div className="bg-white rounded-2xl border border-slate-200 p-4 space-y-3">
+            <h3 className="text-sm font-black text-slate-900">أقسام الخدمات ({catalogSections.length})</h3>
+            {catalogSections.length === 0 ? (
+              <div className="text-xs text-slate-500">لا توجد أقسام محملة بعد — دوس «تحديث» فوق.</div>
+            ) : (
+              <div className="grid grid-cols-1 lg:grid-cols-2 gap-3">
+                {catalogSections.map((section) => {
+                  const draft = sectionDrafts[section.id] || {
+                    name_ar: section.name_ar || '',
+                    icon_key: section.icon_key || 'handyman',
+                    sort_order: String(section.sort_order ?? ''),
+                  };
+                  const setDraft = (patch: Partial<typeof draft>) =>
+                    setSectionDrafts({ ...sectionDrafts, [section.id]: { ...draft, ...patch } });
+                  const count = catalogServices.filter((x) => sectionIdOfService(x) === String(section.id)).length;
+                  return (
+                    <div key={section.id} className="p-3 rounded-xl border border-slate-200 space-y-2">
+                      <div className="flex items-center justify-between gap-2">
+                        <span className="text-[11px] font-bold text-slate-500">{count} خدمة</span>
+                        <button
+                          type="button"
+                          onClick={() => void handleToggleSection(section)}
+                          className={`px-2.5 py-1 rounded-lg text-[11px] font-bold flex items-center gap-1 cursor-pointer ${
+                            section.is_active ? 'bg-emerald-100 text-emerald-800' : 'bg-slate-200 text-slate-600'
+                          }`}
+                        >
+                          {section.is_active ? <Eye className="w-3.5 h-3.5" /> : <EyeOff className="w-3.5 h-3.5" />}
+                          {section.is_active ? 'ظاهر' : 'مخفي'}
+                        </button>
+                      </div>
+                      <div className="grid grid-cols-1 md:grid-cols-4 gap-2">
+                        <input value={draft.name_ar} onChange={(e) => setDraft({ name_ar: e.target.value })}
+                          placeholder="اسم القسم" className="md:col-span-2 px-2.5 py-1.5 text-xs rounded-lg border border-slate-300" />
+                        <input value={draft.icon_key} onChange={(e) => setDraft({ icon_key: e.target.value })}
+                          placeholder="icon_key" dir="ltr" className="px-2.5 py-1.5 text-xs rounded-lg border border-slate-300" />
+                        <input value={draft.sort_order} onChange={(e) => setDraft({ sort_order: e.target.value })}
+                          placeholder="الترتيب" type="number" className="px-2.5 py-1.5 text-xs rounded-lg border border-slate-300" />
+                      </div>
+                      <button type="button" onClick={() => void handleSaveSection(section)}
+                        className="px-3 py-1.5 rounded-lg bg-slate-900 text-white text-xs font-bold cursor-pointer">
+                        حفظ القسم
+                      </button>
+                    </div>
+                  );
+                })}
+              </div>
+            )}
+            <form onSubmit={handleCreateSection} className="grid grid-cols-1 md:grid-cols-4 gap-2 pt-3 border-t border-slate-100">
+              <input value={newSection.name_ar} onChange={(e) => setNewSection({ ...newSection, name_ar: e.target.value })}
+                placeholder="اسم قسم جديد" className="md:col-span-2 px-3 py-2 text-xs rounded-xl border border-slate-300" />
+              <input value={newSection.icon_key} onChange={(e) => setNewSection({ ...newSection, icon_key: e.target.value })}
+                placeholder="icon_key" dir="ltr" className="px-3 py-2 text-xs rounded-xl border border-slate-300" />
+              <div className="flex gap-2">
+                <input value={newSection.sort_order} onChange={(e) => setNewSection({ ...newSection, sort_order: e.target.value })}
+                  placeholder="الترتيب" type="number" className="w-full px-3 py-2 text-xs rounded-xl border border-slate-300" />
+                <button type="submit" className="shrink-0 px-3 py-2 rounded-xl bg-teal-600 text-white text-xs font-bold flex items-center gap-1 cursor-pointer">
+                  <Plus className="w-4 h-4" /> إضافة قسم
+                </button>
+              </div>
+            </form>
+          </div>
+
+          <div className="bg-white rounded-2xl border border-slate-200 p-4 space-y-3">
+            <div className="flex flex-wrap items-center justify-between gap-2">
+              <h3 className="text-sm font-black text-slate-900">
+                الخدمات ({filteredCatalogServices.length} من {catalogServices.length})
+              </h3>
+              <div className="flex flex-wrap gap-2">
+                <input value={catalogSearch} onChange={(e) => setCatalogSearch(e.target.value)}
+                  placeholder="ابحث في الخدمات…" className="px-3 py-1.5 text-xs rounded-lg border border-slate-300" />
+                <select value={catalogSectionFilter} onChange={(e) => setCatalogSectionFilter(e.target.value)}
+                  className="px-3 py-1.5 text-xs rounded-lg border border-slate-300 bg-white">
+                  <option value="all">كل الأقسام</option>
+                  {catalogSections.map((section) => (
+                    <option key={section.id} value={String(section.id)}>{section.name_ar}</option>
+                  ))}
+                </select>
+              </div>
+            </div>
+            {filteredCatalogServices.length === 0 ? (
+              <div className="text-xs text-slate-500">لا توجد خدمات مطابقة.</div>
+            ) : (
+              <div className="space-y-2 max-h-[560px] overflow-y-auto pe-1">
+                {filteredCatalogServices.map((svc) => {
+                  const draft = serviceDrafts[svc.id] || {
+                    name_ar: svc.name_ar || '',
+                    icon_key: svc.icon_key || 'handyman',
+                    sort_order: String(svc.sort_order ?? ''),
+                    section_id: sectionIdOfService(svc),
+                  };
+                  const setDraft = (patch: Partial<typeof draft>) =>
+                    setServiceDrafts({ ...serviceDrafts, [svc.id]: { ...draft, ...patch } });
+                  return (
+                    <div key={svc.id} className="p-3 rounded-xl border border-slate-200 space-y-2">
+                      <div className="flex flex-wrap items-center justify-between gap-2">
+                        <span className="text-[11px] font-bold text-teal-700">{sectionNameOf(sectionIdOfService(svc))}</span>
+                        <div className="flex gap-2">
+                          <button type="button" onClick={() => void handleToggleService(svc, 'is_active')}
+                            className={`px-2.5 py-1 rounded-lg text-[11px] font-bold flex items-center gap-1 cursor-pointer ${
+                              isTruthy(svc.is_active) ? 'bg-emerald-100 text-emerald-800' : 'bg-slate-200 text-slate-600'
+                            }`}>
+                            {isTruthy(svc.is_active) ? <Eye className="w-3.5 h-3.5" /> : <EyeOff className="w-3.5 h-3.5" />}
+                            {isTruthy(svc.is_active) ? 'ظاهرة' : 'مخفية'}
+                          </button>
+                          <button type="button" onClick={() => void handleToggleService(svc, 'warranty_allowed')}
+                            className={`px-2.5 py-1 rounded-lg text-[11px] font-bold flex items-center gap-1 cursor-pointer ${
+                              isTruthy(svc.warranty_allowed) ? 'bg-sky-100 text-sky-800' : 'bg-slate-100 text-slate-500'
+                            }`}>
+                            <ShieldCheck className="w-3.5 h-3.5" />
+                            {isTruthy(svc.warranty_allowed) ? 'الضمان متاح' : 'الضمان مقفول'}
+                          </button>
+                        </div>
+                      </div>
+                      <div className="grid grid-cols-1 md:grid-cols-5 gap-2">
+                        <input value={draft.name_ar} onChange={(e) => setDraft({ name_ar: e.target.value })}
+                          placeholder="اسم الخدمة" className="md:col-span-2 px-2.5 py-1.5 text-xs rounded-lg border border-slate-300" />
+                        <select value={draft.section_id} onChange={(e) => setDraft({ section_id: e.target.value })}
+                          className="px-2.5 py-1.5 text-xs rounded-lg border border-slate-300 bg-white">
+                          {catalogSections.map((section) => (
+                            <option key={section.id} value={String(section.id)}>{section.name_ar}</option>
+                          ))}
+                        </select>
+                        <input value={draft.icon_key} onChange={(e) => setDraft({ icon_key: e.target.value })}
+                          placeholder="icon_key" dir="ltr" className="px-2.5 py-1.5 text-xs rounded-lg border border-slate-300" />
+                        <input value={draft.sort_order} onChange={(e) => setDraft({ sort_order: e.target.value })}
+                          placeholder="الترتيب" type="number" className="px-2.5 py-1.5 text-xs rounded-lg border border-slate-300" />
+                      </div>
+                      <button type="button" onClick={() => void handleSaveService(svc)}
+                        className="px-3 py-1.5 rounded-lg bg-slate-900 text-white text-xs font-bold cursor-pointer">
+                        حفظ الخدمة
+                      </button>
+                    </div>
+                  );
+                })}
+              </div>
+            )}
+            <form onSubmit={handleCreateService} className="grid grid-cols-1 md:grid-cols-6 gap-2 pt-3 border-t border-slate-100 items-center">
+              <input value={newService.name_ar} onChange={(e) => setNewService({ ...newService, name_ar: e.target.value })}
+                placeholder="اسم خدمة جديدة" className="md:col-span-2 px-3 py-2 text-xs rounded-xl border border-slate-300" />
+              <select value={newService.section_id || String(catalogSections[0]?.id ?? '')}
+                onChange={(e) => setNewService({ ...newService, section_id: e.target.value })}
+                className="px-3 py-2 text-xs rounded-xl border border-slate-300 bg-white">
+                {catalogSections.map((section) => (
+                  <option key={section.id} value={String(section.id)}>{section.name_ar}</option>
+                ))}
+              </select>
+              <input value={newService.icon_key} onChange={(e) => setNewService({ ...newService, icon_key: e.target.value })}
+                placeholder="icon_key" dir="ltr" className="px-3 py-2 text-xs rounded-xl border border-slate-300" />
+              <label className="flex items-center gap-1.5 text-xs font-bold text-slate-700">
+                <input type="checkbox" checked={newService.warranty_allowed}
+                  onChange={(e) => setNewService({ ...newService, warranty_allowed: e.target.checked })} />
+                الضمان متاح
+              </label>
+              <button type="submit" className="px-3 py-2 rounded-xl bg-teal-600 text-white text-xs font-bold flex items-center justify-center gap-1 cursor-pointer">
+                <Plus className="w-4 h-4" /> إضافة خدمة
+              </button>
+            </form>
+          </div>
+        </div>
+      )}
+
+      {/* TAB 5: PROVIDER CONTRACT */}
+      {subTab === 'contract' && (
+        <div className="bg-white rounded-2xl border border-slate-200 p-4 space-y-3">
+          <div className="flex flex-wrap items-center justify-between gap-2">
+            <h3 className="text-sm font-black text-slate-900 flex items-center gap-2">
+              <FileSignature className="w-4 h-4 text-teal-600" /> عقد مقدم الخدمة
+            </h3>
+            {contractVersion && (
+              <span className="px-2.5 py-1 rounded-lg bg-amber-100 text-amber-800 text-[11px] font-bold">
+                النسخة الحالية: {contractVersion}
+              </span>
+            )}
+          </div>
+          <p className="text-xs text-slate-500 leading-relaxed">
+            ده النص اللي بيقرأه الصنايعي ويوافق عليه كإمضاء إلكتروني قبل ما يسجل. أي تعديل هنا بيعمل
+            نسخة جديدة تسري على اللي هيسجلوا بعد كده بس، والمسجلين الحاليين يفضلوا ملزمين بالنسخة اللي وافقوا عليها.
+          </p>
+          <textarea
+            value={contractText}
+            onChange={(e) => setContractText(e.target.value)}
+            rows={18}
+            placeholder="نص العقد…"
+            className="w-full px-3 py-2.5 text-sm leading-relaxed rounded-xl border border-slate-300"
+          />
+          <button
+            type="button"
+            disabled={contractSaving}
+            onClick={() => void handleSaveContract()}
+            className="px-4 py-2 rounded-xl bg-teal-600 hover:bg-teal-700 disabled:opacity-60 text-white text-xs font-bold cursor-pointer"
+          >
+            {contractSaving ? 'جاري الحفظ…' : 'حفظ كنسخة عقد جديدة'}
+          </button>
         </div>
       )}
     </div>

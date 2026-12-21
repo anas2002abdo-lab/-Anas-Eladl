@@ -81,6 +81,7 @@ import { CustomerAdminMainCategoriesModal } from './storefront/CustomerAdminMain
 import { PublicStoreWebPage } from './PublicStoreWebPage.tsx';
 import { CustomerRidesView } from './rides/CustomerRidesView.tsx';
 import { OtlobhaRecipesView } from './storefront/OtlobhaRecipesView.tsx';
+import { HomeServicesCustomerView } from './HomeServicesCustomerView.tsx';
 import { OtlobhaRewardsView } from './storefront/OtlobhaRewardsView.tsx';
 import type { SelectedRecipeCartItem } from './storefront/OtlobhaRecipeDetailView.tsx';
 import { OtlobhaSplashScreen } from './storefront/OtlobhaSplashScreen.tsx';
@@ -122,7 +123,7 @@ interface Props {
 }
 
 type BottomTab = 'home' | 'categories' | 'services' | 'offers' | 'cart' | 'profile';
-type ServiceSubView = 'hub' | 'stores' | 'pharmacy' | 'rides_parcels' | 'market' | 'recipes' | 'rewards';
+type ServiceSubView = 'hub' | 'stores' | 'pharmacy' | 'rides_parcels' | 'market' | 'recipes' | 'rewards' | 'home_services';
 
 const CUSTOMER_SESSION_KEY = 'otlobha_customer_email_session';
 
@@ -1416,7 +1417,7 @@ export const CustomerMobilePreview: React.FC<Props> = ({ lang, onNotify, onRefre
     }
     if (srv === 'home_services') {
       if (!checkServiceAvailableOrShowPause('home_services', 'اطلبها خدمات والصنايعية')) return;
-      openServiceView('hub');
+      openServiceView('home_services');
       return;
     }
     if (srv === 'pharmacy' || srv === 'market' || srv === 'stores' || srv === 'recipes') {
@@ -2202,7 +2203,7 @@ export const CustomerMobilePreview: React.FC<Props> = ({ lang, onNotify, onRefre
       boxClass: 'bg-emerald-700 text-white',
       onClick: () => {
         if (!checkServiceAvailableOrShowPause('home_services', 'اطلبها خدمات')) return;
-        openServiceView('hub');
+        openServiceView('home_services');
       },
     },
     {
@@ -3750,6 +3751,10 @@ export const CustomerMobilePreview: React.FC<Props> = ({ lang, onNotify, onRefre
                   })}
                 </div>
               )
+            )}
+
+            {serviceView === 'home_services' && (
+              <HomeServicesCustomerView onNotify={onNotify} onBack={() => setServiceView('hub')} />
             )}
 
             {serviceView === 'recipes' && (

@@ -8,6 +8,8 @@
 	<string>otlobha_customer</string>
 	<key>NSCameraUsageDescription</key>
 	<string>يحتاج تطبيق اطلبها إلى الكاميرا لتصوير الروشتة الطبية أو قائمة الطلبات أو منتجات السوق.</string>
+	<key>NSMicrophoneUsageDescription</key>
+	<string>يحتاج تطبيق اطلبها إلى الميكروفون لتسجيل شرح صوتي لمشكلة الخدمة والرسائل الصوتية مع الفني.</string>
 	<key>NSPhotoLibraryUsageDescription</key>
 	<string>يحتاج تطبيق اطلبها إلى معرض الصور لإرفاق صورة الروشتة أو إعلانات سوق اطلبها.</string>
 	<key>NSPhotoLibraryAddUsageDescription</key>

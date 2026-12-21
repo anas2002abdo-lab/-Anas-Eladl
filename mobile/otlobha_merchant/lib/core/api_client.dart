@@ -1184,6 +1184,39 @@ class MerchantApiClient {
     return [];
   }
 
+  /// Full services catalog (all sections + the 135 services) for provider
+  /// registration / profile editing. Includes hidden rows (is_active flag)
+  /// and warranty_allowed per service.
+  Future<Map<String, dynamic>> fetchHomeServicesCatalogAll() async {
+    final uri = Uri.parse('${MerchantAppConfig.normalizedBaseUrl}/api/home-services/catalog/all');
+    final res = await _sendWithRetry(() => http.get(uri, headers: const {'Accept': 'application/json'}));
+    final data = _decode(res);
+    if (data is Map) {
+      List<Map<String, dynamic>> rows(dynamic v) =>
+          v is List ? v.whereType<Map>().map((e) => Map<String, dynamic>.from(e)).toList() : [];
+      return {
+        'sections': rows(data['sections'] ?? data['categories']),
+        'services': rows(data['services']),
+      };
+    }
+    return {'sections': <Map<String, dynamic>>[], 'services': <Map<String, dynamic>>[]};
+  }
+
+  /// Current provider contract {version, text} shown before registration.
+  Future<Map<String, dynamic>> fetchHomeServicesContract() async {
+    final uri = Uri.parse('${MerchantAppConfig.normalizedBaseUrl}/api/home-services/contract');
+    final res = await _sendWithRetry(() => http.get(uri, headers: const {'Accept': 'application/json'}));
+    final data = _decode(res);
+    if (data is Map) {
+      final inner = data['contract'] is Map ? Map<String, dynamic>.from(data['contract'] as Map) : Map<String, dynamic>.from(data);
+      return {
+        'version': (inner['version'] ?? '').toString(),
+        'text': (inner['text'] ?? inner['contract_text'] ?? '').toString(),
+      };
+    }
+    return {'version': '', 'text': ''};
+  }
+
   Future<Map<String, dynamic>> registerServiceProvider(Map<String, dynamic> payload) async {
     final uri = Uri.parse('${MerchantAppConfig.normalizedBaseUrl}/api/service-providers/register');
     final res = await http
@@ -1248,6 +1281,48 @@ class MerchantApiClient {
         .patch(uri, headers: _headers(), body: jsonEncode(payload))
         .timeout(const Duration(seconds: 20)));
     return Map<String, dynamic>.from(_decode(res) as Map);
+  }
+
+  /// Reject an assigned service request (provider declines within the
+  /// 10-minute window); the server reassigns / notifies admin.
+  Future<Map<String, dynamic>> rejectServiceRequest(String id, {String? reason}) async {
+    final uri = Uri.parse(
+      '${MerchantAppConfig.normalizedBaseUrl}/api/home-services/requests/${Uri.encodeComponent(id)}/reject',
+    );
+    final res = await _authedRequest(() => http
+        .post(uri, headers: _headers(), body: jsonEncode({if (reason != null && reason.trim().isNotEmpty) 'reason': reason.trim()}))
+        .timeout(const Duration(seconds: 20)));
+    final data = _decode(res);
+    return data is Map ? Map<String, dynamic>.from(data) : <String, dynamic>{};
+  }
+
+  Future<List<Map<String, dynamic>>> fetchServiceRequestMessages(String id) async {
+    final uri = Uri.parse(
+      '${MerchantAppConfig.normalizedBaseUrl}/api/home-services/requests/${Uri.encodeComponent(id)}/messages',
+    );
+    final res = await _authedRequest(() => http.get(uri, headers: _headers()).timeout(const Duration(seconds: 20)));
+    final data = _decode(res);
+    if (data is Map && data['messages'] is List) {
+      return (data['messages'] as List).whereType<Map>().map((e) => Map<String, dynamic>.from(e)).toList();
+    }
+    if (data is List) {
+      return data.whereType<Map>().map((e) => Map<String, dynamic>.from(e)).toList();
+    }
+    return [];
+  }
+
+  /// type: text | image | voice | location | invoice | emergency.
+  /// Redundant field aliases are sent so the payload matches whichever
+  /// field names the server reads.
+  Future<Map<String, dynamic>> sendServiceRequestMessage(String id, Map<String, dynamic> payload) async {
+    final uri = Uri.parse(
+      '${MerchantAppConfig.normalizedBaseUrl}/api/home-services/requests/${Uri.encodeComponent(id)}/messages',
+    );
+    final res = await _authedRequest(() => http
+        .post(uri, headers: _headers(), body: jsonEncode(payload))
+        .timeout(const Duration(seconds: 40)));
+    final data = _decode(res);
+    return data is Map ? Map<String, dynamic>.from(data) : <String, dynamic>{};
   }
 
   Future<Map<String, dynamic>> fetchOrderInvoice(String orderId) async {
