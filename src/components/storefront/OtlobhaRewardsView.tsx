@@ -21,6 +21,7 @@ import {
 } from 'lucide-react';
 import { api } from '../../lib/api';
 import { RadarChallengeCard } from './RadarChallengeCard';
+import { ScratchCouponCard } from './ScratchCouponCard';
 
 interface OtlobhaRewardsViewProps {
   isLoggedIn: boolean;
@@ -418,6 +419,7 @@ export const OtlobhaRewardsView: React.FC<OtlobhaRewardsViewProps> = ({
       </div>
 
       <RadarChallengeCard onAnswered={() => void loadRewards()} />
+      <ScratchCouponCard onKeysChanged={() => void loadRewards()} />
 
       {/* Navigation Tabs */}
       <div className="bg-white border-b border-slate-200 px-3 py-2 flex gap-2 sticky top-[61px] z-10">

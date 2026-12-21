@@ -2,6 +2,7 @@ import 'dart:math' as math;
 import 'package:flutter/material.dart';
 import 'package:flutter/services.dart';
 import '../core/api_client.dart';
+import 'scratch_coupon_tab.dart';
 
 class RewardsScreen extends StatefulWidget {
   final OtlobhaCustomerApi api;
@@ -28,7 +29,7 @@ class _RewardsScreenState extends State<RewardsScreen> with TickerProviderStateM
   bool _disabled = false;
   String? _error;
   Map<String, dynamic> _data = const {};
-  int _tabIndex = 0; // 0: الصناديق | 1: مكافآتي | 2: المفاتيح
+  int _tabIndex = 0; // 0: الصناديق | 1: كوبون الخدش | 2: مكافآتي | 3: المفاتيح
   String _selectedBoxId = '';
   bool _isOpening = false;
   Map<String, dynamic>? _revealedOpening;
@@ -61,11 +62,13 @@ class _RewardsScreenState extends State<RewardsScreen> with TickerProviderStateM
     super.dispose();
   }
 
-  Future<void> _load() async {
-    setState(() {
-      _loading = true;
-      _error = null;
-    });
+  Future<void> _load({bool quiet = false}) async {
+    if (!quiet) {
+      setState(() {
+        _loading = true;
+        _error = null;
+      });
+    }
     try {
       final radar = await widget.api.getMyRadarChallenge();
       if (mounted && radar['enabled'] == true && radar['challenge'] is Map) {
@@ -214,7 +217,7 @@ class _RewardsScreenState extends State<RewardsScreen> with TickerProviderStateM
 
     await _load();
     if (mounted) {
-      setState(() => _tabIndex = 1);
+      setState(() => _tabIndex = 2);
       ScaffoldMessenger.of(context).showSnackBar(
         const SnackBar(content: Text('تم حفظ الجائزة في قسم «مكافآتي» بنجاح')),
       );
@@ -320,10 +323,12 @@ class _RewardsScreenState extends State<RewardsScreen> with TickerProviderStateM
                         child: Row(
                           children: [
                             _buildTabBtn(0, 'الصناديق', Icons.card_giftcard_rounded),
-                            const SizedBox(width: 8),
-                            _buildTabBtn(1, 'مكافآتي ($availableRewardsCount)', Icons.confirmation_number_rounded),
-                            const SizedBox(width: 8),
-                            _buildTabBtn(2, 'المفاتيح', Icons.history_rounded),
+                            const SizedBox(width: 6),
+                            _buildTabBtn(1, 'كوبون الخدش', Icons.confirmation_number_rounded),
+                            const SizedBox(width: 6),
+                            _buildTabBtn(2, 'مكافآتي ($availableRewardsCount)', Icons.redeem_rounded),
+                            const SizedBox(width: 6),
+                            _buildTabBtn(3, 'المفاتيح', Icons.history_rounded),
                           ],
                         ),
                       ),
@@ -346,8 +351,18 @@ class _RewardsScreenState extends State<RewardsScreen> with TickerProviderStateM
                           child: _tabIndex == 0
                               ? _buildChestsTab(selectedBox, boxes, availableKeys, settings)
                               : _tabIndex == 1
-                                  ? _buildMyRewardsTab(myRewards)
-                                  : _buildKeyHistoryTab(account, keyHistory),
+                                  ? ScratchCouponTab(
+                                      api: widget.api,
+                                      isGuest: widget.isGuest,
+                                      onRequireAuth: widget.onRequireAuth,
+                                      onKeysChanged: () {
+                                        widget.onDataChanged?.call();
+                                        _load(quiet: true);
+                                      },
+                                    )
+                                  : _tabIndex == 2
+                                      ? _buildMyRewardsTab(myRewards)
+                                      : _buildKeyHistoryTab(account, keyHistory),
                         ),
                       ),
                     ],

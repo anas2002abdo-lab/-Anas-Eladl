@@ -2764,6 +2764,39 @@ class OtlobhaCustomerApi {
     return _decode(res, endpointHint: '/api/radar/me');
   }
 
+  // «كوبون الخدش»: coupons merged into افتحها keys.
+  Future<Map<String, dynamic>> getMyScratchCoupons() async {
+    final res = await _sendWithAuth(
+      (h) => http.get(_apiUri('/api/rewards/scratch/me'), headers: h),
+    );
+    return _decode(res, endpointHint: '/api/rewards/scratch/me');
+  }
+
+  Future<Map<String, dynamic>> issueScratchCoupon() async {
+    final res = await _sendWithAuth(
+      (h) => http.post(
+        _apiUri('/api/rewards/scratch/issue'),
+        headers: h,
+        body: jsonEncode({}),
+      ),
+      json: true,
+    );
+    return _decode(res, endpointHint: '/api/rewards/scratch/issue');
+  }
+
+  Future<Map<String, dynamic>> revealScratchCoupon(String cardId) async {
+    final enc = Uri.encodeComponent(cardId);
+    final res = await _sendWithAuth(
+      (h) => http.post(
+        _apiUri('/api/rewards/scratch/$enc/reveal'),
+        headers: h,
+        body: jsonEncode({}),
+      ),
+      json: true,
+    );
+    return _decode(res, endpointHint: '/api/rewards/scratch/$cardId/reveal');
+  }
+
   Future<Map<String, dynamic>> answerRadarChallenge(String challengeId, bool hasOrder) async {
     final enc = Uri.encodeComponent(challengeId);
     final res = await _sendWithAuth(

@@ -80,6 +80,7 @@ import {
   handleOrderCancelledForRewards,
 } from './src/server/rewardsSystem.ts';
 import { registerRadarRoutes } from './src/server/radarSystem.ts';
+import { registerScratchCouponRoutes, personalCouponError } from './src/server/scratchCouponSystem.ts';
 import {
   registerAbandonedCartRoutes,
   peekAbandonedCartDiscount,
@@ -4654,6 +4655,10 @@ app.post('/api/orders', allowAnyUserOrGuest, (req, res) => {
     if (!coupon) {
       return res.status(400).json({ error: 'كود الخصم غير صالح أو غير مفعل' });
     }
+    const personalErr = personalCouponError(coupon, req.auth?.role === 'customer' ? String(req.auth.id) : null);
+    if (personalErr) {
+      return res.status(400).json({ error: personalErr });
+    }
     if (Number(coupon.used_count || 0) >= Number(coupon.usage_limit_total || 0)) {
       return res.status(400).json({ error: 'تم استنفاد الحد الأقصى لاستخدام كود الخصم' });
     }
@@ -5349,6 +5354,10 @@ function handleBundleOrder(req: express.Request, res: express.Response) {
       .get(cleanCouponCode) as Record<string, unknown> | undefined;
     if (!coupon) {
       return res.status(400).json({ error: 'كود الخصم غير صالح أو غير مفعل' });
+    }
+    const personalErr = personalCouponError(coupon, req.auth?.role === 'customer' ? String(req.auth.id) : null);
+    if (personalErr) {
+      return res.status(400).json({ error: personalErr });
     }
     if (Number(coupon.used_count || 0) >= Number(coupon.usage_limit_total || 0)) {
       return res.status(400).json({ error: 'تم استنفاد الحد الأقصى لاستخدام كود الخصم' });
@@ -15714,6 +15723,9 @@ app.post('/api/mobile/coupons/validate', (req, res) => {
     | Record<string, unknown>
     | undefined;
   if (!c) return res.status(404).json({ error: 'كود الخصم غير صالح أو منتهي' });
+  const validateActor = optionalAuth(req);
+  const personalErr = personalCouponError(c, validateActor?.role === 'customer' ? String(validateActor.id) : null);
+  if (personalErr) return res.status(400).json({ error: personalErr });
   const services = JSON.parse(String(c.applicable_services_json || '[]')) as string[];
   if (service_type && services.length > 0 && !services.includes(String(service_type))) {
     return res.status(400).json({ error: 'هذا الكوبون لا ينطبق على هذه الخدمة' });
@@ -17369,6 +17381,9 @@ registerRadarRoutes(app, { enqueueSystemPushNotification });
 
 // Register «السلة المتروكة» (saved cart + reminders + one-time discount)
 registerAbandonedCartRoutes(app, { enqueueSystemPushNotification });
+
+// Register «كوبون الخدش» (coupons merged into افتحها keys)
+registerScratchCouponRoutes(app);
 
 // Register Platform Main Categories & Store Internal Categories System
 registerMainCategoriesRoutes(app);
