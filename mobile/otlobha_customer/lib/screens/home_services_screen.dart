@@ -11,7 +11,7 @@ import '../widgets/service_voice.dart';
 import 'home_service_chat_screen.dart';
 
 /// قسم خدمات «اطلبها» (135 خدمة): بحث + أقسام + مربعات خدمات،
-/// والخدمة بلا فني متاح لا تظهر أصلًا (السيرفر بيخفيها من الكتالوج).
+/// وكل الخدمات المفعّلة من الإدارة بتظهر حتى لو مفيهاش فني لسه.
 /// ضغط الخدمة يفتح مقدميها مرتبين بالأقرب، والطلب بشرح نصي وريكورد وصور وموقع.
 class HomeServicesScreen extends StatefulWidget {
   final OtlobhaCustomerApi api;
@@ -1350,7 +1350,7 @@ class _HomeServicesScreenState extends State<HomeServicesScreen>
                   ),
                   const SizedBox(height: 4),
                   Text(
-                    'الخدمات بتظهر هنا أول ما يتوفر فني متاح لها. جرّب بعد شوية أو ابحث عن خدمة تانية.',
+                    'جرّب بحث تاني أو ارجع بعد شوية.',
                     textAlign: TextAlign.center,
                     style: TextStyle(fontSize: 12, color: Colors.grey.shade600),
                   ),
