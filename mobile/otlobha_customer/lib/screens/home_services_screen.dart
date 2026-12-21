@@ -1354,10 +1354,13 @@ class _HomeServicesScreenState extends State<HomeServicesScreen>
             onSubmitted: (_) => _reloadCatalogOnly(),
           ),
           const SizedBox(height: 12),
+          // الأقسام خط أفقي واحد قابل للسحب شبه الأول، مش مكدسة تحت بعض.
           SizedBox(
             height: 44,
             child: ListView(
               scrollDirection: Axis.horizontal,
+              physics: const BouncingScrollPhysics(),
+              clipBehavior: Clip.none,
               children: [
                 _buildSectionChip('all', 'الكل', Icons.apps_rounded),
                 ..._sections.map((section) => _buildSectionChip(

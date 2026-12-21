@@ -151,9 +151,9 @@ const SERVICE_ICONS: Record<string, any> = {
   henna: PenTool,
   content_cut: Scissors,
 };
-const ServiceIcon = ({ iconKey }: { iconKey?: string }) => {
+const ServiceIcon = ({ iconKey, className = 'w-6 h-6' }: { iconKey?: string; className?: string }) => {
   const Icon = SERVICE_ICONS[String(iconKey || '').toLowerCase()] || Wrench;
-  return <Icon className="w-6 h-6" />;
+  return <Icon className={className} />;
 };
 
 // قسم خدمات اطلبها (135): مربعات برسومات وألوان المنصة، مقدمين بالأقرب،
@@ -174,6 +174,7 @@ const fileToDataUrl = (f: File) => new Promise<string>((resolve, reject) => {
 
 export const HomeServicesCustomerView: React.FC<{ onNotify: (m: string) => void; onBack: () => void }> = ({ onNotify, onBack }) => {
   const [sections, setSections] = useState<any[]>([]);
+  const [selectedSectionId, setSelectedSectionId] = useState<string>('all');
   const [q, setQ] = useState('');
   const [coords, setCoords] = useState<{ lat: number; lng: number } | null>(null);
   const [service, setService] = useState<any | null>(null);
@@ -285,7 +286,35 @@ export const HomeServicesCustomerView: React.FC<{ onNotify: (m: string) => void;
         <input value={q} onChange={(e) => setQ(e.target.value)} placeholder="بحث عن خدمة" className="flex-1 outline-none text-sm" />
       </label>
 
-      {!service && sections.map((sec) => (
+      {!service && sections.length > 0 && (
+        <div
+          className="flex flex-nowrap gap-2 overflow-x-auto pb-2 -mx-1 px-1 snap-x"
+          style={{ scrollbarWidth: 'none', WebkitOverflowScrolling: 'touch' }}
+          aria-label="أقسام الخدمات"
+        >
+          <button
+            onClick={() => setSelectedSectionId('all')}
+            className={`snap-start shrink-0 inline-flex items-center gap-1.5 rounded-full border px-4 py-2 text-xs font-extrabold transition-all ${selectedSectionId === 'all' ? 'bg-[#8A5A44] border-[#8A5A44] text-white' : 'bg-white border-[#EAD9BE] text-[#6B4A3A]'}`}
+          >
+            <LayoutGrid className="w-4 h-4" />
+            الكل
+          </button>
+          {sections.map((sec) => (
+            <button
+              key={sec.id}
+              onClick={() => setSelectedSectionId(String(sec.id))}
+              className={`snap-start shrink-0 inline-flex items-center gap-1.5 rounded-full border px-4 py-2 text-xs font-extrabold whitespace-nowrap transition-all ${selectedSectionId === String(sec.id) ? 'bg-[#8A5A44] border-[#8A5A44] text-white' : 'bg-white border-[#EAD9BE] text-[#6B4A3A]'}`}
+            >
+              <ServiceIcon iconKey={sec.icon_key} className="w-4 h-4" />
+              {sec.name_ar}
+            </button>
+          ))}
+        </div>
+      )}
+
+      {!service && sections
+        .filter((sec) => selectedSectionId === 'all' || String(sec.id) === selectedSectionId)
+        .map((sec) => (
         <div key={sec.id}>
           <h4 className="font-extrabold mb-2">{sec.name_ar}</h4>
           <div className="grid grid-cols-3 sm:grid-cols-4 lg:grid-cols-6 gap-3">
