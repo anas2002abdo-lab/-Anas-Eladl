@@ -3746,7 +3746,9 @@ export const CustomerMobilePreview: React.FC<Props> = ({ lang, onNotify, onRefre
                 onNotify={onNotify}
                 onConfigChanged={() => void refreshRewardsPublicConfig()}
                 onUseRewardNow={(rw) => {
-                  if (rw?.id) setSelectedRewardId(String(rw.id));
+                  if (rw?.source_type === 'scratch_coupon' && rw?.coupon_code) {
+                    setCouponCode(String(rw.coupon_code));
+                  } else if (rw?.id) setSelectedRewardId(String(rw.id));
                   if (cartTotalQty > 0) {
                     setTab('cart');
                   } else {

@@ -1315,6 +1315,103 @@ function computeExpiresAt(prize: Record<string, unknown>): string | null {
   return candidateTs !== null ? new Date(candidateTs).toISOString() : null;
 }
 
+
+/**
+ * Scratch-coupon gifts («كوبون الخدش») belong in «مكافآتي» next to box
+ * prizes. They live in scratch_coupon_cards (owned by scratchCouponSystem,
+ * which imports this module — hence the direct guarded query here instead
+ * of an import cycle). Every card the customer actually scratched shows up
+ * until its gift code is used or expires; unscratched cards stay hidden so
+ * the prize is never revealed early.
+ */
+export function scratchGiftRewards(customerId: string): Array<Record<string, unknown>> {
+  const table = db
+    .prepare("SELECT name FROM sqlite_master WHERE type = 'table' AND name = 'scratch_coupon_cards'")
+    .get() as { name?: string } | undefined;
+  if (!table?.name) return [];
+  const nowIso = new Date().toISOString();
+  // Expire scratched gifts whose validity passed (coupon deactivated too).
+  const stale = db
+    .prepare(
+      `SELECT id, coupon_id FROM scratch_coupon_cards
+        WHERE customer_id = ? AND status = 'scratched'
+          AND expires_at IS NOT NULL AND expires_at < ?`
+    )
+    .all(customerId, nowIso) as Array<{ id: string; coupon_id: string | null }>;
+  for (const row of stale) {
+    db.prepare(`UPDATE scratch_coupon_cards SET status = 'expired' WHERE id = ?`).run(row.id);
+    if (row.coupon_id) db.prepare('UPDATE coupons SET is_active = 0 WHERE id = ?').run(row.coupon_id);
+  }
+  const rows = db
+    .prepare(
+      `SELECT sc.*, c.used_count AS coupon_used_count, c.is_shareable AS coupon_shareable
+         FROM scratch_coupon_cards sc
+         LEFT JOIN coupons c ON c.id = sc.coupon_id
+        WHERE sc.customer_id = ? AND sc.scratched_at IS NOT NULL
+        ORDER BY sc.scratched_at DESC
+        LIMIT 60`
+    )
+    .all(customerId) as Array<Record<string, unknown>>;
+  return rows.map((r) => {
+    const used = Number(r.coupon_used_count || 0) > 0;
+    const expired =
+      String(r.status) === 'expired' ||
+      (r.expires_at ? Date.parse(String(r.expires_at)) < Date.now() : false);
+    const shareable = Number(r.coupon_shareable || 0) === 1;
+    return {
+      id: `scratch_${String(r.id)}`,
+      customer_id: customerId,
+      source_type: 'scratch_coupon',
+      reward_name_ar: String(r.prize_name_ar || 'هدية كوبون الخدش'),
+      reward_description_ar: 'هدية من كوبون الخدش في افتحها 🎟️',
+      reward_image_url: '',
+      reward_type: String(r.discount_type) === 'percentage' ? 'percent_discount' : 'fixed_discount',
+      value_type: String(r.discount_type) === 'percentage' ? 'percent' : 'fixed',
+      discount_value: Number(r.discount_value || 0),
+      max_discount_cap: Number(r.max_discount || 0),
+      merchant_id: null,
+      merchant_name_ar: null,
+      product_id: null,
+      linked_product_name_ar: null,
+      gift_item_name_ar: '',
+      upgrade_label_ar: '',
+      min_order_amount: Number(r.min_order_amount || 0),
+      allow_stacking_with_coupons: false,
+      auto_apply: false,
+      terms_ar: shareable
+        ? 'استخدم رمز الهدية وانت بتأكد طلبك، أو ابعته لصاحبك — الرمز بيشتغل مرة واحدة بس.'
+        : 'استخدم رمز الهدية وانت بتأكد طلبك — الرمز بيشتغل مرة واحدة بس.',
+      status: used ? 'used' : expired ? 'expired' : 'available',
+      approval_status: 'approved',
+      coupon_code: String(r.coupon_code || ''),
+      shareable,
+      expires_at: r.expires_at ? String(r.expires_at) : null,
+      issued_at: String(r.scratched_at || r.issued_at || ''),
+    };
+  });
+}
+
+/** Box prizes + scratch gifts, available first, newest first — «مكافآتي». */
+export function listMyRewards(customerId: string): Array<Record<string, unknown>> {
+  expireStaleCustomerRewards(customerId);
+  const boxRewards = db
+    .prepare(
+      `SELECT cr.*, m.business_name_ar as merchant_name_ar, p.name_ar as linked_product_name_ar
+       FROM customer_rewards cr
+       LEFT JOIN merchants m ON m.id = cr.merchant_id
+       LEFT JOIN products p ON p.id = cr.product_id
+       WHERE cr.customer_id = ?
+       ORDER BY cr.issued_at DESC
+       LIMIT 60`
+    )
+    .all(customerId) as Array<Record<string, unknown>>;
+  const rank = (r: Record<string, unknown>) =>
+    r.status === 'available' ? 0 : r.status === 'reserved' ? 1 : r.status === 'used' ? 2 : 3;
+  return [...boxRewards, ...scratchGiftRewards(customerId)]
+    .sort((a, b) => rank(a) - rank(b) || String(b.issued_at || '').localeCompare(String(a.issued_at || '')))
+    .slice(0, 60);
+}
+
 export function registerRewardsRoutes(app: Express, deps: RewardsPushDispatcher): void {
   pushDispatcher = deps;
   initRewardsTables();
@@ -1363,7 +1460,9 @@ export function registerRewardsRoutes(app: Express, deps: RewardsPushDispatcher)
       const rwCnt = db
         .prepare("SELECT COUNT(*) as c FROM customer_rewards WHERE customer_id = ? AND status = 'available' AND approval_status = 'approved'")
         .get(customerId) as { c: number } | undefined;
-      availableRewardsCount = Number(rwCnt?.c || 0);
+      availableRewardsCount =
+        Number(rwCnt?.c || 0) +
+        scratchGiftRewards(customerId).filter((r) => r.status === 'available').length;
       const pendingRow = db
         .prepare('SELECT id FROM reward_box_openings WHERE customer_id = ? AND reveal_acknowledged = 0 LIMIT 1')
         .get(customerId) as { id?: string } | undefined;
@@ -1446,23 +1545,12 @@ export function registerRewardsRoutes(app: Express, deps: RewardsPushDispatcher)
       });
     }
 
-    expireStaleCustomerRewards(customerId);
     const account = ensureCustomerRewardAccount(customerId);
     const serializedBoxes = allBoxes
       .map((b) => serializeBoxWithPrizes(b, customerId, Number(account.available_keys || 0)))
       .filter((b) => b.effectively_available);
 
-    const myRewards = db
-      .prepare(
-        `SELECT cr.*, m.business_name_ar as merchant_name_ar, p.name_ar as linked_product_name_ar
-         FROM customer_rewards cr
-         LEFT JOIN merchants m ON m.id = cr.merchant_id
-         LEFT JOIN products p ON p.id = cr.product_id
-         WHERE cr.customer_id = ?
-         ORDER BY CASE cr.status WHEN 'available' THEN 0 WHEN 'reserved' THEN 1 WHEN 'used' THEN 2 ELSE 3 END, cr.issued_at DESC
-         LIMIT 60`
-      )
-      .all(customerId) as Array<Record<string, unknown>>;
+    const myRewards = listMyRewards(customerId);
 
     // Unacknowledged opening (if customer closed app mid-reveal, shows the exact saved prize without re-rolling!)
     const pendingReveal = db

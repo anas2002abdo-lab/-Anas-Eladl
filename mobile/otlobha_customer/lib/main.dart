@@ -1820,9 +1820,14 @@ class _CustomerShellState extends State<CustomerShell> with WidgetsBindingObserv
           onRequireAuth: _openAuthFromGuest,
           onDataChanged: _refreshRewardsConfig,
           onUseRewardNow: (reward) {
-            final rid = '${reward['id'] ?? ''}';
-            if (rid.isNotEmpty) {
-              setState(() => _selectedRewardId = rid);
+            final giftCode = '${reward['coupon_code'] ?? ''}';
+            if ('${reward['source_type'] ?? ''}' == 'scratch_coupon' && giftCode.isNotEmpty) {
+              setState(() => _couponCode = giftCode);
+            } else {
+              final rid = '${reward['id'] ?? ''}';
+              if (rid.isNotEmpty) {
+                setState(() => _selectedRewardId = rid);
+              }
             }
             if (_quickCart.isNotEmpty) {
               _switchTab(3);

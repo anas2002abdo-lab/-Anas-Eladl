@@ -4,7 +4,7 @@
 // Run: OTLOBHA_DB_PATH=/tmp/otlobha-scratch-test.db npx tsx tests/scratch-coupons.ts
 import assert from 'node:assert';
 import { db, initDatabase } from '../src/server/db.ts';
-import { initRewardsTables } from '../src/server/rewardsSystem.ts';
+import { initRewardsTables, listMyRewards } from '../src/server/rewardsSystem.ts';
 import {
   initScratchCouponTables,
   getScratchSettings,
@@ -68,6 +68,19 @@ assert.equal(revealedAgain.prize!.coupon_code, revealed.prize!.coupon_code);
 // must sign in first.
 assert.equal(revealed.prize!.shareable, true);
 assert.equal(revealed.prize!.added_to_rewards, true);
+
+// The scratched gift must actually appear in «مكافآتي» (my_rewards),
+// available with its code, until used or expired.
+const myRewards = listMyRewards('cust_scratch');
+const gift = myRewards.find((r) => r.source_type === 'scratch_coupon');
+assert.ok(gift, 'scratch gift must be listed in my_rewards');
+assert.equal(gift!.status, 'available');
+assert.equal(gift!.coupon_code, revealed.prize!.coupon_code);
+assert.equal(gift!.approval_status, 'approved');
+assert.ok(Number(gift!.discount_value) > 0);
+assert.ok(gift!.expires_at, 'gift keeps its expiry in my_rewards');
+// Other customers do not see it.
+assert.equal(listMyRewards('cust_other').filter((r) => r.source_type === 'scratch_coupon').length, 0);
 assert.equal(personalCouponError(couponAfter, 'cust_scratch'), null);
 assert.equal(personalCouponError(couponAfter, 'cust_other'), null, 'friend can redeem shared gift');
 assert.ok(personalCouponError(couponAfter, null), 'guest must sign in');
@@ -113,5 +126,27 @@ db.prepare('UPDATE scratch_coupon_cards SET expires_at = ? WHERE id = ?').run(
 assert.throws(() => revealScratchCard('cust_cap', expCard.id), /CARD_EXPIRED/);
 const listed = listScratchCards('cust_cap');
 assert.equal(listed.find((c) => c.id === expCard.id)?.status, 'expired');
+// Unscratched cards never leak into «مكافآتي» (prize stays hidden).
+assert.equal(
+  listMyRewards('cust_scratch').filter((r) => r.source_type === 'scratch_coupon').length,
+  1,
+  'only the scratched gift shows in my_rewards, unscratched cards stay hidden'
+);
+// Once the gift code is redeemed it moves to used in «مكافآتي».
+db.prepare('UPDATE coupons SET used_count = 1 WHERE id = ?').run(String(cardRow.coupon_id));
+assert.equal(
+  listMyRewards('cust_scratch').find((r) => r.source_type === 'scratch_coupon')?.status,
+  'used'
+);
+// A scratched gift past its validity shows expired, not available.
+db.prepare('UPDATE coupons SET used_count = 0 WHERE id = ?').run(String(cardRow.coupon_id));
+db.prepare('UPDATE scratch_coupon_cards SET expires_at = ? WHERE id = ?').run(
+  new Date(Date.now() - 1000).toISOString(),
+  card.id
+);
+assert.equal(
+  listMyRewards('cust_scratch').find((r) => r.source_type === 'scratch_coupon')?.status,
+  'expired'
+);
 
 console.log('scratch-coupons: ALL PASS');
