@@ -339,7 +339,8 @@ export function initHomeServicesTables() {
     );
   `);
 
-  // Seed the approved 135-service catalog (cars section hidden per أنس).
+  // Seed the approved services catalog (134 after removing taxi only;
+  // the cars/motorcycles/tuk-tuk section stays visible per أنس).
   const seedSection = db.prepare(`
     INSERT OR IGNORE INTO home_service_categories
       (id, slug, name_ar, name_en, icon_key, description_ar, is_active, sort_order, catalog_kind)
@@ -354,6 +355,17 @@ export function initHomeServicesTables() {
     for (const svc of section.services) {
       seedService.run(svc.id, section.id, svc.name_ar, svc.icon_key, section.is_active, svc.sort_order);
     }
+  }
+  // One-time upgrade for databases seeded while the cars section was
+  // hidden: show the section and its services, delete taxi only. The flag
+  // keeps later admin show/hide choices from being overridden on restart.
+  const carsShownRow = db.prepare("SELECT value FROM home_services_settings WHERE key = 'cars_section_shown_taxi_removed_v1'").get() as { value: string } | undefined;
+  if (!carsShownRow) {
+    db.prepare("UPDATE home_service_categories SET is_active = 1, updated_at = datetime('now') WHERE id = 'hsec_cars_motorcycles'").run();
+    db.prepare("UPDATE home_services_catalog SET is_active = 1, updated_at = datetime('now') WHERE section_id = 'hsec_cars_motorcycles' AND id != 'hsvc_175'").run();
+    db.prepare("DELETE FROM service_provider_services WHERE service_id = 'hsvc_175'").run();
+    db.prepare("DELETE FROM home_services_catalog WHERE id = 'hsvc_175'").run();
+    db.prepare("INSERT INTO home_services_settings (key, value) VALUES ('cars_section_shown_taxi_removed_v1', '1')").run();
   }
   const contractRow = db.prepare("SELECT value FROM home_services_settings WHERE key = 'contract_text'").get() as { value: string } | undefined;
   if (!contractRow) {

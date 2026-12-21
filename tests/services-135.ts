@@ -15,9 +15,13 @@ ensureCommissionSchema();
 initHomeServicesTables();
 
 const total = (db.prepare('SELECT COUNT(*) c FROM home_services_catalog').get() as any).c;
-assert(total === 135, `catalog has 135 services (got ${total})`);
+assert(total === 134, `catalog has 134 services after removing taxi only (got ${total})`);
 const cars = db.prepare("SELECT is_active FROM home_service_categories WHERE slug='cars_motorcycles'").get() as any;
-assert(Number(cars.is_active) === 0, 'cars section hidden (delivery service covers it)');
+assert(Number(cars.is_active) === 1, 'cars section visible as أنس edited it');
+const carServices = db.prepare("SELECT COUNT(*) c, SUM(is_active) active FROM home_services_catalog WHERE section_id='hsec_cars_motorcycles'").get() as any;
+assert(Number(carServices.c) === 31 && Number(carServices.active) === 31, '31 car services remain, all active');
+const taxi = db.prepare("SELECT id FROM home_services_catalog WHERE id='hsvc_175'").get() as any;
+assert(!taxi, 'taxi service removed');
 
 // Capture routes without a real HTTP server; auth is injected per call.
 const routes = new Map<string, Function>();
