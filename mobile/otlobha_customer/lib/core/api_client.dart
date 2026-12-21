@@ -1364,11 +1364,45 @@ class OtlobhaCustomerApi {
     return list.whereType<Map>().map((e) => Map<String, dynamic>.from(e)).toList();
   }
 
-  Future<List<Map<String, dynamic>>> getHomeServiceProviders({String? categoryId, String? query}) async {
+  /// كتالوج قسم الخدمات (135): أقسام وجواها خدمات، والخدمة بلا فني متاح لا تظهر أصلًا من السيرفر.
+  /// يرجع قائمة أقسام: [{id, name_ar, icon_key, services: [{id, name_ar, icon_key,
+  /// providers_count, nearest_distance_km, warranty_allowed}]}]
+  Future<List<Map<String, dynamic>>> getHomeServicesCatalog({
+    double? lat,
+    double? lng,
+    String? query,
+  }) async {
+    final qp = <String, String>{};
+    if (lat != null) qp['lat'] = lat.toString();
+    if (lng != null) qp['lng'] = lng.toString();
+    if (query != null && query.trim().isNotEmpty) qp['q'] = query.trim();
+    final res = await _sendWithAuth(
+      (h) => http.get(
+        _apiUri('/api/home-services/catalog', queryParameters: qp.isEmpty ? null : qp),
+        headers: h,
+      ),
+    );
+    final decoded = _decode(res, endpointHint: '/api/home-services/catalog');
+    final list = (decoded['sections'] as List?) ?? [];
+    return list.whereType<Map>().map((e) => Map<String, dynamic>.from(e)).toList();
+  }
+
+  Future<List<Map<String, dynamic>>> getHomeServiceProviders({
+    String? categoryId,
+    String? query,
+    String? serviceId,
+    double? lat,
+    double? lng,
+  }) async {
     final qp = <String, String>{};
     if (categoryId != null && categoryId.isNotEmpty && categoryId != 'all') {
       qp['category_id'] = categoryId;
     }
+    if (serviceId != null && serviceId.isNotEmpty) {
+      qp['service_id'] = serviceId;
+    }
+    if (lat != null) qp['lat'] = lat.toString();
+    if (lng != null) qp['lng'] = lng.toString();
     if (query != null && query.trim().isNotEmpty) {
       qp['q'] = query.trim();
     }
@@ -1446,6 +1480,36 @@ class OtlobhaCustomerApi {
       json: true,
     );
     return _decode(res, endpointHint: '/api/home-services/requests/$id/cancel');
+  }
+
+  /// رسائل شات طلب خدمة: [{type, body, media_url, lat, lng, metadata, sender_role, ...}]
+  Future<List<Map<String, dynamic>>> getHomeServiceRequestMessages(String requestId) async {
+    final res = await _sendWithAuth(
+      (h) => http.get(
+        _apiUri('/api/home-services/requests/${Uri.encodeComponent(requestId)}/messages'),
+        headers: h,
+      ),
+    );
+    final decoded = _decode(res, endpointHint: '/api/home-services/requests/$requestId/messages');
+    final list = (decoded['messages'] as List?) ?? (decoded['items'] as List?) ?? [];
+    return list.whereType<Map>().map((e) => Map<String, dynamic>.from(e)).toList();
+  }
+
+  /// إرسال رسالة شات طلب خدمة. payload: {type: text|image|voice|emergency, body, media_data_url}
+  Future<Map<String, dynamic>> sendHomeServiceRequestMessage(
+    String requestId,
+    Map<String, dynamic> payload,
+  ) async {
+    final res = await _sendWithAuth(
+      (h) => http.post(
+        _apiUri('/api/home-services/requests/${Uri.encodeComponent(requestId)}/messages'),
+        headers: h,
+        body: jsonEncode(payload),
+      ),
+      json: true,
+      timeout: _uploadTimeout,
+    );
+    return _decode(res, endpointHint: '/api/home-services/requests/$requestId/messages');
   }
 
   Future<Map<String, dynamic>> createMarketListing(Map<String, dynamic> payload) async {

@@ -1,0 +1,160 @@
+// Services 135: catalog seed, contract-gated registration, nearest providers,
+// hidden service with no available provider, voice + location question,
+// 10-minute offer / refusal reassignment + admin alert, chat (coordinates,
+// invoice, emergency), warranty set by provider, contract edit binding only
+// new registrants.
+// Run: OTLOBHA_DB_PATH=/tmp/otlobha-services135-test.db bun tests/services-135.ts
+import { db, initDatabase } from '../src/server/db.ts';
+import { ensureCommissionSchema } from '../src/server/commissionSystem.ts';
+import { getProviderContract, initHomeServicesTables, registerHomeServicesRoutes } from '../src/server/homeServicesSystem.ts';
+
+function assert(cond: boolean, msg: string) { if (!cond) throw new Error(msg); }
+
+initDatabase();
+ensureCommissionSchema();
+initHomeServicesTables();
+
+const total = (db.prepare('SELECT COUNT(*) c FROM home_services_catalog').get() as any).c;
+assert(total === 135, `catalog has 135 services (got ${total})`);
+const cars = db.prepare("SELECT is_active FROM home_service_categories WHERE slug='cars_motorcycles'").get() as any;
+assert(Number(cars.is_active) === 0, 'cars section hidden (delivery service covers it)');
+
+// Capture routes without a real HTTP server; auth is injected per call.
+const routes = new Map<string, Function>();
+const app: any = {};
+for (const method of ['get', 'post', 'put', 'patch']) {
+  app[method] = (path: string, ...handlers: Function[]) => routes.set(`${method.toUpperCase()} ${path}`, handlers[handlers.length - 1]);
+}
+const pushes: any[] = [];
+registerHomeServicesRoutes(app, { enqueueSystemPushNotification: (p: any) => pushes.push(p) });
+
+async function call(method: string, path: string, opts: any = {}) {
+  const handler = routes.get(`${method} ${path}`);
+  assert(!!handler, `route ${method} ${path} exists`);
+  const req: any = { params: opts.params || {}, query: opts.query || {}, body: opts.body || {}, auth: opts.auth, headers: {} };
+  let status = 200; let payload: any = null;
+  const res: any = {
+    status(c: number) { status = c; return this; },
+    json(p: any) { payload = p; return this; },
+    setHeader() {}, send() { return this; },
+  };
+  await handler(req, res);
+  return { status, payload };
+}
+
+const contract = getProviderContract();
+assert(contract.version === 1 && contract.text.includes('إمضاءً إلكترونيًا'), 'contract v1 with e-signature clause');
+
+const svc = db.prepare("SELECT id FROM home_services_catalog WHERE name_ar='سباك منزلي'").get() as any;
+assert(!!svc, 'plumber service seeded');
+
+// Registration without contract approval is refused.
+let r = await call('POST', '/api/service-providers/register', { body: {
+  full_name: 'فني أول', phone: '01000000101', password: 'secret1', service_ids: [svc.id],
+}});
+assert(r.status === 400, 'no registration without contract approval');
+
+// Fixed provider, warranty set by his own hand, two jobs chosen.
+r = await call('POST', '/api/service-providers/register', { body: {
+  full_name: 'فني أول', phone: '01000000101', password: 'secret1',
+  service_ids: [svc.id], provider_mode: 'fixed', lat: 31.18, lng: 31.93, warranty_days: 90,
+  contract_accepted: true, contract_version: contract.version,
+}});
+assert(r.status === 201, `fixed provider registers (${JSON.stringify(r.payload)})`);
+const p1 = r.payload.provider.id;
+assert(r.payload.provider.provider_mode === 'fixed' && r.payload.provider.warranty_days === 90, 'mode + warranty saved');
+assert(r.payload.provider.service_ids.includes(svc.id), 'chosen jobs saved');
+
+// Second provider, mobile and nearer to the customer.
+r = await call('POST', '/api/service-providers/register', { body: {
+  full_name: 'فني تاني', phone: '01000000102', password: 'secret1',
+  service_ids: [svc.id], provider_mode: 'mobile', lat: 31.181, lng: 31.931, warranty_days: 30,
+  contract_accepted: true, contract_version: contract.version,
+}});
+assert(r.status === 201, 'mobile provider registers');
+const p2 = r.payload.provider.id;
+db.prepare("UPDATE service_providers SET approval_status='approved' WHERE id IN (?,?)").run(p1, p2);
+
+// Catalog: only services with an available provider appear.
+r = await call('GET', '/api/home-services/catalog', { query: { lat: '31.181', lng: '31.931' } });
+const visible = r.payload.sections.flatMap((s: any) => s.services);
+assert(visible.length === 1 && visible[0].id === svc.id, 'service without available provider is hidden');
+assert(visible[0].providers_count === 2, 'provider count in catalog');
+
+// Providers sorted nearest first, mode + warranty visible.
+r = await call('GET', '/api/home-services/providers', { query: { service_id: svc.id, lat: '31.181', lng: '31.931' } });
+assert(r.payload.providers[0].id === p2, 'nearest provider first');
+assert(r.payload.providers[1].provider_mode === 'fixed', 'fixed/mobile shown to customer');
+
+// Customer request: current location + voice record + photos.
+db.prepare(`INSERT OR IGNORE INTO customers (id, full_name, phone) VALUES ('cust_s135','عميل','01000000199')`).run();
+const voice = 'data:audio/m4a;base64,' + Buffer.from('fake-voice').toString('base64');
+r = await call('POST', '/api/home-services/requests', {
+  auth: { id: 'cust_s135', role: 'customer', fullName: 'عميل' },
+  body: { service_id: svc.id, provider_id: p1, description: 'الحنفية بتسرب', voice_data_url: voice,
+    location_type: 'current', lat: 31.181, lng: 31.931 },
+});
+assert(r.status === 201, `request created (${JSON.stringify(r.payload)})`);
+const reqId = r.payload.request.id;
+assert(r.payload.request.voice_url.includes('/api/public/service-media/'), 'voice record stored');
+assert(r.payload.request.offer_expires_at, '10-minute offer deadline set');
+assert(r.payload.request.warranty_days === 90, 'warranty snapshot on request');
+assert(pushes.some((p) => p.urgentOrder && p.recipientId === p1), 'urgent floating alert to provider');
+
+// Chat: fixed provider sends coordinates button, invoice; customer emergency.
+r = await call('POST', '/api/home-services/requests/:id/messages', {
+  params: { id: reqId }, auth: { id: p1, role: 'service_provider', fullName: 'فني أول' },
+  body: { type: 'location' },
+});
+assert(r.status === 201, 'fixed provider sends coordinates');
+r = await call('POST', '/api/home-services/requests/:id/messages', {
+  params: { id: reqId }, auth: { id: p2, role: 'service_provider', fullName: 'فني تاني' },
+  body: { type: 'location' },
+});
+assert(r.status === 403 || r.status === 400, 'mobile/other provider cannot send coordinates button');
+r = await call('POST', '/api/home-services/requests/:id/messages', {
+  params: { id: reqId }, auth: { id: 'cust_s135', role: 'customer', fullName: 'عميل' },
+  body: { type: 'emergency' },
+});
+assert(r.status === 201 && pushes.some((p) => String(p.titleAr).includes('طوارئ')), 'emergency reaches admin');
+r = await call('GET', '/api/home-services/requests/:id/messages', {
+  params: { id: reqId }, auth: { id: 'cust_s135', role: 'customer', fullName: 'عميل' },
+});
+const types = r.payload.messages.map((m: any) => m.type);
+assert(types.includes('voice') && types.includes('location') && types.includes('emergency'), 'chat carries voice/location/emergency');
+const loc = r.payload.messages.find((m: any) => m.type === 'location');
+assert(String(loc.metadata.google_maps_url).includes('google.com/maps'), 'coordinates open Google Maps');
+
+// Refusal: admin notified, request moves to the other provider.
+pushes.length = 0;
+r = await call('POST', '/api/home-services/requests/:id/reject', {
+  params: { id: reqId }, auth: { id: p1, role: 'service_provider', fullName: 'فني أول' },
+});
+assert(r.status === 200 && r.payload.reassigned === true, 'refusal reassigns to next provider');
+assert(r.payload.request.provider_id === p2, 'request now with second provider');
+assert(pushes.some((p) => String(p.titleAr).includes('رفض')), 'admin notified of refusal');
+
+// 10 minutes pass with no acceptance: expiry sweep moves it on (none left).
+db.prepare("UPDATE home_service_requests SET offer_expires_at = datetime('now','-1 minute') WHERE id = ?").run(reqId);
+r = await call('GET', '/api/home-services/requests', { auth: { id: 'cust_s135', role: 'customer', fullName: 'عميل' } });
+const after = r.payload.requests.find((x: any) => x.id === reqId);
+assert(after.status === 'pending' && !after.provider_id, 'expired offer leaves provider after 10 minutes');
+
+// Contract edit: new version for new registrants, old snapshot untouched.
+r = await call('PUT', '/api/admin/home-services/contract', {
+  auth: { id: 'admin1', role: 'super_admin', fullName: 'أنس' },
+  body: { text: 'عقد محدث لمقدمي الخدمة الجدد فقط، وبنوده ملزمة من تاريخ التسجيل وبموافقة إلكترونية تعد إمضاءً.' },
+});
+assert(r.status === 200 && r.payload.version === 2, 'contract edited to v2');
+const snap = db.prepare('SELECT contract_version, contract_snapshot FROM service_providers WHERE id = ?').get(p1) as any;
+assert(Number(snap.contract_version) === 1 && String(snap.contract_snapshot).includes('عقد انضمام'), 'existing provider contract untouched');
+
+// Warranty can be cancelled for a profession by admin.
+r = await call('PATCH', '/api/admin/home-services/catalog/services/:id', {
+  params: { id: svc.id }, auth: { id: 'admin1', role: 'super_admin', fullName: 'أنس' },
+  body: { warranty_allowed: false },
+});
+assert(r.status === 200, 'admin cancels warranty for a profession');
+
+console.log('services-135: ALL PASS');
+process.exit(0);

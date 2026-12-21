@@ -73,7 +73,7 @@ const customerScreen = readFileSync(
   new URL('../mobile/otlobha_customer/lib/screens/home_services_screen.dart', import.meta.url),
   'utf8'
 );
-assert(customerScreen.includes('_openPhotoViewer(photos, idx)'), 'portfolio photo opens viewer');
+assert(customerScreen.includes('_openPhotoViewer(portfolio, idx)'), 'portfolio photo opens viewer');
 assert(customerScreen.includes('PageView.builder'), 'viewer pages between photos');
 
 for (const app of ['otlobha_customer', 'otlobha_captain', 'otlobha_merchant']) {

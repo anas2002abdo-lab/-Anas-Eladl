@@ -6,6 +6,10 @@
 	<string>اطلبها للتجار</string>
 	<key>CFBundleName</key>
 	<string>otlobha_merchant</string>
+	<key>NSMicrophoneUsageDescription</key>
+	<string>يحتاج تطبيق اطلبها للتجار إلى الميكروفون لتسجيل الرسائل الصوتية في شات طلبات الخدمات.</string>
+	<key>NSLocationWhenInUseUsageDescription</key>
+	<string>يحتاج تطبيق اطلبها للتجار إلى موقعك لتحديد مكان الورشة الثابت وإرسال إحداثياته للعميل عند الحاجة.</string>
 	<key>NSCameraUsageDescription</key>
 	<string>يحتاج تطبيق اطلبها للتجار إلى استخدام الكاميرا لتصوير المنتجات ومستندات التوثيق وصور المتجر.</string>
 	<key>NSPhotoLibraryUsageDescription</key>

@@ -11,6 +11,7 @@ import {
   sendIdempotentReplayIfExists,
 } from './idempotency.ts';
 import { notifyServiceProviderRequestWhatsApp } from './whatsappService.ts';
+import { HOME_SERVICES_CATALOG_135 } from './homeServicesCatalog.ts';
 
 const ALLOWED_IMAGE_MIME_RE = /^data:(image\/(?:jpeg|jpg|png|webp));base64,([A-Za-z0-9+/=\s]+)$/i;
 const MAX_PHOTO_BYTES = 5 * 1024 * 1024; // 5MB
@@ -23,6 +24,7 @@ const VALID_REQUEST_STATUSES = new Set([
   'assigned',
   'accepted',
   'on_the_way',
+  'arrived',
   'in_progress',
   'completed',
   'cancelled',
@@ -138,6 +140,35 @@ const DEFAULT_HOME_SERVICE_CATEGORIES = [
   },
 ];
 
+export const DEFAULT_PROVIDER_CONTRACT = `عقد انضمام مقدم خدمة إلى منصة «اطلبها»
+
+أقر أنا مقدم الخدمة بأن بياناتي المسجلة صحيحة، وأوافق على الآتي:
+1. أنفذ الخدمات التي اخترتها بنفسي في التسجيل، وألتزم بالسعر الذي أحدده للعميل بعد موافقته عليه، ولا أتحرك ولا أبدأ التنفيذ قبل موافقته على السعر.
+2. أرد على طلب الخدمة خلال 10 دقائق من وصوله إليّ، وعدم الرد في المدة يعد رفضًا ويحوَّل الطلب إلى مقدم خدمة آخر مع إشعار إدارة المنصة.
+3. أحافظ على سرية بيانات العميل، ولا أستخدم رقم هاتفه أو عنوانه إلا لتنفيذ الخدمة المطلوبة.
+4. أصوّر العمل المنفذ قبل إنهاء الطلب، ولا يُنهى الطلب إلا بصورة العمل ورمز التأكيد (OTP) من العميل.
+5. ألتزم بمدة الضمان التي حددتها بنفسي عند التسجيل إن كانت مهنتي تقبل الضمان، وأصلح عيوب تنفيذي خلالها دون مقابل إضافي عن نفس العيب.
+6. عمولة المنصة هي النسبة المعلنة في حسابي وقت تنفيذ الخدمة (الافتراضية 10% من سعر الخدمة ما لم تعلن الإدارة غير ذلك)، وتُخصم عند التسوية.
+7. للمنصة إيقاف حسابي أو إخفاء خدماتي عند مخالفة هذا العقد أو تكرار شكاوى العملاء، بعد مراجعة الإدارة.
+8. موافقتي إلكترونيًا على هذا العقد عند التسجيل تعد إمضاءً إلكترونيًا ملزمًا لي، ويجوز الاحتجاج به والمقاضاة عليه. تعديل الإدارة للعقد يسري على من يسجل بعده فقط، ولا يغيّر نسخة العقد التي وافقت عليها.`;
+
+export function getProviderContract(): { version: number; text: string } {
+  initHomeServicesTables();
+  const text = db.prepare("SELECT value FROM home_services_settings WHERE key = 'contract_text'").get() as { value: string } | undefined;
+  const ver = db.prepare("SELECT value FROM home_services_settings WHERE key = 'contract_version'").get() as { value: string } | undefined;
+  return { version: Number(ver?.value || 1), text: String(text?.value || DEFAULT_PROVIDER_CONTRACT) };
+}
+
+export function haversineKm(lat1: number, lng1: number, lat2: number, lng2: number): number {
+  const R = 6371;
+  const dLat = ((lat2 - lat1) * Math.PI) / 180;
+  const dLng = ((lng2 - lng1) * Math.PI) / 180;
+  const a =
+    Math.sin(dLat / 2) ** 2 +
+    Math.cos((lat1 * Math.PI) / 180) * Math.cos((lat2 * Math.PI) / 180) * Math.sin(dLng / 2) ** 2;
+  return Number((R * 2 * Math.atan2(Math.sqrt(a), Math.sqrt(1 - a))).toFixed(2));
+}
+
 export function initHomeServicesTables() {
   db.exec(`
     CREATE TABLE IF NOT EXISTS home_service_categories (
@@ -245,6 +276,90 @@ export function initHomeServicesTables() {
     db.exec("ALTER TABLE home_service_requests ADD COLUMN price_status TEXT NOT NULL DEFAULT ''");
   }
 
+  const addCol = (table: string, col: string, ddl: string) => {
+    const cols = db.prepare(`PRAGMA table_info(${table})`).all() as Array<{ name: string }>;
+    if (!cols.some((c) => c.name === col)) db.exec(`ALTER TABLE ${table} ADD COLUMN ${ddl}`);
+  };
+  addCol('home_service_categories', 'catalog_kind', "catalog_kind TEXT NOT NULL DEFAULT 'legacy'");
+  addCol('service_providers', 'provider_mode', "provider_mode TEXT NOT NULL DEFAULT 'mobile'");
+  addCol('service_providers', 'lat', 'lat REAL');
+  addCol('service_providers', 'lng', 'lng REAL');
+  addCol('service_providers', 'warranty_days', 'warranty_days INTEGER NOT NULL DEFAULT 0');
+  addCol('service_providers', 'contract_version', 'contract_version INTEGER NOT NULL DEFAULT 0');
+  addCol('service_providers', 'contract_accepted_at', 'contract_accepted_at TEXT');
+  addCol('service_providers', 'contract_snapshot', "contract_snapshot TEXT NOT NULL DEFAULT ''");
+  for (const [col, ddl] of [
+    ['service_id', 'service_id TEXT'],
+    ['service_name_ar', "service_name_ar TEXT NOT NULL DEFAULT ''"],
+    ['voice_url', "voice_url TEXT NOT NULL DEFAULT ''"],
+    ['location_type', "location_type TEXT NOT NULL DEFAULT 'custom'"],
+    ['problem_address', "problem_address TEXT NOT NULL DEFAULT ''"],
+    ['offered_at', 'offered_at TEXT'],
+    ['offer_expires_at', 'offer_expires_at TEXT'],
+    ['rejected_provider_ids_json', "rejected_provider_ids_json TEXT NOT NULL DEFAULT '[]'"],
+    ['arrived_at', 'arrived_at TEXT'],
+    ['warranty_days', 'warranty_days INTEGER NOT NULL DEFAULT 0'],
+  ] as const) addCol('home_service_requests', col, ddl);
+
+  db.exec(`
+    CREATE TABLE IF NOT EXISTS home_services_catalog (
+      id TEXT PRIMARY KEY,
+      section_id TEXT NOT NULL,
+      name_ar TEXT NOT NULL,
+      icon_key TEXT NOT NULL DEFAULT 'handyman',
+      is_active INTEGER NOT NULL DEFAULT 1,
+      warranty_allowed INTEGER NOT NULL DEFAULT 1,
+      sort_order INTEGER NOT NULL DEFAULT 10,
+      created_at TEXT NOT NULL DEFAULT (datetime('now')),
+      updated_at TEXT NOT NULL DEFAULT (datetime('now'))
+    );
+    CREATE TABLE IF NOT EXISTS service_provider_services (
+      provider_id TEXT NOT NULL,
+      service_id TEXT NOT NULL,
+      PRIMARY KEY (provider_id, service_id)
+    );
+    CREATE TABLE IF NOT EXISTS home_service_messages (
+      id TEXT PRIMARY KEY,
+      request_id TEXT NOT NULL,
+      sender_role TEXT NOT NULL,
+      sender_id TEXT NOT NULL DEFAULT '',
+      sender_name TEXT NOT NULL DEFAULT '',
+      type TEXT NOT NULL DEFAULT 'text',
+      body TEXT NOT NULL DEFAULT '',
+      media_url TEXT NOT NULL DEFAULT '',
+      lat REAL,
+      lng REAL,
+      metadata_json TEXT NOT NULL DEFAULT '{}',
+      created_at TEXT NOT NULL DEFAULT (datetime('now'))
+    );
+    CREATE INDEX IF NOT EXISTS idx_hs_messages_request ON home_service_messages(request_id, created_at);
+    CREATE TABLE IF NOT EXISTS home_services_settings (
+      key TEXT PRIMARY KEY,
+      value TEXT NOT NULL DEFAULT ''
+    );
+  `);
+
+  // Seed the approved 135-service catalog (cars section hidden per أنس).
+  const seedSection = db.prepare(`
+    INSERT OR IGNORE INTO home_service_categories
+      (id, slug, name_ar, name_en, icon_key, description_ar, is_active, sort_order, catalog_kind)
+    VALUES (?, ?, ?, '', ?, '', ?, ?, 'services135')
+  `);
+  const seedService = db.prepare(`
+    INSERT OR IGNORE INTO home_services_catalog (id, section_id, name_ar, icon_key, is_active, sort_order)
+    VALUES (?, ?, ?, ?, ?, ?)
+  `);
+  for (const section of HOME_SERVICES_CATALOG_135) {
+    seedSection.run(section.id, section.slug, section.name_ar, section.icon_key, section.is_active, section.sort_order);
+    for (const svc of section.services) {
+      seedService.run(svc.id, section.id, svc.name_ar, svc.icon_key, section.is_active, svc.sort_order);
+    }
+  }
+  const contractRow = db.prepare("SELECT value FROM home_services_settings WHERE key = 'contract_text'").get() as { value: string } | undefined;
+  if (!contractRow) {
+    db.prepare("INSERT INTO home_services_settings (key, value) VALUES ('contract_text', ?), ('contract_version', '1')").run(DEFAULT_PROVIDER_CONTRACT);
+  }
+
   const seedCat = db.prepare(`
     INSERT OR IGNORE INTO home_service_categories
       (id, slug, name_ar, name_en, icon_key, description_ar, is_active, sort_order)
@@ -305,6 +420,44 @@ function persistServicePhotosArray(rawPhotos: unknown, maxCount: number, fieldLa
   return urls;
 }
 
+const ALLOWED_AUDIO_MIME_RE = /^data:(audio\/(?:mpeg|mp3|mp4|m4a|x-m4a|aac|ogg|webm|wav));base64,([A-Za-z0-9+/=\s]+)$/i;
+const MAX_AUDIO_BYTES = 8 * 1024 * 1024;
+function persistServiceAudio(rawVal: unknown): string {
+  const val = String(rawVal || '').trim();
+  if (!val) return '';
+  if (/^\/api\/public\/service-media\/sp_[a-f0-9]{16,32}$/i.test(val)) return val;
+  const match = val.match(ALLOWED_AUDIO_MIME_RE);
+  if (!match) throw new Error('صيغة الريكورد غير مدعومة');
+  const mimeType = match[1].toLowerCase();
+  const base64Clean = match[2].replace(/\s+/g, '');
+  const byteSize = Math.floor((base64Clean.length * 3) / 4);
+  if (byteSize === 0 || byteSize > MAX_AUDIO_BYTES) throw new Error('حجم الريكورد يتجاوز الحد المسموح');
+  const mediaId = `sp_${crypto.randomBytes(10).toString('hex')}`;
+  db.prepare('INSERT INTO service_provider_media (id, mime_type, data_url, byte_size) VALUES (?, ?, ?, ?)').run(
+    mediaId, mimeType, `data:${mimeType};base64,${base64Clean}`, byteSize
+  );
+  return `/api/public/service-media/${mediaId}`;
+}
+
+export function providerServiceIds(providerId: string): string[] {
+  const rows = db.prepare('SELECT service_id FROM service_provider_services WHERE provider_id = ?').all(providerId) as Array<{ service_id: string }>;
+  return rows.map((r) => String(r.service_id));
+}
+export function syncProviderServices(providerId: string, serviceIds: string[]) {
+  db.prepare('DELETE FROM service_provider_services WHERE provider_id = ?').run(providerId);
+  const ins = db.prepare('INSERT OR IGNORE INTO service_provider_services (provider_id, service_id) VALUES (?, ?)');
+  for (const id of serviceIds) ins.run(providerId, id);
+}
+function validCatalogServiceIds(raw: unknown): string[] {
+  if (!Array.isArray(raw)) return [];
+  const ids = Array.from(new Set(raw.map((x) => String(x || '').trim()).filter(Boolean))).slice(0, 135);
+  if (!ids.length) return [];
+  const marks = ids.map(() => '?').join(',');
+  const rows = db.prepare(`SELECT id FROM home_services_catalog WHERE id IN (${marks}) AND is_active = 1`).all(...ids) as Array<{ id: string }>;
+  const ok = new Set(rows.map((r) => String(r.id)));
+  return ids.filter((id) => ok.has(id));
+}
+
 function normalizePriceList(raw: unknown): Array<{ title: string; price: number }> {
   const arr = safeJsonArray<Record<string, unknown>>(raw);
   const out: Array<{ title: string; price: number }> = [];
@@ -355,6 +508,12 @@ export function serializeServiceProviderRow(
     rating_avg: Number(Number(row.rating_avg || 5).toFixed(2)),
     rating_count: Number(row.rating_count || 0),
     completed_jobs_count: Number(row.completed_jobs_count || 0),
+    provider_mode: String(row.provider_mode || 'mobile'),
+    is_mobile: String(row.provider_mode || 'mobile') !== 'fixed',
+    lat: row.lat != null ? Number(row.lat) : null,
+    lng: row.lng != null ? Number(row.lng) : null,
+    warranty_days: Number(row.warranty_days || 0),
+    service_ids: providerServiceIds(String(row.id)),
     created_at: String(row.created_at || ''),
     updated_at: String(row.updated_at || ''),
   };
@@ -366,6 +525,8 @@ export function serializeServiceProviderRow(
     base.rejection_reason = row.rejection_reason ? String(row.rejection_reason) : null;
     base.admin_notes = row.admin_notes ? String(row.admin_notes) : null;
     base.tracking_code = String(row.tracking_code || '');
+    base.contract_version = Number(row.contract_version || 0);
+    base.contract_accepted_at = row.contract_accepted_at ? String(row.contract_accepted_at) : null;
   }
 
   return base;
@@ -399,6 +560,15 @@ function serializeServiceRequestRow(
     quoted_price: row.quoted_price != null ? Number(row.quoted_price) : null,
     final_price: row.final_price != null ? Number(row.final_price) : null,
     price_status: String(row.price_status || ''),
+    service_id: row.service_id ? String(row.service_id) : null,
+    service_name_ar: String(row.service_name_ar || ''),
+    voice_url: String(row.voice_url || ''),
+    location_type: String(row.location_type || 'custom'),
+    problem_address: String(row.problem_address || ''),
+    offered_at: row.offered_at ? String(row.offered_at) : null,
+    offer_expires_at: row.offer_expires_at ? String(row.offer_expires_at) : null,
+    arrived_at: row.arrived_at ? String(row.arrived_at) : null,
+    warranty_days: Number(row.warranty_days || 0),
     status: String(row.status || 'pending'),
     ...(opts.includeOtp ? { completion_otp: String(row.completion_otp || '') } : {}),
     customer_rating: row.customer_rating != null ? Number(row.customer_rating) : null,
@@ -428,7 +598,7 @@ export function registerHomeServicesRoutes(app: Express, deps: HomeServicesDeps 
       return res.status(404).json({ error: 'الصورة غير موجودة' });
     }
 
-    const match = String(row.data_url || '').match(ALLOWED_IMAGE_MIME_RE);
+    const match = String(row.data_url || '').match(ALLOWED_IMAGE_MIME_RE) || String(row.data_url || '').match(ALLOWED_AUDIO_MIME_RE);
     if (!match) {
       res.setHeader('Cache-Control', 'no-store');
       return res.status(400).json({ error: 'محتوى الصورة غير صالح' });
@@ -438,6 +608,156 @@ export function registerHomeServicesRoutes(app: Express, deps: HomeServicesDeps 
     res.setHeader('X-Content-Type-Options', 'nosniff');
     res.setHeader('Cache-Control', 'public, max-age=604800');
     return res.send(buf);
+  });
+
+  // --- Services catalog (135) helpers: chat, offer expiry, reassignment ---
+  const insertServiceMessage = (params: {
+    requestId: string; senderRole: string; senderId?: string; senderName?: string;
+    type?: string; body?: string; mediaUrl?: string; lat?: number | null; lng?: number | null;
+    metadata?: Record<string, unknown>;
+  }) => {
+    const id = uid('hsm');
+    db.prepare(`INSERT INTO home_service_messages
+      (id, request_id, sender_role, sender_id, sender_name, type, body, media_url, lat, lng, metadata_json)
+      VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?)`).run(
+      id, params.requestId, params.senderRole, params.senderId || '', params.senderName || '',
+      params.type || 'text', params.body || '', params.mediaUrl || '',
+      params.lat ?? null, params.lng ?? null, JSON.stringify(params.metadata || {})
+    );
+    return id;
+  };
+
+  const nearestProviderForService = (serviceId: string, lat: number | null, lng: number | null, excludeIds: string[]) => {
+    const rows = db.prepare(`
+      SELECT p.* FROM service_providers p
+      JOIN service_provider_services ps ON ps.provider_id = p.id AND ps.service_id = ?
+      WHERE p.approval_status = 'approved' AND p.is_available = 1
+    `).all(serviceId) as Array<Record<string, any>>;
+    const candidates = rows.filter((r) => !excludeIds.includes(String(r.id)));
+    candidates.sort((a, b) => {
+      const da = lat != null && lng != null && a.lat != null && a.lng != null ? haversineKm(lat, lng, Number(a.lat), Number(a.lng)) : 1e9;
+      const dbb = lat != null && lng != null && b.lat != null && b.lng != null ? haversineKm(lat, lng, Number(b.lat), Number(b.lng)) : 1e9;
+      return da - dbb || Number(b.rating_avg || 0) - Number(a.rating_avg || 0);
+    });
+    return candidates[0] || null;
+  };
+
+  // Provider refused (or 10 minutes passed): admin is notified and the
+  // request moves to the next nearest provider of the same service (أنس).
+  const reassignAfterRefusal = (row: Record<string, any>, reasonAr: string) => {
+    const rejected: string[] = safeJsonArray<string>(row.rejected_provider_ids_json);
+    if (row.provider_id && !rejected.includes(String(row.provider_id))) rejected.push(String(row.provider_id));
+    const serviceId = String(row.service_id || '');
+    const next = serviceId
+      ? nearestProviderForService(serviceId, row.lat != null ? Number(row.lat) : null, row.lng != null ? Number(row.lng) : null, rejected)
+      : null;
+    const now = new Date();
+    const expires = new Date(now.getTime() + 10 * 60 * 1000).toISOString();
+    if (next) {
+      db.prepare(`UPDATE home_service_requests SET provider_id = ?, provider_name = ?, provider_phone = ?,
+        status = 'assigned', quoted_price = NULL, price_status = '', rejected_provider_ids_json = ?,
+        offered_at = ?, offer_expires_at = ?, warranty_days = ?, updated_at = datetime('now') WHERE id = ?`).run(
+        String(next.id), String(next.display_name_ar), String(next.phone), JSON.stringify(rejected),
+        now.toISOString(), expires, Number(next.warranty_days || 0), String(row.id)
+      );
+      deps.enqueueSystemPushNotification?.({
+        targetApp: 'merchant', recipientId: String(next.id),
+        titleAr: `طلب خدمة جديد #${String(row.request_number)}`,
+        bodyAr: `${String(row.service_name_ar || row.category_name_ar)} — ${String(row.address)}`,
+        category: 'operational', deepLink: 'service_provider_requests', orderId: String(row.id), urgentOrder: true,
+        extraData: { order_number: String(row.request_number), zone_name: String(row.address), items_count: '', payment_method: String(row.service_name_ar || row.category_name_ar), service_request_id: String(row.id) },
+      });
+    } else {
+      db.prepare(`UPDATE home_service_requests SET provider_id = NULL, provider_name = NULL, provider_phone = NULL,
+        status = 'pending', quoted_price = NULL, price_status = '', rejected_provider_ids_json = ?,
+        offer_expires_at = NULL, updated_at = datetime('now') WHERE id = ?`).run(JSON.stringify(rejected), String(row.id));
+      if (row.customer_id) {
+        deps.enqueueSystemPushNotification?.({
+          targetApp: 'customer', recipientId: String(row.customer_id),
+          titleAr: `طلب الخدمة #${String(row.request_number)}`,
+          bodyAr: 'مفيش فني متاح دلوقتي لخدمتك، الإدارة بتتابع طلبك',
+          category: 'operational', deepLink: 'home_services', extraData: { service_request_id: String(row.id) },
+        });
+      }
+    }
+    deps.broadcastToRooms?.(['admin:all'], {
+      type: 'home_service_provider_refused', request_id: String(row.id),
+      request_number: String(row.request_number), reason: reasonAr,
+      reassigned_provider_id: next ? String(next.id) : null,
+    });
+    deps.enqueueSystemPushNotification?.({
+      targetApp: 'all', recipientId: null,
+      titleAr: `فني متاح رفض طلب خدمة #${String(row.request_number)}`,
+      bodyAr: next ? `${reasonAr} — اتحول الطلب لفني تاني` : `${reasonAr} — مفيش فني تاني متاح`,
+      category: 'alert', deepLink: 'home_services_admin', extraData: { service_request_id: String(row.id) },
+    });
+    insertServiceMessage({
+      requestId: String(row.id), senderRole: 'system', senderName: 'اطلبها', type: 'system',
+      body: next ? 'اتحول طلبك لفني تاني من نفس الخدمة' : 'مفيش فني متاح دلوقتي، الإدارة بتتابع طلبك',
+    });
+    return next;
+  };
+
+  const expireStaleOffers = () => {
+    try {
+      const stale = db.prepare(`SELECT * FROM home_service_requests
+        WHERE status = 'assigned' AND provider_id IS NOT NULL AND offer_expires_at IS NOT NULL
+          AND offer_expires_at < ?`).all(new Date().toISOString()) as Array<Record<string, any>>;
+      for (const row of stale) reassignAfterRefusal(row, 'عدت 10 دقايق من غير قبول الفني');
+    } catch { /* sweep must never break requests */ }
+  };
+  const sweepTimer = setInterval(expireStaleOffers, 60 * 1000);
+  if (typeof (sweepTimer as any)?.unref === 'function') (sweepTimer as any).unref();
+
+  const catalogPayload = (opts: { onlyAvailable: boolean; q?: string; lat?: number | null; lng?: number | null }) => {
+    const sections = db.prepare(`SELECT * FROM home_service_categories WHERE catalog_kind = 'services135'
+      ${opts.onlyAvailable ? 'AND is_active = 1' : ''} ORDER BY sort_order ASC`).all() as Array<Record<string, any>>;
+    return sections.map((sec) => {
+      let services = db.prepare(`SELECT * FROM home_services_catalog WHERE section_id = ?
+        ${opts.onlyAvailable ? 'AND is_active = 1' : ''} ORDER BY sort_order ASC`).all(String(sec.id)) as Array<Record<string, any>>;
+      if (opts.q) services = services.filter((x) => String(x.name_ar).includes(opts.q!));
+      const mapped = services.map((svc) => {
+        const provs = db.prepare(`SELECT p.lat, p.lng FROM service_providers p
+          JOIN service_provider_services ps ON ps.provider_id = p.id AND ps.service_id = ?
+          WHERE p.approval_status = 'approved' AND p.is_available = 1`).all(String(svc.id)) as Array<Record<string, any>>;
+        let nearest: number | null = null;
+        if (opts.lat != null && opts.lng != null) {
+          for (const pr of provs) {
+            if (pr.lat != null && pr.lng != null) {
+              const d = haversineKm(opts.lat, opts.lng, Number(pr.lat), Number(pr.lng));
+              if (nearest == null || d < nearest) nearest = d;
+            }
+          }
+        }
+        return {
+          id: String(svc.id), name_ar: String(svc.name_ar), icon_key: String(svc.icon_key || sec.icon_key),
+          section_id: String(sec.id), is_active: Number(svc.is_active) === 1,
+          warranty_allowed: Number(svc.warranty_allowed) === 1,
+          sort_order: Number(svc.sort_order || 10),
+          providers_count: provs.length, nearest_distance_km: nearest,
+        };
+      }).filter((x) => !opts.onlyAvailable || x.providers_count > 0);
+      return {
+        id: String(sec.id), slug: String(sec.slug), name_ar: String(sec.name_ar),
+        icon_key: String(sec.icon_key || 'handyman'), is_active: Number(sec.is_active) === 1,
+        sort_order: Number(sec.sort_order || 10), services: mapped,
+      };
+    }).filter((sec) => !opts.onlyAvailable || sec.services.length > 0);
+  };
+
+  // Customer catalog: a service with no available provider disappears entirely (أنس).
+  app.get('/api/home-services/catalog', (req: Request, res: Response) => {
+    expireStaleOffers();
+    const lat = req.query.lat != null && Number.isFinite(Number(req.query.lat)) ? Number(req.query.lat) : null;
+    const lng = req.query.lng != null && Number.isFinite(Number(req.query.lng)) ? Number(req.query.lng) : null;
+    res.json({ sections: catalogPayload({ onlyAvailable: true, q: String(req.query.q || '').trim(), lat, lng }) });
+  });
+  // Full catalog for provider registration search / choosing jobs.
+  app.get('/api/home-services/catalog/all', (req: Request, res: Response) => {
+    res.json({ sections: catalogPayload({ onlyAvailable: false, q: String(req.query.q || '').trim() }) });
+  });
+  app.get('/api/home-services/contract', (_req: Request, res: Response) => {
+    res.json(getProviderContract());
   });
 
   // 2. Public categories (active only) with approved provider counts
@@ -470,11 +790,20 @@ export function registerHomeServicesRoutes(app: Express, deps: HomeServicesDeps 
   // 3. Public approved providers list (NEVER leaks pending/rejected/suspended providers!)
   app.get('/api/home-services/providers', (req: Request, res: Response) => {
     const categoryId = String(req.query.category_id || '').trim();
+    const serviceId = String(req.query.service_id || '').trim();
     const zoneName = String(req.query.zone || '').trim();
     const q = String(req.query.q || '').trim().toLowerCase();
+    const qLat = req.query.lat != null && Number.isFinite(Number(req.query.lat)) ? Number(req.query.lat) : null;
+    const qLng = req.query.lng != null && Number.isFinite(Number(req.query.lng)) ? Number(req.query.lng) : null;
 
     const clauses = ["p.approval_status = 'approved'"];
     const params: unknown[] = [];
+    if (serviceId) {
+      // Only available providers of this exact service, nearest first (أنس).
+      clauses.push('p.is_available = 1');
+      clauses.push('EXISTS (SELECT 1 FROM service_provider_services ps WHERE ps.provider_id = p.id AND ps.service_id = ?)');
+      params.push(serviceId);
+    }
 
     if (categoryId && categoryId !== 'all') {
       clauses.push('p.category_id = ?');
@@ -502,9 +831,17 @@ export function registerHomeServicesRoutes(app: Express, deps: HomeServicesDeps 
       `)
       .all(...params) as Array<Record<string, any>>;
 
-    res.json({
-      providers: rows.map((r) => serializeServiceProviderRow(r, { includePrivate: false })),
-    });
+    const providers = rows.map((r) => ({
+      ...serializeServiceProviderRow(r, { includePrivate: false }),
+      distance_km:
+        qLat != null && qLng != null && r.lat != null && r.lng != null
+          ? haversineKm(qLat, qLng, Number(r.lat), Number(r.lng))
+          : null,
+    }));
+    if (qLat != null && qLng != null) {
+      providers.sort((a: any, b: any) => (a.distance_km ?? 1e9) - (b.distance_km ?? 1e9));
+    }
+    res.json({ providers });
   });
 
   // 4. Public single approved provider profile + recent reviews
@@ -562,14 +899,39 @@ export function registerHomeServicesRoutes(app: Express, deps: HomeServicesDeps 
       if (password.length < 6) {
         return res.status(400).json({ error: 'كلمة المرور يجب ألا تقل عن 6 أحرف' });
       }
-      if (!categoryId) {
-        return res.status(400).json({ error: 'يرجى اختيار المهنة أو التخصص الرئيسي' });
+      // Contract first: no registration without reading + approving it;
+      // approval is an electronic signature (أنس).
+      const contract = getProviderContract();
+      if (body.contract_accepted !== true || Number(body.contract_version || 0) !== contract.version) {
+        return res.status(400).json({ error: 'لازم تقرأ عقد مقدم الخدمة وتوافق عليه الأول، وموافقتك تعد إمضاءً إلكترونيًا' });
+      }
+      const serviceIds = validCatalogServiceIds(body.service_ids);
+      let effectiveCategoryId = categoryId;
+      if (serviceIds.length > 0) {
+        const firstSvc = db.prepare('SELECT section_id FROM home_services_catalog WHERE id = ?').get(serviceIds[0]) as { section_id: string } | undefined;
+        if (firstSvc) effectiveCategoryId = String(firstSvc.section_id);
+      }
+      if (!effectiveCategoryId) {
+        return res.status(400).json({ error: 'ابحث في الخدمات واختار وظيفة واحدة على الأقل' });
       }
       const catRow = db
         .prepare('SELECT id, name_ar FROM home_service_categories WHERE id = ? AND is_active = 1')
-        .get(categoryId) as { id: string; name_ar: string } | undefined;
+        .get(effectiveCategoryId) as { id: string; name_ar: string } | undefined;
       if (!catRow) {
         return res.status(400).json({ error: 'التخصص المختار غير متاح حاليًا' });
+      }
+      const providerMode = String(body.provider_mode || 'mobile') === 'fixed' ? 'fixed' : 'mobile';
+      const providerLat = body.lat != null && Number.isFinite(Number(body.lat)) ? Number(body.lat) : null;
+      const providerLng = body.lng != null && Number.isFinite(Number(body.lng)) ? Number(body.lng) : null;
+      if (providerMode === 'fixed' && (providerLat == null || providerLng == null)) {
+        return res.status(400).json({ error: 'المقدم الثابت لازم يحدد إحداثيات مكانه' });
+      }
+      // Warranty: the provider sets it himself; some professions may not allow it.
+      let warrantyDays = Math.max(0, Math.min(3650, Math.round(Number(body.warranty_days || 0)) || 0));
+      if (warrantyDays > 0 && serviceIds.length > 0) {
+        const marks = serviceIds.map(() => '?').join(',');
+        const allowed = db.prepare(`SELECT COUNT(*) AS c FROM home_services_catalog WHERE id IN (${marks}) AND warranty_allowed = 1`).get(...serviceIds) as { c: number };
+        if (Number(allowed.c) === 0) warrantyDays = 0;
       }
 
       const dupPhone = db.prepare('SELECT id FROM service_providers WHERE phone = ?').get(phone);
@@ -620,8 +982,9 @@ export function registerHomeServicesRoutes(app: Express, deps: HomeServicesDeps 
           category_id, specialties_json, city, zone_id, zone_name, address,
           bio, inspection_fee, pricing_notes, price_list_json, working_hours,
           portfolio_photos_json, avatar_url, national_id, national_id_photo_url,
-          approval_status, is_available, tracking_code
-        ) VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, 'pending_review', 1, ?)
+          approval_status, is_available, tracking_code,
+          provider_mode, lat, lng, warranty_days, contract_version, contract_accepted_at, contract_snapshot
+        ) VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, 'pending_review', 1, ?, ?, ?, ?, ?, ?, datetime('now'), ?)
       `).run(
         id,
         fullName,
@@ -644,8 +1007,15 @@ export function registerHomeServicesRoutes(app: Express, deps: HomeServicesDeps 
         avatarUrl,
         nationalId,
         nationalIdPhotoUrl,
-        trackingCode
+        trackingCode,
+        providerMode,
+        providerLat,
+        providerLng,
+        warrantyDays,
+        contract.version,
+        contract.text
       );
+      if (serviceIds.length > 0) syncProviderServices(id, serviceIds);
 
       deps.recordAuditLog?.({
         actor_name: fullName,
@@ -751,11 +1121,28 @@ export function registerHomeServicesRoutes(app: Express, deps: HomeServicesDeps 
           ? persistSingleServiceImage(body.avatar_data_url, 'الصورة الشخصية')
           : String(existing.avatar_url || '');
 
+      const nextMode = body.provider_mode !== undefined
+        ? (String(body.provider_mode) === 'fixed' ? 'fixed' : 'mobile')
+        : String(existing.provider_mode || 'mobile');
+      const nextLat = body.lat !== undefined && body.lat != null && Number.isFinite(Number(body.lat)) ? Number(body.lat) : (existing.lat != null ? Number(existing.lat) : null);
+      const nextLng = body.lng !== undefined && body.lng != null && Number.isFinite(Number(body.lng)) ? Number(body.lng) : (existing.lng != null ? Number(existing.lng) : null);
+      if (nextMode === 'fixed' && (nextLat == null || nextLng == null)) {
+        return res.status(400).json({ error: 'المقدم الثابت لازم يحدد إحداثيات مكانه' });
+      }
+      const nextWarranty = body.warranty_days !== undefined
+        ? Math.max(0, Math.min(3650, Math.round(Number(body.warranty_days || 0)) || 0))
+        : Number(existing.warranty_days || 0);
+      const nextServiceIds = body.service_ids !== undefined ? validCatalogServiceIds(body.service_ids) : null;
+      if (body.service_ids !== undefined && (!nextServiceIds || nextServiceIds.length === 0)) {
+        return res.status(400).json({ error: 'اختار وظيفة واحدة على الأقل من الخدمات' });
+      }
+
       db.prepare(`
         UPDATE service_providers
         SET display_name_ar = ?, bio = ?, zone_name = ?, address = ?, working_hours = ?,
             pricing_notes = ?, inspection_fee = ?, is_available = ?, specialties_json = ?,
-            price_list_json = ?, portfolio_photos_json = ?, avatar_url = ?, updated_at = datetime('now')
+            price_list_json = ?, portfolio_photos_json = ?, avatar_url = ?,
+            provider_mode = ?, lat = ?, lng = ?, warranty_days = ?, updated_at = datetime('now')
         WHERE id = ?
       `).run(
         nextDisplayName || String(existing.display_name_ar),
@@ -770,8 +1157,13 @@ export function registerHomeServicesRoutes(app: Express, deps: HomeServicesDeps 
         nextPriceListJson,
         nextPortfolioJson,
         nextAvatarUrl,
+        nextMode,
+        nextLat,
+        nextLng,
+        nextWarranty,
         auth.id
       );
+      if (nextServiceIds) syncProviderServices(auth.id, nextServiceIds);
 
       const updated = db.prepare('SELECT * FROM service_providers WHERE id = ?').get(auth.id) as Record<string, any>;
       return res.json({ ok: true, provider: serializeServiceProviderRow(updated, { includePrivate: true }) });
@@ -789,24 +1181,42 @@ export function registerHomeServicesRoutes(app: Express, deps: HomeServicesDeps 
       const idempotencyScope = 'POST:/api/home-services/requests';
       if (sendIdempotentReplayIfExists(req, res, idempotencyScope, auth.id)) return;
       const body = (req.body || {}) as Record<string, unknown>;
-      const categoryId = String(body.category_id || '').trim();
+      let categoryId = String(body.category_id || '').trim();
+      const serviceIdInput = String(body.service_id || '').trim();
       const providerIdInput = body.provider_id ? String(body.provider_id).trim() : '';
       const title = String(body.title || '').trim().slice(0, 140);
       const description = String(body.description || '').trim().slice(0, 1500);
-      const address = String(body.address || '').trim().slice(0, 400);
+      // Location question (أنس): current place -> coordinates go to provider;
+      // otherwise the customer writes the exact problem place.
+      const locationType = String(body.location_type || '') === 'current' ? 'current' : 'custom';
+      const problemAddress = String(body.problem_address || '').trim().slice(0, 400);
+      const address = (locationType === 'custom' && problemAddress
+        ? problemAddress
+        : String(body.address || '').trim()).slice(0, 400) || (locationType === 'current' ? 'موقع العميل الحالي' : '');
       const preferredTime = String(body.preferred_time || 'في أقرب وقت').trim().slice(0, 120);
       const zoneId = body.zone_id ? String(body.zone_id).trim() : null;
       const lat = body.lat != null && Number.isFinite(Number(body.lat)) ? Number(body.lat) : null;
       const lng = body.lng != null && Number.isFinite(Number(body.lng)) ? Number(body.lng) : null;
 
+      let serviceRow: { id: string; name_ar: string; section_id: string } | undefined;
+      if (serviceIdInput) {
+        serviceRow = db.prepare(`SELECT c.id, c.name_ar, c.section_id FROM home_services_catalog c
+          JOIN home_service_categories sec ON sec.id = c.section_id AND sec.is_active = 1
+          WHERE c.id = ? AND c.is_active = 1`).get(serviceIdInput) as typeof serviceRow;
+        if (!serviceRow) return res.status(400).json({ error: 'الخدمة المختارة غير متاحة حاليًا' });
+        categoryId = String(serviceRow.section_id);
+      }
       if (!categoryId) {
         return res.status(400).json({ error: 'يرجى اختيار نوع الخدمة المطلوبة' });
       }
-      if (description.length < 5) {
-        return res.status(400).json({ error: 'يرجى كتابة وصف واضح للمشكلة أو الخدمة المطلوبة' });
+      if (description.length < 5 && !body.voice_data_url) {
+        return res.status(400).json({ error: 'اشرح المشكلة كتابة أو بالريكورد' });
       }
-      if (address.length < 4) {
-        return res.status(400).json({ error: 'يرجى كتابة العنوان التفصيلي لتنفيذ الخدمة' });
+      if (locationType === 'current' && (lat == null || lng == null)) {
+        return res.status(400).json({ error: 'فعّل موقعك الحالي أو اكتب مكان المشكلة بالظبط' });
+      }
+      if (locationType === 'custom' && address.length < 4) {
+        return res.status(400).json({ error: 'اكتب مكان المشكلة بالظبط' });
       }
 
       const cat = db
@@ -821,20 +1231,25 @@ export function registerHomeServicesRoutes(app: Express, deps: HomeServicesDeps 
       let providerPhone: string | null = null;
       let inspectionFee = 0;
       let initialStatus = 'pending';
+      let warrantyDaysSnapshot = 0;
 
       if (providerIdInput) {
         const prov = db
-          .prepare("SELECT id, display_name_ar, phone, inspection_fee FROM service_providers WHERE id = ? AND approval_status = 'approved'")
+          .prepare("SELECT id, display_name_ar, phone, inspection_fee, warranty_days, is_available FROM service_providers WHERE id = ? AND approval_status = 'approved'")
           .get(providerIdInput) as
-          | { id: string; display_name_ar: string; phone: string; inspection_fee: number }
+          | { id: string; display_name_ar: string; phone: string; inspection_fee: number; warranty_days: number; is_available: number }
           | undefined;
-        if (!prov) {
-          return res.status(400).json({ error: 'مقدم الخدمة المختار غير متاح أو غير معتمد بعد' });
+        if (!prov || Number(prov.is_available) !== 1) {
+          return res.status(400).json({ error: 'مقدم الخدمة المختار غير متاح دلوقتي' });
+        }
+        if (serviceRow && !providerServiceIds(prov.id).includes(serviceRow.id)) {
+          return res.status(400).json({ error: 'مقدم الخدمة ده مش بيقدم الخدمة المختارة' });
         }
         providerId = prov.id;
         providerName = prov.display_name_ar;
         providerPhone = prov.phone;
         inspectionFee = Number(prov.inspection_fee || 0);
+        warrantyDaysSnapshot = Number(prov.warranty_days || 0);
         initialStatus = 'assigned';
       }
 
@@ -858,6 +1273,9 @@ export function registerHomeServicesRoutes(app: Express, deps: HomeServicesDeps 
       }
 
       const savedPhotos = persistServicePhotosArray(body.photos, MAX_REQUEST_PHOTOS, 'صور الطلب');
+      const savedVoice = body.voice_data_url ? persistServiceAudio(body.voice_data_url) : '';
+      const offeredAt = providerId ? new Date() : null;
+      const offerExpiresAt = offeredAt ? new Date(offeredAt.getTime() + 10 * 60 * 1000) : null;
 
       const id = uid('hsr');
       const requestNumber = `SRV-${Math.floor(10000 + Math.random() * 90000)}`;
@@ -868,8 +1286,10 @@ export function registerHomeServicesRoutes(app: Express, deps: HomeServicesDeps 
           id, request_number, customer_id, customer_name, customer_phone,
           category_id, category_name_ar, provider_id, provider_name, provider_phone,
           title, description, photos_json, zone_id, address, lat, lng,
-          preferred_time, inspection_fee, status, completion_otp
-        ) VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?)
+          preferred_time, inspection_fee, status, completion_otp,
+          service_id, service_name_ar, voice_url, location_type, problem_address,
+          offered_at, offer_expires_at, warranty_days
+        ) VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?)
       `).run(
         id,
         requestNumber,
@@ -891,8 +1311,20 @@ export function registerHomeServicesRoutes(app: Express, deps: HomeServicesDeps 
         preferredTime,
         inspectionFee,
         initialStatus,
-        completionOtp
+        completionOtp,
+        serviceRow ? serviceRow.id : null,
+        serviceRow ? serviceRow.name_ar : '',
+        savedVoice,
+        locationType,
+        problemAddress,
+        offeredAt ? offeredAt.toISOString() : null,
+        offerExpiresAt ? offerExpiresAt.toISOString() : null,
+        warrantyDaysSnapshot
       );
+      // Chat opens with the customer's explanation (text / record / photos).
+      if (description) insertServiceMessage({ requestId: id, senderRole: 'customer', senderId: customerId || '', senderName: customerName, type: 'text', body: description });
+      if (savedVoice) insertServiceMessage({ requestId: id, senderRole: 'customer', senderId: customerId || '', senderName: customerName, type: 'voice', mediaUrl: savedVoice });
+      for (const photo of savedPhotos) insertServiceMessage({ requestId: id, senderRole: 'customer', senderId: customerId || '', senderName: customerName, type: 'image', mediaUrl: photo });
 
       deps.recordAuditLog?.({
         actor_name: customerName,
@@ -970,6 +1402,7 @@ export function registerHomeServicesRoutes(app: Express, deps: HomeServicesDeps 
 
   // 9. List Home Service Requests (strictly scoped by role!)
   app.get('/api/home-services/requests', requireAuth, (req: Request, res: Response) => {
+    expireStaleOffers();
     const auth = req.auth!;
     const statusFilter = String(req.query.status || '').trim();
     const categoryFilter = String(req.query.category_id || '').trim();
@@ -1084,7 +1517,8 @@ export function registerHomeServicesRoutes(app: Express, deps: HomeServicesDeps 
       // until he set a price and the customer approved it (أنس).
       if (
         auth.role === 'service_provider' &&
-        ['on_the_way', 'in_progress', 'completed'].includes(nextStatus) &&
+        ['on_the_way',
+  'arrived', 'in_progress', 'completed'].includes(nextStatus) &&
         String(row.status) !== nextStatus
       ) {
         const effectiveQuoted = nextQuoted ?? row.quoted_price;
@@ -1104,9 +1538,20 @@ export function registerHomeServicesRoutes(app: Express, deps: HomeServicesDeps 
 
       db.prepare(`
         UPDATE home_service_requests
-        SET status = ?, quoted_price = ?, final_price = ?, price_status = ?, completion_photos_json = ?, completed_at = ?, updated_at = datetime('now')
+        SET status = ?, quoted_price = ?, final_price = ?, price_status = ?, completion_photos_json = ?, completed_at = ?,
+            arrived_at = CASE WHEN ? = 'arrived' THEN datetime('now') ELSE arrived_at END,
+            offer_expires_at = CASE WHEN ? IN ('accepted','on_the_way','arrived','in_progress','completed','cancelled') THEN NULL ELSE offer_expires_at END,
+            updated_at = datetime('now')
         WHERE id = ?
-      `).run(nextStatus, nextQuoted ?? null, nextFinal ?? null, nextPriceStatus, JSON.stringify(completionPhotos), completedAt ?? null, id);
+      `).run(nextStatus, nextQuoted ?? null, nextFinal ?? null, nextPriceStatus, JSON.stringify(completionPhotos), completedAt ?? null, nextStatus, nextStatus, id);
+      if (nextStatus === 'completed' && !wasCompleted) {
+        const total = Number(nextFinal ?? nextQuoted ?? row.inspection_fee ?? 0);
+        insertServiceMessage({
+          requestId: id, senderRole: 'system', senderName: 'اطلبها', type: 'invoice',
+          body: `فاتورة خدمة ${String(row.service_name_ar || row.category_name_ar)} — الإجمالي ${total} ج.م${Number(row.warranty_days || 0) > 0 ? ` — الضمان ${Number(row.warranty_days)} يوم من النهاردة` : ''}`,
+          metadata: { total, request_number: String(row.request_number), warranty_days: Number(row.warranty_days || 0) },
+        });
+      }
 
       if (nextStatus === 'completed' && !wasCompleted && row.provider_id) {
         db.prepare(
@@ -1161,6 +1606,7 @@ export function registerHomeServicesRoutes(app: Express, deps: HomeServicesDeps 
         const statusArMap: Record<string, string> = {
           accepted: 'قبل الفني طلبك وجاري التنسيق',
           on_the_way: 'الفني في طريقه إلى موقعك الآن',
+          arrived: 'الفني وصل عندك دلوقتي',
           in_progress: 'بدأ الفني تنفيذ الخدمة الآن',
           completed: 'تم إتمام الخدمة بنجاح',
           cancelled: 'تم إلغاء طلب الخدمة',
@@ -1184,6 +1630,134 @@ export function registerHomeServicesRoutes(app: Express, deps: HomeServicesDeps 
       });
     }
   );
+
+  // 10a. Provider rejects: admin notified, request moves to next provider.
+  app.post('/api/home-services/requests/:id/reject', requireAuth, requireRole('service_provider', ...ALL_ADMIN_ROLES), (req: Request, res: Response) => {
+    const auth = req.auth!;
+    const id = String(req.params.id || '').trim();
+    const row = db.prepare('SELECT * FROM home_service_requests WHERE id = ?').get(id) as Record<string, any> | undefined;
+    if (!row) return res.status(404).json({ error: 'طلب الخدمة غير موجود' });
+    if (auth.role === 'service_provider' && String(row.provider_id || '') !== auth.id) {
+      return res.status(403).json({ error: 'هذا الطلب غير مسند إلى حسابك' });
+    }
+    if (!['assigned', 'pending'].includes(String(row.status))) {
+      return res.status(400).json({ error: 'لا يمكن رفض الطلب بعد قبوله أو بدء تنفيذه' });
+    }
+    const next = reassignAfterRefusal(row, 'الفني المتاح رفض الطلب');
+    const updated = db.prepare('SELECT * FROM home_service_requests WHERE id = ?').get(id) as Record<string, any>;
+    return res.json({ ok: true, reassigned: Boolean(next), request: serializeServiceRequestRow(updated, {}) });
+  });
+
+  // 10a2. Service chat: text, photos, voice records, fixed-provider
+  // coordinates button, invoice, emergency button (أنس). Open until the
+  // job is closed with work photo + OTP; then read-only (admin may step in).
+  const loadChatRequest = (req: Request, res: Response) => {
+    const auth = req.auth!;
+    const id = String(req.params.id || '').trim();
+    const row = db.prepare('SELECT * FROM home_service_requests WHERE id = ?').get(id) as Record<string, any> | undefined;
+    if (!row) { res.status(404).json({ error: 'طلب الخدمة غير موجود' }); return null; }
+    const allowed = isAdminAuth(auth)
+      || (auth.role === 'customer' && String(row.customer_id || '') === auth.id)
+      || (auth.role === 'service_provider' && String(row.provider_id || '') === auth.id)
+      || (auth.role === 'service_provider' && safeJsonArray<string>(row.rejected_provider_ids_json).includes(auth.id));
+    if (!allowed) { res.status(403).json({ error: 'غير مصرح لك بفتح شات الطلب ده' }); return null; }
+    return row;
+  };
+
+  app.get('/api/home-services/requests/:id/messages', requireAuth, (req: Request, res: Response) => {
+    const row = loadChatRequest(req, res);
+    if (!row) return;
+    const rows = db.prepare('SELECT * FROM home_service_messages WHERE request_id = ? ORDER BY created_at ASC, rowid ASC LIMIT 300')
+      .all(String(row.id)) as Array<Record<string, any>>;
+    res.json({
+      messages: rows.map((m) => ({
+        id: String(m.id), request_id: String(m.request_id), sender_role: String(m.sender_role),
+        sender_id: String(m.sender_id || ''), sender_name: String(m.sender_name || ''),
+        type: String(m.type || 'text'), body: String(m.body || ''), media_url: String(m.media_url || ''),
+        lat: m.lat != null ? Number(m.lat) : null, lng: m.lng != null ? Number(m.lng) : null,
+        metadata: (() => { try { return JSON.parse(String(m.metadata_json || '{}')); } catch { return {}; } })(),
+        created_at: String(m.created_at || ''),
+      })),
+      chat_open: String(row.status) !== 'completed' && String(row.status) !== 'cancelled',
+    });
+  });
+
+  app.post('/api/home-services/requests/:id/messages', requireAuth, (req: Request, res: Response) => {
+    try {
+      const auth = req.auth!;
+      const row = loadChatRequest(req, res);
+      if (!row) return;
+      const closed = ['completed', 'cancelled'].includes(String(row.status));
+      if (closed && !isAdminAuth(auth)) {
+        return res.status(400).json({ error: 'الشات اتقفل بعد إنهاء الشغل بصورته ورمز التأكيد' });
+      }
+      const body = (req.body || {}) as Record<string, unknown>;
+      const type = String(body.type || 'text').trim();
+      if (!['text', 'image', 'voice', 'location', 'invoice', 'emergency'].includes(type)) {
+        return res.status(400).json({ error: 'نوع الرسالة غير صالح' });
+      }
+      let mediaUrl = '';
+      let lat: number | null = null;
+      let lng: number | null = null;
+      let text = String(body.body || '').trim().slice(0, 2000);
+      const metadata: Record<string, unknown> = {};
+      if (type === 'image') mediaUrl = persistSingleServiceImage(body.media_data_url || body.media_url, 'صورة الشات');
+      if (type === 'voice') mediaUrl = persistServiceAudio(body.media_data_url || body.media_url);
+      if ((type === 'image' || type === 'voice') && !mediaUrl) {
+        return res.status(400).json({ error: type === 'image' ? 'ابعت الصورة الأول' : 'سجل الريكورد الأول' });
+      }
+      if (type === 'location') {
+        if (auth.role !== 'service_provider') return res.status(403).json({ error: 'زرار الإحداثيات للمقدم الثابت بس' });
+        const prov = db.prepare('SELECT provider_mode, lat, lng FROM service_providers WHERE id = ?').get(auth.id) as Record<string, any> | undefined;
+        if (!prov || String(prov.provider_mode) !== 'fixed' || prov.lat == null || prov.lng == null) {
+          return res.status(400).json({ error: 'زرار الإحداثيات للمقدم الثابت اللي محدد مكانه بس' });
+        }
+        lat = Number(prov.lat); lng = Number(prov.lng);
+        text = text || 'إحداثيات مكاني — اضغط للوصول على جوجل ماب';
+        metadata.google_maps_url = `https://www.google.com/maps/search/?api=1&query=${lat},${lng}`;
+      }
+      if (type === 'invoice') {
+        if (auth.role !== 'service_provider' && !isAdminAuth(auth)) return res.status(403).json({ error: 'الفاتورة من مقدم الخدمة' });
+        const total = Number(body.total ?? row.final_price ?? row.quoted_price ?? 0);
+        metadata.total = total;
+        metadata.request_number = String(row.request_number);
+        text = text || `فاتورة خدمة ${String(row.service_name_ar || row.category_name_ar)} — الإجمالي ${total} ج.م`;
+      }
+      if (type === 'emergency') {
+        if (auth.role !== 'customer') return res.status(403).json({ error: 'زرار الطوارئ للعميل' });
+        text = text || 'طوارئ: العميل بيطلب تدخل الإدارة فورًا';
+      }
+      if (type === 'text' && !text) return res.status(400).json({ error: 'اكتب رسالتك الأول' });
+      const msgId = insertServiceMessage({
+        requestId: String(row.id), senderRole: auth.role, senderId: auth.id,
+        senderName: auth.fullName || '', type, body: text, mediaUrl, lat, lng, metadata,
+      });
+      if (type === 'emergency') {
+        deps.broadcastToRooms?.(['admin:all'], { type: 'home_service_emergency', request_id: String(row.id), request_number: String(row.request_number) });
+        deps.enqueueSystemPushNotification?.({
+          targetApp: 'all', recipientId: null, category: 'alert',
+          titleAr: `طوارئ في طلب خدمة #${String(row.request_number)}`,
+          bodyAr: `${String(row.customer_name)} بيطلب تدخل الإدارة فورًا`,
+          deepLink: 'home_services_admin', extraData: { service_request_id: String(row.id) },
+        });
+      }
+      const otherIsCustomer = auth.role === 'service_provider';
+      const recipientId = otherIsCustomer ? (row.customer_id ? String(row.customer_id) : null)
+        : auth.role === 'customer' && row.provider_id ? String(row.provider_id) : null;
+      if (recipientId) {
+        deps.enqueueSystemPushNotification?.({
+          targetApp: otherIsCustomer ? 'customer' : 'merchant', recipientId,
+          titleAr: `رسالة في طلب الخدمة #${String(row.request_number)}`,
+          bodyAr: type === 'voice' ? 'وصلك ريكورد جديد' : type === 'image' ? 'وصلتك صورة جديدة' : text.slice(0, 120),
+          category: 'operational', deepLink: otherIsCustomer ? 'home_services' : 'service_provider_requests',
+          extraData: { service_request_id: String(row.id) },
+        });
+      }
+      return res.status(201).json({ ok: true, message_id: msgId });
+    } catch (err) {
+      return res.status(400).json({ error: err instanceof Error ? err.message : 'تعذر إرسال الرسالة' });
+    }
+  });
 
   // 10b. Customer approves / rejects the craftsman's price
   app.patch(
@@ -1568,5 +2142,79 @@ export function registerHomeServicesRoutes(app: Express, deps: HomeServicesDeps 
       ok: true,
       request: serializeServiceRequestRow(updated, { includeOtp: true }),
     });
+  });
+  // Admin: 135 catalog sections/services show-hide-add + warranty toggle,
+  // and the provider contract (edits apply to new registrants only).
+  app.get('/api/admin/home-services/catalog', requireAuth, requireRole(...ALL_ADMIN_ROLES), (_req: Request, res: Response) => {
+    res.json({ sections: catalogPayload({ onlyAvailable: false }), contract: getProviderContract() });
+  });
+  app.post('/api/admin/home-services/catalog/sections', requireAuth, requireRole(...ALL_ADMIN_ROLES), (req: Request, res: Response) => {
+    const nameAr = String(req.body?.name_ar || '').trim();
+    if (nameAr.length < 2) return res.status(400).json({ error: 'اكتب اسم القسم' });
+    const id = uid('hsec');
+    const slug = `section_${Date.now()}`;
+    db.prepare(`INSERT INTO home_service_categories (id, slug, name_ar, name_en, icon_key, description_ar, is_active, sort_order, catalog_kind)
+      VALUES (?, ?, ?, '', ?, '', 1, ?, 'services135')`).run(
+      id, slug, nameAr, String(req.body?.icon_key || 'handyman'), Number(req.body?.sort_order ?? 50));
+    return res.status(201).json({ ok: true, section: { id, name_ar: nameAr } });
+  });
+  app.patch('/api/admin/home-services/catalog/sections/:id', requireAuth, requireRole(...ALL_ADMIN_ROLES), (req: Request, res: Response) => {
+    const id = String(req.params.id || '').trim();
+    const existing = db.prepare("SELECT * FROM home_service_categories WHERE id = ? AND catalog_kind = 'services135'").get(id) as Record<string, any> | undefined;
+    if (!existing) return res.status(404).json({ error: 'القسم غير موجود' });
+    db.prepare(`UPDATE home_service_categories SET name_ar = ?, icon_key = ?, is_active = ?, sort_order = ?, updated_at = datetime('now') WHERE id = ?`).run(
+      req.body?.name_ar !== undefined ? String(req.body.name_ar).trim() || String(existing.name_ar) : String(existing.name_ar),
+      req.body?.icon_key !== undefined ? String(req.body.icon_key) : String(existing.icon_key),
+      req.body?.is_active !== undefined ? (req.body.is_active ? 1 : 0) : Number(existing.is_active),
+      req.body?.sort_order !== undefined && Number.isFinite(Number(req.body.sort_order)) ? Number(req.body.sort_order) : Number(existing.sort_order),
+      id);
+    return res.json({ ok: true });
+  });
+  app.post('/api/admin/home-services/catalog/services', requireAuth, requireRole(...ALL_ADMIN_ROLES), (req: Request, res: Response) => {
+    const nameAr = String(req.body?.name_ar || '').trim();
+    const sectionId = String(req.body?.section_id || req.body?.category_id || '').trim();
+    if (nameAr.length < 2 || !sectionId) return res.status(400).json({ error: 'اكتب اسم الخدمة واختار قسمها' });
+    const sec = db.prepare("SELECT id, icon_key FROM home_service_categories WHERE id = ? AND catalog_kind = 'services135'").get(sectionId) as Record<string, any> | undefined;
+    if (!sec) return res.status(400).json({ error: 'القسم غير موجود' });
+    const id = uid('hsvc');
+    db.prepare(`INSERT INTO home_services_catalog (id, section_id, name_ar, icon_key, is_active, warranty_allowed, sort_order)
+      VALUES (?, ?, ?, ?, 1, ?, ?)`).run(id, sectionId, nameAr,
+      String(req.body?.icon_key || sec.icon_key || 'handyman'),
+      req.body?.warranty_allowed === false ? 0 : 1, Number(req.body?.sort_order ?? 50));
+    return res.status(201).json({ ok: true, service: { id, name_ar: nameAr, section_id: sectionId } });
+  });
+  app.patch('/api/admin/home-services/catalog/services/:id', requireAuth, requireRole(...ALL_ADMIN_ROLES), (req: Request, res: Response) => {
+    const id = String(req.params.id || '').trim();
+    const existing = db.prepare('SELECT * FROM home_services_catalog WHERE id = ?').get(id) as Record<string, any> | undefined;
+    if (!existing) return res.status(404).json({ error: 'الخدمة غير موجودة' });
+    const nextSection = String(req.body?.section_id || req.body?.category_id || existing.section_id);
+    db.prepare(`UPDATE home_services_catalog SET name_ar = ?, section_id = ?, icon_key = ?, is_active = ?, warranty_allowed = ?, sort_order = ?, updated_at = datetime('now') WHERE id = ?`).run(
+      req.body?.name_ar !== undefined ? String(req.body.name_ar).trim() || String(existing.name_ar) : String(existing.name_ar),
+      nextSection,
+      req.body?.icon_key !== undefined ? String(req.body.icon_key) : String(existing.icon_key),
+      req.body?.is_active !== undefined ? (req.body.is_active ? 1 : 0) : Number(existing.is_active),
+      req.body?.warranty_allowed !== undefined ? (req.body.warranty_allowed ? 1 : 0) : Number(existing.warranty_allowed),
+      req.body?.sort_order !== undefined && Number.isFinite(Number(req.body.sort_order)) ? Number(req.body.sort_order) : Number(existing.sort_order),
+      id);
+    return res.json({ ok: true });
+  });
+  app.get('/api/admin/home-services/contract', requireAuth, requireRole(...ALL_ADMIN_ROLES), (_req: Request, res: Response) => {
+    res.json(getProviderContract());
+  });
+  app.put('/api/admin/home-services/contract', requireAuth, requireRole(...ALL_ADMIN_ROLES), (req: Request, res: Response) => {
+    const text = String(req.body?.text || '').trim();
+    if (text.length < 50) return res.status(400).json({ error: 'نص العقد قصير جدًا' });
+    const current = getProviderContract();
+    const nextVersion = current.version + 1;
+    // New version binds only providers who register after this edit; the
+    // snapshot each existing provider approved stays untouched (أنس).
+    db.prepare("INSERT INTO home_services_settings (key, value) VALUES ('contract_text', ?) ON CONFLICT(key) DO UPDATE SET value = excluded.value").run(text);
+    db.prepare("INSERT INTO home_services_settings (key, value) VALUES ('contract_version', ?) ON CONFLICT(key) DO UPDATE SET value = excluded.value").run(String(nextVersion));
+    deps.recordAuditLog?.({
+      actor_name: req.auth!.fullName, actor_role: req.auth!.role,
+      action: 'HOME_SERVICES_CONTRACT_UPDATED', entity_type: 'home_services_settings',
+      entity_id: 'contract', details: `تعديل عقد مقدم الخدمة إلى النسخة ${nextVersion} — يسري على من يسجل بعده فقط`,
+    });
+    return res.json({ ok: true, version: nextVersion, text });
   });
 }

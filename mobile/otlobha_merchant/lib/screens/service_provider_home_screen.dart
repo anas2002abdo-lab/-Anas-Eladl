@@ -5,6 +5,9 @@ import '../core/api_client.dart';
 import '../core/config.dart';
 import 'package:url_launcher/url_launcher.dart';
 import '../core/safe_camera_picker.dart';
+import '../widgets/service_catalog_picker.dart';
+import '../widgets/voice_message_player.dart';
+import 'service_request_chat_screen.dart';
 
 class ServiceProviderHomeScreen extends StatefulWidget {
   final MerchantApiClient api;
@@ -26,7 +29,6 @@ class ServiceProviderHomeScreen extends StatefulWidget {
 
 class _ServiceProviderHomeScreenState extends State<ServiceProviderHomeScreen> with SingleTickerProviderStateMixin {
   late TabController _tabs;
-  final _picker = ImagePicker();
   late Map<String, dynamic> _profile;
   List<Map<String, dynamic>> _requests = [];
   bool _loading = true;
@@ -41,7 +43,16 @@ class _ServiceProviderHomeScreenState extends State<ServiceProviderHomeScreen> w
   late TextEditingController _specialtiesCtrl;
   late TextEditingController _bioCtrl;
   bool _isAvailable = true;
+  bool _savingAvailability = false;
   List<String> _portfolioUrls = [];
+  List<Map<String, dynamic>> _sections = [];
+  List<Map<String, dynamic>> _services = [];
+  Set<String> _selectedServiceIds = {};
+  String _providerMode = 'mobile';
+  double? _lat;
+  double? _lng;
+  bool _capturingLocation = false;
+  late TextEditingController _warrantyDaysCtrl;
 
   @override
   void initState() {
@@ -64,6 +75,29 @@ class _ServiceProviderHomeScreenState extends State<ServiceProviderHomeScreen> w
     _bioCtrl = TextEditingController(text: (_profile['bio'] ?? '').toString());
     _isAvailable = _profile['is_available'] != false;
     _portfolioUrls = (_profile['portfolio_photos'] as List?)?.map((e) => e.toString()).toList() ?? [];
+    _warrantyDaysCtrl = TextEditingController(text: (_profile['warranty_days'] ?? 0).toString());
+    _syncServiceFieldsFromProfile();
+  }
+
+  void _syncServiceFieldsFromProfile() {
+    _providerMode = (_profile['provider_mode'] ?? 'mobile').toString() == 'fixed' ? 'fixed' : 'mobile';
+    _lat = double.tryParse((_profile['lat'] ?? '').toString());
+    _lng = double.tryParse((_profile['lng'] ?? '').toString());
+    final ids = <String>{};
+    final rawIds = _profile['service_ids'];
+    if (rawIds is List) ids.addAll(rawIds.map((e) => e.toString()));
+    final rawServices = _profile['services'];
+    if (rawServices is List) {
+      for (final e in rawServices) {
+        if (e is Map) {
+          ids.add((e['id'] ?? e['service_id'] ?? '').toString());
+        } else {
+          ids.add(e.toString());
+        }
+      }
+    }
+    ids.remove('');
+    if (ids.isNotEmpty) _selectedServiceIds = ids;
   }
 
   @override
@@ -77,15 +111,17 @@ class _ServiceProviderHomeScreenState extends State<ServiceProviderHomeScreen> w
     _pricingNotesCtrl.dispose();
     _specialtiesCtrl.dispose();
     _bioCtrl.dispose();
+    _warrantyDaysCtrl.dispose();
     super.dispose();
   }
 
   Future<void> _loadAll() async {
     setState(() => _loading = true);
     try {
-      final results = await Future.wait([
+      final results = await Future.wait<dynamic>([
         widget.api.fetchMyServiceProviderProfile(),
         widget.api.fetchMyServiceProviderRequests(),
+        widget.api.fetchHomeServicesCatalogAll().catchError((_) => <String, dynamic>{}),
       ]);
       if (!mounted) return;
       final freshProfile = results[0] as Map<String, dynamic>;
@@ -103,6 +139,13 @@ class _ServiceProviderHomeScreenState extends State<ServiceProviderHomeScreen> w
           _bioCtrl.text = (_profile['bio'] ?? '').toString();
           _isAvailable = _profile['is_available'] != false;
           _portfolioUrls = ((_profile['portfolio_photos'] as List?) ?? []).map((e) => e.toString()).toList();
+          _warrantyDaysCtrl.text = (_profile['warranty_days'] ?? 0).toString();
+          _syncServiceFieldsFromProfile();
+        }
+        final catalog = results[2] as Map<String, dynamic>;
+        if (catalog['services'] is List) {
+          _sections = (catalog['sections'] as List).cast<Map<String, dynamic>>();
+          _services = (catalog['services'] as List).cast<Map<String, dynamic>>();
         }
         _requests = freshReqs;
         _loading = false;
@@ -113,6 +156,22 @@ class _ServiceProviderHomeScreenState extends State<ServiceProviderHomeScreen> w
   }
 
   Future<void> _saveProfile() async {
+    final warrantyDays = int.tryParse(_warrantyDaysCtrl.text.trim()) ?? -1;
+    final selected = _services.where((x) => _selectedServiceIds.contains(x['id'].toString())).toList();
+    String? problem;
+    if (_services.isNotEmpty && _selectedServiceIds.isEmpty) {
+      problem = 'اختار وظيفة واحدة على الأقل من قائمة الخدمات.';
+    } else if (_providerMode == 'fixed' && (_lat == null || _lng == null)) {
+      problem = 'أنت مقدم ثابت: حدد موقع الورشة/المحل بزرار «تحديد موقعي» الأول.';
+    } else if (warrantyDays < 0) {
+      problem = 'اكتب مدة الضمان بالأيام (ممكن صفر).';
+    } else if (warrantyDays > 0 && selected.isNotEmpty && !selected.any(catalogWarrantyAllowed)) {
+      problem = 'الوظائف اللي اخترتها مش متاح عليها ضمان، فخلي الضمان صفر.';
+    }
+    if (problem != null) {
+      ScaffoldMessenger.of(context).showSnackBar(SnackBar(content: Text(problem)));
+      return;
+    }
     setState(() => _savingProfile = true);
     try {
       final updated = await widget.api.updateMyServiceProviderProfile({
@@ -126,6 +185,11 @@ class _ServiceProviderHomeScreenState extends State<ServiceProviderHomeScreen> w
         'bio': _bioCtrl.text.trim(),
         'is_available': _isAvailable,
         'portfolio_photos': _portfolioUrls,
+        if (_selectedServiceIds.isNotEmpty) 'service_ids': _selectedServiceIds.toList(),
+        'provider_mode': _providerMode,
+        if (_lat != null) 'lat': _lat,
+        if (_lng != null) 'lng': _lng,
+        'warranty_days': warrantyDays,
       });
       if (!mounted) return;
       if (updated.isNotEmpty) {
@@ -145,6 +209,127 @@ class _ServiceProviderHomeScreenState extends State<ServiceProviderHomeScreen> w
     } finally {
       if (mounted) setState(() => _savingProfile = false);
     }
+  }
+
+
+  Future<void> _setAvailability(bool value) async {
+    setState(() {
+      _isAvailable = value;
+      _savingAvailability = true;
+    });
+    try {
+      final updated = await widget.api.updateMyServiceProviderProfile({'is_available': value});
+      if (!mounted) return;
+      if (updated.isNotEmpty) {
+        _profile = updated;
+        await widget.onProfileUpdated(updated);
+      }
+      ScaffoldMessenger.of(context).showSnackBar(
+        SnackBar(content: Text(value ? 'بقيت متاح — خدمتك ظاهرة للعملاء دلوقتي' : 'بقيت غير متاح — خدمتك مش هتظهر للعملاء')),
+      );
+    } catch (e) {
+      if (mounted) {
+        setState(() => _isAvailable = !value);
+        ScaffoldMessenger.of(context).showSnackBar(
+          SnackBar(content: Text(e.toString().replaceFirst('Exception: ', ''))),
+        );
+      }
+    } finally {
+      if (mounted) setState(() => _savingAvailability = false);
+    }
+  }
+
+  Future<void> _captureLocation() async {
+    setState(() => _capturingLocation = true);
+    final pos = await captureCurrentLocation(context, onError: (m) {
+      if (mounted) ScaffoldMessenger.of(context).showSnackBar(SnackBar(content: Text(m)));
+    });
+    if (!mounted) return;
+    setState(() {
+      _capturingLocation = false;
+      if (pos != null) {
+        _lat = pos.lat;
+        _lng = pos.lng;
+      }
+    });
+  }
+
+  Future<void> _rejectRequest(Map<String, dynamic> req) async {
+    final reasonCtrl = TextEditingController();
+    final ok = await showDialog<bool>(
+      context: context,
+      builder: (ctx) => AlertDialog(
+        title: const Text('رفض الطلب'),
+        content: Column(
+          mainAxisSize: MainAxisSize.min,
+          crossAxisAlignment: CrossAxisAlignment.start,
+          children: [
+            const Text(
+              'لو رفضت، الطلب هيروح لفني تاني من نفس الخدمة لو موجود، وهيوصل إشعار للإدارة إنك رفضت وانت متاح.',
+              style: TextStyle(fontSize: 12.5, height: 1.5),
+            ),
+            const SizedBox(height: 10),
+            TextField(
+              controller: reasonCtrl,
+              decoration: const InputDecoration(labelText: 'سبب الرفض (اختياري)', border: OutlineInputBorder()),
+            ),
+          ],
+        ),
+        actions: [
+          TextButton(onPressed: () => Navigator.pop(ctx, false), child: const Text('رجوع')),
+          ElevatedButton(
+            style: ElevatedButton.styleFrom(backgroundColor: const Color(0xFFDC2626), foregroundColor: Colors.white),
+            onPressed: () => Navigator.pop(ctx, true),
+            child: const Text('تأكيد الرفض'),
+          ),
+        ],
+      ),
+    );
+    if (ok != true) return;
+    try {
+      await widget.api.rejectServiceRequest(req['id'].toString(), reason: reasonCtrl.text);
+      if (mounted) {
+        ScaffoldMessenger.of(context).showSnackBar(const SnackBar(content: Text('تم رفض الطلب')));
+      }
+      await _loadAll();
+    } catch (e) {
+      if (mounted) {
+        ScaffoldMessenger.of(context).showSnackBar(
+          SnackBar(content: Text(e.toString().replaceFirst('Exception: ', ''))),
+        );
+      }
+    }
+  }
+
+  void _openChat(Map<String, dynamic> req) {
+    Navigator.push(
+      context,
+      MaterialPageRoute(
+        builder: (_) => ServiceRequestChatScreen(
+          api: widget.api,
+          requestId: req['id'].toString(),
+          requestNumber: (req['request_number'] ?? '').toString(),
+          providerMode: _providerMode,
+          providerLat: _lat,
+          providerLng: _lng,
+          myProviderId: (_profile['id'] ?? '').toString(),
+        ),
+      ),
+    );
+  }
+
+  /// Minutes left of the 10-minute accept window, when the API exposes
+  /// an assignment/expiry timestamp.
+  int? _acceptMinutesLeft(Map<String, dynamic> req) {
+    final deadlineRaw = req['accept_deadline'] ?? req['expires_at'] ?? req['response_deadline'];
+    DateTime? deadline = deadlineRaw == null ? null : DateTime.tryParse(deadlineRaw.toString());
+    if (deadline == null) {
+      final assignedRaw = req['assigned_at'] ?? req['created_at'];
+      final assigned = assignedRaw == null ? null : DateTime.tryParse(assignedRaw.toString());
+      if (assigned != null) deadline = assigned.add(const Duration(minutes: 10));
+    }
+    if (deadline == null) return null;
+    return deadline.difference(DateTime.now()).inMinutes;
   }
 
   Future<void> _addPortfolioPhoto() async {
@@ -268,6 +453,8 @@ class _ServiceProviderHomeScreenState extends State<ServiceProviderHomeScreen> w
       case 'assigned': return 'تم إسنادك';
       case 'accepted': return 'قبلت الطلب';
       case 'on_the_way': return 'في الطريق';
+      case 'arrived': return 'وصلت عند العميل';
+      case 'rejected': return 'رفضت الطلب';
       case 'in_progress': return 'جاري التنفيذ';
       case 'completed': return 'تمت الخدمة';
       case 'cancelled': return 'ملغي';
@@ -418,13 +605,53 @@ class _ServiceProviderHomeScreenState extends State<ServiceProviderHomeScreen> w
                   Row(
                     mainAxisAlignment: MainAxisAlignment.spaceBetween,
                     children: [
-                      Text('${r['request_number'] ?? ''} · ${r['category_name_ar'] ?? ''}',
-                          style: const TextStyle(fontWeight: FontWeight.w800)),
+                      Expanded(
+                        child: Text(
+                            '${r['request_number'] ?? ''} · ${r['service_name_ar'] ?? r['category_name_ar'] ?? ''}',
+                            style: const TextStyle(fontWeight: FontWeight.w800)),
+                      ),
                       Chip(label: Text(_statusAr(st), style: const TextStyle(fontSize: 11))),
                     ],
                   ),
                   const SizedBox(height: 6),
                   Text((r['description'] ?? '').toString()),
+                  if (voiceSourceOf(r).isNotEmpty)
+                    Padding(
+                      padding: const EdgeInsets.only(top: 8),
+                      child: Container(
+                        padding: const EdgeInsets.symmetric(horizontal: 10, vertical: 8),
+                        decoration: BoxDecoration(
+                          color: const Color(0xFFF0FDF9),
+                          borderRadius: BorderRadius.circular(12),
+                          border: Border.all(color: const Color(0xFF99F6E4)),
+                        ),
+                        child: VoiceMessagePlayer(source: voiceSourceOf(r), label: 'ريكورد شرح المشكلة من العميل'),
+                      ),
+                    ),
+                  if (st == 'assigned' || st == 'pending')
+                    Padding(
+                      padding: const EdgeInsets.only(top: 8),
+                      child: Container(
+                        width: double.infinity,
+                        padding: const EdgeInsets.symmetric(horizontal: 10, vertical: 8),
+                        decoration: BoxDecoration(
+                          color: const Color(0xFFFFFBEB),
+                          borderRadius: BorderRadius.circular(10),
+                          border: Border.all(color: const Color(0xFFFDE68A)),
+                        ),
+                        child: Text(
+                          () {
+                            final left = _acceptMinutesLeft(r);
+                            if (left == null) {
+                              return 'قدامك 10 دقايق تقبل الطلب أو ترفضه، ولو عدّوا من غير قبول بيعتبر رفض وبيروح لفني تاني.';
+                            }
+                            if (left < 0) return 'عدّت الـ10 دقايق، الطلب ممكن يتحول لفني تاني في أي لحظة.';
+                            return 'باقي حوالي $left دقيقة من الـ10 دقايق — اقبل أو ارفض قبل ما يتحول لفني تاني.';
+                          }(),
+                          style: const TextStyle(fontSize: 12, fontWeight: FontWeight.w800, color: Color(0xFF92400E)),
+                        ),
+                      ),
+                    ),
                   const SizedBox(height: 4),
                   Text(
                       (r['customer_phone'] ?? '').toString().isEmpty
@@ -479,10 +706,21 @@ class _ServiceProviderHomeScreenState extends State<ServiceProviderHomeScreen> w
                           icon: const Icon(Icons.location_on_outlined, size: 18),
                           label: const Text('إحداثيات لوكيشن العميل'),
                         ),
+                      OutlinedButton.icon(
+                        onPressed: () => _openChat(r),
+                        icon: const Icon(Icons.chat_bubble_outline_rounded, size: 17),
+                        label: const Text('شات العميل'),
+                      ),
                       if (st == 'assigned' || st == 'pending')
                         ElevatedButton(
                           onPressed: () => _advanceStatus(r, 'accepted'),
                           child: const Text('قبول الطلب'),
+                        ),
+                      if (st == 'assigned' || st == 'pending')
+                        OutlinedButton(
+                          style: OutlinedButton.styleFrom(foregroundColor: const Color(0xFFDC2626)),
+                          onPressed: () => _rejectRequest(r),
+                          child: const Text('رفض الطلب'),
                         ),
                       if (st == 'accepted')
                         ElevatedButton(
@@ -490,11 +728,17 @@ class _ServiceProviderHomeScreenState extends State<ServiceProviderHomeScreen> w
                           child: const Text('أنا في الطريق'),
                         ),
                       if (st == 'on_the_way')
+                        ElevatedButton.icon(
+                          onPressed: () => _advanceStatus(r, 'arrived'),
+                          icon: const Icon(Icons.location_on_rounded, size: 17),
+                          label: const Text('وصلت'),
+                        ),
+                      if (st == 'arrived' || st == 'on_the_way')
                         ElevatedButton(
                           onPressed: () => _advanceStatus(r, 'in_progress'),
                           child: const Text('بدء التنفيذ'),
                         ),
-                      if (st == 'in_progress' || st == 'on_the_way' || st == 'accepted')
+                      if (st == 'in_progress' || st == 'arrived' || st == 'on_the_way' || st == 'accepted')
                         FilledButton(
                           style: FilledButton.styleFrom(backgroundColor: const Color(0xFF16A34A)),
                           onPressed: () => _advanceStatus(r, 'completed'),
@@ -517,7 +761,7 @@ class _ServiceProviderHomeScreenState extends State<ServiceProviderHomeScreen> w
       children: [
         SwitchListTile(
           value: _isAvailable,
-          onChanged: (v) => setState(() => _isAvailable = v),
+          onChanged: _savingAvailability ? null : _setAvailability,
           title: const Text('متاح لاستقبال طلبات جديدة الآن', style: TextStyle(fontWeight: FontWeight.bold)),
           subtitle: Text(_isAvailable ? 'حسابك ظاهر للعملاء كفني متاح' : 'حسابك في وضع مشغول مؤقتًا'),
         ),
@@ -525,6 +769,54 @@ class _ServiceProviderHomeScreenState extends State<ServiceProviderHomeScreen> w
         TextField(controller: _displayNameCtrl, decoration: const InputDecoration(labelText: 'الاسم الظاهر للعملاء', border: OutlineInputBorder())),
         const SizedBox(height: 10),
         TextField(controller: _specialtiesCtrl, decoration: const InputDecoration(labelText: 'التخصصات (مفصولة بفاصلة)', border: OutlineInputBorder())),
+        const SizedBox(height: 14),
+        const Text('وظائفك من قائمة الخدمات', style: TextStyle(fontWeight: FontWeight.w900, fontSize: 14)),
+        const SizedBox(height: 6),
+        if (_services.isEmpty)
+          const Text('قائمة الخدمات لسه ما اتحملتش، دوس تحديث فوق.',
+              style: TextStyle(fontSize: 12, color: Color(0xFFB45309), fontWeight: FontWeight.w700))
+        else
+          ServiceCatalogPicker(
+            sections: _sections,
+            services: _services,
+            selectedIds: _selectedServiceIds,
+            onChanged: (next) => setState(() => _selectedServiceIds = next),
+          ),
+        const SizedBox(height: 12),
+        const Text('طريقة تقديم الخدمة', style: TextStyle(fontWeight: FontWeight.w800, fontSize: 13.5)),
+        const SizedBox(height: 6),
+        SegmentedButton<String>(
+          segments: const [
+            ButtonSegment(value: 'mobile', icon: Icon(Icons.directions_walk_rounded, size: 18), label: Text('متنقل')),
+            ButtonSegment(value: 'fixed', icon: Icon(Icons.storefront_outlined, size: 18), label: Text('ثابت (ورشة/محل)')),
+          ],
+          selected: {_providerMode},
+          onSelectionChanged: (sel) => setState(() => _providerMode = sel.first),
+        ),
+        const SizedBox(height: 8),
+        OutlinedButton.icon(
+          onPressed: _capturingLocation ? null : _captureLocation,
+          icon: _capturingLocation
+              ? const SizedBox(width: 16, height: 16, child: CircularProgressIndicator(strokeWidth: 2))
+              : const Icon(Icons.my_location_rounded, size: 18),
+          label: Text(_lat != null ? 'تم تحديد موقعك ✓ (غيّره)' : 'تحديد موقعي الحالي'),
+        ),
+        if (_lat != null && _lng != null)
+          Padding(
+            padding: const EdgeInsets.only(top: 4),
+            child: Text('إحداثياتك: ${_lat!.toStringAsFixed(6)} , ${_lng!.toStringAsFixed(6)}',
+                style: const TextStyle(fontSize: 11.5, color: Color(0xFF475569))),
+          ),
+        const SizedBox(height: 10),
+        TextField(
+          controller: _warrantyDaysCtrl,
+          keyboardType: TextInputType.number,
+          decoration: const InputDecoration(
+            labelText: 'مدة الضمان على شغلك (بالأيام) — وممكن صفر',
+            helperText: 'بتظهر للعميل على الوظائف المتاح عليها ضمان بس.',
+            border: OutlineInputBorder(),
+          ),
+        ),
         const SizedBox(height: 10),
         Row(
           children: [

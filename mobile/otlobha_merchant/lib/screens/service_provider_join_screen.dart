@@ -5,6 +5,7 @@ import 'package:image_picker/image_picker.dart';
 import '../core/api_client.dart';
 import '../core/config.dart';
 import '../core/safe_camera_picker.dart';
+import '../widgets/service_catalog_picker.dart';
 
 class ServiceProviderJoinScreen extends StatefulWidget {
   final MerchantApiClient api;
@@ -16,7 +17,6 @@ class ServiceProviderJoinScreen extends StatefulWidget {
 }
 
 class _ServiceProviderJoinScreenState extends State<ServiceProviderJoinScreen> {
-  final _picker = ImagePicker();
   final _fullNameCtrl = TextEditingController();
   final _displayNameCtrl = TextEditingController();
   final _phoneCtrl = TextEditingController();
@@ -30,9 +30,19 @@ class _ServiceProviderJoinScreenState extends State<ServiceProviderJoinScreen> {
   final _pricingNotesCtrl = TextEditingController();
   final _workingHoursCtrl = TextEditingController(text: '9:00 ص - 9:00 م');
   final _bioCtrl = TextEditingController();
+  final _warrantyDaysCtrl = TextEditingController(text: '0');
+  final _signatureCtrl = TextEditingController();
 
-  List<Map<String, dynamic>> _categories = [];
-  String _selectedCategoryId = '';
+  List<Map<String, dynamic>> _sections = [];
+  List<Map<String, dynamic>> _services = [];
+  Set<String> _selectedServiceIds = {};
+  String _providerMode = 'mobile'; // mobile | fixed
+  double? _lat;
+  double? _lng;
+  bool _capturingLocation = false;
+  String _contractVersion = '';
+  String _contractText = '';
+  bool _contractAccepted = false;
   bool _loadingCategories = true;
   bool _submitting = false;
   String? _error;
@@ -66,28 +76,56 @@ class _ServiceProviderJoinScreenState extends State<ServiceProviderJoinScreen> {
     _pricingNotesCtrl.dispose();
     _workingHoursCtrl.dispose();
     _bioCtrl.dispose();
+    _warrantyDaysCtrl.dispose();
+    _signatureCtrl.dispose();
     super.dispose();
   }
 
   Future<void> _loadCategories() async {
     setState(() => _loadingCategories = true);
     try {
-      final list = await widget.api.fetchHomeServiceCategories();
+      final results = await Future.wait([
+        widget.api.fetchHomeServicesCatalogAll(),
+        widget.api.fetchHomeServicesContract(),
+      ]);
       if (!mounted) return;
+      final catalog = results[0];
+      final contract = results[1];
       setState(() {
-        _categories = list;
-        if (list.isNotEmpty) {
-          _selectedCategoryId = list.first['id'].toString();
-        }
+        _sections = (catalog['sections'] as List).cast<Map<String, dynamic>>();
+        _services = (catalog['services'] as List).cast<Map<String, dynamic>>();
+        _contractVersion = (contract['version'] ?? '').toString();
+        _contractText = (contract['text'] ?? '').toString();
         _loadingCategories = false;
       });
     } catch (e) {
       if (!mounted) return;
       setState(() {
-        _error = 'تعذر تحميل التخصصات: ${e.toString().replaceFirst('Exception: ', '')}';
+        _error = 'تعذر تحميل الخدمات والعقد: ${e.toString().replaceFirst('Exception: ', '')}';
         _loadingCategories = false;
       });
     }
+  }
+
+  List<Map<String, dynamic>> get _selectedServices =>
+      _services.where((s) => _selectedServiceIds.contains(s['id'].toString())).toList();
+
+  bool get _anyWarrantyAllowed => _selectedServices.any(catalogWarrantyAllowed);
+
+  Future<void> _captureLocation() async {
+    setState(() => _capturingLocation = true);
+    final pos = await captureCurrentLocation(context, onError: (m) {
+      if (mounted) setState(() => _error = m);
+    });
+    if (!mounted) return;
+    setState(() {
+      _capturingLocation = false;
+      if (pos != null) {
+        _lat = pos.lat;
+        _lng = pos.lng;
+        _error = null;
+      }
+    });
   }
 
   Future<void> _pickSingleImage({required bool isAvatar, required ImageSource source}) async {
@@ -127,11 +165,27 @@ class _ServiceProviderJoinScreenState extends State<ServiceProviderJoinScreen> {
   }
 
   Future<void> _submit() async {
+    final warrantyDays = int.tryParse(_warrantyDaysCtrl.text.trim()) ?? -1;
+    String? problem;
     if (_fullNameCtrl.text.trim().length < 3 ||
         _phoneCtrl.text.trim().isEmpty ||
-        _passwordCtrl.text.trim().length < 6 ||
-        _selectedCategoryId.isEmpty) {
-      setState(() => _error = 'يرجى استكمال الاسم ورقم الهاتف وكلمة المرور (6 أحرف على الأقل) واختيار المهنة.');
+        _passwordCtrl.text.trim().length < 6) {
+      problem = 'يرجى استكمال الاسم ورقم الهاتف وكلمة المرور (6 أحرف على الأقل).';
+    } else if (_selectedServiceIds.isEmpty) {
+      problem = 'اختار وظيفة واحدة على الأقل من قائمة الخدمات (تقدر تختار كذا وظيفة).';
+    } else if (_providerMode == 'fixed' && (_lat == null || _lng == null)) {
+      problem = 'أنت مقدم ثابت: حدد موقع الورشة/المحل بزرار «تحديد موقعي» قبل التسجيل.';
+    } else if (warrantyDays < 0) {
+      problem = 'اكتب مدة الضمان بالأيام (ممكن صفر لو مش هتقدم ضمان).';
+    } else if (warrantyDays > 0 && !_anyWarrantyAllowed) {
+      problem = 'الوظائف اللي اخترتها مش متاح عليها ضمان، فخلي الضمان صفر أو اختار وظيفة متاح عليها ضمان.';
+    } else if (_contractText.trim().isEmpty) {
+      problem = 'العقد لسه ما اتحملش، استنى التحميل أو دوس إعادة المحاولة قبل التسجيل.';
+    } else if (!_contractAccepted || _signatureCtrl.text.trim().length < 3) {
+      problem = 'لازم تقرأ العقد وتوافق عليه وتكتب اسمك كإمضاء إلكتروني قبل التسجيل.';
+    }
+    if (problem != null) {
+      setState(() => _error = problem);
       return;
     }
     setState(() {
@@ -145,7 +199,15 @@ class _ServiceProviderJoinScreenState extends State<ServiceProviderJoinScreen> {
         'phone': _phoneCtrl.text.trim(),
         if (_emailCtrl.text.trim().isNotEmpty) 'email': _emailCtrl.text.trim(),
         'password': _passwordCtrl.text,
-        'category_id': _selectedCategoryId,
+        'category_id': _selectedServices.isNotEmpty ? catalogSectionIdOf(_selectedServices.first) : '',
+        'service_ids': _selectedServiceIds.toList(),
+        'provider_mode': _providerMode,
+        if (_lat != null) 'lat': _lat,
+        if (_lng != null) 'lng': _lng,
+        'warranty_days': warrantyDays,
+        'contract_accepted': true,
+        'contract_version': _contractVersion,
+        'contract_signature_name': _signatureCtrl.text.trim(),
         'specialties': _specialtiesCtrl.text.trim(),
         'zone_name': _zoneNameCtrl.text.trim(),
         'address': _addressCtrl.text.trim(),
@@ -357,29 +419,95 @@ class _ServiceProviderJoinScreenState extends State<ServiceProviderJoinScreen> {
                   decoration: const InputDecoration(labelText: 'البريد الإلكتروني (اختياري)', border: OutlineInputBorder()),
                 ),
                 const SizedBox(height: 16),
-                const Text('2. المهنة والتخصصات والموقع', style: TextStyle(fontWeight: FontWeight.w800, fontSize: 15)),
+                const Text('2. وظائفك وطريقة شغلك والضمان', style: TextStyle(fontWeight: FontWeight.w800, fontSize: 15)),
                 const SizedBox(height: 8),
                 if (_loadingCategories)
                   const Center(child: Padding(padding: EdgeInsets.all(12), child: CircularProgressIndicator()))
+                else if (_services.isEmpty)
+                  Column(
+                    crossAxisAlignment: CrossAxisAlignment.start,
+                    children: [
+                      const Text('قائمة الخدمات مش متاحة دلوقتي، جرّب تحملها تاني.',
+                          style: TextStyle(color: Color(0xFFB91C1C), fontWeight: FontWeight.w700)),
+                      const SizedBox(height: 6),
+                      OutlinedButton.icon(
+                        onPressed: _loadCategories,
+                        icon: const Icon(Icons.refresh, size: 17),
+                        label: const Text('إعادة تحميل الخدمات والعقد'),
+                      ),
+                    ],
+                  )
                 else
-                  DropdownButtonFormField<String>(
-                    value: _categories.any((c) => c['id'].toString() == _selectedCategoryId)
-                        ? _selectedCategoryId
-                        : (_categories.isNotEmpty ? _categories.first['id'].toString() : null),
-                    decoration: const InputDecoration(labelText: 'المهنة / القسم الرئيسي *', border: OutlineInputBorder()),
-                    items: _categories
-                        .map((c) => DropdownMenuItem(
-                              value: c['id'].toString(),
-                              child: Text((c['name_ar'] ?? '').toString()),
-                            ))
-                        .toList(),
-                    onChanged: (v) => setState(() => _selectedCategoryId = v ?? _selectedCategoryId),
+                  ServiceCatalogPicker(
+                    sections: _sections,
+                    services: _services,
+                    selectedIds: _selectedServiceIds,
+                    onChanged: (next) => setState(() => _selectedServiceIds = next),
                   ),
+                const SizedBox(height: 12),
+                const Text('طريقة تقديم الخدمة', style: TextStyle(fontWeight: FontWeight.w800, fontSize: 13.5)),
+                const SizedBox(height: 6),
+                SegmentedButton<String>(
+                  segments: const [
+                    ButtonSegment(
+                      value: 'mobile',
+                      icon: Icon(Icons.directions_walk_rounded, size: 18),
+                      label: Text('متنقل (أروح للعميل)'),
+                    ),
+                    ButtonSegment(
+                      value: 'fixed',
+                      icon: Icon(Icons.storefront_outlined, size: 18),
+                      label: Text('ثابت (ورشة/محل)'),
+                    ),
+                  ],
+                  selected: {_providerMode},
+                  onSelectionChanged: (sel) => setState(() => _providerMode = sel.first),
+                ),
+                const SizedBox(height: 8),
+                Row(
+                  children: [
+                    Expanded(
+                      child: OutlinedButton.icon(
+                        onPressed: _capturingLocation ? null : _captureLocation,
+                        icon: _capturingLocation
+                            ? const SizedBox(width: 16, height: 16, child: CircularProgressIndicator(strokeWidth: 2))
+                            : const Icon(Icons.my_location_rounded, size: 18),
+                        label: Text(_lat != null ? 'تم تحديد موقعك ✓ (غيّره)' : 'تحديد موقعي الحالي'),
+                      ),
+                    ),
+                  ],
+                ),
+                if (_lat != null && _lng != null)
+                  Padding(
+                    padding: const EdgeInsets.only(top: 4),
+                    child: Text('إحداثياتك: ${_lat!.toStringAsFixed(6)} , ${_lng!.toStringAsFixed(6)}',
+                        style: const TextStyle(fontSize: 11.5, color: Color(0xFF475569))),
+                  )
+                else if (_providerMode == 'fixed')
+                  const Padding(
+                    padding: EdgeInsets.only(top: 4),
+                    child: Text('المقدم الثابت لازم يحدد موقع ورشته عشان العميل يعرف يوصله.',
+                        style: TextStyle(fontSize: 11.5, color: Color(0xFFB45309), fontWeight: FontWeight.w700)),
+                  ),
+                const SizedBox(height: 10),
+                TextField(
+                  controller: _warrantyDaysCtrl,
+                  keyboardType: TextInputType.number,
+                  decoration: InputDecoration(
+                    labelText: 'مدة الضمان على شغلك (بالأيام) — اكتبها بإيدك، وممكن صفر',
+                    helperText: _selectedServiceIds.isEmpty
+                        ? 'الضمان بيظهر للعميل على الوظائف المتاح عليها ضمان بس.'
+                        : _anyWarrantyAllowed
+                            ? 'فيه وظائف اخترتها متاح عليها ضمان، والمدة دي هتظهر للعميل.'
+                            : 'الوظائف اللي اخترتها مش متاح عليها ضمان، فخليها صفر.',
+                    border: const OutlineInputBorder(),
+                  ),
+                ),
                 const SizedBox(height: 10),
                 TextField(
                   controller: _specialtiesCtrl,
                   decoration: const InputDecoration(
-                    labelText: 'التخصصات الدقيقة (افصل بينها بفاصلة)',
+                    labelText: 'تخصصات إضافية (اختياري، افصل بينها بفاصلة)',
                     hintText: 'مثال: كشف تسريبات، تركيب سخانات، تأسيس شقق',
                     border: OutlineInputBorder(),
                   ),
@@ -512,6 +640,69 @@ class _ServiceProviderJoinScreenState extends State<ServiceProviderJoinScreen> {
                   ),
                 ],
                 const SizedBox(height: 20),
+                const Text('5. عقد مقدم الخدمة', style: TextStyle(fontWeight: FontWeight.w800, fontSize: 15)),
+                const SizedBox(height: 8),
+                Container(
+                  width: double.infinity,
+                  constraints: const BoxConstraints(maxHeight: 260),
+                  padding: const EdgeInsets.all(12),
+                  decoration: BoxDecoration(
+                    color: const Color(0xFFFFFBEB),
+                    borderRadius: BorderRadius.circular(12),
+                    border: Border.all(color: const Color(0xFFFDE68A)),
+                  ),
+                  child: _loadingCategories
+                      ? const Center(child: CircularProgressIndicator())
+                      : _contractText.trim().isEmpty
+                          ? Column(
+                              mainAxisSize: MainAxisSize.min,
+                              crossAxisAlignment: CrossAxisAlignment.start,
+                              children: [
+                                const Text('تعذر تحميل نص العقد، والتسجيل مش هيتم من غير قراءته والموافقة عليه.',
+                                    style: TextStyle(color: Color(0xFFB91C1C), fontWeight: FontWeight.w700)),
+                                const SizedBox(height: 6),
+                                OutlinedButton.icon(
+                                  onPressed: _loadCategories,
+                                  icon: const Icon(Icons.refresh, size: 17),
+                                  label: const Text('إعادة تحميل العقد'),
+                                ),
+                              ],
+                            )
+                          : SingleChildScrollView(
+                              child: Column(
+                                crossAxisAlignment: CrossAxisAlignment.start,
+                                children: [
+                                  if (_contractVersion.isNotEmpty)
+                                    Padding(
+                                      padding: const EdgeInsets.only(bottom: 6),
+                                      child: Text('نسخة العقد: $_contractVersion',
+                                          style: const TextStyle(fontSize: 11, fontWeight: FontWeight.w800, color: Color(0xFF92400E))),
+                                    ),
+                                  Text(_contractText, style: const TextStyle(fontSize: 12.5, height: 1.6)),
+                                ],
+                              ),
+                            ),
+                ),
+                CheckboxListTile(
+                  value: _contractAccepted,
+                  onChanged: _contractText.trim().isEmpty
+                      ? null
+                      : (v) => setState(() => _contractAccepted = v == true),
+                  controlAffinity: ListTileControlAffinity.leading,
+                  contentPadding: EdgeInsets.zero,
+                  title: const Text(
+                    'قرأت العقد وفهمته وأوافق عليه، وموافقتي دي إمضاء إلكتروني ملزم ليا.',
+                    style: TextStyle(fontSize: 12.5, fontWeight: FontWeight.w800),
+                  ),
+                ),
+                TextField(
+                  controller: _signatureCtrl,
+                  decoration: const InputDecoration(
+                    labelText: 'اكتب اسمك الكامل كإمضاء إلكتروني *',
+                    border: OutlineInputBorder(),
+                  ),
+                ),
+                const SizedBox(height: 16),
                 SizedBox(
                   width: double.infinity,
                   child: FilledButton.icon(

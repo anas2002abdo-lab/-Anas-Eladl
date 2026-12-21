@@ -2550,6 +2550,70 @@ export const api = {
       body: JSON.stringify(body),
     }),
 
+  // Services catalog (sections + the 135 services) admin control
+  getAdminHomeServicesCatalogSections: () =>
+    request<{ sections: any[] }>('/api/admin/home-services/catalog/sections', { cache: 'no-store' }),
+  createAdminHomeServicesCatalogSection: (body: {
+    name_ar: string;
+    name_en?: string;
+    icon_key?: string;
+    sort_order?: number;
+    is_active?: boolean;
+  }) =>
+    request<{ ok: boolean; section: any }>('/api/admin/home-services/catalog/sections', {
+      method: 'POST',
+      body: JSON.stringify(body),
+    }),
+  updateAdminHomeServicesCatalogSection: (
+    id: string,
+    body: { name_ar?: string; name_en?: string; icon_key?: string; sort_order?: number; is_active?: boolean }
+  ) =>
+    request<{ ok: boolean; section?: any }>(
+      `/api/admin/home-services/catalog/sections/${encodeURIComponent(id)}`,
+      { method: 'PATCH', body: JSON.stringify(body) }
+    ),
+  getAdminHomeServicesCatalogServices: () =>
+    request<{ services: any[] }>('/api/admin/home-services/catalog/services', { cache: 'no-store' }),
+  createAdminHomeServicesCatalogService: (body: {
+    name_ar: string;
+    section_id: string;
+    category_id?: string;
+    icon_key?: string;
+    sort_order?: number;
+    is_active?: boolean;
+    warranty_allowed?: boolean;
+  }) =>
+    request<{ ok: boolean; service: any }>('/api/admin/home-services/catalog/services', {
+      method: 'POST',
+      body: JSON.stringify(body),
+    }),
+  updateAdminHomeServicesCatalogService: (
+    id: string,
+    body: {
+      name_ar?: string;
+      section_id?: string;
+      category_id?: string;
+      icon_key?: string;
+      sort_order?: number;
+      is_active?: boolean;
+      warranty_allowed?: boolean;
+    }
+  ) =>
+    request<{ ok: boolean; service?: any }>(
+      `/api/admin/home-services/catalog/services/${encodeURIComponent(id)}`,
+      { method: 'PATCH', body: JSON.stringify(body) }
+    ),
+
+  // Provider contract: editing creates a new version that applies only to
+  // providers who register afterwards.
+  getAdminHomeServicesContract: () =>
+    request<{ version: string; text: string }>('/api/admin/home-services/contract', { cache: 'no-store' }),
+  updateAdminHomeServicesContract: (text: string) =>
+    request<{ ok: boolean; version: string; text: string }>('/api/admin/home-services/contract', {
+      method: 'PUT',
+      body: JSON.stringify({ text }),
+    }),
+
   // Intercity Travel Bookings («حجز للسفر» - Private & Public)
   getTravelSettings: () =>
     request<{
