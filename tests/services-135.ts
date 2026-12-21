@@ -38,7 +38,7 @@ async function call(method: string, path: string, opts: any = {}) {
     json(p: any) { payload = p; return this; },
     setHeader() {}, send() { return this; },
   };
-  await handler(req, res);
+  await handler!(req, res);
   return { status, payload };
 }
 
