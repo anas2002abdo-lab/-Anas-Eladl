@@ -101,6 +101,21 @@ export const ScratchCouponAdminPanel: React.FC<{ onNotify: (msg: string) => void
         {numField('صلاحية الكوبون (يوم)', 'validity_days')}
       </div>
 
+      <button
+        type="button"
+        disabled={saving}
+        onClick={() => void save({ allow_sharing: settings.allow_sharing === false })}
+        className={`mt-3 px-4 py-2.5 rounded-xl text-sm font-bold border ${
+          settings.allow_sharing === false
+            ? 'bg-slate-50 text-slate-700 border-slate-200'
+            : 'bg-emerald-50 text-emerald-700 border-emerald-200'
+        }`}
+      >
+        {settings.allow_sharing === false
+          ? 'مشاركة رمز الهدية مع صديق: متوقفة — اضغط للتشغيل'
+          : 'مشاركة رمز الهدية مع صديق: شغالة — العميل يستخدمه أو يهديه، مرة واحدة بس'}
+      </button>
+
       <div className="mt-4 overflow-x-auto rounded-2xl border border-slate-200">
         <table className="w-full text-sm" dir="rtl">
           <thead>

@@ -131,6 +131,20 @@ export const ScratchCouponCard: React.FC<{ onKeysChanged?: () => void }> = ({ on
     }
   };
 
+  const shareCode = async (code: string, prizeName: string) => {
+    const text = `🎁 هدية من اطلبها: ${prizeName}\nاستخدم رمز الهدية ده وانت بتأكد طلبك: ${code}\nالرمز بيشتغل مرة واحدة بس، فاستخدمه قبل ما حد تاني يسبقك!`;
+    try {
+      if (navigator.share) {
+        await navigator.share({ title: 'هدية من اطلبها', text });
+        return;
+      }
+    } catch {
+      /* user cancelled share sheet */
+      return;
+    }
+    await copyCode(text);
+  };
+
   const copyCode = async (code: string) => {
     try {
       await navigator.clipboard.writeText(code);
@@ -185,8 +199,17 @@ export const ScratchCouponCard: React.FC<{ onKeysChanged?: () => void }> = ({ on
               )}
             </button>
             <p className="mt-2 text-[11px] font-bold text-stone-500">
-              الكوبون اتضاف لحسابك، استخدم الكود ده وانت بتأكد طلبك الجاي.
+              الهدية اتضافت لمكافآتك. استخدم رمز الهدية ده بنفسك وانت بتأكد طلبك، أو ابعته لحد من أصحابك يستخدمه — الرمز بيشتغل مرة واحدة بس.
             </p>
+            {revealed.prize.shareable !== false && (
+              <button
+                type="button"
+                onClick={() => void shareCode(String(revealed.prize.coupon_code), String(revealed.prize.name_ar))}
+                className="mt-3 ml-2 rounded-xl bg-[#A92224] text-white px-4 py-2 text-sm font-black"
+              >
+                ابعت الهدية لصاحبك 🎁
+              </button>
+            )}
             <button
               type="button"
               onClick={() => setRevealed(null)}
@@ -199,9 +222,10 @@ export const ScratchCouponCard: React.FC<{ onKeysChanged?: () => void }> = ({ on
           <div>
             <p className="mb-2 text-center text-sm font-black text-[#A92224]">اخدش هنا بإصبعك 👆</p>
             <div className="relative overflow-hidden rounded-3xl" style={{ height: 190 }}>
-              <div className="absolute inset-0 bg-amber-50 flex flex-col items-center justify-center">
-                <span className="text-5xl">🎁</span>
-                <span className="mt-2 font-black text-amber-800">جائزتك مستخبية هنا</span>
+              <div className="absolute inset-0 bg-amber-50 flex flex-col items-center justify-center border-4 border-dashed border-amber-300 rounded-3xl">
+                <span className="text-5xl">🎟️</span>
+                <span className="mt-2 font-black text-amber-800">الكوبون تحت الخدش</span>
+                <span className="text-[11px] font-bold text-stone-500">اخدش عشان يظهر رمز الهدية</span>
               </div>
               <canvas
                 ref={canvasRef}
@@ -258,7 +282,7 @@ export const ScratchCouponCard: React.FC<{ onKeysChanged?: () => void }> = ({ on
 
       {myCards.length > 0 && (
         <div className="mt-4">
-          <p className="text-sm font-black text-slate-900">كوبوناتي من الخدش</p>
+          <p className="text-sm font-black text-slate-900">هدايا الخدش في مكافآتي</p>
           <div className="mt-2 space-y-2">
             {myCards.map((c: any) => (
               <div
@@ -271,6 +295,15 @@ export const ScratchCouponCard: React.FC<{ onKeysChanged?: () => void }> = ({ on
                     {c.prize?.coupon_used ? 'الكوبون اتستخدم' : `الكود: ${c.prize?.coupon_code}`}
                   </p>
                 </div>
+                {!c.prize?.coupon_used && c.prize?.shareable !== false && (
+                  <button
+                    type="button"
+                    onClick={() => void shareCode(String(c.prize?.coupon_code || ''), String(c.prize?.name_ar || ''))}
+                    className="text-[#A92224] text-xs font-black"
+                  >
+                    ابعتها لصاحبك
+                  </button>
+                )}
                 {!c.prize?.coupon_used && (
                   <button
                     type="button"

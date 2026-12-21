@@ -1,5 +1,6 @@
 // «كوبون الخدش»: keys -> scratch card -> hidden prize -> reveal activates a
-// personal one-time coupon. Daily limit, budget cap, ownership and expiry.
+// gift coupon added to rewards: winner uses the code or shares it with a
+// friend, one redemption only. Daily limit, budget cap and expiry.
 // Run: OTLOBHA_DB_PATH=/tmp/otlobha-scratch-test.db npx tsx tests/scratch-coupons.ts
 import assert from 'node:assert';
 import { db, initDatabase } from '../src/server/db.ts';
@@ -45,6 +46,7 @@ const cardRow = db.prepare('SELECT * FROM scratch_coupon_cards WHERE id = ?').ge
 const couponBefore = db.prepare('SELECT * FROM coupons WHERE id = ?').get(String(cardRow.coupon_id)) as Record<string, unknown>;
 assert.equal(Number(couponBefore.is_active), 0);
 assert.equal(String(couponBefore.customer_id), 'cust_scratch');
+assert.equal(Number(couponBefore.is_shareable), 1, 'gift code is shareable by default');
 assert.equal(Number(couponBefore.usage_limit_total), 1);
 
 // Another customer cannot reveal it.
@@ -61,10 +63,18 @@ assert.equal(Number(couponAfter.is_active), 1);
 const revealedAgain = revealScratchCard('cust_scratch', card.id);
 assert.equal(revealedAgain.prize!.coupon_code, revealed.prize!.coupon_code);
 
-// Ownership guard at checkout.
+// Gift code: winner may use it, or share it — a friend may redeem it too,
+// once only (usage_limit_total=1 enforced atomically at checkout). Guests
+// must sign in first.
+assert.equal(revealed.prize!.shareable, true);
+assert.equal(revealed.prize!.added_to_rewards, true);
 assert.equal(personalCouponError(couponAfter, 'cust_scratch'), null);
-assert.ok(personalCouponError(couponAfter, 'cust_other'));
-assert.ok(personalCouponError(couponAfter, null));
+assert.equal(personalCouponError(couponAfter, 'cust_other'), null, 'friend can redeem shared gift');
+assert.ok(personalCouponError(couponAfter, null), 'guest must sign in');
+// With sharing switched off in admin, new cards stay personal.
+db.prepare('UPDATE scratch_coupon_settings SET allow_sharing = 0 WHERE id = ?').run('default');
+assert.equal(getScratchSettings().allow_sharing, false);
+db.prepare('UPDATE scratch_coupon_settings SET allow_sharing = 1 WHERE id = ?').run('default');
 
 // Daily limit: 3 per day (1 already issued today).
 issueScratchCard('cust_scratch');

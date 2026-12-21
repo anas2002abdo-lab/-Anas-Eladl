@@ -7,9 +7,11 @@ import { getRewardsSettings, initRewardsTables } from './rewardsSystem.ts';
 /**
  * «كوبون الخدش» — coupons merged into «افتحها من اطلبها».
  * The customer spends keys (admin-configurable, default 1) to get a scratch
- * card inside the rewards section, scratches it with a finger, and the prize
- * underneath is revealed and added to the account as a personal one-time
- * coupon code usable at checkout through the existing coupon flow.
+ * card inside the rewards section, scratches it with a finger, and finds the
+ * coupon itself underneath: the gift is added to the customer's rewards as a
+ * one-time coupon code. The code carries the gift — the customer may use it
+ * himself or share it with a friend, and whoever redeems it first uses it
+ * (usage_limit_total = 1, enforced atomically at checkout).
  * The prize is drawn server-side at issue time (weighted tiers, per-tier
  * quantity caps, daily per-customer limit, and a hard total budget cap) and
  * is never sent to the client before the scratch reveal. The coupon row is
@@ -34,6 +36,7 @@ export interface ScratchSettings {
   budget_cap: number; // 0 = no cap
   spent_budget: number;
   validity_days: number;
+  allow_sharing: boolean;
   prizes: ScratchPrizeTier[];
 }
 
@@ -51,6 +54,7 @@ const DEFAULTS = {
   max_cards_per_customer_per_day: 3,
   budget_cap: 25000,
   validity_days: 14,
+  allow_sharing: true,
 };
 
 function uid(prefix: string): string {
@@ -75,6 +79,7 @@ export function initScratchCouponTables(): void {
       budget_cap REAL NOT NULL DEFAULT 25000,
       spent_budget REAL NOT NULL DEFAULT 0,
       validity_days INTEGER NOT NULL DEFAULT 14,
+      allow_sharing INTEGER NOT NULL DEFAULT 1,
       prizes_json TEXT NOT NULL DEFAULT '[]',
       updated_at TEXT NOT NULL DEFAULT (datetime('now'))
     );
@@ -98,11 +103,18 @@ export function initScratchCouponTables(): void {
     CREATE INDEX IF NOT EXISTS idx_scratch_cards_cust
       ON scratch_coupon_cards(customer_id, issued_at DESC);
   `);
-  // Personal, expiring coupons: bind scratch coupons to their owner.
+  const settingsCols = db.prepare(`PRAGMA table_info(scratch_coupon_settings)`).all() as Array<{ name: string }>;
+  if (!settingsCols.some((c) => c.name === 'allow_sharing')) {
+    db.exec(`ALTER TABLE scratch_coupon_settings ADD COLUMN allow_sharing INTEGER NOT NULL DEFAULT 1`);
+  }
+  // Expiring gift coupons: recorded against the winner's rewards, but the
+  // code itself is shareable when admin allows it.
+
   const couponCols = db.prepare(`PRAGMA table_info(coupons)`).all() as Array<{ name: string }>;
   const colNames = new Set(couponCols.map((c) => c.name));
   if (!colNames.has('customer_id')) db.exec(`ALTER TABLE coupons ADD COLUMN customer_id TEXT`);
   if (!colNames.has('expires_at')) db.exec(`ALTER TABLE coupons ADD COLUMN expires_at TEXT`);
+  if (!colNames.has('is_shareable')) db.exec(`ALTER TABLE coupons ADD COLUMN is_shareable INTEGER NOT NULL DEFAULT 0`);
   db.prepare(
     `INSERT OR IGNORE INTO scratch_coupon_settings
        (id, is_enabled, keys_per_card, max_cards_per_customer_per_day, budget_cap, validity_days, prizes_json)
@@ -166,6 +178,7 @@ export function getScratchSettings(): ScratchSettings {
     budget_cap: Math.max(0, Number(row.budget_cap ?? DEFAULTS.budget_cap) || 0),
     spent_budget: Math.max(0, Number(row.spent_budget || 0) || 0),
     validity_days: Math.max(1, Math.round(Number(row.validity_days || DEFAULTS.validity_days))),
+    allow_sharing: Number(row.allow_sharing ?? 1) === 1,
     prizes,
   };
 }
@@ -245,17 +258,21 @@ export interface ScratchCardPublic {
     min_order_amount: number;
     coupon_code: string;
     coupon_used: boolean;
+    shareable: boolean;
+    added_to_rewards: boolean;
   } | null;
 }
 
 function serializeCard(row: Record<string, unknown>): ScratchCardPublic {
   const scratched = row.status === 'scratched';
   let couponUsed = false;
+  let shareable = false;
   if (scratched && row.coupon_id) {
-    const c = db.prepare('SELECT used_count FROM coupons WHERE id = ?').get(String(row.coupon_id)) as
-      | { used_count: number }
+    const c = db.prepare('SELECT used_count, is_shareable FROM coupons WHERE id = ?').get(String(row.coupon_id)) as
+      | { used_count: number; is_shareable: number }
       | undefined;
     couponUsed = Number(c?.used_count || 0) > 0;
+    shareable = Number(c?.is_shareable || 0) === 1;
   }
   return {
     id: String(row.id),
@@ -273,6 +290,8 @@ function serializeCard(row: Record<string, unknown>): ScratchCardPublic {
           min_order_amount: Number(row.min_order_amount || 0),
           coupon_code: String(row.coupon_code || ''),
           coupon_used: couponUsed,
+          shareable,
+          added_to_rewards: true,
         }
       : null,
   };
@@ -362,8 +381,8 @@ export function issueScratchCard(customerId: string, now = new Date()): ScratchC
     db.prepare(
       `INSERT INTO coupons
          (id, code, applicable_services_json, discount_type, discount_value, max_discount,
-          min_order_amount, funded_by, used_count, usage_limit_total, is_active, customer_id, expires_at)
-       VALUES (?, ?, '[]', ?, ?, ?, ?, 'platform', 0, 1, 0, ?, ?)`
+          min_order_amount, funded_by, used_count, usage_limit_total, is_active, customer_id, expires_at, is_shareable)
+       VALUES (?, ?, '[]', ?, ?, ?, ?, 'platform', 0, 1, 0, ?, ?, ?)`
     ).run(
       couponId,
       code,
@@ -372,7 +391,8 @@ export function issueScratchCard(customerId: string, now = new Date()): ScratchC
       tier.max_discount,
       tier.min_order_amount,
       customerId,
-      expiresAt
+      expiresAt,
+      fresh.allow_sharing ? 1 : 0
     );
 
     cardId = uid('scratch');
@@ -466,6 +486,12 @@ export function personalCouponError(
     return 'انتهت صلاحية كود الخصم';
   }
   const ownerId = coupon.customer_id ? String(coupon.customer_id) : '';
+  // Shareable gift code: the winner may use it or give it to a friend; any
+  // signed-in customer may redeem it, once only (usage limit at checkout).
+  if (Number(coupon.is_shareable || 0) === 1) {
+    if (!customerId) return 'سجل دخولك عشان تستخدم كود الهدية';
+    return null;
+  }
   if (ownerId && ownerId !== String(customerId || '')) {
     return 'كود الخصم ده مخصص لحساب تاني';
   }
@@ -512,6 +538,7 @@ export function registerScratchCouponRoutes(app: Express): void {
       max_cards_per_customer_per_day: settings.max_cards_per_customer_per_day,
       cards_today: cardsIssuedTodayCairo(customerId),
       validity_days: settings.validity_days,
+      allow_sharing: settings.allow_sharing,
       available_keys: availableKeysOf(customerId),
       possible_prizes: settings.prizes
         .filter((p) => p.weight > 0)
@@ -625,11 +652,12 @@ export function registerScratchCouponRoutes(app: Express): void {
         ),
         budget_cap: num(req.body?.budget_cap, cur.budget_cap, 0, 100_000_000),
         validity_days: Math.round(num(req.body?.validity_days, cur.validity_days, 1, 365)),
+        allow_sharing: typeof req.body?.allow_sharing === 'boolean' ? req.body.allow_sharing : cur.allow_sharing,
       };
       db.prepare(
         `UPDATE scratch_coupon_settings
             SET is_enabled = ?, keys_per_card = ?, max_cards_per_customer_per_day = ?,
-                budget_cap = ?, validity_days = ?, prizes_json = ?, updated_at = datetime('now')
+                budget_cap = ?, validity_days = ?, allow_sharing = ?, prizes_json = ?, updated_at = datetime('now')
           WHERE id = 'default'`
       ).run(
         next.is_enabled ? 1 : 0,
@@ -637,6 +665,7 @@ export function registerScratchCouponRoutes(app: Express): void {
         next.max_cards_per_customer_per_day,
         next.budget_cap,
         next.validity_days,
+        next.allow_sharing ? 1 : 0,
         JSON.stringify(prizes)
       );
       return res.json({ ok: true, settings: getScratchSettings() });
