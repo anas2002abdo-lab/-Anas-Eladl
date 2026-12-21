@@ -803,7 +803,7 @@ class _OrderChatScreenState extends State<OrderChatScreen> {
                     ),
             ),
             if (_chatLocked)
-              const SafeArea(
+              SafeArea(
                 child: Container(
                   width: double.infinity,
                   padding: EdgeInsets.symmetric(horizontal: 14, vertical: 12),
