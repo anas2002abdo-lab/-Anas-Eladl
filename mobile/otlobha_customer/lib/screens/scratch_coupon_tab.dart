@@ -4,8 +4,9 @@ import 'package:flutter/services.dart';
 import '../core/api_client.dart';
 
 /// «كوبون الخدش» tab inside «افتحها»: spend keys, scratch the card with a
-/// finger, and the prize underneath is revealed and saved to the account as
-/// a personal coupon code for checkout.
+/// finger, and finds the coupon itself underneath: the gift is added to
+/// the customer's rewards as a one-time code he may use himself or share
+/// with a friend (whoever redeems it first uses it).
 class ScratchCouponTab extends StatefulWidget {
   final OtlobhaCustomerApi api;
   final bool isGuest;
@@ -122,6 +123,19 @@ class _ScratchCouponTabState extends State<ScratchCouponTab> {
     }
   }
 
+  Future<void> _shareGift(BuildContext context, Map<String, dynamic> prize) async {
+    final code = '${prize['coupon_code'] ?? ''}';
+    final text = '🎁 هدية من اطلبها: ${_prizeText(prize)}\n'
+        'استخدم رمز الهدية ده وانت بتأكد طلبك: $code\n'
+        'الرمز بيشتغل مرة واحدة بس، فاستخدمه قبل ما حد تاني يسبقك!';
+    await Clipboard.setData(ClipboardData(text: text));
+    if (context.mounted) {
+      ScaffoldMessenger.of(context).showSnackBar(
+        const SnackBar(content: Text('اتنسخت رسالة الهدية، ابعتها لصاحبك في أي مكان')),
+      );
+    }
+  }
+
   String _prizeText(Map<String, dynamic> prize) {
     final name = '${prize['name_ar'] ?? ''}'.trim();
     if (name.isNotEmpty) return name;
@@ -177,7 +191,7 @@ class _ScratchCouponTabState extends State<ScratchCouponTab> {
               ),
               const SizedBox(height: 6),
               Text(
-                'اخدش الكوبون بإصبعك واكتشف جائزتك، وهتتضاف لحسابك ككوبون خصم تستخدمه في طلبك الجاي.',
+                'اخدش بإصبعك وهتلاقي الكوبون نفسه تحت الخدش، والهدية هتتضاف لمكافآتك. استخدم رمزها بنفسك أو ابعته لحد من أصحابك.',
                 textAlign: TextAlign.center,
                 style: TextStyle(color: Colors.white.withValues(alpha: 0.92), fontSize: 12.5, fontWeight: FontWeight.w700),
               ),
@@ -256,7 +270,7 @@ class _ScratchCouponTabState extends State<ScratchCouponTab> {
         ],
         if (cards.isNotEmpty) ...[
           const SizedBox(height: 18),
-          const Text('كوبوناتي من الخدش', style: TextStyle(fontWeight: FontWeight.w900, fontSize: 15)),
+          const Text('هدايا الخدش في مكافآتي', style: TextStyle(fontWeight: FontWeight.w900, fontSize: 15)),
           const SizedBox(height: 8),
           for (final card in cards) _buildMyCard(card),
         ],
@@ -301,11 +315,24 @@ class _ScratchCouponTabState extends State<ScratchCouponTab> {
           _CouponCodeBox(code: '${prize['coupon_code'] ?? ''}'),
           const SizedBox(height: 8),
           const Text(
-            'الكوبون اتضاف لحسابك، استخدم الكود ده وانت بتأكد طلبك الجاي.',
+            'الهدية اتضافت لمكافآتك. استخدم رمز الهدية بنفسك وانت بتأكد طلبك، أو ابعته لصاحبك يستخدمه — الرمز بيشتغل مرة واحدة بس.',
             textAlign: TextAlign.center,
             style: TextStyle(fontSize: 12, fontWeight: FontWeight.w700, color: Color(0xFF78716C)),
           ),
           const SizedBox(height: 14),
+          if (prize['shareable'] != false)
+            ElevatedButton.icon(
+              style: ElevatedButton.styleFrom(
+                backgroundColor: const Color(0xFFA92224),
+                foregroundColor: Colors.white,
+                padding: const EdgeInsets.symmetric(horizontal: 18, vertical: 12),
+                shape: RoundedRectangleBorder(borderRadius: BorderRadius.circular(14)),
+              ),
+              onPressed: () => _shareGift(context, prize),
+              icon: const Icon(Icons.card_giftcard_rounded, size: 18),
+              label: const Text('ابعت الهدية لصاحبك 🎁', style: TextStyle(fontWeight: FontWeight.w900)),
+            ),
+          const SizedBox(height: 10),
           OutlinedButton(
             onPressed: () => setState(() => _revealedCard = null),
             child: const Text('تمام', style: TextStyle(fontWeight: FontWeight.w900)),
@@ -345,6 +372,12 @@ class _ScratchCouponTabState extends State<ScratchCouponTab> {
               ],
             ),
           ),
+          if (!used && prize['shareable'] != false)
+            IconButton(
+              icon: const Icon(Icons.card_giftcard_rounded, size: 19, color: Color(0xFFA92224)),
+              tooltip: 'ابعت الهدية لصاحبك',
+              onPressed: () => _shareGift(context, prize),
+            ),
           if (!used)
             IconButton(
               icon: const Icon(Icons.copy_rounded, size: 19),
@@ -481,16 +514,24 @@ class _ScratchSurfaceState extends State<_ScratchSurface> {
                     fit: StackFit.expand,
                     children: [
                       Container(
-                        color: const Color(0xFFFFFBEB),
+                        decoration: BoxDecoration(
+                          color: const Color(0xFFFFFBEB),
+                          border: Border.all(color: const Color(0xFFF59E0B), width: 3),
+                          borderRadius: BorderRadius.circular(24),
+                        ),
                         child: const Center(
                           child: Column(
                             mainAxisSize: MainAxisSize.min,
                             children: [
-                              Text('🎁', style: TextStyle(fontSize: 44)),
+                              Text('🎟️', style: TextStyle(fontSize: 44)),
                               SizedBox(height: 6),
                               Text(
-                                'جائزتك مستخبية هنا',
+                                'الكوبون تحت الخدش',
                                 style: TextStyle(fontWeight: FontWeight.w900, fontSize: 16, color: Color(0xFF92400E)),
+                              ),
+                              Text(
+                                'اخدش عشان يظهر رمز الهدية',
+                                style: TextStyle(fontWeight: FontWeight.w700, fontSize: 11.5, color: Color(0xFF78716C)),
                               ),
                             ],
                           ),
