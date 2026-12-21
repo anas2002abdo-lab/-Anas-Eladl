@@ -36,6 +36,14 @@ class _CaptainOrderChatScreenState extends State<CaptainOrderChatScreen> {
   List<Map<String, dynamic>> _messages = [];
   bool _loading = true;
   bool _sending = false;
+  bool _chatLockedForMe = false;
+
+  // After delivery the chat is read-only: old messages stay visible,
+  // but no new message or image can be sent.
+  bool get _chatLocked =>
+      _chatLockedForMe ||
+      _order?['status']?.toString() == 'delivered' ||
+      ((_order?['delivered_at']?.toString().trim().isNotEmpty) ?? false);
   bool _uploadingProof = false;
   bool _confirmingDelivery = false;
   bool _wsConnected = false;
@@ -83,6 +91,7 @@ class _CaptainOrderChatScreenState extends State<CaptainOrderChatScreen> {
           .toList();
       setState(() {
         _order = Map<String, dynamic>.from(data['order'] as Map);
+        _chatLockedForMe = data['chat_locked_for_me'] == true;
         _messages = list;
         _loading = false;
       });
@@ -170,6 +179,7 @@ class _CaptainOrderChatScreenState extends State<CaptainOrderChatScreen> {
   }
 
   Future<void> _sendText() async {
+    if (_chatLocked) return;
     final text = _msgCtrl.text.trim();
     if (text.isEmpty || _sending) return;
     setState(() => _sending = true);
@@ -198,6 +208,7 @@ class _CaptainOrderChatScreenState extends State<CaptainOrderChatScreen> {
   }
 
   Future<void> _captureAndSendPhoto({required bool isDeliveryProof, required ImageSource source}) async {
+    if (_chatLocked) return;
     try {
       final picked = await SafeCameraPicker.pickImage(
         source: source,
@@ -214,6 +225,7 @@ class _CaptainOrderChatScreenState extends State<CaptainOrderChatScreen> {
   }
 
   Future<void> _uploadCapturedPhoto(String b64, {required bool isDeliveryProof}) async {
+    if (_chatLocked) return;
     try {
       setState(() {
         if (isDeliveryProof) {
@@ -813,6 +825,27 @@ class _CaptainOrderChatScreenState extends State<CaptainOrderChatScreen> {
                   ],
                 ),
               ),
+            if (_chatLocked)
+              const SafeArea(
+                child: Container(
+                  width: double.infinity,
+                  padding: EdgeInsets.symmetric(horizontal: 14, vertical: 12),
+                  color: Color(0xFFF1F5F9),
+                  child: Row(
+                    children: [
+                      Icon(Icons.lock_outline, size: 18, color: Color(0xFF475569)),
+                      SizedBox(width: 8),
+                      Expanded(
+                        child: Text(
+                          'تم تسليم الطلب، والشات مقفول للإرسال. تقدر تشوف الرسائل القديمة بس.',
+                          style: TextStyle(fontSize: 12, fontWeight: FontWeight.w600, color: Color(0xFF334155)),
+                        ),
+                      ),
+                    ],
+                  ),
+                ),
+              )
+            else
             SafeArea(
               child: Container(
                 padding: const EdgeInsets.symmetric(horizontal: 10, vertical: 8),

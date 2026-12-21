@@ -859,7 +859,13 @@ export const api = {
       body: JSON.stringify({ amount, payout_method }),
     }),
   getOrderChat: (orderId: string) =>
-    request<{ order: any; messages: any[] }>('/api/orders/' + orderId + '/chat'),
+    request<{
+      order: any;
+      messages: any[];
+      chat_locked?: boolean;
+      chat_locked_for_me?: boolean;
+      chat_lock_reason_ar?: string | null;
+    }>('/api/orders/' + orderId + '/chat'),
   sendOrderChatMessage: (orderId: string, body: Record<string, unknown>) =>
     request<{ message: any; delivery_proof_image_url: string | null }>('/api/orders/' + orderId + '/chat', {
       method: 'POST',
