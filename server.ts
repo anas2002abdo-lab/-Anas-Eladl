@@ -193,6 +193,7 @@ import {
   type OrderOfferDeps,
 } from './src/server/orderOfferSystem.ts';
 import { registerDailyShiftRoutes } from './src/server/dailyShift.ts';
+import { registerMerchantFinanceRoutes } from './src/server/merchantFinance.ts';
 import {
   calculateFinancialModel,
   calculateServicePrice,
@@ -17460,6 +17461,10 @@ registerAdminDataToolsRoutes(app);
 
 // Daily shift accounts (الوردية اليومية) in the finance section
 registerDailyShiftRoutes(app);
+
+// Merchant finance dashboard (لوحة بيانات التاجر): sales, commission,
+// net due, settled and remaining, for the merchant app.
+registerMerchantFinanceRoutes(app);
 
 async function startServer() {
   const PORT = Number(process.env.PORT || 3000);

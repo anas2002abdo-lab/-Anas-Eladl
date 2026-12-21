@@ -1,0 +1,243 @@
+import 'package:flutter/material.dart';
+import '../core/api_client.dart';
+import '../core/config.dart';
+
+// لوحة بيانات التاجر: اللي ليه واللي عليه — مبيعات، عمولة المنصة،
+// صافي المستحقات، اللي اتسدد واللي باقي، في جداول مسطرة كل قيمة
+// في خانة لوحدها وعناوين فصحى مختصرة.
+class MerchantFinanceScreen extends StatefulWidget {
+  final MerchantApiClient api;
+  const MerchantFinanceScreen({super.key, required this.api});
+
+  @override
+  State<MerchantFinanceScreen> createState() => _MerchantFinanceScreenState();
+}
+
+class _MerchantFinanceScreenState extends State<MerchantFinanceScreen> {
+  int _days = 30;
+  bool _loading = true;
+  String? _error;
+  Map<String, dynamic>? _data;
+
+  @override
+  void initState() {
+    super.initState();
+    _load();
+  }
+
+  Future<void> _load() async {
+    setState(() {
+      _loading = true;
+      _error = null;
+    });
+    try {
+      final data = await widget.api.fetchMerchantFinance(days: _days);
+      if (!mounted) return;
+      setState(() {
+        _data = data;
+        _loading = false;
+      });
+    } catch (e) {
+      if (!mounted) return;
+      setState(() {
+        _error = 'تعذر تحميل الحسابات، حاول مرة أخرى.';
+        _loading = false;
+      });
+    }
+  }
+
+  String _money(dynamic v) {
+    final n = (v is num) ? v.toDouble() : double.tryParse('${v ?? 0}') ?? 0;
+    return '${n.toStringAsFixed(2)} ج.م';
+  }
+
+  String _date(dynamic v) {
+    final s = '${v ?? ''}';
+    return s.length >= 16 ? s.substring(0, 16) : s;
+  }
+
+  String _payment(dynamic v) {
+    switch ('$v') {
+      case 'cash':
+        return 'نقدًا';
+      case 'vodafone_cash':
+        return 'فودافون كاش';
+      case 'instapay':
+        return 'إنستاباي';
+      case 'wallet':
+        return 'المحفظة';
+      default:
+        return '$v';
+    }
+  }
+
+  Widget _sectionTitle(String title) => Padding(
+        padding: const EdgeInsets.fromLTRB(4, 18, 4, 8),
+        child: Text(
+          title,
+          style: const TextStyle(fontSize: 16, fontWeight: FontWeight.w800, color: MerchantAppConfig.brandSlate),
+        ),
+      );
+
+  Widget _ruledTable({required List<String> headers, required List<List<String>> rows, String emptyText = 'لا توجد بيانات'}) {
+    if (rows.isEmpty) {
+      return Container(
+        width: double.infinity,
+        padding: const EdgeInsets.all(16),
+        decoration: BoxDecoration(
+          color: Colors.white,
+          border: Border.all(color: const Color(0xFFE2E8F0)),
+          borderRadius: BorderRadius.circular(12),
+        ),
+        child: Text(emptyText, style: const TextStyle(color: Color(0xFF64748B))),
+      );
+    }
+    return Container(
+      decoration: BoxDecoration(
+        color: Colors.white,
+        border: Border.all(color: const Color(0xFFE2E8F0)),
+        borderRadius: BorderRadius.circular(12),
+      ),
+      child: ClipRRect(
+        borderRadius: BorderRadius.circular(12),
+        child: SingleChildScrollView(
+          scrollDirection: Axis.horizontal,
+          child: DataTable(
+            headingRowColor: WidgetStateProperty.all(const Color(0xFFF1F5F9)),
+            columnSpacing: 22,
+            horizontalMargin: 14,
+            columns: [
+              for (final h in headers)
+                DataColumn(
+                  label: Text(h, style: const TextStyle(fontWeight: FontWeight.w800, fontSize: 12.5)),
+                ),
+            ],
+            rows: [
+              for (var i = 0; i < rows.length; i++)
+                DataRow(
+                  color: WidgetStateProperty.all(i.isOdd ? const Color(0xFFF8FAFC) : Colors.white),
+                  cells: [
+                    for (final cell in rows[i])
+                      DataCell(Text(cell, style: const TextStyle(fontSize: 12.5))),
+                  ],
+                ),
+            ],
+          ),
+        ),
+      ),
+    );
+  }
+
+  @override
+  Widget build(BuildContext context) {
+    final summary = (_data?['summary'] as Map?) ?? const {};
+    final merchant = (_data?['merchant'] as Map?) ?? const {};
+    final orders = ((_data?['orders'] as List?) ?? const []).whereType<Map>().toList();
+    final settlements = ((_data?['settlements'] as List?) ?? const []).whereType<Map>().toList();
+
+    return RefreshIndicator(
+      onRefresh: _load,
+      child: ListView(
+        padding: const EdgeInsets.all(14),
+        children: [
+          const Text(
+            'حساباتي',
+            style: TextStyle(fontSize: 20, fontWeight: FontWeight.w900, color: MerchantAppConfig.brandSlate),
+          ),
+          const SizedBox(height: 4),
+          Text(
+            'عمولة المنصة: ${merchant['commission_rate'] ?? '—'}٪ من قيمة المنتجات',
+            style: const TextStyle(fontSize: 12.5, color: Color(0xFF64748B)),
+          ),
+          const SizedBox(height: 12),
+          Wrap(
+            spacing: 8,
+            children: [
+              for (final entry in const [(1, 'اليوم'), (7, 'أسبوع'), (30, 'شهر'), (0, 'الكل')])
+                ChoiceChip(
+                  label: Text(entry.$2),
+                  selected: _days == entry.$1,
+                  selectedColor: MerchantAppConfig.brandRed,
+                  labelStyle: TextStyle(
+                    color: _days == entry.$1 ? Colors.white : MerchantAppConfig.brandSlate,
+                    fontWeight: FontWeight.w700,
+                  ),
+                  onSelected: (_) {
+                    setState(() => _days = entry.$1);
+                    _load();
+                  },
+                ),
+            ],
+          ),
+          if (_loading)
+            const Padding(
+              padding: EdgeInsets.symmetric(vertical: 48),
+              child: Center(child: CircularProgressIndicator(color: MerchantAppConfig.brandRed)),
+            )
+          else if (_error != null)
+            Padding(
+              padding: const EdgeInsets.symmetric(vertical: 32),
+              child: Column(
+                children: [
+                  Text(_error!, style: const TextStyle(color: MerchantAppConfig.brandRed)),
+                  const SizedBox(height: 10),
+                  FilledButton(onPressed: _load, child: const Text('إعادة المحاولة')),
+                ],
+              ),
+            )
+          else ...[
+            _sectionTitle('الملخص'),
+            _ruledTable(
+              headers: const ['البند', 'القيمة'],
+              rows: [
+                ['عدد الطلبات', '${summary['orders_count'] ?? 0}'],
+                ['المبيعات', _money(summary['sales'])],
+                ['عمولة المنصة', _money(summary['commission'])],
+                ['صافي المستحقات', _money(summary['net_due'])],
+                ['تم تسديده', '${_money(summary['settled_amount'])} (${summary['settled_orders'] ?? 0} طلب)'],
+                ['المتبقي', '${_money(summary['remaining_amount'])} (${summary['remaining_orders'] ?? 0} طلب)'],
+                ['المتبقي نقدًا', _money(summary['remaining_cash'])],
+                ['المتبقي شبكة', _money(summary['remaining_network'])],
+              ],
+            ),
+            _sectionTitle('الطلبات'),
+            _ruledTable(
+              headers: const ['رقم الطلب', 'التاريخ', 'المبيعات', 'العمولة', 'الصافي', 'الدفع', 'الحالة'],
+              emptyText: 'لا توجد طلبات مسلمة في هذه الفترة',
+              rows: [
+                for (final o in orders)
+                  [
+                    '${o['order_number'] ?? ''}',
+                    _date(o['date']),
+                    _money(o['sales']),
+                    '${_money(o['commission'])} (${o['commission_rate'] ?? 0}٪)',
+                    _money(o['net_due']),
+                    _payment(o['payment_method']),
+                    o['settled'] == true ? 'تم تسديده' : 'متبقي',
+                  ],
+              ],
+            ),
+            _sectionTitle('التسويات'),
+            _ruledTable(
+              headers: const ['التاريخ', 'الطلبات', 'المبيعات', 'العمولة', 'نقدًا', 'شبكة', 'الإجمالي'],
+              emptyText: 'لا توجد تسويات بعد',
+              rows: [
+                for (final s in settlements)
+                  [
+                    _date(s['date']),
+                    '${s['orders_count'] ?? 0}',
+                    _money(s['sales']),
+                    _money(s['commission']),
+                    _money(s['cash_amount']),
+                    _money(s['network_amount']),
+                    _money(s['net_paid']),
+                  ],
+              ],
+            ),
+            const SizedBox(height: 20),
+          ],
+        ],
+      ),
+    );
+  }
+}
