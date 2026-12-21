@@ -367,6 +367,10 @@ export function initHomeServicesTables() {
     db.prepare("DELETE FROM home_services_catalog WHERE id = 'hsvc_175'").run();
     db.prepare("INSERT INTO home_services_settings (key, value) VALUES ('cars_section_shown_taxi_removed_v1', '1')").run();
   }
+  // Rename the cars section to «صيانة السيارات» per أنس (2026-12-22) in
+  // databases seeded with the old name. Only the exact old seed name is
+  // replaced, so a later admin rename is never overridden on restart.
+  db.prepare("UPDATE home_service_categories SET name_ar = 'صيانة السيارات', updated_at = datetime('now') WHERE id = 'hsec_cars_motorcycles' AND name_ar = 'سيارات وموتوسيكلات وتوكتوك'").run();
   const contractRow = db.prepare("SELECT value FROM home_services_settings WHERE key = 'contract_text'").get() as { value: string } | undefined;
   if (!contractRow) {
     db.prepare("INSERT INTO home_services_settings (key, value) VALUES ('contract_text', ?), ('contract_version', '1')").run(DEFAULT_PROVIDER_CONTRACT);

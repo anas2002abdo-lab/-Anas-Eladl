@@ -1,6 +1,7 @@
 // قسم خدمات اطلبها — 134 خدمة (135 اعتمدها أنس وعدّلها بنفسه 2026-12-21،
 // ثم قرر إظهار قسم السيارات والموتوسيكلات والتوكتوك كما عدّله وحذف
-// خدمة سيارات الأجرة (تاكسي) وحدها لأن عنده خدمة توصيل).
+// خدمة سيارات الأجرة (تاكسي) وحدها لأن عنده خدمة توصيل، ثم سمّى
+// القسم «صيانة السيارات»).
 export interface CatalogSectionSeed { id:string; slug:string; name_ar:string; icon_key:string; sort_order:number; is_active:number; services:Array<{id:string;name_ar:string;icon_key:string;sort_order:number}> }
 export const HOME_SERVICES_CATALOG_135: CatalogSectionSeed[] = [
   { id:'hsec_plumbing_water', slug:'plumbing_water', name_ar:"سباكة ومياه وفلاتر", icon_key:'plumbing', sort_order:1, is_active:1, services:[
@@ -113,7 +114,7 @@ export const HOME_SERVICES_CATALOG_135: CatalogSectionSeed[] = [
     { id:'hsvc_140', name_ar:"فني صوتيات", icon_key:'devices', sort_order:11 },
     { id:'hsvc_141', name_ar:"فني إصلاح مفاتيح سيارات", icon_key:'devices', sort_order:12 },
   ] },
-  { id:'hsec_cars_motorcycles', slug:'cars_motorcycles', name_ar:"سيارات وموتوسيكلات وتوكتوك", icon_key:'directions_car', sort_order:9, is_active:1, services:[
+  { id:'hsec_cars_motorcycles', slug:'cars_motorcycles', name_ar:"صيانة السيارات", icon_key:'directions_car', sort_order:9, is_active:1, services:[
     { id:'hsvc_143', name_ar:"ميكانيكي دراجات نارية", icon_key:'directions_car', sort_order:1 },
     { id:'hsvc_145', name_ar:"ميكانيكي سيارات ديزل", icon_key:'directions_car', sort_order:2 },
     { id:'hsvc_146', name_ar:"ميكانيكي سيارات بنزين", icon_key:'directions_car', sort_order:3 },
