@@ -23,6 +23,9 @@ const carServices = db.prepare("SELECT COUNT(*) c, SUM(is_active) active FROM ho
 assert(Number(carServices.c) === 31 && Number(carServices.active) === 31, '31 car services remain, all active');
 const taxi = db.prepare("SELECT id FROM home_services_catalog WHERE id='hsvc_175'").get() as any;
 assert(!taxi, 'taxi service removed');
+// Every service has its own drawing key, not one generic section icon.
+const iconKeys = db.prepare('SELECT COUNT(DISTINCT icon_key) c FROM home_services_catalog').get() as any;
+assert(Number(iconKeys.c) >= 100, `distinct service icons (got ${iconKeys.c})`);
 
 // Capture routes without a real HTTP server; auth is injected per call.
 const routes = new Map<string, Function>();
@@ -87,6 +90,11 @@ const visible = r.payload.sections.flatMap((s: any) => s.services);
 assert(visible.length === 134, `all active services show even without providers (got ${visible.length})`);
 assert(visible.some((x: any) => x.providers_count === 0), 'service without provider still visible');
 assert(visible.find((x: any) => x.id === svc.id).providers_count === 2, 'provider count in catalog');
+// Admin catalog lists (the web admin calls these; missing GETs showed 0/0).
+r = await call('GET', '/api/admin/home-services/catalog/sections', { auth: { id: 'admin1', role: 'super_admin', fullName: 'أنس' } });
+assert(r.payload.sections.length === 11, `admin sections listed (got ${r.payload.sections.length})`);
+r = await call('GET', '/api/admin/home-services/catalog/services', { auth: { id: 'admin1', role: 'super_admin', fullName: 'أنس' } });
+assert(r.payload.services.length === 134, `admin services listed (got ${r.payload.services.length})`);
 // Admin hiding a service still removes it from the customer catalog.
 const noProv = visible.find((x: any) => x.providers_count === 0);
 db.prepare('UPDATE home_services_catalog SET is_active = 0 WHERE id = ?').run(noProv.id);

@@ -152,121 +152,161 @@ class _HomeServicesScreenState extends State<HomeServicesScreen>
 
   // ---------- أدوات عرض ----------
 
+  // Calm blended brand tone (red+yellow merged, per أنس) — no harsh
+  // alternating red/yellow tiles.
+  static const _calmDeep = Color(0xFF8A5A44);
+  static const _calmSoft = Color(0xFFF3E4D3);
+  static const _calmSoft2 = Color(0xFFEAD9BE);
+
   IconData _serviceIcon(String key) {
-    switch (key.trim().toLowerCase()) {
-      case 'plumbing':
-      case 'plumber':
-      case 'water':
-      case 'filter':
-      case 'filters':
-        return Icons.plumbing_rounded;
-      case 'electrical':
-      case 'electrical_services':
-      case 'electrician':
-      case 'lighting':
-      case 'energy':
-      case 'solar':
-        return Icons.electrical_services_rounded;
-      case 'ac':
-      case 'ac_unit':
-      case 'air_conditioning':
-      case 'cooling':
-        return Icons.ac_unit_rounded;
-      case 'fridge':
-      case 'refrigerator':
-      case 'kitchen':
-      case 'appliance':
-      case 'appliances':
-      case 'washing_machine':
-      case 'oven':
-        return Icons.kitchen_rounded;
-      case 'carpentry':
-      case 'carpenter':
-      case 'furniture':
-      case 'wood':
-        return Icons.carpenter_rounded;
-      case 'painting':
-      case 'format_paint':
-      case 'paint':
-      case 'decor':
-        return Icons.format_paint_rounded;
-      case 'cleaning':
-      case 'cleaning_services':
-      case 'pest':
-      case 'pest_control':
-        return Icons.cleaning_services_rounded;
-      case 'car':
-      case 'cars':
-      case 'auto':
-      case 'mechanic':
-        return Icons.directions_car_rounded;
-      case 'motorcycle':
-      case 'bike':
-        return Icons.two_wheeler_rounded;
-      case 'tuk_tuk':
-      case 'tuktuk':
-      case 'rickshaw':
-        return Icons.electric_rickshaw_rounded;
-      case 'electronics':
-      case 'tv':
-      case 'mobile':
-      case 'phone':
-      case 'computer':
-      case 'laptop':
-        return Icons.devices_rounded;
-      case 'security':
-      case 'camera':
-      case 'cctv':
-      case 'alarm':
-        return Icons.security_rounded;
-      case 'welding':
-      case 'blacksmith':
-      case 'metal':
-      case 'aluminum':
-      case 'aluminium':
-        return Icons.precision_manufacturing_rounded;
-      case 'glass':
-      case 'doors':
-      case 'windows':
-      case 'door':
-      case 'window':
-        return Icons.door_front_door_rounded;
-      case 'construction':
-      case 'building':
-      case 'tiles':
-      case 'finishing':
-      case 'cement':
-        return Icons.construction_rounded;
-      case 'agriculture':
-      case 'garden':
-      case 'gardening':
-      case 'irrigation':
-      case 'plants':
-        return Icons.yard_rounded;
-      case 'tailor':
-      case 'sewing':
-        return Icons.content_cut_rounded;
-      case 'barber':
-      case 'salon':
-        return Icons.face_retouching_natural_rounded;
-      case 'lock':
-      case 'locksmith':
-      case 'key':
-        return Icons.key_rounded;
-      case 'satellite':
-      case 'dish':
-      case 'internet':
-      case 'network':
-        return Icons.satellite_alt_rounded;
-      case 'heater':
-      case 'water_heater':
-        return Icons.water_drop_rounded;
-      case 'elevator':
-      case 'lift':
-        return Icons.elevator_rounded;
-      default:
-        return Icons.handyman_rounded;
-    }
+    const icons = <String, IconData>{
+    'plumbing': Icons.plumbing_rounded,
+    'water_filter': Icons.water_drop_rounded,
+    'sink': Icons.sink_rounded,
+    'electrical': Icons.electrical_services_rounded,
+    'electrical_services': Icons.electrical_services_rounded,
+    'cable': Icons.cable_rounded,
+    'lightbulb': Icons.lightbulb_rounded,
+    'ac': Icons.ac_unit_rounded,
+    'ac_unit': Icons.ac_unit_rounded,
+    'ac_install': Icons.ac_unit_rounded,
+    'ac_repair': Icons.handyman_rounded,
+    'ac_clean': Icons.cleaning_services_rounded,
+    'fridge': Icons.kitchen_rounded,
+    'supermarket_fridge': Icons.storefront_rounded,
+    'freezer': Icons.ac_unit_rounded,
+    'washer': Icons.local_laundry_service_rounded,
+    'tv': Icons.tv_rounded,
+    'dishwasher': Icons.wash_rounded,
+    'heater': Icons.water_heater_rounded,
+    'oven': Icons.microwave_rounded,
+    'appliance': Icons.blender_rounded,
+    'carpentry': Icons.carpenter_rounded,
+    'carpenter': Icons.carpenter_rounded,
+    'furniture_assembly': Icons.chair_rounded,
+    'furniture_install': Icons.weekend_rounded,
+    'stairs': Icons.stairs_rounded,
+    'restoration': Icons.handyman_rounded,
+    'upholstery': Icons.weekend_rounded,
+    'furnishings': Icons.blinds_rounded,
+    'kitchen_cabinets': Icons.kitchen_rounded,
+    'wood_paint': Icons.format_paint_rounded,
+    'decor': Icons.palette_rounded,
+    'gypsum': Icons.layers_rounded,
+    'roller_curtain': Icons.blinds_rounded,
+    'shade': Icons.umbrella_rounded,
+    'construction': Icons.construction_rounded,
+    'door': Icons.door_front_door_rounded,
+    'blacksmith': Icons.precision_manufacturing_rounded,
+    'iron_welding': Icons.whatshot_rounded,
+    'aluminum_welding': Icons.bolt_rounded,
+    'metal_welding': Icons.factory_rounded,
+    'lathe': Icons.settings_rounded,
+    'aluminum': Icons.window_rounded,
+    'glass': Icons.window_rounded,
+    'mirror': Icons.aspect_ratio_rounded,
+    'shower_glass': Icons.shower_rounded,
+    'window': Icons.window_rounded,
+    'doors_windows': Icons.door_front_door_rounded,
+    'pvc_window': Icons.window_rounded,
+    'steel_railing': Icons.fence_rounded,
+    'iron_railing': Icons.fence_rounded,
+    'sliding_door': Icons.sensor_door_rounded,
+    'auto_door': Icons.sensor_door_rounded,
+    'gate': Icons.garage_rounded,
+    'mechanics': Icons.settings_rounded,
+    'handyman': Icons.handyman_rounded,
+    'plaster': Icons.format_paint_rounded,
+    'builder': Icons.engineering_rounded,
+    'residential_contractor': Icons.apartment_rounded,
+    'commercial_contractor': Icons.business_rounded,
+    'wall_repair': Icons.home_repair_service_rounded,
+    'core_drill': Icons.construction_rounded,
+    'concrete_break': Icons.hardware_rounded,
+    'tiles': Icons.grid_view_rounded,
+    'ceramic': Icons.grid_view_rounded,
+    'marble': Icons.diamond_rounded,
+    'flooring': Icons.flooring_rounded,
+    'vinyl_floor': Icons.layers_rounded,
+    'parquet': Icons.forest_rounded,
+    'painter': Icons.format_paint_rounded,
+    'marble_polish': Icons.auto_awesome_rounded,
+    'elevator': Icons.elevator_rounded,
+    'format_paint': Icons.format_paint_rounded,
+    'home_clean': Icons.cleaning_services_rounded,
+    'carpet_clean': Icons.dry_cleaning_rounded,
+    'office_clean': Icons.business_rounded,
+    'restaurant_clean': Icons.restaurant_rounded,
+    'pool_clean': Icons.pool_rounded,
+    'upholstery_clean': Icons.weekend_rounded,
+    'post_finish_clean': Icons.apartment_rounded,
+    'mattress_clean': Icons.bed_rounded,
+    'chimney_clean': Icons.fireplace_rounded,
+    'pest': Icons.pest_control_rounded,
+    'ironing': Icons.iron_rounded,
+    'laundry': Icons.local_laundry_service_rounded,
+    'knife_sharpen': Icons.content_cut_rounded,
+    'butcher_tools': Icons.restaurant_menu_rounded,
+    'tool_sharpen': Icons.hardware_rounded,
+    'cleaning_services': Icons.cleaning_services_rounded,
+    'satellite': Icons.satellite_alt_rounded,
+    'dish_tv': Icons.settings_input_antenna_rounded,
+    'electronics': Icons.memory_rounded,
+    'computer': Icons.computer_rounded,
+    'mobile': Icons.smartphone_rounded,
+    'cctv_install': Icons.videocam_rounded,
+    'cctv_repair': Icons.security_rounded,
+    'printer': Icons.print_rounded,
+    'tablet': Icons.tablet_rounded,
+    'wifi': Icons.wifi_rounded,
+    'audio': Icons.speaker_rounded,
+    'car_key': Icons.key_rounded,
+    'devices': Icons.devices_rounded,
+    'motorcycle': Icons.two_wheeler_rounded,
+    'diesel': Icons.local_gas_station_rounded,
+    'petrol_engine': Icons.car_repair_rounded,
+    'car_electric': Icons.electrical_services_rounded,
+    'car_paint': Icons.format_paint_rounded,
+    'car_ac': Icons.ac_unit_rounded,
+    'car_body': Icons.directions_car_rounded,
+    'car_seats': Icons.event_seat_rounded,
+    'car_wash': Icons.local_car_wash_rounded,
+    'roadside': Icons.support_agent_rounded,
+    'tires': Icons.tire_repair_rounded,
+    'wheel_balance': Icons.donut_large_rounded,
+    'wheel_alignment': Icons.straighten_rounded,
+    'rims': Icons.album_rounded,
+    'car_inspection': Icons.fact_check_rounded,
+    'tow': Icons.car_repair_rounded,
+    'gearbox': Icons.settings_rounded,
+    'auto_gearbox': Icons.swap_horiz_rounded,
+    'exhaust': Icons.air_rounded,
+    'brakes': Icons.album_rounded,
+    'suspension': Icons.vibration_rounded,
+    'steering': Icons.drive_eta_rounded,
+    'injection': Icons.computer_rounded,
+    'battery': Icons.battery_full_rounded,
+    'panel_beater': Icons.hardware_rounded,
+    'car_polish': Icons.auto_awesome_rounded,
+    'car_tint': Icons.wb_sunny_rounded,
+    'engine': Icons.precision_manufacturing_rounded,
+    'car_blacksmith': Icons.construction_rounded,
+    'car_audio': Icons.speaker_rounded,
+    'truck': Icons.local_shipping_rounded,
+    'directions_car': Icons.directions_car_rounded,
+    'tractor': Icons.agriculture_rounded,
+    'farm_equipment': Icons.agriculture_rounded,
+    'tree_pruning': Icons.park_rounded,
+    'garden_design': Icons.yard_rounded,
+    'farmer': Icons.grass_rounded,
+    'grass': Icons.grass_rounded,
+    'advertising': Icons.campaign_rounded,
+    'barber': Icons.content_cut_rounded,
+    'salon': Icons.face_retouching_natural_rounded,
+    'henna': Icons.draw_rounded,
+    'content_cut': Icons.content_cut_rounded,
+    };
+    return icons[key.trim().toLowerCase()] ?? Icons.handyman_rounded;
   }
 
   String _resolveMediaUrl(String raw) {
@@ -1253,7 +1293,7 @@ class _HomeServicesScreenState extends State<HomeServicesScreen>
             padding: const EdgeInsets.all(14),
             decoration: BoxDecoration(
               gradient: const LinearGradient(
-                colors: [kOtlobhaRed, Color(0xFFD84315), kOtlobhaYellow],
+                colors: [_calmSoft, _calmSoft2],
                 begin: Alignment.topRight,
                 end: Alignment.bottomLeft,
               ),
@@ -1265,7 +1305,7 @@ class _HomeServicesScreenState extends State<HomeServicesScreen>
                 Text(
                   'اطلبها خدمات',
                   style: TextStyle(
-                      color: Colors.white,
+                      color: _calmDeep,
                       fontSize: 19,
                       fontWeight: FontWeight.w900),
                 ),
@@ -1273,7 +1313,7 @@ class _HomeServicesScreenState extends State<HomeServicesScreen>
                 Text(
                   'صنايعية وفنيون في المنزلة لكل شغل البيت والمحل والعربية — اختر الخدمة وشوف الأقرب ليك',
                   style: TextStyle(
-                      color: Colors.white, fontSize: 12, height: 1.35),
+                      color: Color(0xFF6B4A3A), fontSize: 12, height: 1.35),
                 ),
               ],
             ),
@@ -1283,7 +1323,7 @@ class _HomeServicesScreenState extends State<HomeServicesScreen>
             controller: _searchCtrl,
             decoration: InputDecoration(
               hintText: 'ابحث عن خدمة (سباكة، تكييف، كهربائي سيارات…)',
-              prefixIcon: const Icon(Icons.search, color: kOtlobhaRed),
+              prefixIcon: const Icon(Icons.search, color: _calmDeep),
               suffixIcon: _searchCtrl.text.isEmpty
                   ? null
                   : IconButton(
@@ -1372,10 +1412,10 @@ class _HomeServicesScreenState extends State<HomeServicesScreen>
       padding: const EdgeInsets.only(left: 8),
       child: ChoiceChip(
         avatar:
-            Icon(icon, size: 17, color: selected ? Colors.white : kOtlobhaRed),
+            Icon(icon, size: 17, color: selected ? Colors.white : _calmDeep),
         label: Text(label),
         selected: selected,
-        selectedColor: kOtlobhaRed,
+        selectedColor: _calmDeep,
         backgroundColor: Colors.white,
         labelStyle: TextStyle(
           color: selected ? Colors.white : Colors.black87,
@@ -1397,7 +1437,7 @@ class _HomeServicesScreenState extends State<HomeServicesScreen>
           child: Row(
             children: [
               Icon(_serviceIcon((section['icon_key'] ?? '').toString()),
-                  color: kOtlobhaRed, size: 20),
+                  color: _calmDeep, size: 20),
               const SizedBox(width: 6),
               Expanded(
                 child: Text(
@@ -1435,7 +1475,6 @@ class _HomeServicesScreenState extends State<HomeServicesScreen>
     final providersCount = (service['providers_count'] as num?)?.toInt() ?? 0;
     final nearest = _formatDistance(service['nearest_distance_km']);
     final warrantyAllowed = service['warranty_allowed'] == true;
-    final redFirst = index.isEven;
     return Material(
       color: Colors.white,
       borderRadius: BorderRadius.circular(16),
@@ -1458,10 +1497,8 @@ class _HomeServicesScreenState extends State<HomeServicesScreen>
                     width: 54,
                     height: 54,
                     decoration: BoxDecoration(
-                      gradient: LinearGradient(
-                        colors: redFirst
-                            ? const [kOtlobhaRed, Color(0xFFD84315)]
-                            : const [kOtlobhaYellow, Color(0xFFFFC94D)],
+                      gradient: const LinearGradient(
+                        colors: [_calmSoft, _calmSoft2],
                         begin: Alignment.topRight,
                         end: Alignment.bottomLeft,
                       ),
@@ -1469,7 +1506,7 @@ class _HomeServicesScreenState extends State<HomeServicesScreen>
                     ),
                     child: Icon(
                       _serviceIcon((service['icon_key'] ?? '').toString()),
-                      color: redFirst ? Colors.white : kOtlobhaRed,
+                      color: _calmDeep,
                       size: 30,
                     ),
                   ),
@@ -1479,9 +1516,9 @@ class _HomeServicesScreenState extends State<HomeServicesScreen>
                       left: -6,
                       child: CircleAvatar(
                         radius: 10,
-                        backgroundColor: kOtlobhaYellow,
+                        backgroundColor: _calmSoft2,
                         child: Icon(Icons.verified_user_rounded,
-                            size: 12, color: kOtlobhaRed),
+                            size: 12, color: _calmDeep),
                       ),
                     ),
                 ],

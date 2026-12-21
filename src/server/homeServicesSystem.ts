@@ -356,6 +356,16 @@ export function initHomeServicesTables() {
       seedService.run(svc.id, section.id, svc.name_ar, svc.icon_key, section.is_active, svc.sort_order);
     }
   }
+  // One-time icon upgrade: every service gets its own drawing (like the
+  // «شغلانة» squares أنس sent) instead of one generic section icon.
+  const iconsRow = db.prepare("SELECT value FROM home_services_settings WHERE key = 'services_icons_v2'").get() as { value: string } | undefined;
+  if (!iconsRow) {
+    const updIcon = db.prepare('UPDATE home_services_catalog SET icon_key = ?, updated_at = datetime(\'now\') WHERE id = ?');
+    for (const section of HOME_SERVICES_CATALOG_135) {
+      for (const svc of section.services) updIcon.run(svc.icon_key, svc.id);
+    }
+    db.prepare("INSERT INTO home_services_settings (key, value) VALUES ('services_icons_v2', '1')").run();
+  }
   // One-time upgrade for databases seeded while the cars section was
   // hidden: show the section and its services, delete taxi only. The flag
   // keeps later admin show/hide choices from being overridden on restart.
@@ -2164,6 +2174,17 @@ export function registerHomeServicesRoutes(app: Express, deps: HomeServicesDeps 
   // and the provider contract (edits apply to new registrants only).
   app.get('/api/admin/home-services/catalog', requireAuth, requireRole(...ALL_ADMIN_ROLES), (_req: Request, res: Response) => {
     res.json({ sections: catalogPayload({ activeOnly: false }), contract: getProviderContract() });
+  });
+  // Admin catalog lists the web admin actually calls (sections + flat
+  // services). Without these GETs the admin tab silently showed 0/0
+  // while the customer catalog was seeded fine (أنس screenshot).
+  app.get('/api/admin/home-services/catalog/sections', requireAuth, requireRole(...ALL_ADMIN_ROLES), (_req: Request, res: Response) => {
+    const sections = catalogPayload({ activeOnly: false }).map(({ services: _services, ...sec }) => sec);
+    res.json({ sections });
+  });
+  app.get('/api/admin/home-services/catalog/services', requireAuth, requireRole(...ALL_ADMIN_ROLES), (_req: Request, res: Response) => {
+    const services = catalogPayload({ activeOnly: false }).flatMap((sec) => sec.services);
+    res.json({ services });
   });
   app.post('/api/admin/home-services/catalog/sections', requireAuth, requireRole(...ALL_ADMIN_ROLES), (req: Request, res: Response) => {
     const nameAr = String(req.body?.name_ar || '').trim();
