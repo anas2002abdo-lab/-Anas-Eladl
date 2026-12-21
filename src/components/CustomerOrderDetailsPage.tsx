@@ -189,6 +189,13 @@ function getStatusBadgeMeta(status?: string | null): {
         textClass: 'text-rose-700',
         dotClass: 'bg-rose-500',
       };
+    case 'awaiting_quote_approval':
+      return {
+        label: 'بانتظار موافقتك على التسعيرة',
+        bgClass: 'bg-amber-50 border-amber-200',
+        textClass: 'text-amber-700',
+        dotClass: 'bg-amber-500',
+      };
     case 'awaiting_quote':
       return {
         label: 'بانتظار التسعير',

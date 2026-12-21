@@ -58,6 +58,7 @@ const VEHICLE_LABELS_AR: Record<string, string> = {
 const ORDER_STATUS_AR: Record<string, { ar: string; en: string; cls: string }> = {
   pending_merchant: { ar: 'بانتظار التاجر', en: 'Pending Merchant', cls: 'bg-amber-100 text-amber-800' },
   awaiting_quote: { ar: 'بانتظار التسعير', en: 'Awaiting Quote', cls: 'bg-amber-100 text-amber-800' },
+  awaiting_quote_approval: { ar: 'بانتظار موافقة الزبون على التسعيرة', en: 'Awaiting Quote Approval', cls: 'bg-amber-50 text-amber-800 border-amber-200' },
   preparing: { ar: 'قيد التجهيز', en: 'Preparing', cls: 'bg-sky-100 text-sky-800' },
   ready_for_pickup: { ar: 'جاهز للاستلام', en: 'Ready', cls: 'bg-indigo-100 text-indigo-800' },
   on_the_way: { ar: 'في الطريق', en: 'On The Way', cls: 'bg-teal-100 text-teal-800' },

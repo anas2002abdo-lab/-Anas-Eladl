@@ -18,6 +18,8 @@ class OrdersTrackingScreen extends StatelessWidget {
         return 'بانتظار موافقة المتجر';
       case 'awaiting_quote':
         return 'بانتظار التسعير';
+      case 'awaiting_quote_approval':
+        return 'التسعيرة وصلت — وافق أو ارفض';
       case 'preparing':
         return 'جارٍ التجهيز بالمتجر';
       case 'ready_for_pickup':
@@ -240,7 +242,7 @@ class OrdersTrackingScreen extends StatelessWidget {
                       ],
                     ],
 
-                    if (onOpenOrderChat != null && o['captain_id'] != null) ...[
+                    if (onOpenOrderChat != null && (o['captain_id'] != null || o['status'] == 'awaiting_quote' || o['status'] == 'awaiting_quote_approval' || o['status'] == 'preparing')) ...[
                       const SizedBox(height: 10),
                       Align(
                         alignment: Alignment.centerLeft,
@@ -251,7 +253,7 @@ class OrdersTrackingScreen extends StatelessWidget {
                             padding: const EdgeInsets.symmetric(horizontal: 12, vertical: 4),
                           ),
                           icon: const Icon(Icons.chat_bubble_outline, size: 14),
-                          label: Text('تواصل مع الطيار (${o['captain_name'] ?? 'الكابتن'})', style: const TextStyle(fontSize: 11)),
+                          label: Text(o['captain_id'] != null && o['status'] == 'on_the_way' ? 'تواصل مع الطيار (${o['captain_name'] ?? 'الكابتن'})' : 'شات الصيدلية / الطلب', style: const TextStyle(fontSize: 11)),
                           onPressed: () => onOpenOrderChat!(orderId),
                         ),
                       ),

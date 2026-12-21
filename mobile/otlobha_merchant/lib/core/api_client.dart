@@ -393,6 +393,7 @@ class MerchantApiClient {
     String? notes,
     bool isPharmacy = false,
     String? idempotencyKey,
+    String action = 'ready',
   }) async {
     final uri = Uri.parse(
       '${MerchantAppConfig.normalizedBaseUrl}/api/orders/${Uri.encodeComponent(orderId)}/merchant-action',
@@ -401,7 +402,7 @@ class MerchantApiClient {
         ? idempotencyKey.trim()
         : generateIdempotencyKey();
     final body = <String, dynamic>{
-      'action': 'ready',
+      'action': action,
       'merchant_id': merchantId,
     };
     if (notes != null && notes.trim().isNotEmpty) {
@@ -416,6 +417,30 @@ class MerchantApiClient {
     }
     final res = await _authedRequest(() => http
         .patch(uri, headers: _headers(idempotencyKey: idemKey), body: jsonEncode(body))
+        .timeout(const Duration(seconds: 20)));
+    return Map<String, dynamic>.from(_decode(res) as Map);
+  }
+
+  Future<Map<String, dynamic>> getOrderChat(String orderId) async {
+    final uri = Uri.parse(
+      '${MerchantAppConfig.normalizedBaseUrl}/api/orders/${Uri.encodeComponent(orderId)}/chat',
+    );
+    final res = await _authedRequest(
+      () => http.get(uri, headers: _headers()).timeout(const Duration(seconds: 20)),
+    );
+    return Map<String, dynamic>.from(_decode(res) as Map);
+  }
+
+  Future<Map<String, dynamic>> sendOrderChatMessage(String orderId, String text) async {
+    final uri = Uri.parse(
+      '${MerchantAppConfig.normalizedBaseUrl}/api/orders/${Uri.encodeComponent(orderId)}/chat',
+    );
+    final res = await _authedRequest(() => http
+        .post(
+          uri,
+          headers: _headers(idempotencyKey: generateIdempotencyKey()),
+          body: jsonEncode({'message_text': text, 'sender_role': 'merchant'}),
+        )
         .timeout(const Duration(seconds: 20)));
     return Map<String, dynamic>.from(_decode(res) as Map);
   }

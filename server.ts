@@ -83,6 +83,10 @@ import { registerRadarRoutes } from './src/server/radarSystem.ts';
 import {
   ORDER_CHAT_LOCKED_MESSAGE_AR,
   canSendOrderChatMessage,
+  canSendInChatPhase,
+  getOrderChatPhase,
+  isPharmacyPrescriptionOrder,
+  visibleChatChannels,
 } from './src/server/orderChatLock.ts';
 import { registerScratchCouponRoutes, personalCouponError } from './src/server/scratchCouponSystem.ts';
 import {
@@ -894,6 +898,20 @@ function ensureOrderChatStarter(orderId: string, captainName: string) {
   });
 }
 
+function insertOrderSystemChatMessage(orderId: string, text: string, channel: string) {
+  const msgId = uid('msg');
+  db.prepare(`
+    INSERT INTO order_chat_messages (id, order_id, sender_role, sender_name, message_text, image_url, is_delivery_proof, chat_channel)
+    VALUES (?, ?, 'system', 'النظام', ?, NULL, 0, ?)
+  `).run(msgId, orderId, text, channel);
+  const created = db.prepare('SELECT * FROM order_chat_messages WHERE id = ?').get(msgId) as Record<string, unknown>;
+  broadcastOrderChat(orderId, {
+    type: 'chat:message',
+    order_id: orderId,
+    message: formatOrderChatMessageRow(created),
+  });
+}
+
 function initAdminAutoChatSchema() {
   db.exec(`
     CREATE TABLE IF NOT EXISTS admin_auto_chat_config (
@@ -1375,12 +1393,19 @@ function reconcileAndDispatchSingleOrder(
   );
 
   if (!allReady) {
-    if (!['delivered', 'cancelled'].includes(String(order.status))) {
+    // Quote stages keep their own order status so the customer app can
+    // show "بانتظار التسعير" / the approve-or-reject quote card.
+    const waitingStatus = activeSections.some((s) => s.prep_status === 'awaiting_quote_approval')
+      ? 'awaiting_quote_approval'
+      : activeSections.some((s) => s.prep_status === 'awaiting_quote')
+        ? 'awaiting_quote'
+        : 'preparing';
+    if (!['delivered', 'cancelled', 'on_the_way'].includes(String(order.status))) {
       db.prepare(
-        "UPDATE orders SET status = 'preparing', preparing_at = COALESCE(preparing_at, datetime('now')) WHERE id = ? AND status NOT IN ('delivered', 'cancelled')"
-      ).run(orderId);
+        "UPDATE orders SET status = ?, preparing_at = COALESCE(preparing_at, datetime('now')) WHERE id = ? AND status NOT IN ('delivered', 'cancelled', 'on_the_way')"
+      ).run(waitingStatus, orderId);
     }
-    broadcastOrderChat(orderId, { type: 'order:status', order_id: orderId, status: 'preparing' });
+    broadcastOrderChat(orderId, { type: 'order:status', order_id: orderId, status: waitingStatus });
     return { dispatched: false, waitingForStores: true };
   }
 
@@ -4064,25 +4089,34 @@ app.get('/api/orders/:id/chat', allowAnyUserOrGuest, (req, res) => {
     });
   }
   const sections = getOrderStoreSections(id);
-  const messages = db
-    .prepare('SELECT * FROM order_chat_messages WHERE order_id = ? ORDER BY created_at ASC, rowid ASC')
-    .all(id) as Array<Record<string, unknown>>;
+  if (req.auth?.role === 'merchant' && !sections.some((s) => s.merchant_id === req.auth!.id)) {
+    return res.status(403).json({ error: 'غير مصرح لك بعرض محادثة هذا الطلب' });
+  }
+  const isAdminViewer = Boolean(req.auth && isAdminAuth(req.auth));
+  const viewerRole = isAdminViewer ? 'admin' : String(req.auth?.role || 'customer');
+  const chatPhase = getOrderChatPhase(order, sections);
+  const channels = visibleChatChannels(viewerRole, isAdminViewer);
+  const messages = (
+    db
+      .prepare('SELECT * FROM order_chat_messages WHERE order_id = ? ORDER BY created_at ASC, rowid ASC')
+      .all(id) as Array<Record<string, unknown>>
+  ).filter((m) => channels.includes(String(m.chat_channel || 'general')));
   const chatOrderAuth =
     req.auth?.role === 'merchant'
       ? req.auth
       : { ...req.auth!, role: 'super_admin' as const, permissions: ['*'] };
   const voterKey = getVoterKeyFromAuth(req.auth);
-  const chatLock = canSendOrderChatMessage({
-    order,
-    isAdmin: Boolean(req.auth && isAdminAuth(req.auth)),
-  });
+  const chatLock = canSendOrderChatMessage({ order, isAdmin: isAdminViewer });
+  const phaseGate = canSendInChatPhase({ phase: chatPhase, role: viewerRole, isAdmin: isAdminViewer });
   res.json({
     order: mapOrderRowWithSections(order, sections, chatOrderAuth),
     messages: messages.map((m) => formatOrderChatMessageRow(m, voterKey)),
     // Reading the old conversation stays open after delivery; sending locks.
+    // Pharmacy orders: pharmacy chat until captain pickup, then captain chat.
+    chat_phase: chatPhase,
     chat_locked: chatLock.locked,
-    chat_locked_for_me: !chatLock.allowed,
-    chat_lock_reason_ar: chatLock.locked ? ORDER_CHAT_LOCKED_MESSAGE_AR : null,
+    chat_locked_for_me: !phaseGate.allowed,
+    chat_lock_reason_ar: phaseGate.allowed ? null : phaseGate.reasonAr,
   });
 });
 
@@ -4105,18 +4139,28 @@ app.post('/api/orders/:id/chat', allowAnyUserOrGuest, (req, res) => {
       return res.status(403).json({ error: 'غير مصرح لك بإرسال رسائل على هذا الطلب' });
     }
   }
+  const chatSections = getOrderStoreSections(id);
+  if (req.auth?.role === 'merchant' && !chatSections.some((s) => s.merchant_id === req.auth!.id)) {
+    return res.status(403).json({ error: 'غير مصرح لك بإرسال رسائل على هذا الطلب' });
+  }
   // After delivery the chat is read-only for customer/captain/merchant.
-  // Admin intervention stays possible; the automatic rating message is
-  // inserted directly by the server and is not affected.
-  const chatLock = canSendOrderChatMessage({
-    order,
-    isAdmin: Boolean(req.auth && isAdminAuth(req.auth)),
+  // Pharmacy orders switch chats at captain pickup: pharmacy chat before,
+  // captain chat after. Admin intervention stays possible.
+  const chatPhase = getOrderChatPhase(order, chatSections);
+  const senderAuthRole = Boolean(req.auth && isAdminAuth(req.auth))
+    ? 'admin'
+    : String(req.auth?.role || 'customer');
+  const phaseGate = canSendInChatPhase({
+    phase: chatPhase,
+    role: senderAuthRole,
+    isAdmin: senderAuthRole === 'admin',
   });
-  if (!chatLock.allowed) {
+  if (!phaseGate.allowed) {
     return res.status(403).json({
-      error: ORDER_CHAT_LOCKED_MESSAGE_AR,
-      code: 'ORDER_CHAT_LOCKED',
-      chat_locked: true,
+      error: phaseGate.reasonAr || ORDER_CHAT_LOCKED_MESSAGE_AR,
+      code: chatPhase === 'closed' ? 'ORDER_CHAT_LOCKED' : 'ORDER_CHAT_PHASE_LOCKED',
+      chat_phase: chatPhase,
+      chat_locked: chatPhase === 'closed',
       chat_locked_for_me: true,
     });
   }
@@ -4135,7 +4179,12 @@ app.post('/api/orders/:id/chat', allowAnyUserOrGuest, (req, res) => {
       ? requestedRole
       : null;
 
-  const derivedSenderRole = validRequestedRole || (isAdmin ? 'admin' : auth.role || 'customer');
+  // Authenticated merchant/captain/customer roles cannot be spoofed via
+  // sender_role; that matters now that each chat phase has its own parties.
+  const derivedSenderRole =
+    auth.role === 'merchant' || auth.role === 'captain' || auth.role === 'customer'
+      ? auth.role
+      : validRequestedRole || (isAdmin ? 'admin' : auth.role || 'customer');
   const requestedName = String(sender_name || '').trim();
   let derivedSenderName = requestedName;
   if (!derivedSenderName) {
@@ -4155,8 +4204,8 @@ app.post('/api/orders/:id/chat', allowAnyUserOrGuest, (req, res) => {
 
   const msgId = uid('msg');
   db.prepare(`
-    INSERT INTO order_chat_messages (id, order_id, sender_role, sender_name, message_text, image_url, is_delivery_proof)
-    VALUES (?, ?, ?, ?, ?, ?, ?)
+    INSERT INTO order_chat_messages (id, order_id, sender_role, sender_name, message_text, image_url, is_delivery_proof, chat_channel)
+    VALUES (?, ?, ?, ?, ?, ?, ?, ?)
   `).run(
     msgId,
     id,
@@ -4164,7 +4213,8 @@ app.post('/api/orders/:id/chat', allowAnyUserOrGuest, (req, res) => {
     derivedSenderName,
     cleanText || (isProof ? 'تم تصوير الأوردر عند منزل العميل' : ''),
     cleanImg,
-    isProof ? 1 : 0
+    isProof ? 1 : 0,
+    chatPhase === 'closed' ? 'general' : chatPhase
   );
 
   let proofUrl = order.delivery_proof_image_url ? String(order.delivery_proof_image_url) : null;
@@ -4217,7 +4267,23 @@ app.post('/api/orders/:id/chat', allowAnyUserOrGuest, (req, res) => {
       sentBy: derivedSenderName,
     });
   }
-  if (derivedSenderRole !== 'captain' && order.captain_id) {
+  if (chatPhase === 'pharmacy' && derivedSenderRole !== 'merchant') {
+    for (const sec of chatSections) {
+      enqueueSystemPushNotification({
+        targetApp: 'merchant',
+        targetZone: String(order.zone_name || 'all'),
+        recipientId: sec.merchant_id,
+        category: 'operational',
+        titleAr: `رسالة من العميل على الطلب #${ordNumChat}`,
+        bodyAr: `${derivedSenderName}: ${previewText}`,
+        deepLink: 'order_chat',
+        orderId: id,
+        channelId: 'otlobha_chat_channel',
+        sentBy: derivedSenderName,
+      });
+    }
+  }
+  if (chatPhase !== 'pharmacy' && derivedSenderRole !== 'captain' && order.captain_id) {
     enqueueSystemPushNotification({
       targetApp: 'captain',
       targetZone: String(order.zone_name || 'all'),
@@ -5861,6 +5927,117 @@ app.post('/api/orders/:id/captain-response', requireAuth, requireRole('captain')
   });
 });
 
+// Customer approves or rejects the pharmacy prescription quote.
+// Approve -> pharmacy prepares (chat stays with the pharmacy until captain
+// pickup). Reject -> that pharmacy section is cancelled.
+app.post('/api/orders/:id/quote-decision', allowAnyUserOrGuest, (req, res) => {
+  const { id } = req.params;
+  const decision = String(req.body?.decision || '').trim().toLowerCase();
+  const merchantId = String(req.body?.merchant_id || '').trim();
+  if (decision !== 'approve' && decision !== 'reject') {
+    return res.status(400).json({ error: 'القرار لازم يكون موافقة أو رفض للتسعيرة' });
+  }
+  const order = db.prepare('SELECT * FROM orders WHERE id = ?').get(id) as Record<string, unknown> | undefined;
+  if (!order) return res.status(404).json({ error: 'الطلب غير موجود' });
+  if (req.auth?.role === 'customer' && order.customer_id && String(order.customer_id) !== req.auth.id) {
+    return res.status(403).json({ error: 'غير مصرح لك بالتصرف في هذا الطلب' });
+  }
+  if (req.auth && req.auth.role !== 'customer' && !isAdminAuth(req.auth)) {
+    return res.status(403).json({ error: 'موافقة التسعيرة من الزبون بس' });
+  }
+
+  const sections = getOrderStoreSections(id);
+  const waiting = sections.filter(
+    (s) => s.prep_status === 'awaiting_quote_approval' && (!merchantId || s.merchant_id === merchantId)
+  );
+  const legacyWaiting = sections.length === 0 && String(order.status) === 'awaiting_quote_approval';
+  if (waiting.length === 0 && !legacyWaiting) {
+    return res.status(400).json({ error: 'مفيش تسعيرة مستنية موافقتك على الطلب ده' });
+  }
+
+  const approve = decision === 'approve';
+  db.transaction(() => {
+    for (const sec of waiting) {
+      if (approve) {
+        db.prepare("UPDATE order_stores SET prep_status = 'preparing' WHERE id = ?").run(sec.id);
+      } else {
+        db.prepare(
+          "UPDATE order_stores SET prep_status = 'cancelled', subtotal = 0, rejection_reason = ?, substitution_note = ? WHERE id = ?"
+        ).run('رفض الزبون التسعيرة', 'رفض الزبون التسعيرة', sec.id);
+      }
+    }
+    if (legacyWaiting) {
+      if (approve) {
+        db.prepare("UPDATE orders SET status = 'preparing', prescription_status = 'quote_approved' WHERE id = ?").run(id);
+      } else {
+        db.prepare(
+          "UPDATE orders SET status = 'cancelled', subtotal = 0, total_amount = 0, prescription_status = 'quote_rejected', rejection_reason = 'رفض الزبون التسعيرة' WHERE id = ?"
+        ).run(id);
+      }
+    } else {
+      db.prepare('UPDATE orders SET prescription_status = ? WHERE id = ?').run(
+        approve ? 'quote_approved' : 'quote_rejected',
+        id
+      );
+      // Recompute totals after a rejected section drops out.
+      const refreshed = getOrderStoreSections(id).filter((s) => s.prep_status !== 'cancelled');
+      const combinedSub = Number(refreshed.reduce((sum, s) => sum + Number(s.subtotal || 0), 0).toFixed(2));
+      const combinedTotal =
+        refreshed.length === 0
+          ? 0
+          : Math.max(
+              0,
+              Number((combinedSub + Number(order.delivery_fee || 0) - Number(order.discount_amount || 0)).toFixed(2))
+            );
+      db.prepare('UPDATE orders SET subtotal = ?, total_amount = ? WHERE id = ?').run(
+        combinedSub,
+        combinedTotal,
+        id
+      );
+    }
+  })();
+
+  insertOrderSystemChatMessage(
+    id,
+    approve
+      ? 'وافق الزبون على التسعيرة ✅ الصيدلية هتجهز الطلب، وتقدر تكلمها هنا لحد ما الكابتن يستلم الأوردر.'
+      : 'رفض الزبون التسعيرة، واتقفل طلب الروشتة.',
+    'pharmacy'
+  );
+
+  const notifyMerchants = waiting.length > 0 ? waiting : [{ merchant_id: String(order.merchant_id || ''), merchant_name: String(order.merchant_name || '') }];
+  for (const sec of notifyMerchants) {
+    if (!sec.merchant_id) continue;
+    enqueueSystemPushNotification({
+      targetApp: 'merchant',
+      targetZone: String(order.zone_name || 'all'),
+      recipientId: sec.merchant_id,
+      category: 'operational',
+      titleAr: approve
+        ? `الزبون وافق على التسعيرة #${String(order.order_number)}`
+        : `الزبون رفض التسعيرة #${String(order.order_number)}`,
+      bodyAr: approve
+        ? 'جهز طلب الروشتة وبعدين اضغط الطلب جاهز.'
+        : 'اتقفل طلب الروشتة بعد رفض التسعيرة.',
+      deepLink: 'order',
+      orderId: id,
+      status: approve ? 'preparing' : 'cancelled',
+      channelId: 'otlobha_orders_channel',
+      sentBy: 'النظام',
+    });
+  }
+
+  if (sections.length > 0) reconcileAndDispatchSingleOrder(id);
+  if (!approve) handleOrderCancelledForRewards(id, 'رفض الزبون التسعيرة');
+
+  const updated = db.prepare('SELECT * FROM orders WHERE id = ?').get(id) as Record<string, unknown>;
+  return res.json({
+    ok: true,
+    decision,
+    order: mapOrderRowWithSections(updated, getOrderStoreSections(id), req.auth),
+  });
+});
+
 app.patch(
   '/api/orders/:id/merchant-action',
   requireAuth,
@@ -6169,7 +6346,29 @@ app.patch(
       }));
       notifyTitle = `اعتذار متجر ${targetSec.merchant_name} بالطلب #${String(order.order_number)}`;
       notifyBody = `السبب: ${cleanReason}`;
+    } else if (action === 'quote') {
+      // Pharmacy prescription quote: the customer must approve or reject
+      // the price before the pharmacy prepares anything.
+      if (hasItemizedCatalog) {
+        return res.status(400).json({ error: 'التسعيرة اليدوية لطلبات الروشتة والطلبات الخاصة بس' });
+      }
+      if (parsedSubtotal === null || parsedSubtotal <= 0) {
+        return res.status(400).json({ error: 'اكتب قيمة التسعيرة الأول قبل ما تبعتها للزبون' });
+      }
+      if (!['awaiting_quote', 'awaiting_quote_approval'].includes(targetSec.prep_status)) {
+        return res.status(400).json({ error: 'الطلب مش في مرحلة التسعير دلوقتي' });
+      }
+      nextSecSubtotal = parsedSubtotal;
+      nextSecStatus = 'awaiting_quote_approval';
+      notifyTitle = `تسعيرة ${targetSec.merchant_name} للطلب #${String(order.order_number)}`;
+      notifyBody = `بعتت الصيدلية التسعيرة: ${nextSecSubtotal} ج.م + رسوم التوصيل. افتح الطلب ووافق أو ارفض، وتقدر تكلم الصيدلية في الشات.`;
     } else if (action === 'ready' || nextSecStatus === 'ready_for_pickup') {
+      if (targetSec.prep_status === 'awaiting_quote') {
+        return res.status(400).json({ error: 'ابعت التسعيرة للزبون الأول وخليه يوافق عليها' });
+      }
+      if (targetSec.prep_status === 'awaiting_quote_approval') {
+        return res.status(400).json({ error: 'لسه مستنيين موافقة الزبون على التسعيرة' });
+      }
       const wasAlreadyReady = targetSec.prep_status === 'ready_for_pickup';
       nextSecStatus = 'ready_for_pickup';
       nextSecReadyAt = targetSec.ready_at || new Date().toISOString();
@@ -6265,6 +6464,15 @@ app.patch(
         id
       );
     })();
+
+    if (action === 'quote' && nextSecStatus === 'awaiting_quote_approval') {
+      insertOrderSystemChatMessage(
+        id,
+        `بعتت ${targetSec.merchant_name} التسعيرة: ${nextSecSubtotal} ج.م + رسوم التوصيل. وافق أو ارفض من صفحة الطلب، وتقدر تسأل الصيدلية هنا في الشات.`,
+        'pharmacy'
+      );
+      db.prepare("UPDATE orders SET prescription_status = 'quote_sent' WHERE id = ?").run(id);
+    }
 
     const reconcileRes = reconcileAndDispatchSingleOrder(id);
     if (reconcileRes.captain_name) {
@@ -6409,7 +6617,28 @@ app.patch(
     }));
     notifyTitle = `تم رفض الفاتورة #${String(order.order_number)}`;
     notifyBody = `اعتذر التاجر عن تنفيذ الفاتورة — السبب: ${cleanReason}`;
+  } else if (action === 'quote') {
+    if (legacyHasItemizedCatalog) {
+      return res.status(400).json({ error: 'التسعيرة اليدوية لطلبات الروشتة والطلبات الخاصة بس' });
+    }
+    if (legacyParsedSubtotal === null || legacyParsedSubtotal <= 0) {
+      return res.status(400).json({ error: 'اكتب قيمة التسعيرة الأول قبل ما تبعتها للزبون' });
+    }
+    if (!['awaiting_quote', 'awaiting_quote_approval'].includes(String(order.status))) {
+      return res.status(400).json({ error: 'الطلب مش في مرحلة التسعير دلوقتي' });
+    }
+    nextSubtotal = legacyParsedSubtotal;
+    nextTotal = Math.max(0, Number((nextSubtotal + deliveryFee - discount).toFixed(2)));
+    nextStatus = 'awaiting_quote_approval';
+    notifyTitle = `تسعيرة ${String(order.merchant_name)} للطلب #${String(order.order_number)}`;
+    notifyBody = `بعتت الصيدلية التسعيرة: ${nextSubtotal} ج.م + رسوم التوصيل. افتح الطلب ووافق أو ارفض، وتقدر تكلم الصيدلية في الشات.`;
   } else if (action === 'ready') {
+    if (String(order.status) === 'awaiting_quote') {
+      return res.status(400).json({ error: 'ابعت التسعيرة للزبون الأول وخليه يوافق عليها' });
+    }
+    if (String(order.status) === 'awaiting_quote_approval') {
+      return res.status(400).json({ error: 'لسه مستنيين موافقة الزبون على التسعيرة' });
+    }
     nextStatus = 'ready_for_pickup';
     nextReadyAt = new Date().toISOString();
     notifyTitle = `الطلب #${String(order.order_number)} جاهز للتوصيل`;
@@ -6530,6 +6759,15 @@ app.patch(
       id
     );
   })();
+
+  if (action === 'quote' && nextStatus === 'awaiting_quote_approval') {
+    insertOrderSystemChatMessage(
+      id,
+      `بعتت ${String(order.merchant_name)} التسعيرة: ${nextSubtotal} ج.م + رسوم التوصيل. وافق أو ارفض من صفحة الطلب، وتقدر تسأل الصيدلية هنا في الشات.`,
+      'pharmacy'
+    );
+    db.prepare("UPDATE orders SET prescription_status = 'quote_sent' WHERE id = ?").run(id);
+  }
 
   if (nextStatus === 'cancelled') {
     handleOrderCancelledForRewards(id, 'إلغاء الطلب');

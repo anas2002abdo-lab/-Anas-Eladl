@@ -39,6 +39,8 @@ class _OrderChatScreenState extends State<OrderChatScreen> {
   bool _loading = true;
   bool _sending = false;
   bool _chatLockedForMe = false;
+  String _chatPhase = 'general';
+  String? _chatLockReasonAr;
 
   // After delivery the chat is read-only: old messages stay visible,
   // but no new message or image can be sent.
@@ -90,6 +92,8 @@ class _OrderChatScreenState extends State<OrderChatScreen> {
       setState(() {
         _order = Map<String, dynamic>.from(data['order'] as Map);
         _chatLockedForMe = data['chat_locked_for_me'] == true;
+        _chatPhase = (data['chat_phase'] ?? 'general').toString();
+        _chatLockReasonAr = data['chat_lock_reason_ar']?.toString();
         _messages = list;
         _captainInfo = capInfo != null ? Map<String, dynamic>.from(capInfo) : null;
         _etaToStoreMin = (etaSummary?['eta_to_store_min'] as num?)?.toInt() ??
@@ -590,11 +594,17 @@ class _OrderChatScreenState extends State<OrderChatScreen> {
             crossAxisAlignment: CrossAxisAlignment.start,
             children: [
               Text(
-                'شات الطلب ${_order?['order_number'] ?? ''}',
+                _chatPhase == 'pharmacy'
+                    ? 'شات الصيدلية · طلب ${_order?['order_number'] ?? ''}'
+                    : _chatPhase == 'captain'
+                        ? 'شات الكابتن · طلب ${_order?['order_number'] ?? ''}'
+                        : 'شات الطلب ${_order?['order_number'] ?? ''}',
                 style: const TextStyle(fontSize: 15, fontWeight: FontWeight.bold),
               ),
               Text(
-                '${_order?['captain_name'] ?? 'الطيار'} · ${_wsConnected ? 'متصل لحظيًا' : 'جاري الاتصال'}',
+                _chatPhase == 'pharmacy'
+                    ? '${_order?['merchant_name'] ?? 'الصيدلية'} · ${_wsConnected ? 'متصل لحظيًا' : 'جاري الاتصال'}'
+                    : '${_order?['captain_name'] ?? 'الطيار'} · ${_wsConnected ? 'متصل لحظيًا' : 'جاري الاتصال'}',
                 style: const TextStyle(fontSize: 11, color: Colors.white70),
               ),
             ],
@@ -803,7 +813,7 @@ class _OrderChatScreenState extends State<OrderChatScreen> {
                     ),
             ),
             if (_chatLocked)
-              const SafeArea(
+              SafeArea(
                 child: Container(
                   width: double.infinity,
                   padding: EdgeInsets.symmetric(horizontal: 14, vertical: 12),
@@ -814,7 +824,8 @@ class _OrderChatScreenState extends State<OrderChatScreen> {
                       SizedBox(width: 8),
                       Expanded(
                         child: Text(
-                          'تم تسليم الطلب، والشات مقفول للإرسال. تقدر تشوف الرسائل القديمة بس، ولو محتاج حاجة كلّم الدعم.',
+                          _chatLockReasonAr ??
+                              'تم تسليم الطلب، والشات مقفول للإرسال. تقدر تشوف الرسائل القديمة بس، ولو محتاج حاجة كلّم الدعم.',
                           style: TextStyle(fontSize: 12, fontWeight: FontWeight.w600, color: Color(0xFF334155)),
                         ),
                       ),
@@ -841,7 +852,7 @@ class _OrderChatScreenState extends State<OrderChatScreen> {
                       child: TextField(
                         controller: _msgCtrl,
                         decoration: const InputDecoration(
-                          hintText: 'تحدث مع الطيار هنا...',
+                          hintText: _chatPhase == 'pharmacy' ? 'تحدث مع الصيدلية هنا...' : 'تحدث مع الطيار هنا...',
                           border: OutlineInputBorder(),
                           isDense: true,
                           contentPadding: EdgeInsets.symmetric(horizontal: 12, vertical: 10),

@@ -45,6 +45,7 @@ class _CustomerOrderDetailsScreenState
   bool _refreshing = false;
   String? _error;
   Timer? _pollTimer;
+  bool _quoteBusy = false;
 
   @override
   void initState() {
@@ -91,6 +92,34 @@ class _CustomerOrderDetailsScreenState
         _loading = false;
         _refreshing = false;
       });
+    }
+  }
+
+  Future<void> _decideQuote(String decision) async {
+    if (_quoteBusy) return;
+    setState(() => _quoteBusy = true);
+    try {
+      await widget.api.decideOrderQuote(widget.orderId, decision);
+      await _fetchDetails(silent: true);
+      if (mounted) {
+        ScaffoldMessenger.of(context).showSnackBar(
+          SnackBar(
+            content: Text(
+              decision == 'approve'
+                  ? 'وافقت على التسعيرة، الصيدلية هتجهز طلبك'
+                  : 'رفضت التسعيرة واتقفل طلب الروشتة',
+            ),
+          ),
+        );
+      }
+    } catch (e) {
+      if (mounted) {
+        ScaffoldMessenger.of(context).showSnackBar(
+          SnackBar(content: Text(e.toString().replaceFirst('Exception: ', ''))),
+        );
+      }
+    } finally {
+      if (mounted) setState(() => _quoteBusy = false);
     }
   }
 
@@ -165,6 +194,13 @@ class _CustomerOrderDetailsScreenState
           bg: Color(0xFFFFF1F2),
           border: Color(0xFFFECDD3),
           fg: Color(0xFFBE123C),
+        );
+      case 'awaiting_quote_approval':
+        return const _StatusBadgeStyle(
+          label: 'بانتظار موافقتك على التسعيرة',
+          bg: Color(0xFFFFFBEB),
+          border: Color(0xFFFDE68A),
+          fg: Color(0xFFB45309),
         );
       case 'awaiting_quote':
         return const _StatusBadgeStyle(
@@ -567,6 +603,83 @@ class _CustomerOrderDetailsScreenState
               ),
             ),
           ),
+        ],
+
+        if (statusStr == 'awaiting_quote_approval') ...[
+          _buildCard(
+            child: Column(
+              crossAxisAlignment: CrossAxisAlignment.stretch,
+              children: [
+                const Text(
+                  'تسعيرة الصيدلية وصلت',
+                  style: TextStyle(fontSize: 16, fontWeight: FontWeight.w900, color: _inkDark),
+                ),
+                const SizedBox(height: 6),
+                Text(
+                  'قيمة الروشتة ${_formatMoney(subtotal)} ج.م + رسوم توصيل ${_formatMoney(deliveryFee)} ج.م = الإجمالي ${_formatMoney(total)} ج.م',
+                  style: const TextStyle(fontSize: 13, fontWeight: FontWeight.w700, color: _inkMuted),
+                ),
+                const SizedBox(height: 6),
+                const Text(
+                  'وافق عشان الصيدلية تجهز طلبك، أو ارفض لو السعر مش مناسبك. وتقدر تسأل الصيدلية في الشات قبل ما تقرر.',
+                  style: TextStyle(fontSize: 12.5, color: _inkMuted),
+                ),
+                const SizedBox(height: 14),
+                Row(
+                  children: [
+                    Expanded(
+                      child: SizedBox(
+                        height: 46,
+                        child: ElevatedButton(
+                          style: ElevatedButton.styleFrom(
+                            backgroundColor: _crimson,
+                            foregroundColor: Colors.white,
+                            elevation: 0,
+                            shape: RoundedRectangleBorder(borderRadius: BorderRadius.circular(14)),
+                          ),
+                          onPressed: _quoteBusy ? null : () => _decideQuote('approve'),
+                          child: Text(
+                            _quoteBusy ? 'جاري التأكيد…' : 'موافق على التسعيرة',
+                            style: const TextStyle(fontWeight: FontWeight.w900),
+                          ),
+                        ),
+                      ),
+                    ),
+                    const SizedBox(width: 10),
+                    Expanded(
+                      child: SizedBox(
+                        height: 46,
+                        child: OutlinedButton(
+                          style: OutlinedButton.styleFrom(
+                            foregroundColor: const Color(0xFFBE123C),
+                            side: const BorderSide(color: Color(0xFFFDA4AF)),
+                            shape: RoundedRectangleBorder(borderRadius: BorderRadius.circular(14)),
+                          ),
+                          onPressed: _quoteBusy ? null : () => _decideQuote('reject'),
+                          child: const Text('رفض التسعيرة', style: TextStyle(fontWeight: FontWeight.w900)),
+                        ),
+                      ),
+                    ),
+                  ],
+                ),
+                const SizedBox(height: 10),
+                SizedBox(
+                  height: 44,
+                  child: OutlinedButton.icon(
+                    style: OutlinedButton.styleFrom(
+                      foregroundColor: _inkDark,
+                      side: const BorderSide(color: _borderSubtle),
+                      shape: RoundedRectangleBorder(borderRadius: BorderRadius.circular(14)),
+                    ),
+                    onPressed: () => widget.onOpenOrderChat(order['id'].toString()),
+                    icon: const Icon(Icons.chat_bubble_rounded, size: 17),
+                    label: const Text('شات الصيدلية', style: TextStyle(fontWeight: FontWeight.w800)),
+                  ),
+                ),
+              ],
+            ),
+          ),
+          const SizedBox(height: 14),
         ],
 
         // 1. Order Number, Status & 5-Step Progress Tracker
