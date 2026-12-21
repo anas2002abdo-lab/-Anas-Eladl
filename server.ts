@@ -194,6 +194,7 @@ import {
 } from './src/server/orderOfferSystem.ts';
 import { registerDailyShiftRoutes } from './src/server/dailyShift.ts';
 import { registerMerchantFinanceRoutes } from './src/server/merchantFinance.ts';
+import { registerPartyContactRoutes } from './src/server/partyContact.ts';
 import {
   calculateFinancialModel,
   calculateServicePrice,
@@ -17465,6 +17466,9 @@ registerDailyShiftRoutes(app);
 // Merchant finance dashboard (لوحة بيانات التاجر): sales, commission,
 // net due, settled and remaining, for the merchant app.
 registerMerchantFinanceRoutes(app);
+
+// Admin phone change for merchants/captains with a notification to the owner.
+registerPartyContactRoutes(app);
 
 async function startServer() {
   const PORT = Number(process.env.PORT || 3000);

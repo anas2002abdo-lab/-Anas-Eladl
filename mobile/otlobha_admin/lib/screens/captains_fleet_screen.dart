@@ -224,6 +224,41 @@ class _CaptainsFleetScreenState extends State<CaptainsFleetScreen> {
     }
   }
 
+  Future<void> _changeCaptainPhone(Map<String, dynamic> cap) async {
+    final ctrl = TextEditingController(text: (cap['phone'] ?? '').toString());
+    final confirmed = await showDialog<bool>(
+      context: context,
+      builder: (ctx) => AlertDialog(
+        title: const Text('تغيير رقم الكابتن', style: TextStyle(fontWeight: FontWeight.w900, fontSize: 15)),
+        content: Column(
+          mainAxisSize: MainAxisSize.min,
+          crossAxisAlignment: CrossAxisAlignment.start,
+          children: [
+            const Text('هيوصل إشعار للكابتن إن رقمه اتغيّر.'),
+            const SizedBox(height: 12),
+            TextField(
+              controller: ctrl,
+              keyboardType: TextInputType.phone,
+              decoration: const InputDecoration(labelText: 'رقم الهاتف الجديد', border: OutlineInputBorder()),
+            ),
+          ],
+        ),
+        actions: [
+          TextButton(onPressed: () => Navigator.pop(ctx, false), child: const Text('إلغاء')),
+          FilledButton(onPressed: () => Navigator.pop(ctx, true), child: const Text('تغيير الرقم')),
+        ],
+      ),
+    );
+    if (confirmed != true) return;
+    try {
+      await widget.api.changeCaptainPhone(cap['id'].toString(), ctrl.text.trim());
+      if (mounted) showAdminSnack(context, 'تم تغيير رقم الكابتن وبعتناله إشعار');
+      await _load();
+    } catch (e) {
+      if (mounted) showAdminSnack(context, e.toString(), isError: true);
+    }
+  }
+
   void _openCaptainDetailSheet(Map<String, dynamic> cap) {
     final st = _effectiveState(cap);
     final ver = (cap['verification_status'] ?? '').toString();
@@ -300,6 +335,20 @@ class _CaptainsFleetScreenState extends State<CaptainsFleetScreen> {
                     ),
                   ),
                 const SizedBox(height: 10),
+                if (widget.user.hasPermission('captains.review')) ...[
+                  SizedBox(
+                    width: double.infinity,
+                    child: OutlinedButton.icon(
+                      onPressed: () {
+                        Navigator.pop(ctx);
+                        _changeCaptainPhone(cap);
+                      },
+                      icon: const Icon(Icons.edit_rounded, size: 16),
+                      label: const Text('تغيير رقم الهاتف'),
+                    ),
+                  ),
+                  const SizedBox(height: 10),
+                ],
                 Row(
                   children: [
                     if (phone.isNotEmpty)

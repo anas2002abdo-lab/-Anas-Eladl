@@ -556,6 +556,15 @@ class OtlobhaAdminApi {
     await _request('PATCH', '/api/merchants/$merchantId', body: payload);
   }
 
+  // تغيير رقم التاجر/الكابتن من الإدارة، والسيرفر بيبعت إشعار لصاحب الرقم.
+  Future<void> changeMerchantPhone(String merchantId, String phone) async {
+    await _request('PATCH', '/api/admin/merchants/$merchantId/phone', body: {'phone': phone});
+  }
+
+  Future<void> changeCaptainPhone(String captainId, String phone) async {
+    await _request('PATCH', '/api/admin/captains/$captainId/phone', body: {'phone': phone});
+  }
+
   // ---- Support, Complaints & Chats ----
   Future<Map<String, dynamic>> fetchSupportOverview() async {
     return Map<String, dynamic>.from(await _request('GET', '/api/admin/support/overview') as Map);

@@ -1,10 +1,13 @@
+import 'dart:async';
+
 import 'package:flutter/material.dart';
 import '../core/api_client.dart';
 import '../core/config.dart';
 
-// لوحة بيانات التاجر: اللي ليه واللي عليه — مبيعات، عمولة المنصة،
-// صافي المستحقات، اللي اتسدد واللي باقي، في جداول مسطرة كل قيمة
-// في خانة لوحدها وعناوين فصحى مختصرة.
+// لوحة بيانات التاجر: اللي ليه واللي عليه — تقسيمة كروت شبه صفحة
+// إدارة المتاجر في الإدارة، لكن بألوان المنصة الأحمر والأصفر بس.
+// بتتحدث لحظيًا كل 10 ثواني، فأي تسوية تعملها الإدارة تظهر في
+// الملخص فوق على طول مش في جدول التسويات بس.
 class MerchantFinanceScreen extends StatefulWidget {
   final MerchantApiClient api;
   const MerchantFinanceScreen({super.key, required this.api});
@@ -18,27 +21,41 @@ class _MerchantFinanceScreenState extends State<MerchantFinanceScreen> {
   bool _loading = true;
   String? _error;
   Map<String, dynamic>? _data;
+  Timer? _refreshTimer;
 
   @override
   void initState() {
     super.initState();
     _load();
+    // Live update: settlement done by admin shows in the summary at once.
+    _refreshTimer = Timer.periodic(const Duration(seconds: 10), (_) {
+      if (mounted && !_loading) _load(silent: true);
+    });
   }
 
-  Future<void> _load() async {
-    setState(() {
-      _loading = true;
-      _error = null;
-    });
+  @override
+  void dispose() {
+    _refreshTimer?.cancel();
+    super.dispose();
+  }
+
+  Future<void> _load({bool silent = false}) async {
+    if (!silent) {
+      setState(() {
+        _loading = true;
+        _error = null;
+      });
+    }
     try {
       final data = await widget.api.fetchMerchantFinance(days: _days);
       if (!mounted) return;
       setState(() {
         _data = data;
         _loading = false;
+        _error = null;
       });
     } catch (e) {
-      if (!mounted) return;
+      if (!mounted || silent) return;
       setState(() {
         _error = 'تعذر تحميل الحسابات، حاول مرة أخرى.';
         _loading = false;
@@ -79,6 +96,53 @@ class _MerchantFinanceScreenState extends State<MerchantFinanceScreen> {
         ),
       );
 
+  // كارت رقم كبير شبه كروت إدارة المتاجر، بألوان المنصة بس.
+  Widget _statCard({
+    required String label,
+    required String value,
+    required IconData icon,
+    required Color bg,
+    required Color fg,
+    String? sub,
+  }) {
+    return Container(
+      padding: const EdgeInsets.all(14),
+      decoration: BoxDecoration(
+        color: bg,
+        borderRadius: BorderRadius.circular(18),
+        border: Border.all(color: MerchantAppConfig.brandRed.withValues(alpha: 0.12)),
+      ),
+      child: Column(
+        crossAxisAlignment: CrossAxisAlignment.start,
+        children: [
+          Row(
+            children: [
+              Container(
+                width: 34,
+                height: 34,
+                decoration: BoxDecoration(
+                  color: fg.withValues(alpha: 0.16),
+                  borderRadius: BorderRadius.circular(10),
+                ),
+                child: Icon(icon, size: 18, color: fg),
+              ),
+              const SizedBox(width: 8),
+              Expanded(
+                child: Text(label, style: TextStyle(fontSize: 12.5, fontWeight: FontWeight.w700, color: fg)),
+              ),
+            ],
+          ),
+          const SizedBox(height: 10),
+          Text(value, style: TextStyle(fontSize: 19, fontWeight: FontWeight.w900, color: fg)),
+          if (sub != null) ...[
+            const SizedBox(height: 2),
+            Text(sub, style: TextStyle(fontSize: 11.5, color: fg.withValues(alpha: 0.75))),
+          ],
+        ],
+      ),
+    );
+  }
+
   Widget _ruledTable({required List<String> headers, required List<List<String>> rows, String emptyText = 'لا توجد بيانات'}) {
     if (rows.isEmpty) {
       return Container(
@@ -103,7 +167,7 @@ class _MerchantFinanceScreenState extends State<MerchantFinanceScreen> {
         child: SingleChildScrollView(
           scrollDirection: Axis.horizontal,
           child: DataTable(
-            headingRowColor: WidgetStateProperty.all(const Color(0xFFF1F5F9)),
+            headingRowColor: WidgetStateProperty.all(const Color(0xFFFDF3D7)),
             columnSpacing: 22,
             horizontalMargin: 14,
             columns: [
@@ -115,7 +179,7 @@ class _MerchantFinanceScreenState extends State<MerchantFinanceScreen> {
             rows: [
               for (var i = 0; i < rows.length; i++)
                 DataRow(
-                  color: WidgetStateProperty.all(i.isOdd ? const Color(0xFFF8FAFC) : Colors.white),
+                  color: WidgetStateProperty.all(i.isOdd ? const Color(0xFFFFFBEB) : Colors.white),
                   cells: [
                     for (final cell in rows[i])
                       DataCell(Text(cell, style: const TextStyle(fontSize: 12.5))),
@@ -140,14 +204,42 @@ class _MerchantFinanceScreenState extends State<MerchantFinanceScreen> {
       child: ListView(
         padding: const EdgeInsets.all(14),
         children: [
-          const Text(
-            'حساباتي',
-            style: TextStyle(fontSize: 20, fontWeight: FontWeight.w900, color: MerchantAppConfig.brandSlate),
-          ),
-          const SizedBox(height: 4),
-          Text(
-            'عمولة المنصة: ${merchant['commission_rate'] ?? '—'}٪ من قيمة المنتجات',
-            style: const TextStyle(fontSize: 12.5, color: Color(0xFF64748B)),
+          // هيدر شبه إدارة المتاجر: غامق بأيقونة وألوان المنصة.
+          Container(
+            padding: const EdgeInsets.all(16),
+            decoration: BoxDecoration(
+              color: MerchantAppConfig.brandSlate,
+              borderRadius: BorderRadius.circular(20),
+            ),
+            child: Row(
+              children: [
+                Container(
+                  width: 48,
+                  height: 48,
+                  decoration: BoxDecoration(
+                    color: MerchantAppConfig.brandYellow,
+                    borderRadius: BorderRadius.circular(14),
+                  ),
+                  child: const Icon(Icons.account_balance_wallet_rounded, color: MerchantAppConfig.brandSlate, size: 26),
+                ),
+                const SizedBox(width: 12),
+                Expanded(
+                  child: Column(
+                    crossAxisAlignment: CrossAxisAlignment.start,
+                    children: [
+                      const Text(
+                        'حساباتي',
+                        style: TextStyle(fontSize: 20, fontWeight: FontWeight.w900, color: Colors.white),
+                      ),
+                      Text(
+                        'اللي ليك واللي عليك · عمولة المنصة ${merchant['commission_rate'] ?? '—'}٪ من قيمة المنتجات',
+                        style: const TextStyle(fontSize: 12, color: Color(0xFFFDE68A)),
+                      ),
+                    ],
+                  ),
+                ),
+              ],
+            ),
           ),
           const SizedBox(height: 12),
           Wrap(
@@ -186,18 +278,47 @@ class _MerchantFinanceScreenState extends State<MerchantFinanceScreen> {
               ),
             )
           else ...[
-            _sectionTitle('الملخص'),
-            _ruledTable(
-              headers: const ['البند', 'القيمة'],
-              rows: [
-                ['عدد الطلبات', '${summary['orders_count'] ?? 0}'],
-                ['المبيعات', _money(summary['sales'])],
-                ['عمولة المنصة', _money(summary['commission'])],
-                ['صافي المستحقات', _money(summary['net_due'])],
-                ['تم تسديده', '${_money(summary['settled_amount'])} (${summary['settled_orders'] ?? 0} طلب)'],
-                ['المتبقي', '${_money(summary['remaining_amount'])} (${summary['remaining_orders'] ?? 0} طلب)'],
-                ['المتبقي نقدًا', _money(summary['remaining_cash'])],
-                ['المتبقي شبكة', _money(summary['remaining_network'])],
+            const SizedBox(height: 14),
+            GridView.count(
+              crossAxisCount: 2,
+              shrinkWrap: true,
+              physics: const NeverScrollableScrollPhysics(),
+              mainAxisSpacing: 10,
+              crossAxisSpacing: 10,
+              childAspectRatio: 1.45,
+              children: [
+                _statCard(
+                  label: 'المبيعات',
+                  value: _money(summary['sales']),
+                  icon: Icons.shopping_bag_rounded,
+                  bg: const Color(0xFFFDF3D7),
+                  fg: MerchantAppConfig.brandSlate,
+                  sub: '${summary['orders_count'] ?? 0} طلب',
+                ),
+                _statCard(
+                  label: 'صافي المستحقات',
+                  value: _money(summary['net_due']),
+                  icon: Icons.payments_rounded,
+                  bg: MerchantAppConfig.brandRed,
+                  fg: Colors.white,
+                  sub: 'عمولة المنصة ${_money(summary['commission'])}',
+                ),
+                _statCard(
+                  label: 'تم تسديده',
+                  value: _money(summary['settled_amount']),
+                  icon: Icons.check_circle_rounded,
+                  bg: MerchantAppConfig.brandYellow,
+                  fg: MerchantAppConfig.brandSlate,
+                  sub: '${summary['settled_orders'] ?? 0} طلب',
+                ),
+                _statCard(
+                  label: 'المتبقي ليك',
+                  value: _money(summary['remaining_amount']),
+                  icon: Icons.hourglass_bottom_rounded,
+                  bg: Colors.white,
+                  fg: MerchantAppConfig.brandRed,
+                  sub: '${summary['remaining_orders'] ?? 0} طلب · نقدًا ${_money(summary['remaining_cash'])} · شبكة ${_money(summary['remaining_network'])}',
+                ),
               ],
             ),
             _sectionTitle('الطلبات'),
