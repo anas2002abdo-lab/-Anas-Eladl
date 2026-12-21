@@ -80,6 +80,10 @@ import {
   handleOrderCancelledForRewards,
 } from './src/server/rewardsSystem.ts';
 import { registerRadarRoutes } from './src/server/radarSystem.ts';
+import {
+  ORDER_CHAT_LOCKED_MESSAGE_AR,
+  canSendOrderChatMessage,
+} from './src/server/orderChatLock.ts';
 import { registerScratchCouponRoutes, personalCouponError } from './src/server/scratchCouponSystem.ts';
 import {
   registerAbandonedCartRoutes,
@@ -4068,9 +4072,17 @@ app.get('/api/orders/:id/chat', allowAnyUserOrGuest, (req, res) => {
       ? req.auth
       : { ...req.auth!, role: 'super_admin' as const, permissions: ['*'] };
   const voterKey = getVoterKeyFromAuth(req.auth);
+  const chatLock = canSendOrderChatMessage({
+    order,
+    isAdmin: Boolean(req.auth && isAdminAuth(req.auth)),
+  });
   res.json({
     order: mapOrderRowWithSections(order, sections, chatOrderAuth),
     messages: messages.map((m) => formatOrderChatMessageRow(m, voterKey)),
+    // Reading the old conversation stays open after delivery; sending locks.
+    chat_locked: chatLock.locked,
+    chat_locked_for_me: !chatLock.allowed,
+    chat_lock_reason_ar: chatLock.locked ? ORDER_CHAT_LOCKED_MESSAGE_AR : null,
   });
 });
 
@@ -4092,6 +4104,21 @@ app.post('/api/orders/:id/chat', allowAnyUserOrGuest, (req, res) => {
     ) {
       return res.status(403).json({ error: 'غير مصرح لك بإرسال رسائل على هذا الطلب' });
     }
+  }
+  // After delivery the chat is read-only for customer/captain/merchant.
+  // Admin intervention stays possible; the automatic rating message is
+  // inserted directly by the server and is not affected.
+  const chatLock = canSendOrderChatMessage({
+    order,
+    isAdmin: Boolean(req.auth && isAdminAuth(req.auth)),
+  });
+  if (!chatLock.allowed) {
+    return res.status(403).json({
+      error: ORDER_CHAT_LOCKED_MESSAGE_AR,
+      code: 'ORDER_CHAT_LOCKED',
+      chat_locked: true,
+      chat_locked_for_me: true,
+    });
   }
 
   const cleanText = String(message_text || '').trim();

@@ -114,6 +114,13 @@ export const OrderChatPage: React.FC<Props> = ({
     phone?: string | null;
   } | null>(null);
   const [votingMsgId, setVotingMsgId] = useState<string | null>(null);
+  const [chatLockedForMe, setChatLockedForMe] = useState(false);
+  // After delivery the chat is read-only for customer/captain/merchant;
+  // admin intervention stays possible (server decides via chat_locked_for_me).
+  const chatLocked =
+    chatLockedForMe ||
+    (senderRole !== 'admin' &&
+      (order?.status === 'delivered' || Boolean((order as any)?.delivered_at)));
   const [localPollVotes, setLocalPollVotes] = useState<Record<string, string>>({});
   const listEndRef = useRef<HTMLDivElement | null>(null);
 
@@ -124,6 +131,7 @@ export const OrderChatPage: React.FC<Props> = ({
         api.getOrderTracking(orderId).catch(() => null),
       ]);
       setOrder(data.order);
+      setChatLockedForMe(Boolean((data as any).chat_locked_for_me));
       setMessages(data.messages || []);
       if (track?.captain_gps || track?.eta_summary) {
         setCaptainGps({
@@ -216,6 +224,7 @@ export const OrderChatPage: React.FC<Props> = ({
 
   const handleSendText = async (e: React.FormEvent) => {
     e.preventDefault();
+    if (chatLocked) return;
     const clean = text.trim();
     if (!clean || sending) return;
     setSending(true);
@@ -258,6 +267,10 @@ export const OrderChatPage: React.FC<Props> = ({
   };
 
   const handleImageSend = (isDeliveryProof: boolean) => async (e: React.ChangeEvent<HTMLInputElement>) => {
+    if (chatLocked) {
+      e.target.value = '';
+      return;
+    }
     const file = e.target.files?.[0];
     e.target.value = '';
     if (!file) return;
@@ -905,7 +918,17 @@ export const OrderChatPage: React.FC<Props> = ({
         </div>
       )}
 
-      {/* Composer */}
+      {/* Composer — locked for sending after delivery, old chat stays readable */}
+      {chatLocked ? (
+        <div className="px-4 sm:px-5 py-3 bg-slate-100 border-t border-slate-200 flex items-center gap-2 text-xs font-bold text-slate-700">
+          <span aria-hidden="true">🔒</span>
+          <span>
+            {isAr
+              ? 'تم تسليم الطلب، والشات مقفول للإرسال. تقدر تشوف الرسائل القديمة بس، ولو محتاج حاجة كلّم الدعم.'
+              : 'Order delivered — chat is locked for sending. You can still read old messages.'}
+          </span>
+        </div>
+      ) : (
       <form onSubmit={handleSendText} className="p-3 sm:p-4 bg-white border-t border-slate-200 flex items-center gap-2">
         <label
           className="w-10 h-10 rounded-xl border border-slate-200 hover:bg-slate-50 flex items-center justify-center cursor-pointer shrink-0 text-slate-600"
@@ -942,6 +965,7 @@ export const OrderChatPage: React.FC<Props> = ({
           <span>{isAr ? 'إرسال' : 'Send'}</span>
         </button>
       </form>
+      )}
     </div>
   );
 };
