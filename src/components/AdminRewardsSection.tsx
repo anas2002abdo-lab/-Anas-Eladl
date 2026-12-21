@@ -31,6 +31,7 @@ import {
 import { api } from '../lib/api.ts';
 import { RadarAdminPanel } from './RadarAdminPanel.tsx';
 import { AbandonedCartAdminPanel } from './AbandonedCartAdminPanel.tsx';
+import { ScratchCouponAdminPanel } from './ScratchCouponAdminPanel.tsx';
 import type { CategoryRecord, Language, MerchantRecord } from '../shared/types.ts';
 
 interface Props {
@@ -982,6 +983,7 @@ export const AdminRewardsSection: React.FC<Props> = ({ lang, merchants, categori
     <div className="space-y-5" dir={isAr ? 'rtl' : 'ltr'}>
       <RadarAdminPanel onNotify={onNotify} />
       <AbandonedCartAdminPanel onNotify={onNotify} />
+      <ScratchCouponAdminPanel onNotify={onNotify} />
       {/* Header & Quick Master Controls */}
       <div className="rounded-3xl bg-white border border-slate-200/80 shadow-sm p-5">
         <div className="flex flex-wrap items-center justify-between gap-4">

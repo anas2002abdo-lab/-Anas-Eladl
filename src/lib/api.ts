@@ -3176,6 +3176,35 @@ export const api = {
       body: JSON.stringify(body),
     }),
 
+  getMyScratchCoupons: () =>
+    request<{ ok: boolean; enabled: boolean; keys_per_card: number; available_keys: number; cards_today: number; max_cards_per_customer_per_day: number; validity_days: number; possible_prizes: any[]; cards: any[] }>(
+      '/api/rewards/scratch/me',
+      { cache: 'no-store' }
+    ),
+
+  issueScratchCoupon: () =>
+    request<{ ok: boolean; card: any; available_keys: number }>('/api/rewards/scratch/issue', {
+      method: 'POST',
+      body: JSON.stringify({}),
+    }),
+
+  revealScratchCoupon: (cardId: string) =>
+    request<{ ok: boolean; card: any; available_keys: number }>(
+      `/api/rewards/scratch/${encodeURIComponent(cardId)}/reveal`,
+      { method: 'POST', body: JSON.stringify({}) }
+    ),
+
+  getAdminScratchCoupons: () =>
+    request<{ ok: boolean; settings: any; stats: any; log: any[] }>('/api/admin/scratch-coupons', {
+      cache: 'no-store',
+    }),
+
+  updateAdminScratchCouponSettings: (body: Record<string, unknown>) =>
+    request<{ ok: boolean; settings: any }>('/api/admin/scratch-coupons/settings', {
+      method: 'PUT',
+      body: JSON.stringify(body),
+    }),
+
   // Admin Rewards Management APIs
   getAdminRewardsOverview: () =>
     request<{
