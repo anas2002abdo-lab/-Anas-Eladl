@@ -1,6 +1,6 @@
-// قسم خدمات اطلبها — 135 خدمة اعتمدها أنس وعدّلها بنفسه (2026-12-21).
-// قسم السيارات مزروع مخفيًا: أنس قال ملوش لازمة لأن عنده خدمة توصيل،
-// والإدارة تقدر تظهره لو احتاجته بعدين.
+// قسم خدمات اطلبها — 134 خدمة (135 اعتمدها أنس وعدّلها بنفسه 2026-12-21،
+// ثم قرر إظهار قسم السيارات والموتوسيكلات والتوكتوك كما عدّله وحذف
+// خدمة سيارات الأجرة (تاكسي) وحدها لأن عنده خدمة توصيل).
 export interface CatalogSectionSeed { id:string; slug:string; name_ar:string; icon_key:string; sort_order:number; is_active:number; services:Array<{id:string;name_ar:string;icon_key:string;sort_order:number}> }
 export const HOME_SERVICES_CATALOG_135: CatalogSectionSeed[] = [
   { id:'hsec_plumbing_water', slug:'plumbing_water', name_ar:"سباكة ومياه وفلاتر", icon_key:'plumbing', sort_order:1, is_active:1, services:[
@@ -113,7 +113,7 @@ export const HOME_SERVICES_CATALOG_135: CatalogSectionSeed[] = [
     { id:'hsvc_140', name_ar:"فني صوتيات", icon_key:'devices', sort_order:11 },
     { id:'hsvc_141', name_ar:"فني إصلاح مفاتيح سيارات", icon_key:'devices', sort_order:12 },
   ] },
-  { id:'hsec_cars_motorcycles', slug:'cars_motorcycles', name_ar:"سيارات وموتوسيكلات وتوكتوك", icon_key:'directions_car', sort_order:9, is_active:0, services:[
+  { id:'hsec_cars_motorcycles', slug:'cars_motorcycles', name_ar:"سيارات وموتوسيكلات وتوكتوك", icon_key:'directions_car', sort_order:9, is_active:1, services:[
     { id:'hsvc_143', name_ar:"ميكانيكي دراجات نارية", icon_key:'directions_car', sort_order:1 },
     { id:'hsvc_145', name_ar:"ميكانيكي سيارات ديزل", icon_key:'directions_car', sort_order:2 },
     { id:'hsvc_146', name_ar:"ميكانيكي سيارات بنزين", icon_key:'directions_car', sort_order:3 },
@@ -145,7 +145,6 @@ export const HOME_SERVICES_CATALOG_135: CatalogSectionSeed[] = [
     { id:'hsvc_172', name_ar:"فني حداد السيارات والآليات", icon_key:'directions_car', sort_order:29 },
     { id:'hsvc_173', name_ar:"فني صوتيات سيارات", icon_key:'directions_car', sort_order:30 },
     { id:'hsvc_174', name_ar:"ميكانيكي شاحنات", icon_key:'directions_car', sort_order:31 },
-    { id:'hsvc_175', name_ar:"خدمات سيارات الأجرة (تاكسي)", icon_key:'directions_car', sort_order:32 },
   ] },
   { id:'hsec_agriculture_gardens', slug:'agriculture_gardens', name_ar:"زراعة وحدائق وري", icon_key:'grass', sort_order:10, is_active:1, services:[
     { id:'hsvc_183', name_ar:"فني آلات زراعية", icon_key:'grass', sort_order:1 },
