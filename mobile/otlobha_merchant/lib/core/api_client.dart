@@ -1254,6 +1254,16 @@ class MerchantApiClient {
     return Map<String, dynamic>.from(_decode(res) as Map);
   }
 
+  Future<Map<String, dynamic>> fetchMerchantFinance({int days = 0}) async {
+    final uri = Uri.parse(
+      '${MerchantAppConfig.normalizedBaseUrl}/api/merchant/finance?days=$days',
+    );
+    final res = await _authedRequest(
+      () => http.get(uri, headers: _headers()).timeout(const Duration(seconds: 20)),
+    );
+    return Map<String, dynamic>.from(_decode(res) as Map);
+  }
+
   Future<Map<String, dynamic>> fetchPaymentSettings() async {
     final uri = Uri.parse('${MerchantAppConfig.normalizedBaseUrl}/api/payment-settings');
     final res = await http.get(uri, headers: _headers()).timeout(const Duration(seconds: 15));

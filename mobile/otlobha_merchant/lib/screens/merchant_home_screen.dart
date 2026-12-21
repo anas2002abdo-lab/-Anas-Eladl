@@ -14,6 +14,7 @@ import '../core/ws_backoff.dart';
 import '../widgets/merchant_terms_dialog.dart';
 import '../core/urgent_overlay.dart';
 import '../widgets/urgent_order_alert.dart';
+import 'merchant_finance_screen.dart';
 import 'merchant_invoice_screen.dart';
 import 'merchant_product_tools.dart';
 
@@ -4410,6 +4411,7 @@ class _MerchantHomeScreenState extends State<MerchantHomeScreen> with WidgetsBin
       _buildOrdersTab(),
       _buildProductsTab(),
       thirdTab,
+      MerchantFinanceScreen(api: widget.api),
       _buildStoreProfileTab(),
     ];
 
@@ -4565,6 +4567,11 @@ class _MerchantHomeScreenState extends State<MerchantHomeScreen> with WidgetsBin
                 : _isPharmacy
                     ? 'التراخيص'
                     : 'Excel والاعتماد',
+          ),
+          const NavigationDestination(
+            icon: Icon(Icons.account_balance_wallet_outlined),
+            selectedIcon: Icon(Icons.account_balance_wallet, color: MerchantAppConfig.brandRed),
+            label: 'حساباتي',
           ),
           NavigationDestination(
             icon: const Icon(Icons.store_outlined),
