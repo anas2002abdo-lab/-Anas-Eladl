@@ -51,13 +51,16 @@ await notifyPartySettlement({
 });
 
 const notifs = db
-  .prepare('SELECT target_app, recipient_id, title_ar, body_ar FROM notifications ORDER BY rowid')
+  .prepare('SELECT target_app, recipient_id, title_ar, body_ar, deep_link FROM notifications ORDER BY rowid')
   .all() as any[];
 if (notifs.length !== 3) throw new Error(`expected 3 notifications, got ${notifs.length}`);
 if (notifs[0].target_app !== 'merchant' || notifs[0].recipient_id !== 'mer_pc_1' || !notifs[0].body_ar.includes('01009998877'))
   throw new Error(`phone notification wrong ${JSON.stringify(notifs[0])}`);
 if (notifs[1].target_app !== 'merchant' || !notifs[1].title_ar.includes('تمت التسوية') || !notifs[1].body_ar.includes('585.90'))
   throw new Error(`merchant settlement notification wrong ${JSON.stringify(notifs[1])}`);
+// Merchant settlement carries deep_link=finance: the app refreshes
+// «حساباتي» on this event only, with no periodic polling.
+if (notifs[1].deep_link !== 'finance') throw new Error(`merchant settlement deep_link wrong ${JSON.stringify(notifs[1])}`);
 if (notifs[2].target_app !== 'captain' || notifs[2].recipient_id !== 'cap_pc_1' || !notifs[2].title_ar.includes('تمت التسوية'))
   throw new Error(`captain settlement notification wrong ${JSON.stringify(notifs[2])}`);
 

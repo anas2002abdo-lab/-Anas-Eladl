@@ -418,6 +418,10 @@ class _MerchantHomeScreenState extends State<MerchantHomeScreen> with WidgetsBin
             appPackage: 'com.otlobha.otlobha_merchant',
             roleLabel: 'طلب جديد لمتجرك',
           );
+        } else if ((payload['deep_link'] ?? '').toString().toLowerCase() == 'finance') {
+          // Settlement notification: open «حساباتي» (already refreshed
+          // by the finance event, no periodic polling).
+          setState(() => _tabIndex = 3);
         } else {
           setState(() {
             _tabIndex = 0;
