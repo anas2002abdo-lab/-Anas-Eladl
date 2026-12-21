@@ -851,11 +851,11 @@ class _OrderChatScreenState extends State<OrderChatScreen> {
                     Expanded(
                       child: TextField(
                         controller: _msgCtrl,
-                        decoration: const InputDecoration(
+                        decoration: InputDecoration(
                           hintText: _chatPhase == 'pharmacy' ? 'تحدث مع الصيدلية هنا...' : 'تحدث مع الطيار هنا...',
-                          border: OutlineInputBorder(),
+                          border: const OutlineInputBorder(),
                           isDense: true,
-                          contentPadding: EdgeInsets.symmetric(horizontal: 12, vertical: 10),
+                          contentPadding: const EdgeInsets.symmetric(horizontal: 12, vertical: 10),
                         ),
                       ),
                     ),
