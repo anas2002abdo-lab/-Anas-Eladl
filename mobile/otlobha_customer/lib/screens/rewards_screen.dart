@@ -10,6 +10,7 @@ class RewardsScreen extends StatefulWidget {
   final VoidCallback? onRequireAuth;
   final void Function(Map<String, dynamic> reward) onUseRewardNow;
   final VoidCallback? onDataChanged;
+  final int initialTab;
 
   const RewardsScreen({
     super.key,
@@ -18,6 +19,7 @@ class RewardsScreen extends StatefulWidget {
     this.onRequireAuth,
     required this.onUseRewardNow,
     this.onDataChanged,
+    this.initialTab = 0,
   });
 
   @override
@@ -29,7 +31,7 @@ class _RewardsScreenState extends State<RewardsScreen> with TickerProviderStateM
   bool _disabled = false;
   String? _error;
   Map<String, dynamic> _data = const {};
-  int _tabIndex = 0; // 0: الصناديق | 1: كوبون الخدش | 2: مكافآتي | 3: المفاتيح
+  late int _tabIndex; // 0: الصناديق | 1: كوبون الخدش | 2: مكافآتي | 3: المفاتيح
   String _selectedBoxId = '';
   bool _isOpening = false;
   Map<String, dynamic>? _revealedOpening;
@@ -44,6 +46,7 @@ class _RewardsScreenState extends State<RewardsScreen> with TickerProviderStateM
   @override
   void initState() {
     super.initState();
+    _tabIndex = widget.initialTab.clamp(0, 3);
     _ambientCtrl = AnimationController(
       vsync: this,
       duration: const Duration(seconds: 5),

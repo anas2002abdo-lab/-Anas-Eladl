@@ -16812,7 +16812,7 @@ app.post('/api/support/tickets/:id/messages', requireAuth, (req, res) => {
       category: 'operational',
       titleAr: `رد جديد من الإدارة (${String(ticket.ticket_number)})`,
       bodyAr: text.slice(0, 140),
-      deepLink: 'notifications',
+      deepLink: 'support',
       channelId: 'otlobha_admin_alerts_v2_channel',
       sentBy: 'إدارة اطلبها',
     });
