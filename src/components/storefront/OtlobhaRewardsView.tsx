@@ -1058,6 +1058,11 @@ export const OtlobhaRewardsView: React.FC<OtlobhaRewardsViewProps> = ({
                           </span>
                         </div>
                         <h4 className="font-black text-sm text-slate-900 mt-1.5">{rw.reward_name_ar}</h4>
+                        {rw.source_type === 'scratch_coupon' && rw.coupon_code && (
+                          <p className="mt-1 inline-flex items-center gap-1.5 px-2 py-1 rounded-lg bg-amber-50 border border-dashed border-amber-300 text-amber-800 text-[11px] font-black" dir="ltr">
+                            🎟️ {rw.coupon_code}
+                          </p>
+                        )}
                         {rw.reward_description_ar && (
                           <p className="text-xs text-slate-500 mt-0.5">{rw.reward_description_ar}</p>
                         )}

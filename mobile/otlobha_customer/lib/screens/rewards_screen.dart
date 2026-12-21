@@ -963,7 +963,7 @@ class _RewardsScreenState extends State<RewardsScreen> with TickerProviderStateM
                   ),
                   const Spacer(),
                   Text(
-                    isAvail ? 'متاحة' : ('${rw['status']}' == 'used' ? 'مستخدمة' : '${rw['status']}'),
+                    isAvail ? 'متاحة' : ('${rw['status']}' == 'used' ? 'مستخدمة' : '${rw['status']}' == 'expired' ? 'منتهية' : '${rw['status']}'),
                     style: TextStyle(
                       fontSize: 11,
                       fontWeight: FontWeight.w800,
@@ -974,6 +974,33 @@ class _RewardsScreenState extends State<RewardsScreen> with TickerProviderStateM
               ),
               const SizedBox(height: 8),
               Text('${rw['reward_name_ar']}', style: const TextStyle(fontWeight: FontWeight.w900, fontSize: 14)),
+              if ('${rw['source_type'] ?? ''}' == 'scratch_coupon' &&
+                  '${rw['coupon_code'] ?? ''}'.isNotEmpty) ...[
+                const SizedBox(height: 6),
+                Container(
+                  padding: const EdgeInsets.symmetric(horizontal: 10, vertical: 6),
+                  decoration: BoxDecoration(
+                    color: const Color(0xFFFFFBEB),
+                    borderRadius: BorderRadius.circular(10),
+                    border: Border.all(color: const Color(0xFFFCD34D)),
+                  ),
+                  child: Text(
+                    '🎟️ ${rw['coupon_code']}',
+                    textDirection: TextDirection.ltr,
+                    style: const TextStyle(color: Color(0xFF92400E), fontWeight: FontWeight.w900, fontSize: 12.5),
+                  ),
+                ),
+              ],
+              if ((rw['min_order_amount'] is num) && (rw['min_order_amount'] as num) > 0) ...[
+                const SizedBox(height: 4),
+                Text('الحد الأدنى للطلب: ${rw['min_order_amount']} ج.م',
+                    style: const TextStyle(color: Color(0xFF64748B), fontSize: 11.5)),
+              ],
+              if ('${rw['expires_at'] ?? ''}'.isNotEmpty) ...[
+                const SizedBox(height: 4),
+                Text('تنتهي: ${'${rw['expires_at']}'.substring(0, 10)}',
+                    style: const TextStyle(color: Color(0xFF64748B), fontSize: 11.5)),
+              ],
               if ('${rw['terms_ar'] ?? ''}'.isNotEmpty) ...[
                 const SizedBox(height: 4),
                 Text('${rw['terms_ar']}', style: const TextStyle(color: Color(0xFF64748B), fontSize: 11.5)),
