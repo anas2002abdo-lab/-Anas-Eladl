@@ -76,6 +76,7 @@ export interface DailyShiftReport {
   period: { from: string; to: string };
   captains: any[];
   merchants: any[];
+  service_providers: any[];
   totals: {
     orders_count: number;
     gross_amount: number;
@@ -213,6 +214,55 @@ export function buildDailyShiftReport(fromRaw?: unknown, toRaw?: unknown): Daily
     }
   }
 
+  // Craftsmen (الصنايعية): completed home-service jobs in the period that
+  // have not been settled yet, so every craftsman has an account in the
+  // daily shift even if he is settled monthly (أنس). He collects the full
+  // amount from the customer, so cash_amount is the platform commission he
+  // owes and net_amount is what stays his.
+  const providerMap = new Map<string, any>();
+  try {
+    const serviceRows = db
+      .prepare(
+        `SELECT r.*, p.display_name_ar AS provider_display_name, p.phone AS provider_phone2
+         FROM home_service_requests r
+         LEFT JOIN service_providers p ON p.id = r.provider_id
+         WHERE r.status = 'completed' AND r.provider_id IS NOT NULL
+           AND datetime(COALESCE(r.completed_at, r.created_at)) >= datetime(?)
+           AND datetime(COALESCE(r.completed_at, r.created_at)) <= datetime(?)
+         ORDER BY datetime(COALESCE(r.completed_at, r.created_at)) ASC`
+      )
+      .all(period.from, period.to) as any[];
+    for (const r of serviceRows) {
+      if (settled.has(`service_provider:${r.provider_id}:${r.id}`)) continue;
+      const key = String(r.provider_id);
+      if (!providerMap.has(key)) {
+        providerMap.set(key, {
+          id: key,
+          name: String(r.provider_display_name || r.provider_name || 'صنايعي'),
+          phone: String(r.provider_phone2 || r.provider_phone || ''),
+          orders_count: 0,
+          gross_amount: 0,
+          commission_amount: 0,
+          cash_amount: 0,
+          network_amount: 0,
+          net_amount: 0,
+          order_ids: [] as string[],
+        });
+      }
+      const row = providerMap.get(key);
+      const amount = round2(r.final_price ?? r.quoted_price ?? r.inspection_fee ?? 0);
+      const commission = round2((amount * comm.home_services_commission_pct) / 100);
+      row.orders_count += 1;
+      row.gross_amount = round2(row.gross_amount + amount);
+      row.commission_amount = round2(row.commission_amount + commission);
+      row.cash_amount = round2(row.cash_amount + commission);
+      row.net_amount = round2(row.net_amount + (amount - commission));
+      row.order_ids.push(String(r.id));
+    }
+  } catch (err) {
+    console.error('[daily-shift] service providers failed', err);
+  }
+
   const operations = db
     .prepare('SELECT * FROM daily_shift_operations ORDER BY created_at DESC, id DESC LIMIT 200')
     .all() as any[];
@@ -221,13 +271,14 @@ export function buildDailyShiftReport(fromRaw?: unknown, toRaw?: unknown): Daily
     period,
     captains: [...captainMap.values()].sort((a, b) => b.gross_amount - a.gross_amount),
     merchants: [...merchantMap.values()].sort((a, b) => b.gross_amount - a.gross_amount),
+    service_providers: [...providerMap.values()].sort((a, b) => b.gross_amount - a.gross_amount),
     totals,
     operations,
   };
 }
 
 export function settleDailyShiftParty(params: {
-  partyType: 'captain' | 'merchant';
+  partyType: 'captain' | 'merchant' | 'service_provider';
   partyId: string;
   from?: unknown;
   to?: unknown;
@@ -236,7 +287,7 @@ export function settleDailyShiftParty(params: {
 }): any {
   ensureDailyShiftSchema();
   const report = buildDailyShiftReport(params.from, params.to);
-  const rows = params.partyType === 'captain' ? report.captains : report.merchants;
+  const rows = params.partyType === 'captain' ? report.captains : params.partyType === 'service_provider' ? report.service_providers : report.merchants;
   const row = rows.find((r) => r.id === params.partyId);
   if (!row || !row.orders_count) {
     throw new Error('مفيش أوردرات غير متسوية للشخص ده في فترة الوردية دي');
@@ -304,15 +355,15 @@ export function registerDailyShiftRoutes(app: Express): void {
     (req, res) => {
       const partyType = String(req.body?.party_type || '');
       const partyId = String(req.body?.party_id || '');
-      if ((partyType !== 'captain' && partyType !== 'merchant') || !partyId) {
-        return res.status(400).json({ error: 'حدد الكابتن أو التاجر اللي هيتسوى' });
+      if ((partyType !== 'captain' && partyType !== 'merchant' && partyType !== 'service_provider') || !partyId) {
+        return res.status(400).json({ error: 'حدد الكابتن أو التاجر أو الصنايعي اللي هيتسوى' });
       }
       if (req.body?.confirm !== true) {
         return res.status(400).json({ error: 'لازم تأكيد التسوية الأول' });
       }
       try {
         const operation: any = settleDailyShiftParty({
-          partyType: partyType as 'captain' | 'merchant',
+          partyType: partyType as 'captain' | 'merchant' | 'service_provider',
           partyId,
           from: req.body?.from,
           to: req.body?.to,

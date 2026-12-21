@@ -8,6 +8,7 @@ import '../core/api_client.dart';
 import '../core/config.dart';
 import '../widgets/merchant_terms_dialog.dart';
 import 'service_provider_join_screen.dart';
+import '../core/safe_camera_picker.dart';
 
 class MerchantJoinScreen extends StatefulWidget {
   final MerchantApiClient api;
@@ -435,7 +436,7 @@ class _MerchantJoinScreenState extends State<MerchantJoinScreen> {
     );
     if (source == null || !mounted) return;
 
-    final XFile? picked = await _imagePicker.pickImage(
+    final picked = await SafeCameraPicker.pickImage(
       source: source,
       maxWidth: 1600,
       maxHeight: 1600,
@@ -452,7 +453,7 @@ class _MerchantJoinScreenState extends State<MerchantJoinScreen> {
       _notice = null;
     });
     try {
-      final bytes = await picked.readAsBytes();
+      final bytes = picked.bytes;
       if (bytes.isEmpty) {
         throw MerchantApiException('تعذر قراءة الصورة المختارة — يرجى المحاولة مرة أخرى');
       }
@@ -500,14 +501,14 @@ class _MerchantJoinScreenState extends State<MerchantJoinScreen> {
     if (source == null || !mounted) return;
 
     try {
-      final XFile? picked = await _imagePicker.pickImage(
+      final picked = await SafeCameraPicker.pickImage(
         source: source,
         maxWidth: isCover ? 1400 : 900,
         maxHeight: isCover ? 900 : 900,
         imageQuality: 85,
       );
       if (picked == null || !mounted) return;
-      final bytes = await picked.readAsBytes();
+      final bytes = picked.bytes;
       if (bytes.isEmpty) {
         setState(() => _error = 'تعذر قراءة الصورة المختارة');
         return;

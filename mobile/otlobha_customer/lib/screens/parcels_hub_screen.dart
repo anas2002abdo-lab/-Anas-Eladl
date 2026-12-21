@@ -12,6 +12,7 @@ import 'package:web_socket_channel/web_socket_channel.dart';
 import '../core/api_client.dart';
 import '../core/num_utils.dart';
 import '../core/ws_backoff.dart';
+import '../core/safe_camera_picker.dart';
 
 class _AttachedPhoto {
   final Uint8List bytes;
@@ -373,14 +374,14 @@ class _ParcelsHubScreenState extends State<ParcelsHubScreen> {
       return;
     }
     try {
-      final picked = await _imagePicker.pickImage(
+      final picked = await SafeCameraPicker.pickImage(
         source: source,
         maxWidth: 1280,
         maxHeight: 1280,
         imageQuality: 80,
       );
       if (picked == null) return;
-      final bytes = await picked.readAsBytes();
+      final bytes = picked.bytes;
       if (bytes.length > 5 * 1024 * 1024) {
         if (mounted) {
           ScaffoldMessenger.of(context).showSnackBar(

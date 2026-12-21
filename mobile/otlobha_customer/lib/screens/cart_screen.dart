@@ -7,6 +7,7 @@ import 'package:geolocator/geolocator.dart';
 import 'package:image_picker/image_picker.dart';
 import '../core/api_client.dart';
 import '../core/cart_addons_helper.dart';
+import '../core/safe_camera_picker.dart';
 
 class CartScreen extends StatefulWidget {
   final OtlobhaCustomerApi api;
@@ -317,13 +318,13 @@ class _CartScreenState extends State<CartScreen> {
 
   Future<void> _pickTransferReceipt(ImageSource source) async {
     try {
-      final picked = await _imagePicker.pickImage(
+      final picked = await SafeCameraPicker.pickImage(
         source: source,
         maxWidth: 1200,
         imageQuality: 78,
       );
       if (picked == null) return;
-      final bytes = await picked.readAsBytes();
+      final bytes = picked.bytes;
       final dataUrl = 'data:image/jpeg;base64,${base64Encode(bytes)}';
       if (!mounted) return;
       setState(() {

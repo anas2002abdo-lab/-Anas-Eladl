@@ -1409,6 +1409,18 @@ class OtlobhaCustomerApi {
     return list.whereType<Map>().map((e) => Map<String, dynamic>.from(e)).toList();
   }
 
+  Future<Map<String, dynamic>> decideHomeServicePrice(String id, {required bool approve}) async {
+    final res = await _sendWithAuth(
+      (h) => http.patch(
+        _apiUri('/api/home-services/requests/${Uri.encodeComponent(id)}/price-decision'),
+        headers: h,
+        body: jsonEncode({'decision': approve ? 'approve' : 'reject'}),
+      ),
+      json: true,
+    );
+    return _decode(res, endpointHint: '/api/home-services/requests/$id/price-decision');
+  }
+
   Future<Map<String, dynamic>> confirmHomeServiceComplete(String id, {int? rating, String? review}) async {
     final res = await _sendWithAuth(
       (h) => http.patch(

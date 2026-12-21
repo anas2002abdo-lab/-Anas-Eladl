@@ -5,6 +5,7 @@ import 'package:flutter/material.dart';
 import 'package:image_picker/image_picker.dart';
 import 'package:shared_preferences/shared_preferences.dart';
 import '../core/api_client.dart';
+import '../core/safe_camera_picker.dart';
 
 const Color _kBrandPrimary = Color(0xFF9F1D20);
 const Color _kBrandDark = Color(0xFF1E293B);
@@ -90,7 +91,7 @@ class _MerchantProductImageAiPickerState extends State<MerchantProductImageAiPic
   Future<void> _pickAndProcess(ImageSource source) async {
     if (_processing) return;
     try {
-      final XFile? picked = await _picker.pickImage(
+      final picked = await SafeCameraPicker.pickImage(
         source: source,
         maxWidth: 1024,
         maxHeight: 1024,
@@ -105,11 +106,11 @@ class _MerchantProductImageAiPickerState extends State<MerchantProductImageAiPic
       widget.onProcessingChanged?.call(true);
       widget.onError?.call(null);
 
-      final bytes = await picked.readAsBytes();
+      final bytes = picked.bytes;
       if (bytes.isEmpty) {
         throw Exception('تعذر قراءة بيانات الصورة المختارة.');
       }
-      final ext = picked.name.toLowerCase();
+      final ext = picked.filePath.toLowerCase();
       final mime = ext.endsWith('.png')
           ? 'image/png'
           : ext.endsWith('.webp')

@@ -2,6 +2,7 @@ import 'dart:convert';
 import 'package:flutter/material.dart';
 import 'package:image_picker/image_picker.dart';
 import '../core/api_client.dart';
+import '../core/safe_camera_picker.dart';
 
 class HomeServicesScreen extends StatefulWidget {
   final OtlobhaCustomerApi api;
@@ -142,6 +143,35 @@ class _HomeServicesScreenState extends State<HomeServicesScreen> with SingleTick
     }
   }
 
+  void _openPhotoViewer(List<String> photos, int start) {
+    final ctrl = PageController(initialPage: start);
+    showDialog(
+      context: context,
+      builder: (ctx) => Dialog(
+        backgroundColor: Colors.black,
+        insetPadding: EdgeInsets.zero,
+        child: Stack(
+          children: [
+            PageView.builder(
+              controller: ctrl,
+              itemCount: photos.length,
+              itemBuilder: (_, i) => InteractiveViewer(
+                child: Center(child: Image.network(_resolveMediaUrl(photos[i]), fit: BoxFit.contain)),
+              ),
+            ),
+            Positioned(
+              top: 36, left: 12,
+              child: IconButton(
+                onPressed: () => Navigator.pop(ctx),
+                icon: const Icon(Icons.close, color: Colors.white, size: 30),
+              ),
+            ),
+          ],
+        ),
+      ),
+    );
+  }
+
   Future<void> _openProviderDetails(Map<String, dynamic> provider) async {
     final photos = (provider['portfolio_photos'] as List?)?.map((e) => e.toString()).toList() ?? [];
     final specs = (provider['specialties'] as List?)?.map((e) => e.toString()).toList() ?? [];
@@ -258,7 +288,9 @@ class _HomeServicesScreenState extends State<HomeServicesScreen> with SingleTick
                   scrollDirection: Axis.horizontal,
                   itemCount: photos.length,
                   separatorBuilder: (_, __) => const SizedBox(width: 8),
-                  itemBuilder: (_, idx) => ClipRRect(
+                  itemBuilder: (_, idx) => GestureDetector(
+                    onTap: () => _openPhotoViewer(photos, idx),
+                    child: ClipRRect(
                     borderRadius: BorderRadius.circular(12),
                     child: Image.network(
                       _resolveMediaUrl(photos[idx]),
@@ -270,6 +302,7 @@ class _HomeServicesScreenState extends State<HomeServicesScreen> with SingleTick
                         color: Colors.grey.shade200,
                         child: const Icon(Icons.broken_image_outlined),
                       ),
+                    ),
                     ),
                   ),
                 ),
@@ -342,10 +375,10 @@ class _HomeServicesScreenState extends State<HomeServicesScreen> with SingleTick
         builder: (ctx, setSheetState) {
           Future<void> pickPhoto(ImageSource src) async {
             if (photoDataUrls.length >= 4) return;
-            final picked = await _picker.pickImage(source: src, maxWidth: 1200, imageQuality: 78);
+            final picked = await SafeCameraPicker.pickImage(source: src, maxWidth: 1200, imageQuality: 78);
             if (picked == null) return;
-            final bytes = await picked.readAsBytes();
-            final ext = picked.path.toLowerCase().endsWith('.png') ? 'image/png' : 'image/jpeg';
+            final bytes = picked.bytes;
+            final ext = picked.filePath.toLowerCase().endsWith('.png') ? 'image/png' : 'image/jpeg';
             setSheetState(() => photoDataUrls.add('data:$ext;base64,${base64Encode(bytes)}'));
           }
 
@@ -988,6 +1021,40 @@ class _HomeServicesScreenState extends State<HomeServicesScreen> with SingleTick
                     Text(
                       'التكلفة: ${r['final_price'] ?? r['quoted_price']} ج.م',
                       style: const TextStyle(fontSize: 12, fontWeight: FontWeight.bold),
+                    ),
+                  ],
+                  if ((r['price_status'] ?? '').toString() == 'pending_approval') ...[
+                    const SizedBox(height: 8),
+                    Text('الصنايعي حدد سعر الخدمة ${r['quoted_price'] ?? ''} ج.م — توافق؟',
+                        style: const TextStyle(fontWeight: FontWeight.w800, fontSize: 13)),
+                    const SizedBox(height: 6),
+                    Row(
+                      children: [
+                        Expanded(
+                          child: ElevatedButton(
+                            style: ElevatedButton.styleFrom(backgroundColor: const Color(0xFF16A34A), foregroundColor: Colors.white),
+                            onPressed: () async {
+                              try {
+                                await widget.api.decideHomeServicePrice(r['id'].toString(), approve: true);
+                                await _loadData();
+                              } catch (_) {}
+                            },
+                            child: const Text('موافق على السعر'),
+                          ),
+                        ),
+                        const SizedBox(width: 8),
+                        Expanded(
+                          child: OutlinedButton(
+                            onPressed: () async {
+                              try {
+                                await widget.api.decideHomeServicePrice(r['id'].toString(), approve: false);
+                                await _loadData();
+                              } catch (_) {}
+                            },
+                            child: const Text('رفض السعر', style: TextStyle(color: Colors.red)),
+                          ),
+                        ),
+                      ],
                     ),
                   ],
                   if ((r['completion_otp'] ?? '').toString().isNotEmpty && st != 'completed' && st != 'cancelled') ...[

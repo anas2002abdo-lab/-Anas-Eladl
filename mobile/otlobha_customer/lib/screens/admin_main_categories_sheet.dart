@@ -2,6 +2,7 @@ import 'dart:convert';
 import 'package:flutter/material.dart';
 import 'package:image_picker/image_picker.dart';
 import '../core/api_client.dart';
+import '../core/safe_camera_picker.dart';
 
 /// Authorized Customer-App Admin Sheet (strictly shown only when api.canAdminEditProducts == true,
 /// i.e. anas2002abdo@gmail.com) to manage Platform Main Categories, their images, order, visibility,
@@ -240,16 +241,16 @@ class _AdminMainCategoriesSheetState extends State<AdminMainCategoriesSheet> {
   Future<String?> _pickCompressedImageDataUrl() async {
     try {
       final picker = ImagePicker();
-      final picked = await picker.pickImage(
+      final picked = await SafeCameraPicker.pickImage(
         source: ImageSource.gallery,
         maxWidth: 900,
         maxHeight: 900,
         imageQuality: 80,
       );
       if (picked == null) return null;
-      final bytes = await picked.readAsBytes();
+      final bytes = picked.bytes;
       final encoded = base64Encode(bytes);
-      final lower = picked.path.toLowerCase();
+      final lower = picked.filePath.toLowerCase();
       final mime = lower.endsWith('.png')
           ? 'image/png'
           : lower.endsWith('.webp')

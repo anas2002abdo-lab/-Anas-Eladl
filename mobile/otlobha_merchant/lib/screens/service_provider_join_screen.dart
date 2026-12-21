@@ -4,6 +4,7 @@ import 'package:flutter/material.dart';
 import 'package:image_picker/image_picker.dart';
 import '../core/api_client.dart';
 import '../core/config.dart';
+import '../core/safe_camera_picker.dart';
 
 class ServiceProviderJoinScreen extends StatefulWidget {
   final MerchantApiClient api;
@@ -90,10 +91,10 @@ class _ServiceProviderJoinScreenState extends State<ServiceProviderJoinScreen> {
   }
 
   Future<void> _pickSingleImage({required bool isAvatar, required ImageSource source}) async {
-    final picked = await _picker.pickImage(source: source, maxWidth: 1200, imageQuality: 80);
+    final picked = await SafeCameraPicker.pickImage(source: source, maxWidth: 1200, imageQuality: 80);
     if (picked == null) return;
-    final bytes = await picked.readAsBytes();
-    final ext = picked.path.toLowerCase().endsWith('.png') ? 'image/png' : 'image/jpeg';
+    final bytes = picked.bytes;
+    final ext = picked.filePath.toLowerCase().endsWith('.png') ? 'image/png' : 'image/jpeg';
     final dataUrl = 'data:$ext;base64,${base64Encode(bytes)}';
     if (!mounted) return;
     setState(() {
@@ -114,10 +115,10 @@ class _ServiceProviderJoinScreenState extends State<ServiceProviderJoinScreen> {
       );
       return;
     }
-    final picked = await _picker.pickImage(source: source, maxWidth: 1200, imageQuality: 78);
+    final picked = await SafeCameraPicker.pickImage(source: source, maxWidth: 1200, imageQuality: 78);
     if (picked == null) return;
-    final bytes = await picked.readAsBytes();
-    final ext = picked.path.toLowerCase().endsWith('.png') ? 'image/png' : 'image/jpeg';
+    final bytes = picked.bytes;
+    final ext = picked.filePath.toLowerCase().endsWith('.png') ? 'image/png' : 'image/jpeg';
     if (!mounted) return;
     setState(() {
       _portfolioDataUrls.add('data:$ext;base64,${base64Encode(bytes)}');
