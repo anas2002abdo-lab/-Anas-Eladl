@@ -60,7 +60,7 @@ export const DailyShiftSection: React.FC<{
   const [data, setData] = useState<any>(null);
   const [loading, setLoading] = useState(false);
   const [settling, setSettling] = useState('');
-  const [confirmRow, setConfirmRow] = useState<{ type: 'captain' | 'merchant'; row: PartyRow } | null>(null);
+  const [confirmRow, setConfirmRow] = useState<{ type: 'captain' | 'merchant' | 'service_provider'; row: PartyRow } | null>(null);
 
   const load = useCallback(async () => {
     setLoading(true);
@@ -114,7 +114,7 @@ export const DailyShiftSection: React.FC<{
     return `أهلًا ${row.name}، معاك إدارة اطلبها. ليك عند إدارة اطلبها ${money(due)} عن وردية النهاردة (${row.orders_count} طلب، بعد خصم عمولة المنصة ${money(row.commission_amount)}). هيتم إرسالهم ليك عبر الشبكة (فودافون كاش / إنستاباي) أو كاش مع أحد مندوبينا. شكرًا لشراكتك مع اطلبها.`;
   };
 
-  const phoneButtons = (type: 'captain' | 'merchant', row: PartyRow) => {
+  const phoneButtons = (type: 'captain' | 'merchant' | 'service_provider', row: PartyRow) => {
     const wa = whatsappNumber(row.phone);
     const message = type === 'captain' ? captainMessage(row) : merchantMessage(row);
     return (
@@ -138,7 +138,7 @@ export const DailyShiftSection: React.FC<{
     );
   };
 
-  const partyTable = (type: 'captain' | 'merchant', title: string, rows: PartyRow[]) => (
+  const partyTable = (type: 'captain' | 'merchant' | 'service_provider', title: string, rows: PartyRow[]) => (
     <section className={sectionClass}>
       <h4 className={sectionTitleClass}>{title}</h4>
       {rows.length === 0 ? (
@@ -152,14 +152,14 @@ export const DailyShiftSection: React.FC<{
             <table className="w-full min-w-[1020px] border-collapse text-[13px] tabular-nums">
               <thead>
                 <tr>
-                  <th className={thClass}>{type === 'captain' ? 'المندوب' : 'التاجر'}</th>
+                  <th className={thClass}>{type === 'captain' ? 'المندوب' : type === 'service_provider' ? 'الصنايعي' : 'التاجر'}</th>
                   <th className={thClass}>إجمالي المبيعات</th>
                   <th className={thClass}>عمولة المنصة</th>
-                  <th className={thClass}>{type === 'captain' ? 'النقد بحوزته' : 'النقد المستحق'}</th>
+                  <th className={thClass}>{type === 'captain' ? 'النقد بحوزته' : type === 'service_provider' ? 'العمولة المستحقة' : 'النقد المستحق'}</th>
                   <th className={thClass}>التحويلات</th>
                   <th className={thClass}>عدد الطلبات</th>
                   <th className={thClass}>التسوية</th>
-                  <th className={thClass}>{type === 'captain' ? 'رقم المندوب' : 'رقم التاجر'}</th>
+                  <th className={thClass}>{type === 'captain' ? 'رقم المندوب' : type === 'service_provider' ? 'رقم الصنايعي' : 'رقم التاجر'}</th>
                 </tr>
               </thead>
               <tbody>
@@ -242,6 +242,7 @@ export const DailyShiftSection: React.FC<{
 
       {partyTable('captain', 'المندوبون', data?.captains || [])}
       {partyTable('merchant', 'التجار', data?.merchants || [])}
+      {partyTable('service_provider', 'الصنايعية', data?.service_providers || [])}
 
       <section className={sectionClass}>
         <h4 className={sectionTitleClass}>سجل العمليات</h4>

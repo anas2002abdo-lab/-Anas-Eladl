@@ -8,6 +8,7 @@ import 'package:web_socket_channel/io.dart';
 import 'package:web_socket_channel/web_socket_channel.dart';
 import '../core/api_client.dart';
 import '../core/ws_backoff.dart';
+import '../core/safe_camera_picker.dart';
 
 /// Standalone game-style Captain Wallet screen:
 /// - Prominent arcade balance HUD at top (with zero-balance auto-stop warning)
@@ -648,14 +649,14 @@ class _CaptainAdminTopupChatScreenState extends State<_CaptainAdminTopupChatScre
 
   Future<String?> _pickReceiptImage(ImageSource source) async {
     try {
-      final picked = await _picker.pickImage(
+      final picked = await SafeCameraPicker.pickImage(
         source: source,
         maxWidth: 1200,
         maxHeight: 1600,
         imageQuality: 76,
       );
       if (picked == null) return null;
-      final bytes = await picked.readAsBytes();
+      final bytes = picked.bytes;
       if (bytes.length > 3 * 1024 * 1024) {
         if (mounted) {
           ScaffoldMessenger.of(context).showSnackBar(
@@ -664,7 +665,7 @@ class _CaptainAdminTopupChatScreenState extends State<_CaptainAdminTopupChatScre
         }
         return null;
       }
-      final ext = picked.path.toLowerCase().endsWith('.png') ? 'png' : 'jpeg';
+      final ext = picked.filePath.toLowerCase().endsWith('.png') ? 'png' : 'jpeg';
       return 'data:image/$ext;base64,${base64Encode(bytes)}';
     } catch (e) {
       if (mounted) {

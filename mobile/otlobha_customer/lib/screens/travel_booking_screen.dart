@@ -8,6 +8,7 @@ import 'package:gal/gal.dart';
 import 'package:image_picker/image_picker.dart';
 import 'package:url_launcher/url_launcher.dart';
 import '../core/api_client.dart';
+import '../core/safe_camera_picker.dart';
 
 class TravelBookingScreen extends StatefulWidget {
   final OtlobhaCustomerApi api;
@@ -875,9 +876,9 @@ class _TravelBookingScreenState extends State<TravelBookingScreen> {
 
           Future<void> pickProof(ImageSource source) async {
             try {
-              final picked = await _imagePicker.pickImage(source: source, maxWidth: 1200, imageQuality: 78);
+              final picked = await SafeCameraPicker.pickImage(source: source, maxWidth: 1200, imageQuality: 78);
               if (picked == null) return;
-              final bytes = await picked.readAsBytes();
+              final bytes = picked.bytes;
               final url = 'data:image/jpeg;base64,${base64Encode(bytes)}';
               setSheetState(() {
                 proofBytes = bytes;

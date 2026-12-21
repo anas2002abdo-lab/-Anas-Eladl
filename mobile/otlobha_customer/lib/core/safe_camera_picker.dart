@@ -10,6 +10,8 @@ class PickedImageResult {
   final String? targetKey;
   final String filePath;
 
+  String get name => filePath.split('/').last;
+
   const PickedImageResult({
     required this.bytes,
     required this.dataUrl,

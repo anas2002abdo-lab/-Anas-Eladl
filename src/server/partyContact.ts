@@ -61,20 +61,22 @@ export async function notifyPartyPhoneChanged(change: ReturnType<typeof changePa
 }
 
 export async function notifyPartySettlement(operation: any): Promise<void> {
-  const partyType = String(operation?.party_type || '') as PartyType;
-  if (partyType !== 'merchant' && partyType !== 'captain') return;
+  const partyType = String(operation?.party_type || '');
+  if (partyType !== 'merchant' && partyType !== 'captain' && partyType !== 'service_provider') return;
   const net = Number(operation.cash_amount || 0) + Number(operation.network_amount || 0);
   const body =
-    partyType === 'merchant'
+    partyType === 'service_provider'
+      ? `تمت تسوية حسابك: ${operation.orders_count} خدمة، إجمالي ${money(operation.gross_amount)}، وعمولة المنصة ${money(operation.commission_amount)}.`
+      : partyType === 'merchant'
       ? `تمت تسوية حسابك: ${operation.orders_count} طلب، مبيعات ${money(operation.gross_amount)}، عمولة المنصة ${money(operation.commission_amount)}، وصافي مستحقاتك ${money(net)}. شوف التفاصيل في «حساباتي».`
       : `تمت تسوية حسابك: ${operation.orders_count} طلب، إجمالي ${money(operation.gross_amount)}، عمولة المنصة ${money(operation.commission_amount)}، كاش ${money(operation.cash_amount)} وشبكة ${money(operation.network_amount)}.`;
   await createAndSendNotification({
-    targetApp: partyType,
+    targetApp: partyType === 'service_provider' ? 'merchant' : (partyType as PartyType),
     recipientId: String(operation.party_id),
     category: 'operational',
     titleAr: 'تمت التسوية ✅',
     bodyAr: body,
-    deepLink: partyType === 'merchant' ? 'finance' : 'wallet',
+    deepLink: partyType === 'merchant' ? 'finance' : partyType === 'service_provider' ? 'service_provider_requests' : 'wallet',
     sentBy: 'الإدارة',
   });
 }

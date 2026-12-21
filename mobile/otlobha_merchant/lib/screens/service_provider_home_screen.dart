@@ -3,6 +3,8 @@ import 'package:flutter/material.dart';
 import 'package:image_picker/image_picker.dart';
 import '../core/api_client.dart';
 import '../core/config.dart';
+import 'package:url_launcher/url_launcher.dart';
+import '../core/safe_camera_picker.dart';
 
 class ServiceProviderHomeScreen extends StatefulWidget {
   final MerchantApiClient api;
@@ -147,16 +149,17 @@ class _ServiceProviderHomeScreenState extends State<ServiceProviderHomeScreen> w
 
   Future<void> _addPortfolioPhoto() async {
     if (_portfolioUrls.length >= 8) return;
-    final picked = await _picker.pickImage(source: ImageSource.gallery, maxWidth: 1200, imageQuality: 78);
+    final picked = await SafeCameraPicker.pickImage(source: ImageSource.gallery, maxWidth: 1200, imageQuality: 78);
     if (picked == null) return;
-    final bytes = await picked.readAsBytes();
-    final ext = picked.path.toLowerCase().endsWith('.png') ? 'image/png' : 'image/jpeg';
+    final bytes = picked.bytes;
+    final ext = picked.filePath.toLowerCase().endsWith('.png') ? 'image/png' : 'image/jpeg';
     setState(() => _portfolioUrls.add('data:$ext;base64,${base64Encode(bytes)}'));
   }
 
   Future<void> _advanceStatus(Map<String, dynamic> req, String nextStatus) async {
     String? otp;
     double? quoted;
+    String? completionPhoto;
     if (nextStatus == 'completed') {
       final otpCtrl = TextEditingController();
       final finalPriceCtrl = TextEditingController(
@@ -180,6 +183,27 @@ class _ServiceProviderHomeScreenState extends State<ServiceProviderHomeScreen> w
                 keyboardType: TextInputType.number,
                 decoration: const InputDecoration(labelText: 'التكلفة النهائية (ج.م)', border: OutlineInputBorder()),
               ),
+              const SizedBox(height: 10),
+              StatefulBuilder(
+                builder: (ctx2, setDlg) => Column(
+                  children: [
+                    if (completionPhoto != null)
+                      ClipRRect(
+                        borderRadius: BorderRadius.circular(10),
+                        child: Image.memory(base64Decode(completionPhoto!.split(',').last), height: 110, fit: BoxFit.cover),
+                      ),
+                    OutlinedButton.icon(
+                      onPressed: () async {
+                        final picked = await SafeCameraPicker.pickImage(source: ImageSource.camera, targetKey: 'service_completion_${req['id']}', maxWidth: 1200, imageQuality: 78);
+                        if (picked == null) return;
+                        setDlg(() => completionPhoto = picked.dataUrl);
+                      },
+                      icon: const Icon(Icons.photo_camera_outlined),
+                      label: Text(completionPhoto == null ? 'صوّر الشغل اللي عملته (لازم)' : 'تغيير صورة الشغل'),
+                    ),
+                  ],
+                ),
+              ),
             ],
           ),
           actions: [
@@ -189,6 +213,14 @@ class _ServiceProviderHomeScreenState extends State<ServiceProviderHomeScreen> w
         ),
       );
       if (confirmed != true) return;
+      if (completionPhoto == null) {
+        if (mounted) {
+          ScaffoldMessenger.of(context).showSnackBar(
+            const SnackBar(content: Text('صوّر الشغل اللي عملته الأول عشان تنهي الوظيفة')),
+          );
+        }
+        return;
+      }
       otp = otpCtrl.text.trim();
       quoted = double.tryParse(finalPriceCtrl.text.trim());
     } else if (nextStatus == 'accepted') {
@@ -218,6 +250,84 @@ class _ServiceProviderHomeScreenState extends State<ServiceProviderHomeScreen> w
         if (otp != null) 'completion_otp': otp,
         if (quoted != null && nextStatus == 'accepted') 'quoted_price': quoted,
         if (quoted != null && nextStatus == 'completed') 'final_price': quoted,
+        if (completionPhoto != null) 'completion_photos': [completionPhoto],
+      });
+      await _loadAll();
+    } catch (e) {
+      if (mounted) {
+        ScaffoldMessenger.of(context).showSnackBar(
+          SnackBar(content: Text(e.toString().replaceFirst('Exception: ', ''))),
+        );
+      }
+    }
+  }
+
+  String _statusAr(String st) {
+    switch (st) {
+      case 'pending': return 'بانتظار الإسناد';
+      case 'assigned': return 'تم إسنادك';
+      case 'accepted': return 'قبلت الطلب';
+      case 'on_the_way': return 'في الطريق';
+      case 'in_progress': return 'جاري التنفيذ';
+      case 'completed': return 'تمت الخدمة';
+      case 'cancelled': return 'ملغي';
+      default: return st;
+    }
+  }
+
+  void _openPhotoViewer(List<String> photos, int start) {
+    final ctrl = PageController(initialPage: start);
+    showDialog(
+      context: context,
+      builder: (ctx) => Dialog(
+        backgroundColor: Colors.black,
+        insetPadding: EdgeInsets.zero,
+        child: Stack(
+          children: [
+            PageView.builder(
+              controller: ctrl,
+              itemCount: photos.length,
+              itemBuilder: (_, i) => InteractiveViewer(
+                child: Center(child: Image.network(_resolveUrl(photos[i]), fit: BoxFit.contain)),
+              ),
+            ),
+            Positioned(
+              top: 36, left: 12,
+              child: IconButton(
+                onPressed: () => Navigator.pop(ctx),
+                icon: const Icon(Icons.close, color: Colors.white, size: 30),
+              ),
+            ),
+          ],
+        ),
+      ),
+    );
+  }
+
+  Future<void> _setPrice(Map<String, dynamic> req) async {
+    final ctrl = TextEditingController(text: (req['quoted_price'] ?? req['inspection_fee'] ?? '').toString());
+    final ok = await showDialog<bool>(
+      context: context,
+      builder: (ctx) => AlertDialog(
+        title: const Text('تحديد سعر الخدمة'),
+        content: TextField(
+          controller: ctrl,
+          keyboardType: TextInputType.number,
+          decoration: const InputDecoration(labelText: 'سعر الخدمة (ج.م)', border: OutlineInputBorder()),
+        ),
+        actions: [
+          TextButton(onPressed: () => Navigator.pop(ctx, false), child: const Text('إلغاء')),
+          ElevatedButton(onPressed: () => Navigator.pop(ctx, true), child: const Text('حفظ وإشعار العميل')),
+        ],
+      ),
+    );
+    if (ok != true) return;
+    final price = double.tryParse(ctrl.text.trim());
+    if (price == null || price < 0) return;
+    try {
+      await widget.api.updateServiceRequestStatus(req['id'].toString(), {
+        'status': (req['status'] ?? 'assigned').toString(),
+        'quoted_price': price,
       });
       await _loadAll();
     } catch (e) {
@@ -310,21 +420,65 @@ class _ServiceProviderHomeScreenState extends State<ServiceProviderHomeScreen> w
                     children: [
                       Text('${r['request_number'] ?? ''} · ${r['category_name_ar'] ?? ''}',
                           style: const TextStyle(fontWeight: FontWeight.w800)),
-                      Chip(label: Text(st, style: const TextStyle(fontSize: 11))),
+                      Chip(label: Text(_statusAr(st), style: const TextStyle(fontSize: 11))),
                     ],
                   ),
                   const SizedBox(height: 6),
                   Text((r['description'] ?? '').toString()),
                   const SizedBox(height: 4),
-                  Text('العميل: ${r['customer_name'] ?? ''} · ${r['customer_phone'] ?? ''}',
+                  Text(
+                      (r['customer_phone'] ?? '').toString().isEmpty
+                          ? 'العميل: ${r['customer_name'] ?? ''} · الرقم يظهر بعد قبول الطلب'
+                          : 'العميل: ${r['customer_name'] ?? ''} · ${r['customer_phone']}',
                       style: const TextStyle(fontSize: 12, fontWeight: FontWeight.bold)),
                   Text('العنوان: ${r['address'] ?? ''} · الموعد: ${r['preferred_time'] ?? ''}',
                       style: TextStyle(fontSize: 12, color: Colors.grey.shade700)),
+                  if (r['quoted_price'] != null || r['final_price'] != null)
+                    Text(
+                        'سعر الخدمة: ${r['final_price'] ?? r['quoted_price']} ج.م${(r['price_status'] ?? '') == 'pending_approval' ? ' · بانتظار موافقة العميل' : (r['price_status'] ?? '') == 'approved' ? ' · العميل وافق ✅' : (r['price_status'] ?? '') == 'rejected' ? ' · العميل رفض السعر' : ''}',
+                        style: const TextStyle(fontSize: 13, fontWeight: FontWeight.w800, color: Color(0xFF0F766E))),
+                  Builder(builder: (_) {
+                    final photos = ((r['photos'] as List?) ?? []).map((e) => e.toString()).where((e) => e.isNotEmpty).toList();
+                    if (photos.isEmpty) return const SizedBox.shrink();
+                    return Padding(
+                      padding: const EdgeInsets.only(top: 8),
+                      child: SizedBox(
+                        height: 84,
+                        child: ListView.separated(
+                          scrollDirection: Axis.horizontal,
+                          itemCount: photos.length,
+                          separatorBuilder: (_, __) => const SizedBox(width: 8),
+                          itemBuilder: (_, i) => GestureDetector(
+                            onTap: () => _openPhotoViewer(photos, i),
+                            child: ClipRRect(
+                              borderRadius: BorderRadius.circular(10),
+                              child: Image.network(_resolveUrl(photos[i]), width: 84, height: 84, fit: BoxFit.cover,
+                                  errorBuilder: (_, __, ___) => Container(width: 84, color: Colors.grey.shade200, child: const Icon(Icons.broken_image_outlined))),
+                            ),
+                          ),
+                        ),
+                      ),
+                    );
+                  }),
                   const SizedBox(height: 10),
                   Wrap(
                     spacing: 8,
                     runSpacing: 6,
                     children: [
+                      if (st != 'completed' && st != 'cancelled')
+                        OutlinedButton(
+                          onPressed: () => _setPrice(r),
+                          child: const Text('تحديد السعر'),
+                        ),
+                      if (r['lat'] != null && r['lng'] != null)
+                        OutlinedButton.icon(
+                          onPressed: () => launchUrl(
+                            Uri.parse('https://www.google.com/maps/search/?api=1&query=${r['lat']},${r['lng']}'),
+                            mode: LaunchMode.externalApplication,
+                          ),
+                          icon: const Icon(Icons.location_on_outlined, size: 18),
+                          label: const Text('إحداثيات لوكيشن العميل'),
+                        ),
                       if (st == 'assigned' || st == 'pending')
                         ElevatedButton(
                           onPressed: () => _advanceStatus(r, 'accepted'),

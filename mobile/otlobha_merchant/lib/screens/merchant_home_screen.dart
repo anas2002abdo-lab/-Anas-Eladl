@@ -18,6 +18,7 @@ import 'merchant_finance_screen.dart';
 import 'merchant_invoice_screen.dart';
 import 'merchant_order_chat_screen.dart';
 import 'merchant_product_tools.dart';
+import '../core/safe_camera_picker.dart';
 
 class MerchantHomeScreen extends StatefulWidget {
   final MerchantApiClient api;
@@ -2615,15 +2616,15 @@ class _MerchantHomeScreenState extends State<MerchantHomeScreen> with WidgetsBin
     bool saving = false;
 
     Future<String?> pickImageAsDataUrl(ImageSource source, {required bool isCover}) async {
-      final XFile? picked = await picker.pickImage(
+      final picked = await SafeCameraPicker.pickImage(
         source: source,
         maxWidth: isCover ? 1280 : 800,
         maxHeight: isCover ? 900 : 800,
         imageQuality: 82,
       );
       if (picked == null) return null;
-      final Uint8List bytes = await picked.readAsBytes();
-      final mime = _imageExtensionMime(picked.path);
+      final Uint8List bytes = picked.bytes;
+      final mime = _imageExtensionMime(picked.filePath);
       return 'data:$mime;base64,${base64Encode(bytes)}';
     }
 

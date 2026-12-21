@@ -37,6 +37,8 @@ export interface HomeServicesDeps {
     bodyAr: string;
     category?: 'alert' | 'compliance' | 'operational' | 'promo';
     deepLink?: string;
+    orderId?: string | null;
+    urgentOrder?: boolean;
     extraData?: Record<string, string>;
   }) => unknown;
   recordAuditLog?: (params: {
@@ -208,6 +210,8 @@ export function initHomeServicesTables() {
       title TEXT NOT NULL DEFAULT '',
       description TEXT NOT NULL,
       photos_json TEXT NOT NULL DEFAULT '[]',
+      completion_photos_json TEXT NOT NULL DEFAULT '[]',
+      price_status TEXT NOT NULL DEFAULT '',
       zone_id TEXT,
       address TEXT NOT NULL,
       lat REAL,
@@ -230,6 +234,16 @@ export function initHomeServicesTables() {
     CREATE INDEX IF NOT EXISTS idx_home_service_requests_customer ON home_service_requests(customer_id, created_at DESC);
     CREATE INDEX IF NOT EXISTS idx_home_service_requests_provider ON home_service_requests(provider_id, status);
   `);
+
+  // Migration for existing databases: completion photos (craftsman must
+  // photograph the finished work before closing the job).
+  const hsCols = db.prepare("PRAGMA table_info(home_service_requests)").all() as Array<{ name: string }>;
+  if (!hsCols.some((c) => c.name === 'completion_photos_json')) {
+    db.exec("ALTER TABLE home_service_requests ADD COLUMN completion_photos_json TEXT NOT NULL DEFAULT '[]'");
+  }
+  if (!hsCols.some((c) => c.name === 'price_status')) {
+    db.exec("ALTER TABLE home_service_requests ADD COLUMN price_status TEXT NOT NULL DEFAULT ''");
+  }
 
   const seedCat = db.prepare(`
     INSERT OR IGNORE INTO home_service_categories
@@ -359,14 +373,14 @@ export function serializeServiceProviderRow(
 
 function serializeServiceRequestRow(
   row: Record<string, any>,
-  opts: { includeOtp?: boolean } = {}
+  opts: { includeOtp?: boolean; hideCustomerPhone?: boolean } = {}
 ) {
   return {
     id: String(row.id),
     request_number: String(row.request_number || ''),
     customer_id: row.customer_id ? String(row.customer_id) : null,
     customer_name: String(row.customer_name || ''),
-    customer_phone: String(row.customer_phone || ''),
+    customer_phone: opts.hideCustomerPhone ? '' : String(row.customer_phone || ''),
     category_id: String(row.category_id || ''),
     category_name_ar: String(row.category_name_ar || ''),
     provider_id: row.provider_id ? String(row.provider_id) : null,
@@ -375,6 +389,7 @@ function serializeServiceRequestRow(
     title: String(row.title || ''),
     description: String(row.description || ''),
     photos: safeJsonArray<string>(row.photos_json),
+    completion_photos: safeJsonArray<string>(row.completion_photos_json),
     zone_id: row.zone_id ? String(row.zone_id) : null,
     address: String(row.address || ''),
     lat: row.lat != null ? Number(row.lat) : null,
@@ -383,6 +398,7 @@ function serializeServiceRequestRow(
     inspection_fee: Number(row.inspection_fee || 0),
     quoted_price: row.quoted_price != null ? Number(row.quoted_price) : null,
     final_price: row.final_price != null ? Number(row.final_price) : null,
+    price_status: String(row.price_status || ''),
     status: String(row.status || 'pending'),
     ...(opts.includeOtp ? { completion_otp: String(row.completion_otp || '') } : {}),
     customer_rating: row.customer_rating != null ? Number(row.customer_rating) : null,
@@ -898,6 +914,8 @@ export function registerHomeServicesRoutes(app: Express, deps: HomeServicesDeps 
       });
 
       if (providerId) {
+        // Urgent like a merchant/captain order: floating «اسحب لفتح الطلب»
+        // window for the craftsman, not a plain notification (أنس).
         deps.enqueueSystemPushNotification?.({
           targetApp: 'merchant',
           recipientId: providerId,
@@ -905,6 +923,15 @@ export function registerHomeServicesRoutes(app: Express, deps: HomeServicesDeps 
           bodyAr: `${cat.name_ar} — ${address}`,
           category: 'operational',
           deepLink: 'service_provider_requests',
+          orderId: id,
+          urgentOrder: true,
+          extraData: {
+            order_number: requestNumber,
+            zone_name: address,
+            items_count: '',
+            payment_method: cat.name_ar,
+            service_request_id: id,
+          },
         });
       }
 
@@ -986,7 +1013,15 @@ export function registerHomeServicesRoutes(app: Express, deps: HomeServicesDeps 
 
     const includeOtp = auth.role === 'customer' || isAdminAuth(auth);
     res.json({
-      requests: rows.map((r) => serializeServiceRequestRow(r, { includeOtp })),
+      requests: rows.map((r) =>
+        serializeServiceRequestRow(r, {
+          includeOtp,
+          // Customer phone only reaches the craftsman after he accepts (أنس).
+          hideCustomerPhone:
+            auth.role === 'service_provider' &&
+            ['pending', 'assigned'].includes(String(r.status || '')),
+        })
+      ),
     });
   });
 
@@ -1011,10 +1046,26 @@ export function registerHomeServicesRoutes(app: Express, deps: HomeServicesDeps 
         return res.status(400).json({ error: 'حالة الطلب غير صالحة' });
       }
 
+      let completionPhotos: string[] = safeJsonArray<string>(row.completion_photos_json);
       if (nextStatus === 'completed' && auth.role === 'service_provider') {
         const otpInput = String(body.completion_otp || body.otp || '').trim();
         if (otpInput !== String(row.completion_otp || '')) {
           return res.status(400).json({ error: 'رمز تأكيد الإتمام (OTP) غير صحيح — اطلبه من العميل بعد انتهاء العمل' });
+        }
+        // The craftsman must photograph the finished work to close the job;
+        // OTP stays as it is, the photo is required on top of it (أنس).
+        const rawCompletion = Array.isArray(body.completion_photos)
+          ? body.completion_photos
+          : body.completion_photo
+            ? [body.completion_photo]
+            : [];
+        try {
+          completionPhotos = persistServicePhotosArray(rawCompletion, MAX_REQUEST_PHOTOS, 'صور إتمام الشغل');
+        } catch (err) {
+          return res.status(400).json({ error: err instanceof Error ? err.message : 'صورة إتمام الشغل غير صالحة' });
+        }
+        if (completionPhotos.length === 0) {
+          return res.status(400).json({ error: 'صوّر الشغل اللي عملته الأول عشان تنهي الوظيفة' });
         }
       }
 
@@ -1029,14 +1080,33 @@ export function registerHomeServicesRoutes(app: Express, deps: HomeServicesDeps 
           ? nextQuoted ?? Number(row.inspection_fee || 0)
           : row.final_price;
 
+      // Clear price first: the craftsman cannot head out / start / finish
+      // until he set a price and the customer approved it (أنس).
+      if (
+        auth.role === 'service_provider' &&
+        ['on_the_way', 'in_progress', 'completed'].includes(nextStatus) &&
+        String(row.status) !== nextStatus
+      ) {
+        const effectiveQuoted = nextQuoted ?? row.quoted_price;
+        if (effectiveQuoted == null || String(row.price_status || '') !== 'approved') {
+          return res.status(400).json({
+            error: 'حدد سعر الخدمة الأول واستنى موافقة العميل على السعر قبل ما تتحرك',
+          });
+        }
+      }
+      const quotedChanged =
+        nextQuoted != null && Number(nextQuoted) !== Number(row.quoted_price ?? NaN);
+      const nextPriceStatus = quotedChanged
+        ? 'pending_approval'
+        : String(row.price_status || '');
       const wasCompleted = String(row.status) === 'completed';
       const completedAt = nextStatus === 'completed' ? new Date().toISOString() : row.completed_at;
 
       db.prepare(`
         UPDATE home_service_requests
-        SET status = ?, quoted_price = ?, final_price = ?, completed_at = ?, updated_at = datetime('now')
+        SET status = ?, quoted_price = ?, final_price = ?, price_status = ?, completion_photos_json = ?, completed_at = ?, updated_at = datetime('now')
         WHERE id = ?
-      `).run(nextStatus, nextQuoted ?? null, nextFinal ?? null, completedAt ?? null, id);
+      `).run(nextStatus, nextQuoted ?? null, nextFinal ?? null, nextPriceStatus, JSON.stringify(completionPhotos), completedAt ?? null, id);
 
       if (nextStatus === 'completed' && !wasCompleted && row.provider_id) {
         db.prepare(
@@ -1069,6 +1139,24 @@ export function registerHomeServicesRoutes(app: Express, deps: HomeServicesDeps 
         details: `تحديث حالة طلب الخدمة #${String(row.request_number)} إلى ${nextStatus}`,
       });
 
+      // Clear price: whenever the craftsman sets/changes the service price,
+      // the customer is notified with the amount (أنس).
+      const priceChanged =
+        (nextQuoted != null && Number(nextQuoted) !== Number(row.quoted_price ?? NaN)) ||
+        (nextFinal != null && Number(nextFinal) !== Number(row.final_price ?? NaN));
+      if (priceChanged && row.customer_id) {
+        const amount = Number(nextFinal ?? nextQuoted ?? 0);
+        deps.enqueueSystemPushNotification?.({
+          targetApp: 'customer',
+          recipientId: String(row.customer_id),
+          titleAr: `تم تحديد سعر الخدمة #${String(row.request_number)}`,
+          bodyAr: `سعر خدمة ${String(row.category_name_ar || '')} بقى ${amount} ج.م — وافق أو ارفض من التطبيق`,
+          category: 'operational',
+          deepLink: 'home_services',
+          extraData: { service_request_id: id, service_price: String(amount) },
+        });
+      }
+
       if (row.customer_id) {
         const statusArMap: Record<string, string> = {
           accepted: 'قبل الفني طلبك وجاري التنسيق',
@@ -1094,6 +1182,49 @@ export function registerHomeServicesRoutes(app: Express, deps: HomeServicesDeps 
         ok: true,
         request: serializeServiceRequestRow(updated, { includeOtp: isAdminAuth(auth) }),
       });
+    }
+  );
+
+  // 10b. Customer approves / rejects the craftsman's price
+  app.patch(
+    '/api/home-services/requests/:id/price-decision',
+    requireAuth,
+    requireRole('customer', ...ALL_ADMIN_ROLES),
+    (req: Request, res: Response) => {
+      const auth = req.auth!;
+      const id = String(req.params.id || '').trim();
+      const row = db.prepare('SELECT * FROM home_service_requests WHERE id = ?').get(id) as Record<string, any> | undefined;
+      if (!row) return res.status(404).json({ error: 'طلب الخدمة غير موجود' });
+      if (auth.role === 'customer' && String(row.customer_id || '') !== auth.id) {
+        return res.status(403).json({ error: 'غير مصرح لك بتعديل هذا الطلب' });
+      }
+      const decision = String(req.body?.decision || '').trim();
+      if (decision !== 'approve' && decision !== 'reject') {
+        return res.status(400).json({ error: 'حدد الموافقة أو الرفض على السعر' });
+      }
+      if (String(row.price_status || '') !== 'pending_approval') {
+        return res.status(400).json({ error: 'مفيش سعر بانتظار موافقتك على الطلب ده' });
+      }
+      const nextPriceStatus = decision === 'approve' ? 'approved' : 'rejected';
+      db.prepare(
+        "UPDATE home_service_requests SET price_status = ?, updated_at = datetime('now') WHERE id = ?"
+      ).run(nextPriceStatus, id);
+      if (row.provider_id) {
+        deps.enqueueSystemPushNotification?.({
+          targetApp: 'merchant',
+          recipientId: String(row.provider_id),
+          titleAr: decision === 'approve' ? 'العميل وافق على السعر ✅' : 'العميل رفض السعر',
+          bodyAr:
+            decision === 'approve'
+              ? `طلب #${String(row.request_number)}: العميل وافق على سعر ${Number(row.quoted_price ?? 0)} ج.م، تقدر تتحرك`
+              : `طلب #${String(row.request_number)}: العميل رفض سعر ${Number(row.quoted_price ?? 0)} ج.م، حدد سعر جديد`,
+          category: 'operational',
+          deepLink: 'service_provider_requests',
+          extraData: { service_request_id: id, price_status: nextPriceStatus },
+        });
+      }
+      const updated = db.prepare('SELECT * FROM home_service_requests WHERE id = ?').get(id) as Record<string, any>;
+      return res.json({ ok: true, request: serializeServiceRequestRow(updated, { includeOtp: true }) });
     }
   );
 

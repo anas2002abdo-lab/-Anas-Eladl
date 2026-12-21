@@ -5,6 +5,7 @@ import 'package:image_picker/image_picker.dart';
 import 'package:shared_preferences/shared_preferences.dart';
 import '../core/api_client.dart';
 import '../core/cart_addons_helper.dart';
+import '../core/safe_camera_picker.dart';
 
 class _ProductCardSavedState {
   int qty;
@@ -2606,14 +2607,14 @@ class _ProductReviewsSectionState extends State<_ProductReviewsSection> {
                         TextButton.icon(
                           onPressed: () async {
                             try {
-                              final picked = await picker.pickImage(
+                              final picked = await SafeCameraPicker.pickImage(
                                 source: ImageSource.gallery,
                                 maxWidth: 960,
                                 imageQuality: 72,
                               );
                               if (picked == null) return;
-                              final bytes = await picked.readAsBytes();
-                              final ext = picked.path.toLowerCase().endsWith('.png') ? 'png' : 'jpeg';
+                              final bytes = picked.bytes;
+                              final ext = picked.filePath.toLowerCase().endsWith('.png') ? 'png' : 'jpeg';
                               setModalState(() {
                                 imagesBase64.add('data:image/$ext;base64,${base64Encode(bytes)}');
                               });
@@ -3099,16 +3100,16 @@ class _AdminProductEditBottomSheetState extends State<_AdminProductEditBottomShe
   Future<void> _pickImageFromGallery() async {
     try {
       final picker = ImagePicker();
-      final picked = await picker.pickImage(
+      final picked = await SafeCameraPicker.pickImage(
         source: ImageSource.gallery,
         maxWidth: 900,
         maxHeight: 900,
         imageQuality: 80,
       );
       if (picked == null) return;
-      final bytes = await picked.readAsBytes();
+      final bytes = picked.bytes;
       final encoded = base64Encode(bytes);
-      final lower = picked.path.toLowerCase();
+      final lower = picked.filePath.toLowerCase();
       final mime = lower.endsWith('.png')
           ? 'image/png'
           : lower.endsWith('.webp')
