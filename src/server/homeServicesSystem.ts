@@ -725,12 +725,12 @@ export function registerHomeServicesRoutes(app: Express, deps: HomeServicesDeps 
   const sweepTimer = setInterval(expireStaleOffers, 60 * 1000);
   if (typeof (sweepTimer as any)?.unref === 'function') (sweepTimer as any).unref();
 
-  const catalogPayload = (opts: { onlyAvailable: boolean; q?: string; lat?: number | null; lng?: number | null }) => {
+  const catalogPayload = (opts: { activeOnly: boolean; q?: string; lat?: number | null; lng?: number | null }) => {
     const sections = db.prepare(`SELECT * FROM home_service_categories WHERE catalog_kind = 'services135'
-      ${opts.onlyAvailable ? 'AND is_active = 1' : ''} ORDER BY sort_order ASC`).all() as Array<Record<string, any>>;
+      ${opts.activeOnly ? 'AND is_active = 1' : ''} ORDER BY sort_order ASC`).all() as Array<Record<string, any>>;
     return sections.map((sec) => {
       let services = db.prepare(`SELECT * FROM home_services_catalog WHERE section_id = ?
-        ${opts.onlyAvailable ? 'AND is_active = 1' : ''} ORDER BY sort_order ASC`).all(String(sec.id)) as Array<Record<string, any>>;
+        ${opts.activeOnly ? 'AND is_active = 1' : ''} ORDER BY sort_order ASC`).all(String(sec.id)) as Array<Record<string, any>>;
       if (opts.q) services = services.filter((x) => String(x.name_ar).includes(opts.q!));
       const mapped = services.map((svc) => {
         const provs = db.prepare(`SELECT p.lat, p.lng FROM service_providers p
@@ -752,25 +752,26 @@ export function registerHomeServicesRoutes(app: Express, deps: HomeServicesDeps 
           sort_order: Number(svc.sort_order || 10),
           providers_count: provs.length, nearest_distance_km: nearest,
         };
-      }).filter((x) => !opts.onlyAvailable || x.providers_count > 0);
+      });
       return {
         id: String(sec.id), slug: String(sec.slug), name_ar: String(sec.name_ar),
         icon_key: String(sec.icon_key || 'handyman'), is_active: Number(sec.is_active) === 1,
         sort_order: Number(sec.sort_order || 10), services: mapped,
       };
-    }).filter((sec) => !opts.onlyAvailable || sec.services.length > 0);
+    }).filter((sec) => !opts.activeOnly || sec.services.length > 0);
   };
 
-  // Customer catalog: a service with no available provider disappears entirely (أنس).
+  // Customer catalog: every admin-active service shows, even with no provider yet;
+  // أنس controls visibility himself from admin (2026-12-22).
   app.get('/api/home-services/catalog', (req: Request, res: Response) => {
     expireStaleOffers();
     const lat = req.query.lat != null && Number.isFinite(Number(req.query.lat)) ? Number(req.query.lat) : null;
     const lng = req.query.lng != null && Number.isFinite(Number(req.query.lng)) ? Number(req.query.lng) : null;
-    res.json({ sections: catalogPayload({ onlyAvailable: true, q: String(req.query.q || '').trim(), lat, lng }) });
+    res.json({ sections: catalogPayload({ activeOnly: true, q: String(req.query.q || '').trim(), lat, lng }) });
   });
   // Full catalog for provider registration search / choosing jobs.
   app.get('/api/home-services/catalog/all', (req: Request, res: Response) => {
-    res.json({ sections: catalogPayload({ onlyAvailable: false, q: String(req.query.q || '').trim() }) });
+    res.json({ sections: catalogPayload({ activeOnly: false, q: String(req.query.q || '').trim() }) });
   });
   app.get('/api/home-services/contract', (_req: Request, res: Response) => {
     res.json(getProviderContract());
@@ -2162,7 +2163,7 @@ export function registerHomeServicesRoutes(app: Express, deps: HomeServicesDeps 
   // Admin: 135 catalog sections/services show-hide-add + warranty toggle,
   // and the provider contract (edits apply to new registrants only).
   app.get('/api/admin/home-services/catalog', requireAuth, requireRole(...ALL_ADMIN_ROLES), (_req: Request, res: Response) => {
-    res.json({ sections: catalogPayload({ onlyAvailable: false }), contract: getProviderContract() });
+    res.json({ sections: catalogPayload({ activeOnly: false }), contract: getProviderContract() });
   });
   app.post('/api/admin/home-services/catalog/sections', requireAuth, requireRole(...ALL_ADMIN_ROLES), (req: Request, res: Response) => {
     const nameAr = String(req.body?.name_ar || '').trim();

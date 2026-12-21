@@ -1,5 +1,5 @@
 // Services 135: catalog seed, contract-gated registration, nearest providers,
-// hidden service with no available provider, voice + location question,
+// services shown even with no provider (admin controls visibility), voice + location question,
 // 10-minute offer / refusal reassignment + admin alert, chat (coordinates,
 // invoice, emergency), warranty set by provider, contract edit binding only
 // new registrants.
@@ -80,11 +80,20 @@ assert(r.status === 201, 'mobile provider registers');
 const p2 = r.payload.provider.id;
 db.prepare("UPDATE service_providers SET approval_status='approved' WHERE id IN (?,?)").run(p1, p2);
 
-// Catalog: only services with an available provider appear.
+// Catalog: every admin-active service shows, even with no provider (أنس 2026-12-22);
+// أنس controls visibility himself from admin via is_active.
 r = await call('GET', '/api/home-services/catalog', { query: { lat: '31.181', lng: '31.931' } });
 const visible = r.payload.sections.flatMap((s: any) => s.services);
-assert(visible.length === 1 && visible[0].id === svc.id, 'service without available provider is hidden');
-assert(visible[0].providers_count === 2, 'provider count in catalog');
+assert(visible.length === 134, `all active services show even without providers (got ${visible.length})`);
+assert(visible.some((x: any) => x.providers_count === 0), 'service without provider still visible');
+assert(visible.find((x: any) => x.id === svc.id).providers_count === 2, 'provider count in catalog');
+// Admin hiding a service still removes it from the customer catalog.
+const noProv = visible.find((x: any) => x.providers_count === 0);
+db.prepare('UPDATE home_services_catalog SET is_active = 0 WHERE id = ?').run(noProv.id);
+r = await call('GET', '/api/home-services/catalog', { query: { lat: '31.181', lng: '31.931' } });
+const afterHide = r.payload.sections.flatMap((s: any) => s.services);
+assert(afterHide.length === 133 && !afterHide.some((x: any) => x.id === noProv.id), 'admin-hidden service disappears');
+db.prepare('UPDATE home_services_catalog SET is_active = 1 WHERE id = ?').run(noProv.id);
 
 // Providers sorted nearest first, mode + warranty visible.
 r = await call('GET', '/api/home-services/providers', { query: { service_id: svc.id, lat: '31.181', lng: '31.931' } });

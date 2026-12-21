@@ -150,7 +150,7 @@ export const HomeServicesCustomerView: React.FC<{ onNotify: (m: string) => void;
         </div>
       ))}
       {!service && sections.length === 0 && (
-        <p className="text-sm text-slate-500 bg-white border rounded-2xl p-6 text-center">مفيش خدمات فيها فني متاح دلوقتي، جرب بعد شوية.</p>
+        <p className="text-sm text-slate-500 bg-white border rounded-2xl p-6 text-center">مفيش خدمات ظاهرة دلوقتي، جرب بعد شوية.</p>
       )}
 
       {service && !provider && (
