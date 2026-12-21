@@ -1247,7 +1247,7 @@ export function handleOrderDeliveredForRewards(orderId: string): {
           bodyAr: `مبروك! جمعت ${newAvailableKeys} مفاتيح وأصبح بإمكانك فتح ${String(
             minBox?.name_ar || 'صندوق المكافآت'
           )} والحصول على جائزتك الآن.`,
-          deepLink: 'rewards',
+          deepLink: 'rewards_boxes',
           channelId: 'otlobha_orders_channel',
           sentBy: 'افتحها من اطلبها',
         });
@@ -1264,7 +1264,7 @@ export function handleOrderDeliveredForRewards(orderId: string): {
                   cfg.system_name_ar || 'افتحها من اطلبها'
                 )}» وافتح صندوقك الآن.`
               : `لديك الآن ${newAvailableKeys} من ${reqKeys} مفاتيح لفتح صندوقك القادم في اطلبها.`,
-          deepLink: 'rewards',
+          deepLink: 'rewards_keys',
           channelId: 'otlobha_orders_channel',
           sentBy: 'افتحها من اطلبها',
         });
@@ -3248,7 +3248,7 @@ export function registerRewardsRoutes(app: Express, deps: RewardsPushDispatcher)
               : prizeId
               ? 'تمت إضافة مكافأة خاصة إلى قسم «مكافآتي» يمكنك استخدامها في طلبك القادم.'
               : `تمت إضافة ${effectiveDelta} مفتاح إلى رصيد مفاتيحك في افتحها من اطلبها!`,
-          deepLink: 'rewards',
+          deepLink: prizeId ? 'rewards_my' : 'rewards_keys',
           channelId: 'otlobha_orders_channel',
           sentBy: auth.fullName,
         });

@@ -151,6 +151,8 @@ export const CustomerMobilePreview: React.FC<Props> = ({ lang, onNotify, onRefre
   const [tab, setTab] = useState<BottomTab>('home');
   const [serviceView, setServiceView] = useState<ServiceSubView>('hub');
   const [rewardsConfig, setRewardsConfig] = useState<any | null>(null);
+  const [rewardsInitialTab, setRewardsInitialTab] = useState<'chests' | 'scratch' | 'my_rewards' | 'history'>('chests');
+  const [rewardsOpenKey, setRewardsOpenKey] = useState(0);
   const [cartEvaluatedRewards, setCartEvaluatedRewards] = useState<any[]>([]);
   const [selectedRewardId, setSelectedRewardId] = useState<string>('');
   const [loadingCartRewards, setLoadingCartRewards] = useState<boolean>(false);
@@ -1651,6 +1653,26 @@ export const CustomerMobilePreview: React.FC<Props> = ({ lang, onNotify, onRefre
     }
     if (low === 'support') {
       setShowSupportModal(true);
+      return;
+    }
+    if (low === 'order' || low.startsWith('order:') || low === 'order_chat' || low.startsWith('order_chat:') || low === 'trip' || low.startsWith('trip:') || low === 'trip_chat' || low.startsWith('trip_chat:')) {
+      setTab('profile');
+      return;
+    }
+    const rewardsTabByLink: Record<string, 'chests' | 'scratch' | 'my_rewards' | 'history'> = {
+      rewards_boxes: 'chests',
+      rewards_scratch: 'scratch',
+      scratch_coupon: 'scratch',
+      rewards_my: 'my_rewards',
+      my_rewards: 'my_rewards',
+      rewards: 'my_rewards',
+      rewards_keys: 'history',
+      keys: 'history',
+    };
+    if (low.startsWith('radar') || rewardsTabByLink[low]) {
+      setRewardsInitialTab(low.startsWith('radar') ? 'chests' : rewardsTabByLink[low]);
+      setRewardsOpenKey((k) => k + 1);
+      openServiceView('rewards');
       return;
     }
     if (low === 'pharmacy') {
@@ -3740,6 +3762,8 @@ export const CustomerMobilePreview: React.FC<Props> = ({ lang, onNotify, onRefre
 
             {serviceView === 'rewards' && rewardsConfig?.enabled && (
               <OtlobhaRewardsView
+                key={rewardsOpenKey}
+                initialTab={rewardsInitialTab}
                 isLoggedIn={Boolean(customerSession)}
                 onRequireLogin={openAuthFromGuest}
                 onBack={() => setTab('home')}

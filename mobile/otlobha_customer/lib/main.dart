@@ -981,8 +981,17 @@ class _CustomerShellState extends State<CustomerShell> with WidgetsBindingObserv
 
     final rawDeepLink = (data['deep_link'] ?? '').toString().trim();
     final deepLink = rawDeepLink.toLowerCase();
-    final orderId = (data['order_id'] ?? '').toString().trim();
-    final tripId = (data['trip_id'] ?? '').toString().trim();
+    var orderId = (data['order_id'] ?? '').toString().trim();
+    var tripId = (data['trip_id'] ?? '').toString().trim();
+    // Stored notifications carry the target id inside deep_link itself
+    // (order:<id>, order_chat:<id>, trip:<id>, trip_chat:<id>) so tapping
+    // from the inbox opens the same page as tapping the push.
+    String suffixId(String prefix) =>
+        deepLink.startsWith(prefix) ? rawDeepLink.substring(prefix.length).trim() : '';
+    if (orderId.isEmpty) orderId = suffixId('order_chat:');
+    if (orderId.isEmpty) orderId = suffixId('order:');
+    if (tripId.isEmpty) tripId = suffixId('trip_chat:');
+    if (tripId.isEmpty) tripId = suffixId('trip:');
     final notifId = (data['notification_id'] ?? data['id'] ?? '').toString().trim();
 
     if (notifId.isNotEmpty) {
@@ -994,15 +1003,51 @@ class _CustomerShellState extends State<CustomerShell> with WidgetsBindingObserv
       _openRewards(force: true);
       return;
     }
+    // «افتحها»: each notification opens its own tab —
+    // boxes / scratch coupon / my rewards / keys.
+    const rewardsTabs = {
+      'rewards_boxes': 0,
+      'rewards_scratch': 1,
+      'scratch_coupon': 1,
+      'rewards_my': 2,
+      'my_rewards': 2,
+      'rewards_keys': 3,
+      'keys': 3,
+    };
+    if (rewardsTabs.containsKey(deepLink)) {
+      _openRewards(force: true, initialTab: rewardsTabs[deepLink]!);
+      return;
+    }
+    if (deepLink == 'rewards') {
+      _openRewards(force: true);
+      return;
+    }
     if (deepLink == 'verify_email') {
       _openExternalVerifyEmailPage(email: data['email']?.toString());
       return;
     }
-    if ((deepLink == 'order_chat' || deepLink == 'order') && orderId.isNotEmpty) {
-      _openOrderChat(orderId);
+    // Order notification -> order information; chat notification -> chat.
+    if (deepLink == 'order_chat' || deepLink.startsWith('order_chat:')) {
+      if (orderId.isNotEmpty) {
+        _openOrderChat(orderId);
+      } else {
+        _switchTab(4);
+        _loadData();
+      }
       return;
     }
-    if ((deepLink == 'trip_chat' || deepLink == 'trip') && tripId.isNotEmpty) {
+    if (deepLink == 'order' || deepLink.startsWith('order:')) {
+      if (orderId.isNotEmpty) {
+        _openOrderDetails({'id': orderId});
+      } else {
+        _switchTab(4);
+        _loadData();
+      }
+      return;
+    }
+    if ((deepLink == 'trip_chat' || deepLink.startsWith('trip_chat:') ||
+            deepLink == 'trip' || deepLink.startsWith('trip:')) &&
+        tripId.isNotEmpty) {
       _openTripChat(tripId);
       return;
     }
@@ -1810,11 +1855,12 @@ class _CustomerShellState extends State<CustomerShell> with WidgetsBindingObserv
     }
   }
 
-  void _openRewards({bool force = false}) {
+  void _openRewards({bool force = false, int initialTab = 0}) {
     if (!force && (_rewardsConfig == null || _rewardsConfig!['enabled'] != true)) return;
     Navigator.of(context).push(
       MaterialPageRoute(
         builder: (_) => RewardsScreen(
+          initialTab: initialTab,
           api: api,
           isGuest: _isGuest,
           onRequireAuth: _openAuthFromGuest,

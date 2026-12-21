@@ -1059,7 +1059,21 @@ export async function createAndSendNotification(params: {
   const appTarget = String(params.targetApp || 'customer');
   const zoneTarget = String(params.targetZone || 'all');
   const category = params.category || 'operational';
-  const deepLink = params.deepLink || 'notifications';
+  const rawDeepLink = params.deepLink || 'notifications';
+  // Customer notifications must land on the exact page they announce, both
+  // from the push and later from the in-app inbox (which only stores
+  // deep_link). Encode the target id into deep_link for customer order /
+  // chat / trip notifications; other apps keep their plain deep links.
+  const deepLink =
+    appTarget === 'customer' &&
+    (rawDeepLink === 'order' || rawDeepLink === 'order_chat') &&
+    params.orderId
+      ? `${rawDeepLink}:${params.orderId}`
+      : appTarget === 'customer' &&
+          (rawDeepLink === 'trip' || rawDeepLink === 'trip_chat') &&
+          params.tripId
+        ? `${rawDeepLink}:${params.tripId}`
+        : rawDeepLink;
   const fcmTopic = `otlobha_${appTarget}_${zoneTarget === 'all' ? 'all' : 'zone'}`;
   const titleClean = String(params.titleAr || '').trim();
   const bodyClean = String(params.bodyAr || '').trim();

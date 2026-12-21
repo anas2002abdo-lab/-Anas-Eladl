@@ -30,6 +30,7 @@ interface OtlobhaRewardsViewProps {
   onUseRewardNow: (reward: any) => void;
   onNotify?: (msg: string) => void;
   onConfigChanged?: () => void;
+  initialTab?: 'chests' | 'scratch' | 'my_rewards' | 'history';
 }
 
 type StagePhase = 'smoke_intro' | 'ready' | 'opening' | 'revealed';
@@ -94,12 +95,13 @@ export const OtlobhaRewardsView: React.FC<OtlobhaRewardsViewProps> = ({
   onUseRewardNow,
   onNotify,
   onConfigChanged,
+  initialTab = 'chests',
 }) => {
   const [loading, setLoading] = useState(true);
   const [disabled, setDisabled] = useState(false);
   const [errorMsg, setErrorMsg] = useState('');
   const [data, setData] = useState<any | null>(null);
-  const [activeTab, setActiveTab] = useState<'chests' | 'scratch' | 'my_rewards' | 'history'>('chests');
+  const [activeTab, setActiveTab] = useState<'chests' | 'scratch' | 'my_rewards' | 'history'>(initialTab);
   const [selectedBoxId, setSelectedBoxId] = useState<string>('');
   const [stagePhase, setStagePhase] = useState<StagePhase>('smoke_intro');
   const [revealedOpening, setRevealedOpening] = useState<{

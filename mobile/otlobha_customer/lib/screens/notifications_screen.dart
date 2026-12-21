@@ -108,6 +108,15 @@ class _NotificationsScreenState extends State<NotificationsScreen> {
     if (low == 'cart' || low == 'free_order') return 'السلة';
     if (low == 'orders' || low == 'profile' || low == 'wallet') return 'طلباتي وحسابي';
     if (low == 'support') return 'الدعم الفني';
+    if (low == 'order' || low.startsWith('order:')) return 'معلومات الطلب';
+    if (low == 'order_chat' || low.startsWith('order_chat:')) return 'شات الطلب';
+    if (low == 'trip' || low.startsWith('trip:')) return 'معلومات المشوار';
+    if (low == 'trip_chat' || low.startsWith('trip_chat:')) return 'شات المشوار';
+    if (low.startsWith('radar')) return 'تحدي المفتاح';
+    if (low == 'rewards_boxes') return 'الصناديق';
+    if (low == 'rewards_scratch' || low == 'scratch_coupon') return 'كوبون الخدش';
+    if (low == 'rewards_my' || low == 'my_rewards' || low == 'rewards') return 'مكافآتي';
+    if (low == 'rewards_keys' || low == 'keys') return 'المفاتيح';
     if (low.startsWith('url:')) return 'فتح الرابط';
     return 'الانتقال';
   }
