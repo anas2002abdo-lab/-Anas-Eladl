@@ -2,6 +2,7 @@ import type { Express } from 'express';
 import { db, recordAuditLog } from './db.ts';
 import { requireAuth, requirePermission } from './auth.ts';
 import { getCommissionSettings } from './commissionSystem.ts';
+import { notifyPartySettlement } from './partyContact.ts';
 
 // Daily shift accounts (الوردية اليومية) inside the finance section.
 // Figures come from delivered orders in the chosen period that have not
@@ -330,6 +331,10 @@ export function registerDailyShiftRoutes(app: Express): void {
         } catch (err) {
           console.error('[daily-shift] audit failed', err);
         }
+        // Tell the merchant/captain his account was settled (أنس).
+        notifyPartySettlement(operation).catch((err) =>
+          console.error('[daily-shift] settlement notification failed', err)
+        );
         return res.json({ ok: true, operation });
       } catch (err: any) {
         return res.status(400).json({ error: err?.message || 'فشلت التسوية' });

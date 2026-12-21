@@ -174,6 +174,41 @@ class _MerchantsPrepScreenState extends State<MerchantsPrepScreen> {
     }
   }
 
+  Future<void> _changeMerchantPhone(Map<String, dynamic> m) async {
+    final ctrl = TextEditingController(text: (m['phone'] ?? '').toString());
+    final confirmed = await showDialog<bool>(
+      context: context,
+      builder: (ctx) => AlertDialog(
+        title: const Text('تغيير رقم التاجر', style: TextStyle(fontWeight: FontWeight.w900, fontSize: 15)),
+        content: Column(
+          mainAxisSize: MainAxisSize.min,
+          crossAxisAlignment: CrossAxisAlignment.start,
+          children: [
+            const Text('هيوصل إشعار للتاجر إن رقمه اتغيّر.'),
+            const SizedBox(height: 12),
+            TextField(
+              controller: ctrl,
+              keyboardType: TextInputType.phone,
+              decoration: const InputDecoration(labelText: 'رقم الهاتف الجديد', border: OutlineInputBorder()),
+            ),
+          ],
+        ),
+        actions: [
+          TextButton(onPressed: () => Navigator.pop(ctx, false), child: const Text('إلغاء')),
+          FilledButton(onPressed: () => Navigator.pop(ctx, true), child: const Text('تغيير الرقم')),
+        ],
+      ),
+    );
+    if (confirmed != true) return;
+    try {
+      await widget.api.changeMerchantPhone(m['id'].toString(), ctrl.text.trim());
+      if (mounted) showAdminSnack(context, 'تم تغيير رقم التاجر وبعتناله إشعار');
+      await _load();
+    } catch (e) {
+      if (mounted) showAdminSnack(context, e.toString(), isError: true);
+    }
+  }
+
   void _openMerchantDetailSheet(Map<String, dynamic> m) {
     final st = _effectiveState(m);
     final phone = (m['phone'] ?? '').toString();
@@ -277,6 +312,20 @@ class _MerchantsPrepScreenState extends State<MerchantsPrepScreen> {
                     ],
                   ],
                 ),
+                if (widget.user.hasPermission('merchants.verify')) ...[
+                  const SizedBox(height: 8),
+                  SizedBox(
+                    width: double.infinity,
+                    child: OutlinedButton.icon(
+                      onPressed: () {
+                        Navigator.pop(ctx);
+                        _changeMerchantPhone(m);
+                      },
+                      icon: const Icon(Icons.edit_rounded, size: 16),
+                      label: const Text('تغيير رقم الهاتف'),
+                    ),
+                  ),
+                ],
               ],
             ),
           ),
