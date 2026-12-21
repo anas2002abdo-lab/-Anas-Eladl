@@ -522,6 +522,7 @@ export function initDatabase(): void {
       message_text TEXT NOT NULL DEFAULT '',
       image_url TEXT,
       is_delivery_proof INTEGER NOT NULL DEFAULT 0,
+      chat_channel TEXT NOT NULL DEFAULT 'general',
       created_at TEXT NOT NULL DEFAULT (datetime('now'))
     );
 
@@ -719,6 +720,11 @@ export function initDatabase(): void {
   }
   if (!orderCols.some((c) => c.name === 'payment_proof_image_url')) {
     db.exec('ALTER TABLE orders ADD COLUMN payment_proof_image_url TEXT');
+  }
+
+  const chatMsgCols = db.prepare("PRAGMA table_info('order_chat_messages')").all() as Array<{ name: string }>;
+  if (!chatMsgCols.some((c) => c.name === 'chat_channel')) {
+    db.exec("ALTER TABLE order_chat_messages ADD COLUMN chat_channel TEXT NOT NULL DEFAULT 'general'");
   }
 
   const payCols = db.prepare("PRAGMA table_info('payment_settings')").all() as Array<{ name: string }>;

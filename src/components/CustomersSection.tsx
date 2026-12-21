@@ -51,6 +51,7 @@ interface Props {
 const ORDER_STATUS_LABELS: Record<string, { ar: string; en: string; cls: string }> = {
   pending_merchant: { ar: 'بانتظار التاجر', en: 'Pending Merchant', cls: 'bg-amber-50 text-amber-800 border-amber-200' },
   awaiting_quote: { ar: 'بانتظار التسعير', en: 'Awaiting Quote', cls: 'bg-amber-50 text-amber-800 border-amber-200' },
+  awaiting_quote_approval: { ar: 'بانتظار موافقة الزبون على التسعيرة', en: 'Awaiting Quote Approval', cls: 'bg-amber-50 text-amber-800 border-amber-200' },
   preparing: { ar: 'جاري التجهيز', en: 'Preparing', cls: 'bg-sky-50 text-sky-800 border-sky-200' },
   ready_for_pickup: { ar: 'جاهز للاستلام', en: 'Ready', cls: 'bg-indigo-50 text-indigo-800 border-indigo-200' },
   on_the_way: { ar: 'في الطريق للعميل', en: 'On the Way', cls: 'bg-orange-50 text-orange-800 border-orange-200' },

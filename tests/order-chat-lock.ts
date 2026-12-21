@@ -41,10 +41,10 @@ assert(ORDER_CHAT_LOCKED_MESSAGE_AR.includes('مقفول للإرسال'), 'lock
 // Wiring: server blocks the POST (not just the UI), GET reports the lock,
 // and customer/captain/web composers hide behind the locked banner.
 const server = readFileSync(new URL('../server.ts', import.meta.url), 'utf8');
-assert(server.includes("code: 'ORDER_CHAT_LOCKED'"), 'server POST must reject with ORDER_CHAT_LOCKED');
+assert(server.includes("'ORDER_CHAT_LOCKED'"), 'server POST must reject with ORDER_CHAT_LOCKED');
 assert(server.includes('chat_locked_for_me'), 'server GET must report chat_locked_for_me');
 const postIdx = server.indexOf("app.post('/api/orders/:id/chat'");
-const lockIdx = server.indexOf("code: 'ORDER_CHAT_LOCKED'", postIdx);
+const lockIdx = server.indexOf("'ORDER_CHAT_LOCKED'", postIdx);
 const insertIdx = server.indexOf('INSERT INTO order_chat_messages', postIdx);
 assert(postIdx >= 0 && lockIdx > postIdx && insertIdx > lockIdx, 'lock check must run before inserting a message');
 

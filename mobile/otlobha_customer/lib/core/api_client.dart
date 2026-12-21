@@ -1512,6 +1512,18 @@ class OtlobhaCustomerApi {
     return _decode(res, endpointHint: '/api/mobile/rides/$tripId/tracking');
   }
 
+  Future<Map<String, dynamic>> decideOrderQuote(String orderId, String decision) async {
+    final res = await _sendWithAuth(
+      (h) => http.post(
+        _apiUri('/api/orders/${Uri.encodeComponent(orderId)}/quote-decision'),
+        headers: h,
+        body: jsonEncode({'decision': decision}),
+      ),
+      json: true,
+    );
+    return _decode(res, endpointHint: '/api/orders/$orderId/quote-decision');
+  }
+
   Future<Map<String, dynamic>> getOrderChat(String orderId) async {
     final res = await _sendWithAuth(
       (h) => http.get(_apiUri('/api/orders/${Uri.encodeComponent(orderId)}/chat'), headers: h),

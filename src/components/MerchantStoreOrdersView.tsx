@@ -52,6 +52,7 @@ type StatusFilter = 'all' | 'active' | 'ready' | 'delivered' | 'cancelled';
 
 const STATUS_AR: Record<string, string> = {
   awaiting_quote: 'بانتظار التسعير',
+  awaiting_quote_approval: 'بانتظار موافقة الزبون على التسعيرة',
   pending_merchant: 'طلب جديد',
   preparing: 'قيد التجهيز',
   ready_for_pickup: 'الطلب جاهز للاستلام',
@@ -329,7 +330,7 @@ export const MerchantStoreOrdersView: React.FC<Props> = ({
     for (const o of myOrders) {
       if (!knownOrderIdsRef.current.has(o.id)) {
         const view = getMerchantOrderView(o);
-        if (['awaiting_quote', 'pending_merchant', 'preparing'].includes(view.myStatus)) {
+        if (['awaiting_quote', 'awaiting_quote_approval', 'pending_merchant', 'preparing'].includes(view.myStatus)) {
           triggerMerchantAlert(
             `طلب جديد لمتجرك #${o.order_number}`,
             view.myItems.length > 0
@@ -348,7 +349,7 @@ export const MerchantStoreOrdersView: React.FC<Props> = ({
       const { myStatus } = getMerchantOrderView(o);
       if (filter === 'all') return true;
       if (filter === 'active') {
-        return ['awaiting_quote', 'pending_merchant', 'preparing'].includes(myStatus);
+        return ['awaiting_quote', 'awaiting_quote_approval', 'pending_merchant', 'preparing'].includes(myStatus);
       }
       if (filter === 'ready') {
         return ['ready_for_pickup', 'on_the_way'].includes(myStatus);
@@ -361,7 +362,7 @@ export const MerchantStoreOrdersView: React.FC<Props> = ({
 
   const activeCount = myOrders.filter((o) => {
     const { myStatus } = getMerchantOrderView(o);
-    return ['awaiting_quote', 'pending_merchant', 'preparing'].includes(myStatus);
+    return ['awaiting_quote', 'awaiting_quote_approval', 'pending_merchant', 'preparing'].includes(myStatus);
   }).length;
   const readyCount = myOrders.filter((o) => {
     const { myStatus } = getMerchantOrderView(o);
@@ -471,8 +472,9 @@ export const MerchantStoreOrdersView: React.FC<Props> = ({
     }
     setBusyOrderId(order.id);
     try {
+      const isQuoteStage = view.myStatus === 'awaiting_quote' || view.myStatus === 'awaiting_quote_approval';
       const payload: Record<string, unknown> = {
-        action: 'ready',
+        action: isQuoteStage ? 'quote' : 'ready',
         merchant_id: merchant.id,
         pharmacist_notes: rxNoteMap[order.id] ?? view.myNotes,
         prescription_status: merchant.merchant_type === 'pharmacy' ? 'reviewed' : order.prescription_status,
@@ -1157,7 +1159,7 @@ export const MerchantStoreOrdersView: React.FC<Props> = ({
                 )}
 
                 {/* Quote field if awaiting_quote (Free text or Pharmacy Rx) */}
-                {canAct && view.myStatus === 'awaiting_quote' && view.myItems.length === 0 && (
+                {canAct && (view.myStatus === 'awaiting_quote' || view.myStatus === 'awaiting_quote_approval') && view.myItems.length === 0 && (
                   <div className="grid grid-cols-1 sm:grid-cols-3 gap-2.5 bg-amber-50/70 border border-amber-200 rounded-xl p-3">
                     <div>
                       <label className="block text-[11px] font-bold text-slate-700 mb-1">

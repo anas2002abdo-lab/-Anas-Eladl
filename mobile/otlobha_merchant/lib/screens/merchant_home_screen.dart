@@ -16,6 +16,7 @@ import '../core/urgent_overlay.dart';
 import '../widgets/urgent_order_alert.dart';
 import 'merchant_finance_screen.dart';
 import 'merchant_invoice_screen.dart';
+import 'merchant_order_chat_screen.dart';
 import 'merchant_product_tools.dart';
 
 class MerchantHomeScreen extends StatefulWidget {
@@ -117,6 +118,7 @@ class _MerchantHomeScreenState extends State<MerchantHomeScreen> with WidgetsBin
 
   static const Map<String, String> _statusAr = {
     'awaiting_quote': 'بانتظار التسعير',
+    'awaiting_quote_approval': 'بانتظار موافقة الزبون على التسعيرة',
     'pending_merchant': 'طلب جديد',
     'preparing': 'قيد التجهيز',
     'ready_for_pickup': 'الطلب جاهز للاستلام',
@@ -691,6 +693,8 @@ class _MerchantHomeScreenState extends State<MerchantHomeScreen> with WidgetsBin
       'myRejectionReason': mySection?['rejection_reason'] ?? order['rejection_reason'],
       'mySubNote': mySection?['substitution_note'] ?? order['substitution_note'],
       'isMultiStore': isMultiStore,
+      'prescriptionImageUrl':
+          (mySection?['prescription_image_url'] ?? order['prescription_image_url'] ?? '').toString(),
     };
   }
 
@@ -718,7 +722,7 @@ class _MerchantHomeScreenState extends State<MerchantHomeScreen> with WidgetsBin
           final oid = ord['id']?.toString() ?? '';
           if (oid.isNotEmpty && !_knownOrderIds.contains(oid)) {
             final view = _extractMerchantOrderView(ord);
-            if (['pending_merchant', 'awaiting_quote', 'preparing'].contains(view['myStatus'])) {
+            if (['pending_merchant', 'awaiting_quote', 'awaiting_quote_approval', 'preparing'].contains(view['myStatus'])) {
               final myItems = view['myItems'] as List<Map<String, dynamic>>;
               final mySubtotal = (view['mySubtotal'] as num?)?.toDouble();
               _showNewOrderNotification(
@@ -822,6 +826,11 @@ class _MerchantHomeScreenState extends State<MerchantHomeScreen> with WidgetsBin
       }
     }
 
+    final isQuoteStage = myStatus == 'awaiting_quote' || myStatus == 'awaiting_quote_approval';
+    if (isQuoteStage && (quoteVal == null || quoteVal <= 0)) {
+      _snack('اكتب قيمة التسعيرة الأول قبل ما تبعتها للزبون', isError: true);
+      return;
+    }
     setState(() => _busyOrderId = orderId);
     try {
       final res = await widget.api.markOrderReady(
@@ -830,14 +839,19 @@ class _MerchantHomeScreenState extends State<MerchantHomeScreen> with WidgetsBin
         isFreeOrRxWithoutItems: isFreeWithoutItems,
         quoteSubtotal: quoteVal,
         isPharmacy: _isPharmacy,
+        action: isQuoteStage ? 'quote' : 'ready',
       );
       await _refreshOrders();
-      final cap = res['assigned_captain']?.toString();
-      _snack(
-        cap != null && cap.isNotEmpty
-            ? 'تم تأكيد جاهزية طلب متجرك وإسناده للطيار: $cap ✓'
-            : 'تم تأكيد جاهزية طلب متجرك ✓',
-      );
+      if (isQuoteStage) {
+        _snack('اتبعتت التسعيرة للزبون ✓ مستنيين يوافق أو يرفض، وتقدر تكلمه في الشات');
+      } else {
+        final cap = res['assigned_captain']?.toString();
+        _snack(
+          cap != null && cap.isNotEmpty
+              ? 'تم تأكيد جاهزية طلب متجرك وإسناده للطيار: $cap ✓'
+              : 'تم تأكيد جاهزية طلب متجرك ✓',
+        );
+      }
     } catch (e) {
       _snack(e.toString(), isError: true);
     } finally {
@@ -947,10 +961,81 @@ class _MerchantHomeScreenState extends State<MerchantHomeScreen> with WidgetsBin
     }
   }
 
+  void _showPrescriptionImage(String rawUrl) {
+    final url = MerchantApiClient.resolveMediaUrl(rawUrl);
+    if (url.isEmpty) {
+      _snack('صورة الروشتة مش موجودة على الطلب ده', isError: true);
+      return;
+    }
+    showDialog<void>(
+      context: context,
+      builder: (ctx) => Directionality(
+        textDirection: TextDirection.rtl,
+        child: Dialog(
+          insetPadding: const EdgeInsets.all(14),
+          shape: RoundedRectangleBorder(borderRadius: BorderRadius.circular(18)),
+          child: Column(
+            mainAxisSize: MainAxisSize.min,
+            children: [
+              Padding(
+                padding: const EdgeInsets.fromLTRB(16, 14, 8, 6),
+                child: Row(
+                  children: [
+                    const Expanded(
+                      child: Text(
+                        'صورة الروشتة المرفقة',
+                        style: TextStyle(fontSize: 15, fontWeight: FontWeight.w800),
+                      ),
+                    ),
+                    IconButton(
+                      icon: const Icon(Icons.close),
+                      onPressed: () => Navigator.pop(ctx),
+                    ),
+                  ],
+                ),
+              ),
+              Flexible(
+                child: InteractiveViewer(
+                  minScale: 0.8,
+                  maxScale: 5,
+                  child: Image.network(
+                    url,
+                    fit: BoxFit.contain,
+                    loadingBuilder: (_, child, progress) => progress == null
+                        ? child
+                        : const Padding(
+                            padding: EdgeInsets.all(40),
+                            child: CircularProgressIndicator(),
+                          ),
+                    errorBuilder: (_, __, ___) => const Padding(
+                      padding: EdgeInsets.all(32),
+                      child: Text(
+                        'الصورة ما اتحملتش، جرّب تاني أو افتح الطلب من جديد.',
+                        textAlign: TextAlign.center,
+                        style: TextStyle(fontWeight: FontWeight.w700),
+                      ),
+                    ),
+                  ),
+                ),
+              ),
+              const Padding(
+                padding: EdgeInsets.fromLTRB(16, 8, 16, 16),
+                child: Text(
+                  'كبّر الصورة بصوابعك عشان تقرأ الروشتة كويس.',
+                  style: TextStyle(fontSize: 12, color: Color(0xFF64748B)),
+                ),
+              ),
+            ],
+          ),
+        ),
+      ),
+    );
+  }
+
   Widget _buildOrdersTab() {
     final activeCount = _orders.where((o) {
       final st = _extractMerchantOrderView(o)['myStatus'];
-      return ['awaiting_quote', 'pending_merchant', 'preparing'].contains(st);
+      return ['awaiting_quote', 'awaiting_quote_approval', 'pending_merchant', 'preparing'].contains(st);
     }).length;
     final readyCount = _orders.where((o) {
       final st = _extractMerchantOrderView(o)['myStatus'];
@@ -959,7 +1044,7 @@ class _MerchantHomeScreenState extends State<MerchantHomeScreen> with WidgetsBin
 
     final filtered = _orders.where((o) {
       final st = _extractMerchantOrderView(o)['myStatus']?.toString() ?? '';
-      if (_orderFilter == 'active') return ['awaiting_quote', 'pending_merchant', 'preparing'].contains(st);
+      if (_orderFilter == 'active') return ['awaiting_quote', 'awaiting_quote_approval', 'pending_merchant', 'preparing'].contains(st);
       if (_orderFilter == 'ready') return ['ready_for_pickup', 'on_the_way'].contains(st);
       if (_orderFilter == 'delivered') return st == 'delivered';
       if (_orderFilter == 'cancelled') return st == 'cancelled';
@@ -1162,6 +1247,54 @@ class _MerchantHomeScreenState extends State<MerchantHomeScreen> with WidgetsBin
             const Divider(height: 16),
             _buildPaymentVerificationCard(order, mySubtotal),
             const SizedBox(height: 10),
+            if ((view['prescriptionImageUrl']?.toString().trim().isNotEmpty ?? false) ||
+                myStatus == 'awaiting_quote' ||
+                myStatus == 'awaiting_quote_approval' ||
+                myStatus == 'preparing') ...[
+              Row(
+                children: [
+                  if ((view['prescriptionImageUrl']?.toString().trim().isNotEmpty ?? false))
+                    Expanded(
+                      child: FilledButton.icon(
+                        style: FilledButton.styleFrom(
+                          backgroundColor: MerchantAppConfig.brandRed,
+                          padding: const EdgeInsets.symmetric(vertical: 12),
+                          shape: RoundedRectangleBorder(borderRadius: BorderRadius.circular(12)),
+                        ),
+                        onPressed: () => _showPrescriptionImage(view['prescriptionImageUrl'].toString()),
+                        icon: const Icon(Icons.image_outlined, size: 18),
+                        label: const Text('عرض صورة الروشتة', style: TextStyle(fontWeight: FontWeight.w800)),
+                      ),
+                    ),
+                  if ((view['prescriptionImageUrl']?.toString().trim().isNotEmpty ?? false))
+                    const SizedBox(width: 10),
+                  Expanded(
+                    child: OutlinedButton.icon(
+                      style: OutlinedButton.styleFrom(
+                        foregroundColor: MerchantAppConfig.brandSlate,
+                        side: const BorderSide(color: Color(0xFFCBD5E1)),
+                        padding: const EdgeInsets.symmetric(vertical: 12),
+                        shape: RoundedRectangleBorder(borderRadius: BorderRadius.circular(12)),
+                      ),
+                      onPressed: () {
+                        Navigator.of(context).push(
+                          MaterialPageRoute(
+                            builder: (_) => MerchantOrderChatScreen(
+                              api: widget.api,
+                              orderId: orderId,
+                              orderNumber: orderNum,
+                            ),
+                          ),
+                        );
+                      },
+                      icon: const Icon(Icons.chat_bubble_outline, size: 18),
+                      label: const Text('شات الزبون', style: TextStyle(fontWeight: FontWeight.w800)),
+                    ),
+                  ),
+                ],
+              ),
+              const SizedBox(height: 10),
+            ],
             if (myItems.isEmpty)
               Container(
                 padding: const EdgeInsets.all(10),
@@ -1259,7 +1392,7 @@ class _MerchantHomeScreenState extends State<MerchantHomeScreen> with WidgetsBin
                   ),
                 );
               }),
-            if (canAct && myStatus == 'awaiting_quote' && myItems.isEmpty) ...[
+            if (canAct && (myStatus == 'awaiting_quote' || myStatus == 'awaiting_quote_approval') && myItems.isEmpty) ...[
               const SizedBox(height: 10),
               TextField(
                 controller: _quoteControllers.putIfAbsent(
@@ -1430,7 +1563,11 @@ class _MerchantHomeScreenState extends State<MerchantHomeScreen> with WidgetsBin
                               )
                             : const Icon(Icons.check_circle_outline, size: 18),
                         label: Text(
-                          isBusy ? 'جاري التأكيد...' : 'الطلب جاهز',
+                          isBusy
+                              ? 'جاري التأكيد...'
+                              : (myStatus == 'awaiting_quote' || myStatus == 'awaiting_quote_approval')
+                                  ? 'ابعت التسعيرة للزبون'
+                                  : 'الطلب جاهز',
                           style: const TextStyle(fontWeight: FontWeight.w800),
                         ),
                       ),
