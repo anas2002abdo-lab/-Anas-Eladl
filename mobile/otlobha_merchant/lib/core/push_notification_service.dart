@@ -199,11 +199,23 @@ class MerchantPushNotificationService {
   final Set<String> _shownLocalIds = {};
   final Set<String> _shownServerNotifIds = {};
 
+  // حدث لحظي لصفحة «حساباتي»: لما توصل تسوية من الإدارة (نفس قناة
+  // وصول الأوردر) الصفحة تتحدث وقتها بس، من غير فحص دوري يستهلك المنصة.
+  final StreamController<void> _financeEvents = StreamController<void>.broadcast();
+  Stream<void> get financeEvents => _financeEvents.stream;
+
+  void _emitFinanceEventIfNeeded(Map<String, dynamic> data) {
+    if ((data['deep_link'] ?? '').toString().toLowerCase() == 'finance') {
+      _financeEvents.add(null);
+    }
+  }
+
   void Function(Map<String, dynamic> payload)? onNotificationTap;
   void Function(String title, String body, Map<String, dynamic> data)? onForegroundMessage;
   Map<String, dynamic>? _pendingTapPayload;
 
   void _dispatchTap(Map<String, dynamic> payload) {
+    _emitFinanceEventIfNeeded(payload);
     final cb = onNotificationTap;
     if (cb != null) {
       cb(payload);
@@ -507,6 +519,7 @@ class MerchantPushNotificationService {
             urgent: urgent != null,
           );
         }
+        _emitFinanceEventIfNeeded(Map<String, dynamic>.from(message.data));
         onForegroundMessage?.call(
           title.isEmpty ? 'طلب جديد لمتجرك!' : title,
           body,

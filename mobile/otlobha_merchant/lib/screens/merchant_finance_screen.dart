@@ -3,11 +3,13 @@ import 'dart:async';
 import 'package:flutter/material.dart';
 import '../core/api_client.dart';
 import '../core/config.dart';
+import '../core/push_notification_service.dart';
 
 // لوحة بيانات التاجر: اللي ليه واللي عليه — تقسيمة كروت شبه صفحة
 // إدارة المتاجر في الإدارة، لكن بألوان المنصة الأحمر والأصفر بس.
-// بتتحدث لحظيًا كل 10 ثواني، فأي تسوية تعملها الإدارة تظهر في
-// الملخص فوق على طول مش في جدول التسويات بس.
+// بتتحدث لحظيًا بالحدث بس: لما الإدارة تعمل تسوية، إشعارها يوصل
+// للتاجر في اللحظة شبه الأوردر، والصفحة تتحدث وقتها — من غير فحص
+// دوري يستهلك المنصة على الفاضي.
 class MerchantFinanceScreen extends StatefulWidget {
   final MerchantApiClient api;
   const MerchantFinanceScreen({super.key, required this.api});
@@ -21,21 +23,22 @@ class _MerchantFinanceScreenState extends State<MerchantFinanceScreen> {
   bool _loading = true;
   String? _error;
   Map<String, dynamic>? _data;
-  Timer? _refreshTimer;
+  StreamSubscription<void>? _financeSub;
 
   @override
   void initState() {
     super.initState();
     _load();
-    // Live update: settlement done by admin shows in the summary at once.
-    _refreshTimer = Timer.periodic(const Duration(seconds: 10), (_) {
-      if (mounted && !_loading) _load(silent: true);
+    // Event-driven only: a settlement push from admin refreshes the
+    // summary at that moment. No periodic polling.
+    _financeSub = MerchantPushNotificationService.instance.financeEvents.listen((_) {
+      if (mounted) _load(silent: true);
     });
   }
 
   @override
   void dispose() {
-    _refreshTimer?.cancel();
+    _financeSub?.cancel();
     super.dispose();
   }
 
