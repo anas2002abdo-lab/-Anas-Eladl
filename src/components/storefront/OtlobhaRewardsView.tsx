@@ -99,7 +99,7 @@ export const OtlobhaRewardsView: React.FC<OtlobhaRewardsViewProps> = ({
   const [disabled, setDisabled] = useState(false);
   const [errorMsg, setErrorMsg] = useState('');
   const [data, setData] = useState<any | null>(null);
-  const [activeTab, setActiveTab] = useState<'chests' | 'my_rewards' | 'history'>('chests');
+  const [activeTab, setActiveTab] = useState<'chests' | 'scratch' | 'my_rewards' | 'history'>('chests');
   const [selectedBoxId, setSelectedBoxId] = useState<string>('');
   const [stagePhase, setStagePhase] = useState<StagePhase>('smoke_intro');
   const [revealedOpening, setRevealedOpening] = useState<{
@@ -419,7 +419,6 @@ export const OtlobhaRewardsView: React.FC<OtlobhaRewardsViewProps> = ({
       </div>
 
       <RadarChallengeCard onAnswered={() => void loadRewards()} />
-      <ScratchCouponCard onKeysChanged={() => void loadRewards()} />
 
       {/* Navigation Tabs */}
       <div className="bg-white border-b border-slate-200 px-3 py-2 flex gap-2 sticky top-[61px] z-10">
@@ -433,6 +432,17 @@ export const OtlobhaRewardsView: React.FC<OtlobhaRewardsViewProps> = ({
         >
           <Gift className="w-4 h-4" />
           <span>الصناديق</span>
+        </button>
+        <button
+          onClick={() => setActiveTab('scratch')}
+          className={`flex-1 py-2 px-3 rounded-xl text-xs font-extrabold flex items-center justify-center gap-1.5 transition ${
+            activeTab === 'scratch'
+              ? 'bg-[#A92224] text-white shadow-sm'
+              : 'bg-slate-100 text-slate-600 hover:bg-slate-200/70'
+          }`}
+        >
+          <Ticket className="w-4 h-4" />
+          <span>كوبون الخدش</span>
         </button>
         <button
           onClick={() => setActiveTab('my_rewards')}
@@ -954,6 +964,13 @@ export const OtlobhaRewardsView: React.FC<OtlobhaRewardsViewProps> = ({
               <li>• لا تُحتسب مفاتيح على الطلبات الملغاة، وتُحفظ جوائزك مباشرة في قسم «مكافآتي» لاستخدامها في السلة.</li>
             </ul>
           </div>
+        </div>
+      )}
+
+      {/* TAB: SCRATCH COUPON («كوبون الخدش») — beside boxes and my rewards */}
+      {activeTab === 'scratch' && (
+        <div className="pb-3">
+          <ScratchCouponCard onKeysChanged={() => void loadRewards()} />
         </div>
       )}
 
