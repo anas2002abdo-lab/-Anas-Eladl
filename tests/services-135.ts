@@ -161,6 +161,29 @@ db.prepare("UPDATE home_service_requests SET offer_expires_at = datetime('now','
 r = await call('GET', '/api/home-services/requests', { auth: { id: 'cust_s135', role: 'customer', fullName: 'عميل' } });
 const after = r.payload.requests.find((x: any) => x.id === reqId);
 assert(after.status === 'pending' && !after.provider_id, 'expired offer leaves provider after 10 minutes');
+assert(after.rejected_provider_ids.includes(p1) && after.rejected_provider_ids.includes(p2),
+  'rejected/expired providers listed so شادي never re-offers to them');
+
+// Admin assignment (شادي via executor): same 10-minute offer + urgent
+// floating window + warranty snapshot as a customer-chosen provider.
+pushes.length = 0;
+r = await call('PATCH', '/api/admin/home-services/requests/:id/assign', {
+  params: { id: reqId }, auth: { id: 'gomaa', role: 'operations_manager', fullName: 'جمعة' },
+  body: { provider_id: p2 },
+});
+assert(r.status === 200 && r.payload.request.provider_id === p2, 'admin assigns provider');
+assert(r.payload.request.status === 'assigned' && r.payload.request.offer_expires_at,
+  'admin assignment opens the 10-minute offer');
+assert(new Date(r.payload.request.offer_expires_at).getTime() > Date.now(), 'offer deadline in the future');
+assert(r.payload.request.warranty_days === 30, 'warranty snapshot from assigned provider');
+assert(pushes.some((p) => p.urgentOrder && p.recipientId === p2), 'urgent floating alert on admin assignment');
+// Clearing the provider returns the request to pending with no offer.
+r = await call('PATCH', '/api/admin/home-services/requests/:id/assign', {
+  params: { id: reqId }, auth: { id: 'gomaa', role: 'operations_manager', fullName: 'جمعة' },
+  body: { provider_id: '' },
+});
+assert(r.payload.request.status === 'pending' && !r.payload.request.provider_id
+  && !r.payload.request.offer_expires_at, 'clearing provider clears the offer');
 
 // Contract edit: new version for new registrants, old snapshot untouched.
 r = await call('PUT', '/api/admin/home-services/contract', {

@@ -591,6 +591,7 @@ function serializeServiceRequestRow(
     voice_url: String(row.voice_url || ''),
     location_type: String(row.location_type || 'custom'),
     problem_address: String(row.problem_address || ''),
+    rejected_provider_ids: safeJsonArray<string>(row.rejected_provider_ids_json),
     offered_at: row.offered_at ? String(row.offered_at) : null,
     offer_expires_at: row.offer_expires_at ? String(row.offer_expires_at) : null,
     arrived_at: row.arrived_at ? String(row.arrived_at) : null,
@@ -2100,37 +2101,64 @@ export function registerHomeServicesRoutes(app: Express, deps: HomeServicesDeps 
     let nextProviderPhone = existing.provider_phone ? String(existing.provider_phone) : null;
     let nextStatus = body.status !== undefined ? String(body.status).trim() : String(existing.status);
     const nextAdminNotes = body.admin_notes !== undefined ? String(body.admin_notes).trim().slice(0, 500) : existing.admin_notes;
+    // Offer window (شادي/أنس assignment): a newly assigned provider gets
+    // the same 10 minutes to accept as a customer-chosen one; refusal or
+    // expiry then moves the request to the next provider automatically.
+    let nextOfferedAt: string | null = existing.offered_at ? String(existing.offered_at) : null;
+    let nextOfferExpiresAt: string | null = existing.offer_expires_at ? String(existing.offer_expires_at) : null;
+    let nextWarrantyDays = Number(existing.warranty_days || 0);
+    let providerChanged = false;
 
     if (body.provider_id !== undefined) {
       const pid = String(body.provider_id || '').trim();
       if (!pid) {
+        providerChanged = nextProviderId !== null;
         nextProviderId = null;
         nextProviderName = null;
         nextProviderPhone = null;
+        nextOfferedAt = null;
+        nextOfferExpiresAt = null;
         if (nextStatus === 'assigned') nextStatus = 'pending';
       } else {
         const prov = db
-          .prepare("SELECT id, display_name_ar, phone FROM service_providers WHERE id = ? AND approval_status = 'approved'")
-          .get(pid) as { id: string; display_name_ar: string; phone: string } | undefined;
+          .prepare("SELECT id, display_name_ar, phone, warranty_days FROM service_providers WHERE id = ? AND approval_status = 'approved'")
+          .get(pid) as { id: string; display_name_ar: string; phone: string; warranty_days: number } | undefined;
         if (!prov) {
           return res.status(400).json({ error: 'مقدم الخدمة المختار غير موجود أو غير معتمد بعد' });
         }
+        providerChanged = nextProviderId !== prov.id;
         nextProviderId = prov.id;
         nextProviderName = prov.display_name_ar;
         nextProviderPhone = prov.phone;
+        nextWarrantyDays = Number(prov.warranty_days || 0);
         if (nextStatus === 'pending') nextStatus = 'assigned';
+        if (providerChanged && nextStatus === 'assigned') {
+          const offeredAt = new Date();
+          nextOfferedAt = offeredAt.toISOString();
+          nextOfferExpiresAt = new Date(offeredAt.getTime() + 10 * 60 * 1000).toISOString();
+        }
       }
     }
 
     if (!VALID_REQUEST_STATUSES.has(nextStatus)) {
       return res.status(400).json({ error: 'حالة الطلب غير صالحة' });
     }
+    if (nextStatus !== 'assigned') {
+      nextOfferedAt = null;
+      nextOfferExpiresAt = null;
+    }
 
     db.prepare(`
       UPDATE home_service_requests
-      SET provider_id = ?, provider_name = ?, provider_phone = ?, status = ?, admin_notes = ?, updated_at = datetime('now')
+      SET provider_id = ?, provider_name = ?, provider_phone = ?, status = ?, admin_notes = ?,
+          offered_at = ?, offer_expires_at = ?, warranty_days = ?,
+          quoted_price = CASE WHEN ? THEN NULL ELSE quoted_price END,
+          price_status = CASE WHEN ? THEN '' ELSE price_status END,
+          updated_at = datetime('now')
       WHERE id = ?
-    `).run(nextProviderId, nextProviderName, nextProviderPhone, nextStatus, nextAdminNotes ?? null, id);
+    `).run(nextProviderId, nextProviderName, nextProviderPhone, nextStatus, nextAdminNotes ?? null,
+      nextOfferedAt, nextOfferExpiresAt, nextWarrantyDays,
+      providerChanged ? 1 : 0, providerChanged ? 1 : 0, id);
 
     deps.recordAuditLog?.({
       actor_name: auth.fullName,
@@ -2141,14 +2169,23 @@ export function registerHomeServicesRoutes(app: Express, deps: HomeServicesDeps 
       details: `تحديث إسناد طلب الخدمة #${String(existing.request_number)} — الفني: ${nextProviderName || 'غير مسند'} — الحالة: ${nextStatus}`,
     });
 
-    if (nextProviderId) {
+    if (nextProviderId && providerChanged && nextStatus === 'assigned') {
       deps.enqueueSystemPushNotification?.({
         targetApp: 'merchant',
         recipientId: nextProviderId,
-        titleAr: `تم إسناد طلب خدمة #${String(existing.request_number)} لك`,
-        bodyAr: `${String(existing.category_name_ar)} — ${String(existing.address)}`,
+        titleAr: `طلب خدمة جديد #${String(existing.request_number)}`,
+        bodyAr: `${String(existing.service_name_ar || existing.category_name_ar)} — ${String(existing.address)}`,
         category: 'operational',
         deepLink: 'service_provider_requests',
+        orderId: id,
+        urgentOrder: true,
+        extraData: {
+          order_number: String(existing.request_number),
+          zone_name: String(existing.address),
+          items_count: '',
+          payment_method: String(existing.service_name_ar || existing.category_name_ar),
+          service_request_id: id,
+        },
       });
       notifyServiceProviderRequestWhatsApp({
         providerId: nextProviderId,
