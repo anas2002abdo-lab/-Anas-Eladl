@@ -462,6 +462,51 @@ export function initHomeServicesTables() {
     }
   }
 
+  // SRV-17375 correction (أنس decision 2026-12-22): the provider's
+  // three warnings all came from one incident — two messages a second
+  // apart counted separately before incident grouping existed, then
+  // the same incident was enforced again after an executor restart.
+  // Collapse them to the single first warning, once, and renumber any
+  // later warnings for the same offender so the counter stays honest.
+  // The suspension itself stands; only the duplicated count is fixed.
+  const srv17375Corrected = db.prepare(
+    "SELECT value FROM home_services_settings WHERE key = 'srv17375_provider_warning_corrected_v1'"
+  ).get() as { value: string } | undefined;
+  if (!srv17375Corrected) {
+    const incidentReq = db.prepare(
+      "SELECT id, provider_id, provider_phone FROM home_service_requests WHERE request_number = 'SRV-17375'"
+    ).get() as Record<string, any> | undefined;
+    if (incidentReq?.provider_id) {
+      const providerId = String(incidentReq.provider_id);
+      const incidentWarnings = db.prepare(
+        `SELECT id FROM chat_moderation_warnings
+         WHERE request_id = ? AND offender_role = 'service_provider' AND offender_id = ?
+         ORDER BY created_at ASC, rowid ASC`
+      ).all(String(incidentReq.id), providerId) as Array<{ id: string }>;
+      if (incidentWarnings.length > 1) {
+        const phoneNormalized = normalizePhoneForBan(incidentReq.provider_phone);
+        const correctTx = db.transaction(() => {
+          const deleteWarning = db.prepare('DELETE FROM chat_moderation_warnings WHERE id = ?');
+          for (const extra of incidentWarnings.slice(1)) deleteWarning.run(extra.id);
+          const remaining = db.prepare(
+            `SELECT id FROM chat_moderation_warnings
+             WHERE offender_role = 'service_provider'
+               AND (offender_id = ? OR (? != '' AND phone_normalized = ?))
+             ORDER BY created_at ASC, rowid ASC`
+          ).all(providerId, phoneNormalized, phoneNormalized) as Array<{ id: string }>;
+          const renumber = db.prepare(
+            'UPDATE chat_moderation_warnings SET warning_number = ? WHERE id = ?'
+          );
+          remaining.forEach((warning, index) => renumber.run(index + 1, warning.id));
+        });
+        correctTx();
+      }
+      db.prepare(
+        "INSERT OR REPLACE INTO home_services_settings (key, value) VALUES ('srv17375_provider_warning_corrected_v1', '1')"
+      ).run();
+    }
+  }
+
   const contractRow = db.prepare("SELECT value FROM home_services_settings WHERE key = 'contract_text'").get() as { value: string } | undefined;
   if (!contractRow) {
     db.prepare("INSERT INTO home_services_settings (key, value) VALUES ('contract_text', ?), ('contract_version', '1')").run(DEFAULT_PROVIDER_CONTRACT);
@@ -634,6 +679,19 @@ export function serializeServiceProviderRow(
     base.tracking_code = String(row.tracking_code || '');
     base.contract_version = Number(row.contract_version || 0);
     base.contract_accepted_at = row.contract_accepted_at ? String(row.contract_accepted_at) : null;
+    // Durable chat-moderation warning count, visible to admin so a
+    // corrected counter can be verified live (SRV-17375).
+    try {
+      const phoneNormalized = normalizePhoneForBan(row.phone);
+      const warningCount = db.prepare(
+        `SELECT COUNT(*) c FROM chat_moderation_warnings
+         WHERE offender_role = 'service_provider'
+           AND (offender_id = ? OR (? != '' AND phone_normalized = ?))`
+      ).get(String(row.id), phoneNormalized, phoneNormalized) as { c: number };
+      base.chat_warning_count = Number(warningCount.c || 0);
+    } catch {
+      base.chat_warning_count = 0;
+    }
   }
 
   return base;

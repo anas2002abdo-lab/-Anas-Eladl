@@ -362,5 +362,32 @@ r = await call('GET', '/api/service-provider/support/messages', {
 });
 assert(r.payload.messages.length === 0, 'provider cannot see another provider thread');
 
+// SRV-17375 correction (أنس decision): three warnings from one
+// incident collapse to one on init, once, and the admin provider
+// list exposes the corrected count for live verification.
+db.prepare("UPDATE home_service_requests SET request_number = 'SRV-17375' WHERE id = ?").run(modReq);
+const insertWarning = db.prepare(`
+  INSERT INTO chat_moderation_warnings
+    (id, offender_role, offender_id, phone_normalized, request_id, message_id, category, evidence, warning_number, action)
+  VALUES (?, 'service_provider', ?, '', ?, ?, 'خروج برا المنصة أو تواصل خارجي', 'dup', ?, 'provider_suspended')`);
+insertWarning.run('cmw_dup2', p2, modReq, 'mod_m5', 2);
+insertWarning.run('cmw_dup3', p2, modReq, 'mod_m6', 3);
+db.prepare("DELETE FROM home_services_settings WHERE key = 'srv17375_provider_warning_corrected_v1'").run();
+initHomeServicesTables();
+const correctedWarnings = db.prepare(
+  "SELECT warning_number FROM chat_moderation_warnings WHERE offender_role='service_provider' AND offender_id=? ORDER BY created_at ASC, rowid ASC"
+).all(p2) as any[];
+assert(correctedWarnings.length === provWarningsAfter
+  && correctedWarnings.every((w, i) => Number(w.warning_number) === i + 1),
+  `SRV-17375 duplicated warnings collapsed to one incident (${JSON.stringify(correctedWarnings)})`);
+initHomeServicesTables();
+const correctedAgain = (db.prepare(
+  "SELECT COUNT(*) c FROM chat_moderation_warnings WHERE offender_role='service_provider' AND offender_id=?").get(p2) as any).c;
+assert(correctedAgain === provWarningsAfter, 'warning correction runs once only');
+r = await call('GET', '/api/admin/home-services/providers', { auth: adminAuth, query: { status: 'all' } });
+const p2Row = r.payload.providers.find((x: any) => x.id === p2);
+assert(p2Row && Number(p2Row.chat_warning_count) === provWarningsAfter,
+  `admin provider list exposes corrected warning count (${JSON.stringify(p2Row?.chat_warning_count)})`);
+
 console.log('services-135: ALL PASS');
 process.exit(0);
