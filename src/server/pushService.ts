@@ -1303,14 +1303,21 @@ export async function createAndSendNotification(params: {
  */
 export function enqueueSystemPushNotification(
   params: Parameters<typeof createAndSendNotification>[0]
-): void {
-  const task = createAndSendNotification(params).catch((err) => {
-    console.error('[FCM] System event push error:', err instanceof Error ? err.message : err);
-  });
+): Promise<void> {
+  const task = createAndSendNotification(params).then(
+    () => undefined,
+    (err) => {
+      console.error('[FCM] System event push error:', err instanceof Error ? err.message : err);
+    }
+  );
   pendingPushPromises.add(task);
   task.finally(() => {
     pendingPushPromises.delete(task);
   });
+  // Returned so enforcement can await the notice actually being
+  // created instead of answering before it exists (SRV-17375: the
+  // innocent customer never received the neutral cancellation).
+  return task;
 }
 
 export interface VerifiedGoogleIdentity {

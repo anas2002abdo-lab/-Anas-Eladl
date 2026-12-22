@@ -2006,7 +2006,7 @@ export function registerHomeServicesRoutes(app: Express, deps: HomeServicesDeps 
     '/api/admin/home-services/requests/:id/chat-moderation/enforce',
     requireAuth,
     requireRole(...ALL_ADMIN_ROLES),
-    (req: Request, res: Response) => {
+    async (req: Request, res: Response) => {
       const auth = req.auth!;
       const id = String(req.params.id || '').trim();
       const offenderRole = String(req.body?.offender_role || '').trim();
@@ -2039,6 +2039,29 @@ export function registerHomeServicesRoutes(app: Express, deps: HomeServicesDeps 
           ok: true, already_enforced: true,
           warning_number: Number(existing.warning_number || 1),
           action: String(existing.action || 'warning'),
+          request_status: String(row.status || ''),
+        });
+      }
+      // One incident, one warning (SRV-17375: two provider messages
+      // a second apart counted as warnings 1 and 2). A message that
+      // already existed before the first enforcement on this
+      // request/offender belongs to that same incident; a message
+      // sent after enforcement is a new violation and counts.
+      const offenderIdForIncident = offenderRole === 'customer'
+        ? String(row.customer_id || '')
+        : String(row.provider_id || '');
+      const incident = offenderIdForIncident ? db.prepare(
+        `SELECT * FROM chat_moderation_warnings
+         WHERE request_id = ? AND offender_role = ? AND offender_id = ?
+         ORDER BY created_at DESC LIMIT 1`
+      ).get(id, offenderRole, offenderIdForIncident) as Record<string, any> | undefined : undefined;
+      const msgAt = String(msg.created_at || '').replace('T', ' ');
+      const incidentAt = String(incident?.created_at || '').replace('T', ' ');
+      if (incident && msgAt && incidentAt && msgAt < incidentAt) {
+        return res.json({
+          ok: true, already_enforced: true, incident_grouped: true,
+          warning_number: Number(incident.warning_number || 1),
+          action: String(incident.action || 'warning'),
           request_status: String(row.status || ''),
         });
       }
@@ -2107,11 +2130,21 @@ export function registerHomeServicesRoutes(app: Express, deps: HomeServicesDeps 
       });
       enforceTx();
 
-      // Firm, respectful notices. The offender hears the consequence and
-      // the next one; the other party only hears the request is cancelled.
+      // Firm, respectful notices. Awaited below so the neutral
+      // cancellation notice to the innocent party actually exists
+      // before we answer (SRV-17375: it never arrived).
+      const notices: Promise<unknown>[] = [];
+      const notify = (payload: any) => {
+        const sent = deps.enqueueSystemPushNotification?.(payload);
+        if (sent && typeof (sent as any).then === 'function') {
+          notices.push(Promise.resolve(sent as any).catch(() => undefined));
+        }
+      };
+      // The offender hears the consequence and the next one; the
+      // other party only hears the request is cancelled.
       const firmLine = 'التعامل عندنا له حدود واضحة، وتجاوزها له نتيجة مباشرة من غير تهاون.';
       if (offenderRole === 'customer') {
-        deps.enqueueSystemPushNotification?.({
+        notify({
           targetApp: 'customer', recipientId: offenderId,
           titleAr: action === 'account_deleted_phone_banned'
             ? 'تم مسح حسابك وحظر رقم هاتفك'
@@ -2121,8 +2154,8 @@ export function registerHomeServicesRoutes(app: Express, deps: HomeServicesDeps 
             : `رصدنا مخالفة (${category}) في شات طلب #${requestNumber} واتلغى الطلب فورًا. ده التحذير ${warningNumber}؛ ${warningNumber === 1 ? 'لو اتكررت هيبقى تحذير تاني، والتالتة مسح حساب وحظر هاتف' : 'المخالفة الجاية هي التالتة: مسح حساب وحظر رقم الهاتف من المنصة'}. ممنوع تبادل الأرقام أو المغازلات أو قلة الأدب أو أي كلام خارج الخدمة. ${firmLine}`,
           category: 'compliance', deepLink: 'service_requests', orderId: id,
         });
-        if (row.provider_id && wasActive) {
-          deps.enqueueSystemPushNotification?.({
+        if (row.provider_id) {
+          notify({
             targetApp: 'merchant', recipientId: String(row.provider_id),
             titleAr: `اتلغى طلب الخدمة #${requestNumber}`,
             bodyAr: 'اتلغى الطلب بقرار إدارة بسبب مخالفة قواعد الشات من الطرف الآخر. شكرًا لالتزامك.',
@@ -2130,14 +2163,14 @@ export function registerHomeServicesRoutes(app: Express, deps: HomeServicesDeps 
           });
         }
       } else {
-        deps.enqueueSystemPushNotification?.({
+        notify({
           targetApp: 'merchant', recipientId: offenderId,
           titleAr: 'تم إيقاف حسابك — مخالفة في شات الخدمة',
           bodyAr: `رصدنا مخالفة (${category}) في شات طلب #${requestNumber}، واتلغى الطلب واتوقف حسابك فورًا. توجه إلى مقر اطلبها فورًا لمراجعة الإيقاف، وإلا سيتم اتخاذ إجراء قانوني. ممنوع تبادل الأرقام أو المغازلات أو قلة الأدب أو أي كلام خارج الخدمة. ${firmLine}`,
           category: 'compliance', deepLink: 'service_provider_requests', orderId: id,
         });
-        if (row.customer_id && wasActive) {
-          deps.enqueueSystemPushNotification?.({
+        if (row.customer_id) {
+          notify({
             targetApp: 'customer', recipientId: String(row.customer_id),
             titleAr: `اتلغى طلب الخدمة #${requestNumber}`,
             bodyAr: 'اتلغى الطلب بقرار إدارة بسبب مخالفة مقدم الخدمة لقواعد الشات، وتم إيقاف حسابه. تقدر تطلب فني تاني من التطبيق، وإحنا تحت أمر حضرتك.',
@@ -2145,6 +2178,8 @@ export function registerHomeServicesRoutes(app: Express, deps: HomeServicesDeps 
           });
         }
       }
+
+      await Promise.allSettled(notices);
 
       deps.recordAuditLog?.({
         actor_name: auth.fullName,

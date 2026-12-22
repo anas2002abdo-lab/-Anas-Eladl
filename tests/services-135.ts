@@ -236,9 +236,14 @@ r = await call('POST', '/api/home-services/requests', {
 assert(r.status === 201, `moderation request created (${JSON.stringify(r.payload)})`);
 const modReq = r.payload.request.id;
 const adminAuth = { id: 'gomaa', role: 'operations_manager', fullName: 'جمعة' };
-function insertMsg(id: string, role: string, senderId: string, body: string) {
-  db.prepare(`INSERT INTO home_service_messages (id, request_id, sender_role, sender_id, sender_name, type, body)
-    VALUES (?, ?, ?, ?, ?, 'text', ?)`).run(id, modReq, role, senderId, role, body);
+function insertMsg(id: string, role: string, senderId: string, body: string, createdAt?: string) {
+  if (createdAt) {
+    db.prepare(`INSERT INTO home_service_messages (id, request_id, sender_role, sender_id, sender_name, type, body, created_at)
+      VALUES (?, ?, ?, ?, ?, 'text', ?, ?)`).run(id, modReq, role, senderId, role, body, createdAt);
+  } else {
+    db.prepare(`INSERT INTO home_service_messages (id, request_id, sender_role, sender_id, sender_name, type, body)
+      VALUES (?, ?, ?, ?, ?, 'text', ?)`).run(id, modReq, role, senderId, role, body);
+  }
 }
 pushes.length = 0;
 insertMsg('mod_m1', 'customer', 'cust_mod', 'ابعت رقمك وكلمني واتساب');
@@ -300,6 +305,24 @@ assert(provRow.approval_status === 'suspended' && Number(provRow.is_available) =
 assert(!loadLiveActor(p2, 'service_provider'), 'suspended provider has no live session');
 assert(pushes.some((x) => x.targetApp === 'merchant' && x.recipientId === p2
   && String(x.bodyAr).includes('توجه إلى مقر اطلبها فورًا')), 'provider told to head to HQ');
+// SRV-17375: the innocent customer hears the neutral cancellation.
+assert(pushes.some((x) => x.targetApp === 'customer' && x.recipientId === 'cust_mod'
+  && String(x.titleAr).includes('اتلغى طلب الخدمة')
+  && String(x.bodyAr).includes('إحنا تحت أمر حضرتك')), 'innocent customer gets neutral cancellation notice');
+// SRV-17375: a second offending message from the same incident
+// (already in the chat before enforcement) is ONE warning, not two.
+insertMsg('mod_m5', 'service_provider', p2, 'والغي العملية من هنا', '2020-01-01 00:00:00');
+const provWarningsBefore = (db.prepare(
+  "SELECT COUNT(*) c FROM chat_moderation_warnings WHERE offender_role='service_provider' AND offender_id=?").get(p2) as any).c;
+r = await call('POST', '/api/admin/home-services/requests/:id/chat-moderation/enforce', {
+  params: { id: modReq }, auth: adminAuth,
+  body: { offender_role: 'service_provider', message_id: 'mod_m5', category: 'خروج برا المنصة أو تواصل خارجي' },
+});
+assert(r.payload.already_enforced === true && r.payload.incident_grouped === true
+  && r.payload.warning_number === 1, `same incident grouped into one warning (${JSON.stringify(r.payload)})`);
+const provWarningsAfter = (db.prepare(
+  "SELECT COUNT(*) c FROM chat_moderation_warnings WHERE offender_role='service_provider' AND offender_id=?").get(p2) as any).c;
+assert(provWarningsAfter === provWarningsBefore, 'incident grouping does not recount');
 
 console.log('services-135: ALL PASS');
 process.exit(0);
