@@ -7,6 +7,7 @@ import 'package:url_launcher/url_launcher.dart';
 import '../core/safe_camera_picker.dart';
 import '../widgets/service_catalog_picker.dart';
 import '../widgets/voice_message_player.dart';
+import 'provider_support_screen.dart';
 import 'service_request_chat_screen.dart';
 
 class ServiceProviderHomeScreen extends StatefulWidget {
@@ -31,6 +32,8 @@ class _ServiceProviderHomeScreenState extends State<ServiceProviderHomeScreen> w
   late TabController _tabs;
   late Map<String, dynamic> _profile;
   List<Map<String, dynamic>> _requests = [];
+  int _unreadNotifications = 0;
+  int _unreadSupport = 0;
   bool _loading = true;
   bool _savingProfile = false;
 
@@ -122,6 +125,8 @@ class _ServiceProviderHomeScreenState extends State<ServiceProviderHomeScreen> w
         widget.api.fetchMyServiceProviderProfile(),
         widget.api.fetchMyServiceProviderRequests(),
         widget.api.fetchHomeServicesCatalogAll().catchError((_) => <String, dynamic>{}),
+        widget.api.fetchNotifications().catchError((_) => <Map<String, dynamic>>[]),
+        widget.api.fetchProviderSupportMessages().catchError((_) => <Map<String, dynamic>>[]),
       ]);
       if (!mounted) return;
       final freshProfile = results[0] as Map<String, dynamic>;
@@ -148,6 +153,16 @@ class _ServiceProviderHomeScreenState extends State<ServiceProviderHomeScreen> w
           _services = (catalog['services'] as List).cast<Map<String, dynamic>>();
         }
         _requests = freshReqs;
+        final notifs = results[3] as List<Map<String, dynamic>>;
+        _unreadNotifications =
+            notifs.where((e) => e['is_read'] != true && e['is_read'] != 1).length;
+        final support = results[4] as List<Map<String, dynamic>>;
+        _unreadSupport = support
+            .where((e) =>
+                e['sender_role'] == 'admin' &&
+                e['is_read_by_provider'] != true &&
+                e['is_read_by_provider'] != 1)
+            .length;
         _loading = false;
       });
     } catch (_) {
@@ -539,6 +554,74 @@ class _ServiceProviderHomeScreenState extends State<ServiceProviderHomeScreen> w
         backgroundColor: const Color(0xFF0F766E),
         foregroundColor: Colors.white,
         actions: [
+          Stack(
+            alignment: Alignment.center,
+            children: [
+              IconButton(
+                tooltip: 'الإشعارات',
+                onPressed: () async {
+                  await Navigator.push(
+                    context,
+                    MaterialPageRoute(
+                      builder: (_) => ProviderNotificationsScreen(api: widget.api),
+                    ),
+                  );
+                  _loadAll();
+                },
+                icon: const Icon(Icons.notifications_outlined),
+              ),
+              if (_unreadNotifications > 0)
+                Positioned(
+                  top: 8,
+                  right: 8,
+                  child: Container(
+                    padding: const EdgeInsets.symmetric(horizontal: 5, vertical: 1.5),
+                    decoration: BoxDecoration(
+                      color: const Color(0xFFDC2626),
+                      borderRadius: BorderRadius.circular(10),
+                    ),
+                    child: Text(
+                      _unreadNotifications > 99 ? '99+' : '$_unreadNotifications',
+                      style: const TextStyle(color: Colors.white, fontSize: 10, fontWeight: FontWeight.w800),
+                    ),
+                  ),
+                ),
+            ],
+          ),
+          Stack(
+            alignment: Alignment.center,
+            children: [
+              IconButton(
+                tooltip: 'دعم الإدارة',
+                onPressed: () async {
+                  await Navigator.push(
+                    context,
+                    MaterialPageRoute(
+                      builder: (_) => ProviderSupportScreen(api: widget.api),
+                    ),
+                  );
+                  _loadAll();
+                },
+                icon: const Icon(Icons.support_agent_rounded),
+              ),
+              if (_unreadSupport > 0)
+                Positioned(
+                  top: 8,
+                  right: 8,
+                  child: Container(
+                    padding: const EdgeInsets.symmetric(horizontal: 5, vertical: 1.5),
+                    decoration: BoxDecoration(
+                      color: const Color(0xFFDC2626),
+                      borderRadius: BorderRadius.circular(10),
+                    ),
+                    child: Text(
+                      _unreadSupport > 99 ? '99+' : '$_unreadSupport',
+                      style: const TextStyle(color: Colors.white, fontSize: 10, fontWeight: FontWeight.w800),
+                    ),
+                  ),
+                ),
+            ],
+          ),
           IconButton(onPressed: _loadAll, icon: const Icon(Icons.refresh)),
           IconButton(onPressed: widget.onLogout, icon: const Icon(Icons.logout)),
         ],

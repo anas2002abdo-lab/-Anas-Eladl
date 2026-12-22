@@ -1721,6 +1721,18 @@ export function initDatabase(): void {
       source_customer_id TEXT NOT NULL DEFAULT '',
       created_at TEXT NOT NULL DEFAULT (datetime('now'))
     );
+    CREATE TABLE IF NOT EXISTS provider_support_messages (
+      id TEXT PRIMARY KEY,
+      provider_id TEXT NOT NULL,
+      sender_role TEXT NOT NULL,
+      sender_name TEXT NOT NULL DEFAULT '',
+      body TEXT NOT NULL DEFAULT '',
+      is_read_by_admin INTEGER NOT NULL DEFAULT 0,
+      is_read_by_provider INTEGER NOT NULL DEFAULT 0,
+      created_at TEXT NOT NULL DEFAULT (datetime('now'))
+    );
+    CREATE INDEX IF NOT EXISTS idx_provider_support_provider
+      ON provider_support_messages(provider_id, created_at);
   `);
   const bannedPhoneExpr = (col: string) => `CASE
       WHEN REPLACE(REPLACE(REPLACE(REPLACE(REPLACE(COALESCE(${col}, ''), ' ', ''), '-', ''), '(', ''), ')', ''), '+', '') LIKE '0020%'

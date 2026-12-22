@@ -11876,7 +11876,7 @@ app.get('/api/mobile/notifications', requireAuth, (req, res) => {
     });
   }
   const isAdmin = isAdminAuth(auth);
-  const appName = isAdmin ? String(req.query.app || 'admin') : auth.role;
+  const appName = isAdmin ? String(req.query.app || 'admin') : auth.role === 'service_provider' ? 'merchant' : auth.role;
   const recipientId = isAdmin
     ? req.query.recipient_id
       ? String(req.query.recipient_id)
@@ -11908,7 +11908,9 @@ app.patch('/api/mobile/notifications/read-all', requireAuth, (req, res) => {
   const isAdmin = isAdminAuth(auth);
   const appName = isAdmin
     ? String(req.body?.app || req.query.app || 'customer')
-    : auth.role;
+    : auth.role === 'service_provider'
+      ? 'merchant'
+      : auth.role;
   const recipientId = isAdmin
     ? String(req.body?.recipient_id || req.query.recipient_id || '')
     : auth.id;
@@ -11975,7 +11977,8 @@ app.patch('/api/mobile/notifications/:id/read', requireAuth, (req, res) => {
     if (notif.recipient_id && String(notif.recipient_id) !== auth.id) {
       return res.status(403).json({ error: 'غير مصرح لك بتعديل هذا الإشعار' });
     }
-    if (notif.target_app && String(notif.target_app) !== 'all' && String(notif.target_app) !== auth.role) {
+    const notifApp = auth.role === 'service_provider' ? 'merchant' : auth.role;
+    if (notif.target_app && String(notif.target_app) !== 'all' && String(notif.target_app) !== notifApp) {
       return res.status(403).json({ error: 'غير مصرح لك بتعديل هذا الإشعار' });
     }
   }

@@ -421,6 +421,18 @@ export function initHomeServicesTables() {
       source_customer_id TEXT NOT NULL DEFAULT '',
       created_at TEXT NOT NULL DEFAULT (datetime('now'))
     );
+    CREATE TABLE IF NOT EXISTS provider_support_messages (
+      id TEXT PRIMARY KEY,
+      provider_id TEXT NOT NULL,
+      sender_role TEXT NOT NULL,
+      sender_name TEXT NOT NULL DEFAULT '',
+      body TEXT NOT NULL DEFAULT '',
+      is_read_by_admin INTEGER NOT NULL DEFAULT 0,
+      is_read_by_provider INTEGER NOT NULL DEFAULT 0,
+      created_at TEXT NOT NULL DEFAULT (datetime('now'))
+    );
+    CREATE INDEX IF NOT EXISTS idx_provider_support_provider
+      ON provider_support_messages(provider_id, created_at);
   `);
   // The SRV-35068 incident (2026-12-22) was enforced manually before this
   // system existed: request cancelled, customer warned (warning #1),
@@ -2198,6 +2210,110 @@ export function registerHomeServicesRoutes(app: Express, deps: HomeServicesDeps 
       });
     }
   );
+
+
+  // Provider support channel (أنس 2026-12-22): one direct thread
+  // between إدارة اطلبها and each craftsman/provider, separate from
+  // the customer chat on a request. Shady watches it from the
+  // executor; admin replies from the dashboard services section.
+  app.get('/api/service-provider/support/messages', requireAuth, requireRole('service_provider'), (req: Request, res: Response) => {
+    const auth = req.auth!;
+    const messages = db.prepare(
+      'SELECT * FROM provider_support_messages WHERE provider_id = ? ORDER BY created_at ASC, rowid ASC LIMIT 300'
+    ).all(auth.id);
+    db.prepare(
+      "UPDATE provider_support_messages SET is_read_by_provider = 1 WHERE provider_id = ? AND sender_role = 'admin'"
+    ).run(auth.id);
+    return res.json({ ok: true, messages });
+  });
+
+  app.post('/api/service-provider/support/messages', requireAuth, requireRole('service_provider'), (req: Request, res: Response) => {
+    const auth = req.auth!;
+    const body = String(req.body?.body || '').trim().slice(0, 2000);
+    if (!body) return res.status(400).json({ error: 'اكتب رسالتك للإدارة الأول' });
+    const provider = db.prepare(
+      'SELECT display_name_ar, full_name FROM service_providers WHERE id = ?'
+    ).get(auth.id) as Record<string, any> | undefined;
+    const name = String(provider?.display_name_ar || provider?.full_name || auth.fullName || 'مقدم خدمة');
+    const id = uid('psm');
+    db.prepare(
+      `INSERT INTO provider_support_messages
+         (id, provider_id, sender_role, sender_name, body, is_read_by_provider)
+       VALUES (?, ?, 'service_provider', ?, ?, 1)`
+    ).run(id, auth.id, name, body);
+    deps.enqueueSystemPushNotification?.({
+      targetApp: 'admin', recipientId: null,
+      titleAr: `رسالة دعم من الصنايعي ${name}`,
+      bodyAr: body.slice(0, 140),
+      category: 'operational', deepLink: 'provider_support',
+      extraData: { provider_id: String(auth.id) },
+    });
+    const message = db.prepare('SELECT * FROM provider_support_messages WHERE id = ?').get(id);
+    return res.status(201).json({ ok: true, message });
+  });
+
+  app.get('/api/admin/home-services/provider-support/threads', requireAuth, requireRole(...ALL_ADMIN_ROLES), (_req: Request, res: Response) => {
+    const threads = db.prepare(
+      `SELECT p.id AS provider_id, p.display_name_ar, p.full_name, p.phone,
+              p.approval_status,
+              (SELECT COUNT(*) FROM provider_support_messages m
+                WHERE m.provider_id = p.id AND m.sender_role = 'service_provider'
+                  AND m.is_read_by_admin = 0) AS unread_count,
+              (SELECT m.body FROM provider_support_messages m
+                WHERE m.provider_id = p.id
+                ORDER BY m.created_at DESC, m.rowid DESC LIMIT 1) AS last_body,
+              (SELECT m.sender_role FROM provider_support_messages m
+                WHERE m.provider_id = p.id
+                ORDER BY m.created_at DESC, m.rowid DESC LIMIT 1) AS last_sender_role,
+              (SELECT m.created_at FROM provider_support_messages m
+                WHERE m.provider_id = p.id
+                ORDER BY m.created_at DESC, m.rowid DESC LIMIT 1) AS last_at
+       FROM service_providers p
+       WHERE EXISTS (SELECT 1 FROM provider_support_messages m WHERE m.provider_id = p.id)
+       ORDER BY last_at DESC`
+    ).all();
+    return res.json({ ok: true, threads });
+  });
+
+  app.get('/api/admin/home-services/provider-support/:providerId/messages', requireAuth, requireRole(...ALL_ADMIN_ROLES), (req: Request, res: Response) => {
+    const providerId = String(req.params.providerId || '').trim();
+    const provider = db.prepare(
+      'SELECT id, display_name_ar, full_name, phone, approval_status FROM service_providers WHERE id = ?'
+    ).get(providerId) as Record<string, any> | undefined;
+    if (!provider) return res.status(404).json({ error: 'مقدم الخدمة غير موجود' });
+    const messages = db.prepare(
+      'SELECT * FROM provider_support_messages WHERE provider_id = ? ORDER BY created_at ASC, rowid ASC LIMIT 300'
+    ).all(providerId);
+    db.prepare(
+      "UPDATE provider_support_messages SET is_read_by_admin = 1 WHERE provider_id = ? AND sender_role = 'service_provider'"
+    ).run(providerId);
+    return res.json({ ok: true, provider, messages });
+  });
+
+  app.post('/api/admin/home-services/provider-support/:providerId/messages', requireAuth, requireRole(...ALL_ADMIN_ROLES), (req: Request, res: Response) => {
+    const auth = req.auth!;
+    const providerId = String(req.params.providerId || '').trim();
+    const body = String(req.body?.body || '').trim().slice(0, 2000);
+    if (!body) return res.status(400).json({ error: 'اكتب الرد الأول' });
+    const provider = db.prepare(
+      'SELECT id, display_name_ar, full_name FROM service_providers WHERE id = ?'
+    ).get(providerId) as Record<string, any> | undefined;
+    if (!provider) return res.status(404).json({ error: 'مقدم الخدمة غير موجود' });
+    const id = uid('psm');
+    db.prepare(
+      `INSERT INTO provider_support_messages
+         (id, provider_id, sender_role, sender_name, body, is_read_by_admin)
+       VALUES (?, ?, 'admin', ?, ?, 1)`
+    ).run(id, providerId, `إدارة اطلبها (${auth.fullName})`, body);
+    deps.enqueueSystemPushNotification?.({
+      targetApp: 'merchant', recipientId: providerId,
+      titleAr: 'رد من إدارة اطلبها',
+      bodyAr: body.slice(0, 140),
+      category: 'operational', deepLink: 'provider_support',
+    });
+    const message = db.prepare('SELECT * FROM provider_support_messages WHERE id = ?').get(id);
+    return res.status(201).json({ ok: true, message });
+  });
 
   // =========================================================================
   // ADMIN MANAGEMENT ENDPOINTS (Categories, Provider Approvals, Request Assignment)

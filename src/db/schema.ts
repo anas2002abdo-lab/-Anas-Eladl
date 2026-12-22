@@ -2212,3 +2212,14 @@ export const orderOfferMigrations = pgTable('order_offer_migrations', {
   key: text('key').primaryKey(),
   applied_at: text('applied_at').notNull().default(''),
 });
+
+export const providerSupportMessages = pgTable('provider_support_messages', {
+  id: text('id').primaryKey(),
+  provider_id: text('provider_id').notNull(),
+  sender_role: text('sender_role').notNull(),
+  sender_name: text('sender_name').notNull().default(''),
+  body: text('body').notNull().default(''),
+  is_read_by_admin: integer('is_read_by_admin').notNull().default(0),
+  is_read_by_provider: integer('is_read_by_provider').notNull().default(0),
+  created_at: text('created_at').notNull().default(''),
+});

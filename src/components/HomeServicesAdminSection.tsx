@@ -6,6 +6,7 @@ import {
   EyeOff,
   FileSignature,
   LayoutGrid,
+  MessageCircle,
   Plus,
   RefreshCw,
   ShieldCheck,
@@ -22,7 +23,7 @@ interface Props {
   notify: (msg: string) => void;
 }
 
-type SubTab = 'providers' | 'requests' | 'categories' | 'catalog' | 'contract';
+type SubTab = 'providers' | 'requests' | 'support' | 'categories' | 'catalog' | 'contract';
 
 const PROVIDER_STATUS_META: Record<string, { ar: string; cls: string }> = {
   pending_review: { ar: 'بانتظار موافقة الإدارة', cls: 'bg-amber-100 text-amber-800' },
@@ -69,6 +70,44 @@ export function HomeServicesAdminSection({ lang, notify }: Props) {
   const [sectionDrafts, setSectionDrafts] = useState<Record<string, { name_ar: string; icon_key: string; sort_order: string }>>({});
   const [serviceDrafts, setServiceDrafts] = useState<Record<string, { name_ar: string; icon_key: string; sort_order: string; section_id: string }>>({});
 
+  const [supportThreads, setSupportThreads] = useState<any[]>([]);
+  const [supportProviderId, setSupportProviderId] = useState('');
+  const [supportMessages, setSupportMessages] = useState<any[]>([]);
+  const [supportDraft, setSupportDraft] = useState('');
+  const [supportSending, setSupportSending] = useState(false);
+  const supportUnread = supportThreads.reduce((sum, t) => sum + Number(t.unread_count || 0), 0);
+
+  const loadSupportThreads = async () => {
+    try {
+      const res = await api.getProviderSupportThreads();
+      setSupportThreads(res.threads || []);
+    } catch { /* older server without the channel yet */ }
+  };
+  const openSupportThread = async (providerId: string) => {
+    setSupportProviderId(providerId);
+    try {
+      const res = await api.getProviderSupportMessages(providerId);
+      setSupportMessages(res.messages || []);
+      await loadSupportThreads();
+    } catch (err) {
+      notify(err instanceof Error ? err.message : 'تعذر فتح محادثة الدعم');
+    }
+  };
+  const sendSupportReply = async () => {
+    if (!supportProviderId || !supportDraft.trim()) return;
+    setSupportSending(true);
+    try {
+      await api.sendProviderSupportMessage(supportProviderId, supportDraft.trim());
+      setSupportDraft('');
+      await openSupportThread(supportProviderId);
+      notify('تم إرسال الرد للصنايعي');
+    } catch (err) {
+      notify(err instanceof Error ? err.message : 'تعذر إرسال الرد');
+    } finally {
+      setSupportSending(false);
+    }
+  };
+
   const [providerStatusFilter, setProviderStatusFilter] = useState('all');
   const [rejectionReasons, setRejectionReasons] = useState<Record<string, string>>({});
   const [requestStatusFilter, setRequestStatusFilter] = useState('all');
@@ -93,6 +132,7 @@ export function HomeServicesAdminSection({ lang, notify }: Props) {
       setRequests(reqRes.requests || []);
       // Catalog + contract load separately so provider review still works
       // even if those endpoints are not deployed yet.
+      void loadSupportThreads();
       const [secRes, svcRes, contractRes] = await Promise.allSettled([
         api.getAdminHomeServicesCatalogSections(),
         api.getAdminHomeServicesCatalogServices(),
@@ -375,6 +415,7 @@ export function HomeServicesAdminSection({ lang, notify }: Props) {
             { id: 'requests', label: `طلبات «اطلبها خدمات» (${requests.length})`, icon: ClipboardList },
             { id: 'categories', label: `التخصصات (${categories.length})`, icon: Wrench },
             { id: 'catalog', label: `أقسام وخدمات الـ135 (${catalogServices.length})`, icon: LayoutGrid },
+            { id: 'support', label: `دعم الصنايعية${supportUnread ? ` (${supportUnread} جديد)` : ''}`, icon: MessageCircle },
             { id: 'contract', label: 'عقد مقدم الخدمة', icon: FileSignature },
           ] as const
         ).map((t) => {
@@ -667,6 +708,83 @@ export function HomeServicesAdminSection({ lang, notify }: Props) {
       )}
 
       {/* TAB 3: SPECIALTIES / CATEGORIES MANAGEMENT */}
+
+      {/* TAB: PROVIDER SUPPORT CHANNEL (admin <-> craftsman) */}
+      {subTab === 'support' && (
+        <div className="grid grid-cols-1 lg:grid-cols-3 gap-4">
+          <div className="bg-white rounded-2xl border border-slate-200 p-3 space-y-2">
+            <div className="font-black text-sm text-slate-900">محادثات الصنايعية مع الإدارة</div>
+            {supportThreads.length === 0 ? (
+              <div className="text-xs text-slate-500 py-6 text-center">لسة مفيش رسايل دعم من الصنايعية</div>
+            ) : supportThreads.map((t) => (
+              <button
+                key={t.provider_id}
+                type="button"
+                onClick={() => void openSupportThread(t.provider_id)}
+                className={`w-full text-right rounded-xl border p-3 cursor-pointer ${
+                  supportProviderId === t.provider_id
+                    ? 'border-teal-500 bg-teal-50'
+                    : 'border-slate-200 bg-white hover:bg-slate-50'
+                }`}
+              >
+                <div className="flex items-center justify-between gap-2">
+                  <span className="font-bold text-xs text-slate-900">{t.display_name_ar || t.full_name}</span>
+                  {Number(t.unread_count || 0) > 0 && (
+                    <span className="px-2 py-0.5 rounded-full bg-rose-600 text-white text-[10px] font-black">
+                      {t.unread_count} جديد
+                    </span>
+                  )}
+                </div>
+                <div className="text-[11px] text-slate-500 mt-1 truncate">
+                  {t.last_sender_role === 'admin' ? 'الإدارة: ' : ''}{t.last_body || ''}
+                </div>
+                <div className="text-[10px] text-slate-400 mt-0.5">{t.phone} · {t.last_at || ''}</div>
+              </button>
+            ))}
+          </div>
+          <div className="lg:col-span-2 bg-white rounded-2xl border border-slate-200 p-4 flex flex-col" style={{ minHeight: 420 }}>
+            {!supportProviderId ? (
+              <div className="flex-1 flex items-center justify-center text-xs text-slate-500">
+                اختار صنايعي من القائمة عشان تشوف محادثته وترد عليه
+              </div>
+            ) : (
+              <>
+                <div className="flex-1 space-y-2 overflow-y-auto pb-3">
+                  {supportMessages.map((m) => (
+                    <div key={m.id} className={`flex ${m.sender_role === 'admin' ? 'justify-start' : 'justify-end'}`}>
+                      <div className={`max-w-[80%] rounded-2xl px-3 py-2 text-xs leading-relaxed ${
+                        m.sender_role === 'admin' ? 'bg-slate-900 text-white' : 'bg-teal-50 border border-teal-100 text-slate-800'
+                      }`}>
+                        <div className="font-black text-[10px] opacity-70 mb-0.5">{m.sender_name}</div>
+                        {m.body}
+                        <div className="text-[9px] opacity-60 mt-1">{m.created_at}</div>
+                      </div>
+                    </div>
+                  ))}
+                </div>
+                <div className="flex gap-2 pt-2 border-t border-slate-100">
+                  <input
+                    value={supportDraft}
+                    onChange={(e) => setSupportDraft(e.target.value)}
+                    onKeyDown={(e) => { if (e.key === 'Enter') void sendSupportReply(); }}
+                    placeholder="اكتب رد الإدارة للصنايعي..."
+                    className="flex-1 rounded-xl border border-slate-200 px-3 py-2.5 text-xs"
+                  />
+                  <button
+                    type="button"
+                    disabled={supportSending || !supportDraft.trim()}
+                    onClick={() => void sendSupportReply()}
+                    className="px-4 py-2.5 rounded-xl bg-teal-600 text-white text-xs font-black disabled:opacity-50 cursor-pointer"
+                  >
+                    إرسال
+                  </button>
+                </div>
+              </>
+            )}
+          </div>
+        </div>
+      )}
+
       {subTab === 'categories' && (
         <div className="bg-white rounded-2xl border border-slate-200 p-4 space-y-4">
           <h3 className="text-sm font-black text-slate-900">التخصصات المتاحة في «اطلبها خدمات»</h3>
