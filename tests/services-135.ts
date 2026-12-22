@@ -324,5 +324,43 @@ const provWarningsAfter = (db.prepare(
   "SELECT COUNT(*) c FROM chat_moderation_warnings WHERE offender_role='service_provider' AND offender_id=?").get(p2) as any).c;
 assert(provWarningsAfter === provWarningsBefore, 'incident grouping does not recount');
 
+
+// Provider support channel (أنس 2026-12-22): craftsman <-> admin
+// direct thread + notifications reach the provider.
+pushes.length = 0;
+r = await call('POST', '/api/service-provider/support/messages', {
+  auth: { id: p1, role: 'service_provider', fullName: 'فني أول' },
+  body: { body: 'عندي مشكلة في تسوية آخر طلب يا إدارة' },
+});
+assert(r.status === 201 && r.payload.message.sender_role === 'service_provider',
+  `provider writes to admin support (${JSON.stringify(r.payload)})`);
+assert(pushes.some((x) => x.targetApp === 'admin'
+  && String(x.titleAr).includes('رسالة دعم من الصنايعي')), 'admin notified of provider support message');
+r = await call('GET', '/api/admin/home-services/provider-support/threads', { auth: adminAuth });
+assert(r.payload.threads.some((t: any) => t.provider_id === p1 && Number(t.unread_count) === 1),
+  'admin thread list shows provider with unread');
+r = await call('GET', '/api/admin/home-services/provider-support/:providerId/messages', {
+  params: { providerId: p1 }, auth: adminAuth,
+});
+assert(r.payload.messages.length === 1, 'admin reads provider thread');
+r = await call('GET', '/api/admin/home-services/provider-support/threads', { auth: adminAuth });
+assert(r.payload.threads.every((t: any) => Number(t.unread_count) === 0), 'reading clears admin unread');
+pushes.length = 0;
+r = await call('POST', '/api/admin/home-services/provider-support/:providerId/messages', {
+  params: { providerId: p1 }, auth: adminAuth,
+  body: { body: 'أهلًا بيك، بنراجع التسوية وهنرجع لك' },
+});
+assert(r.status === 201 && r.payload.message.sender_role === 'admin', 'admin replies to provider');
+assert(pushes.some((x) => x.targetApp === 'merchant' && x.recipientId === p1
+  && x.deepLink === 'provider_support'), 'provider notified of admin reply');
+r = await call('GET', '/api/service-provider/support/messages', {
+  auth: { id: p1, role: 'service_provider', fullName: 'فني أول' },
+});
+assert(r.payload.messages.length === 2, 'provider sees both sides of the thread');
+r = await call('GET', '/api/service-provider/support/messages', {
+  auth: { id: p2, role: 'service_provider', fullName: 'فني تاني' },
+});
+assert(r.payload.messages.length === 0, 'provider cannot see another provider thread');
+
 console.log('services-135: ALL PASS');
 process.exit(0);

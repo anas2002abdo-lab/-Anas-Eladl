@@ -1267,6 +1267,24 @@ class MerchantApiClient {
     return {};
   }
 
+  Future<List<Map<String, dynamic>>> fetchProviderSupportMessages() async {
+    final uri = Uri.parse('${MerchantAppConfig.normalizedBaseUrl}/api/service-provider/support/messages');
+    final res = await _authedRequest(() => http.get(uri, headers: _headers()).timeout(const Duration(seconds: 20)));
+    final data = _decode(res);
+    if (data is Map && data['messages'] is List) {
+      return (data['messages'] as List).whereType<Map>().map((e) => Map<String, dynamic>.from(e)).toList();
+    }
+    return [];
+  }
+
+  Future<void> sendProviderSupportMessage(String body) async {
+    final uri = Uri.parse('${MerchantAppConfig.normalizedBaseUrl}/api/service-provider/support/messages');
+    final res = await _authedRequest(() => http
+        .post(uri, headers: _headers(), body: jsonEncode({'body': body}))
+        .timeout(const Duration(seconds: 20)));
+    _decode(res);
+  }
+
   Future<List<Map<String, dynamic>>> fetchMyServiceProviderRequests() async {
     final uri = Uri.parse('${MerchantAppConfig.normalizedBaseUrl}/api/home-services/requests');
     final res = await _authedRequest(() => http.get(uri, headers: _headers()).timeout(const Duration(seconds: 20)));

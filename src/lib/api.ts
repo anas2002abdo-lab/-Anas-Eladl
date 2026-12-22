@@ -2550,6 +2550,18 @@ export const api = {
       body: JSON.stringify(body),
     }),
 
+  getProviderSupportThreads: () =>
+    request<{ ok: boolean; threads: any[] }>('/api/admin/home-services/provider-support/threads', { cache: 'no-store' }),
+  getProviderSupportMessages: (providerId: string) =>
+    request<{ ok: boolean; provider: any; messages: any[] }>(
+      `/api/admin/home-services/provider-support/${encodeURIComponent(providerId)}/messages`, { cache: 'no-store' }),
+  sendProviderSupportMessage: (providerId: string, body: string) =>
+    request<{ ok: boolean; message: any }>(
+      `/api/admin/home-services/provider-support/${encodeURIComponent(providerId)}/messages`, {
+        method: 'POST',
+        body: JSON.stringify({ body }),
+      }),
+
   // Services catalog (sections + the 135 services) admin control
   getAdminHomeServicesCatalogSections: () =>
     request<{ sections: any[] }>('/api/admin/home-services/catalog/sections', { cache: 'no-store' }),

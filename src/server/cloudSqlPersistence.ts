@@ -126,7 +126,8 @@ const SYNCED_TABLES: TableRegistryEntry[] = [
   { name: 'home_service_requests', table: schema.homeServiceRequests, pkName: 'id', pkColumn: schema.homeServiceRequests.id },
   { name: 'home_service_messages', table: schema.homeServiceMessages, pkName: 'id', pkColumn: schema.homeServiceMessages.id },
   { name: 'chat_moderation_warnings', table: schema.chatModerationWarnings, pkName: 'id', pkColumn: schema.chatModerationWarnings.id },
-  { name: 'banned_phones', table: schema.bannedPhones, pkName: 'phone_normalized', pkColumn: schema.bannedPhones.phone_normalized },  // Remaining 18 operational tables (2026-12-22): wallet/shift/commission,
+  { name: 'banned_phones', table: schema.bannedPhones, pkName: 'phone_normalized', pkColumn: schema.bannedPhones.phone_normalized },
+  { name: 'provider_support_messages', table: schema.providerSupportMessages, pkName: 'id', pkColumn: schema.providerSupportMessages.id },  // Remaining 18 operational tables (2026-12-22): wallet/shift/commission,
   // carts/radar/scratch, cargo, admin ops and dispatch attempts were
   // local-only and vanished on restart, same fault as the craftsmen.
   { name: 'captain_wallet_transactions', table: schema.captainWalletTransactions, pkName: 'id', pkColumn: schema.captainWalletTransactions.id },
@@ -512,6 +513,7 @@ const HOME_SERVICES_PG_DDL = [
   `CREATE TABLE IF NOT EXISTS "home_service_messages" ("id" TEXT PRIMARY KEY, "request_id" TEXT NOT NULL, "sender_role" TEXT NOT NULL, "sender_id" TEXT NOT NULL DEFAULT '', "sender_name" TEXT NOT NULL DEFAULT '', "type" TEXT NOT NULL DEFAULT 'text', "body" TEXT NOT NULL DEFAULT '', "media_url" TEXT NOT NULL DEFAULT '', "lat" DOUBLE PRECISION, "lng" DOUBLE PRECISION, "metadata_json" TEXT NOT NULL DEFAULT '{}', "created_at" TEXT NOT NULL DEFAULT '')`,
   `CREATE TABLE IF NOT EXISTS "chat_moderation_warnings" ("id" TEXT PRIMARY KEY, "offender_role" TEXT NOT NULL, "offender_id" TEXT NOT NULL, "phone_normalized" TEXT NOT NULL DEFAULT '', "request_id" TEXT NOT NULL, "message_id" TEXT NOT NULL, "category" TEXT NOT NULL, "evidence" TEXT NOT NULL DEFAULT '', "warning_number" INTEGER NOT NULL DEFAULT 1, "action" TEXT NOT NULL DEFAULT 'warning', "created_at" TEXT NOT NULL DEFAULT '')`,
   `CREATE TABLE IF NOT EXISTS "banned_phones" ("phone_normalized" TEXT PRIMARY KEY, "reason" TEXT NOT NULL DEFAULT '', "source_customer_id" TEXT NOT NULL DEFAULT '', "created_at" TEXT NOT NULL DEFAULT '')`,
+  `CREATE TABLE IF NOT EXISTS "provider_support_messages" ("id" TEXT PRIMARY KEY, "provider_id" TEXT NOT NULL, "sender_role" TEXT NOT NULL, "sender_name" TEXT NOT NULL DEFAULT '', "body" TEXT NOT NULL DEFAULT '', "is_read_by_admin" INTEGER NOT NULL DEFAULT 0, "is_read_by_provider" INTEGER NOT NULL DEFAULT 0, "created_at" TEXT NOT NULL DEFAULT '')`,
 ];
 
 // Same create-from-server pattern for the remaining 18 tables.
