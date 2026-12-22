@@ -106,3 +106,36 @@ const count = (db.prepare('SELECT COUNT(*) AS c FROM customers').get() as any).c
 if (again.imported !== 2 || count !== 2) throw new Error('re-import must upsert, not duplicate');
 
 console.log('admin-data-tools: OK');
+
+// Regression (2026-12-22): clearing the orders page deleted merchants and
+// ON DELETE CASCADE wiped store products and merchant media that were not
+// in the export. Orders clear must delete orders only and preserve
+// merchants, products, categories and media.
+db.prepare("INSERT INTO merchants (id, business_name_ar, business_name_en, merchant_type, branch_name, zone_name, phone) VALUES ('mer_safe_1', 'متجر آمن', 'Safe', 'grocery', 'فرع', 'المنزلة', '01000000003')").run();
+db.prepare("INSERT INTO categories (id, scope, merchant_id, name_ar, name_en) VALUES ('cat_safe_1', 'merchant', 'mer_safe_1', 'قسم', 'Cat')").run();
+db.prepare("INSERT INTO products (id, merchant_id, category_id, name_ar, name_en, base_price) VALUES ('prd_safe_1', 'mer_safe_1', 'cat_safe_1', 'منتج', 'Product', 10)").run();
+db.prepare("INSERT INTO merchant_branding_media (id, mime_type, data_url) VALUES ('mm_safe_1', 'image/webp', 'data:image/webp;base64,AAAA')").run();
+db.prepare("INSERT INTO orders (id, order_number, customer_name, customer_phone, merchant_id, merchant_name, merchant_type, zone_name, address_landmark, order_channel, status) VALUES ('ord_safe_1', 'OTL-SAFE-1', 'عميل', '01000000001', 'mer_safe_1', 'متجر آمن', 'grocery', 'المنزلة', 'عنوان', 'app', 'delivered')").run();
+db.prepare("INSERT INTO order_chat_messages (id, order_id, sender_role, sender_name, message_text) VALUES ('ocm_safe_1', 'ord_safe_1', 'customer', 'عميل', 'تمام')").run();
+const ordersDeleted = clearSectionData(ADMIN_DATA_SECTIONS.orders);
+if (ordersDeleted.orders !== 1) throw new Error(`expected 1 order deleted, got ${ordersDeleted.orders}`);
+for (const [table, id] of [['merchants', 'mer_safe_1'], ['categories', 'cat_safe_1'], ['products', 'prd_safe_1'], ['merchant_branding_media', 'mm_safe_1']] as const) {
+  const row = db.prepare(`SELECT id FROM "${table}" WHERE id = ?`).get(id);
+  if (!row) throw new Error(`orders clear must preserve ${table}`);
+}
+if ((db.prepare('SELECT COUNT(*) AS c FROM orders').get() as any).c !== 0) throw new Error('orders not cleared');
+if ((db.prepare('SELECT COUNT(*) AS c FROM order_chat_messages').get() as any).c !== 0) throw new Error('order chat not cleared');
+// Narrow clear scopes: service requests, trips and revenue only; providers,
+// catalog, settings, wallets and coupons are preserved.
+for (const [sectionKey, forbidden] of [
+  ['home_services', ['service_providers', 'home_services_catalog', 'home_service_categories', 'provider_support_messages']],
+  ['rides_management', ['ride_vehicle_types', 'ride_fare_settings', 'travel_trips']],
+  ['finance', ['wallets', 'coupons']],
+  ['orders', ['merchants', 'merchant_staff_members', 'merchant_branding_media', 'deliveries']],
+] as const) {
+  const clear = ADMIN_DATA_SECTIONS[sectionKey].clearTables || [];
+  for (const table of forbidden) {
+    if (clear.includes(table)) throw new Error(`${sectionKey} clear must preserve ${table}`);
+  }
+}
+console.log('admin-data-tools safe-clear: OK');

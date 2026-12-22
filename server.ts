@@ -9334,12 +9334,15 @@ app.patch('/api/market/:id/moderate', requireAuth, requirePermission('market.app
 });
 
 // 9. Finance, Wallets, Double-Entry Ledger & Settlements
-app.get('/api/finance/ledger', requireAuth, requirePermission('ledger.view'), (_req, res) => {
+app.get('/api/finance/ledger', requireAuth, requirePermission('ledger.view'), (req, res) => {
   const wallets = db
     .prepare('SELECT * FROM wallets ORDER BY (available_balance + pending_balance) DESC, id ASC LIMIT 200')
     .all() as Array<Record<string, unknown>>;
   const walletsTotalCount = (db.prepare('SELECT COUNT(*) as c FROM wallets').get() as { c: number }).c;
-  const entries = db.prepare('SELECT * FROM ledger_entries ORDER BY created_at DESC LIMIT 80').all();
+  const entriesLimit = Math.min(10000, Math.max(1, parseInt(String(req.query.limit || '80'), 10) || 80));
+  const entriesOffset = Math.max(0, parseInt(String(req.query.offset || '0'), 10) || 0);
+  const entries = db.prepare('SELECT * FROM ledger_entries ORDER BY created_at DESC LIMIT ? OFFSET ?').all(entriesLimit, entriesOffset);
+  const entriesTotalCount = (db.prepare('SELECT COUNT(*) as c FROM ledger_entries').get() as { c: number }).c;
   const settlements = db.prepare('SELECT * FROM settlements ORDER BY created_at DESC LIMIT 150').all();
   const sums = db.prepare('SELECT COALESCE(SUM(debit),0) as total_debit, COALESCE(SUM(credit),0) as total_credit FROM ledger_entries').get() as {
     total_debit: number;
@@ -9349,6 +9352,7 @@ app.get('/api/finance/ledger', requireAuth, requirePermission('ledger.view'), (_
     wallets: wallets.map((w) => ({ ...w, is_frozen: Boolean(w.is_frozen) })),
     wallets_total_count: walletsTotalCount,
     entries,
+    entries_total_count: entriesTotalCount,
     settlements,
     reconciliation: {
       total_debit: Number(sums.total_debit.toFixed(2)),
