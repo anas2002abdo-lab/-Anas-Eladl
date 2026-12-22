@@ -963,8 +963,11 @@ class _MerchantHomeScreenState extends State<MerchantHomeScreen> with WidgetsBin
   }
 
   void _showPrescriptionImage(String rawUrl) {
+    // Prescription photos arrive as data:image/...;base64,... from the
+    // customer app — Image.network cannot load those, decode to memory.
+    final rxBytes = _tryDecodePaymentDataUrl(rawUrl);
     final url = MerchantApiClient.resolveMediaUrl(rawUrl);
-    if (url.isEmpty) {
+    if (rxBytes == null && url.isEmpty) {
       _snack('صورة الروشتة مش موجودة على الطلب ده', isError: true);
       return;
     }
@@ -999,24 +1002,37 @@ class _MerchantHomeScreenState extends State<MerchantHomeScreen> with WidgetsBin
                 child: InteractiveViewer(
                   minScale: 0.8,
                   maxScale: 5,
-                  child: Image.network(
-                    url,
-                    fit: BoxFit.contain,
-                    loadingBuilder: (_, child, progress) => progress == null
-                        ? child
-                        : const Padding(
-                            padding: EdgeInsets.all(40),
-                            child: CircularProgressIndicator(),
+                  child: rxBytes != null
+                      ? Image.memory(
+                          rxBytes,
+                          fit: BoxFit.contain,
+                          errorBuilder: (_, __, ___) => const Padding(
+                            padding: EdgeInsets.all(32),
+                            child: Text(
+                              'الصورة ما اتحملتش، جرّب تاني أو افتح الطلب من جديد.',
+                              textAlign: TextAlign.center,
+                              style: TextStyle(fontWeight: FontWeight.w700),
+                            ),
                           ),
-                    errorBuilder: (_, __, ___) => const Padding(
-                      padding: EdgeInsets.all(32),
-                      child: Text(
-                        'الصورة ما اتحملتش، جرّب تاني أو افتح الطلب من جديد.',
-                        textAlign: TextAlign.center,
-                        style: TextStyle(fontWeight: FontWeight.w700),
-                      ),
-                    ),
-                  ),
+                        )
+                      : Image.network(
+                          url,
+                          fit: BoxFit.contain,
+                          loadingBuilder: (_, child, progress) => progress == null
+                              ? child
+                              : const Padding(
+                                  padding: EdgeInsets.all(40),
+                                  child: CircularProgressIndicator(),
+                                ),
+                          errorBuilder: (_, __, ___) => const Padding(
+                            padding: EdgeInsets.all(32),
+                            child: Text(
+                              'الصورة ما اتحملتش، جرّب تاني أو افتح الطلب من جديد.',
+                              textAlign: TextAlign.center,
+                              style: TextStyle(fontWeight: FontWeight.w700),
+                            ),
+                          ),
+                        ),
                 ),
               ),
               const Padding(
@@ -4527,6 +4543,14 @@ class _MerchantHomeScreenState extends State<MerchantHomeScreen> with WidgetsBin
           ),
           child: const Icon(Icons.shopping_bag_outlined, size: 20, color: Color(0xFF94A3B8)),
         );
+    final thumbBytes = _tryDecodePaymentDataUrl((rawUrl ?? '').toString());
+    if (thumbBytes != null) {
+      return ClipRRect(
+        borderRadius: BorderRadius.circular(10),
+        child: Image.memory(thumbBytes, width: 44, height: 44, fit: BoxFit.cover,
+            errorBuilder: (_, __, ___) => fallback()),
+      );
+    }
     if (resolved.isEmpty) return fallback();
     return ClipRRect(
       borderRadius: BorderRadius.circular(10),
