@@ -1,4 +1,5 @@
 import { haversineKm } from './engines.ts';
+import { MANZALA_OSM_LANDMARKS } from './manzalaLandmarks.ts';
 
 export type RideVehicleClass = 'car' | 'moto' | 'tuktuk' | string;
 
@@ -324,7 +325,9 @@ function matchLocalLandmarks(
     return score;
   };
 
-  for (const lm of AL_MANZALA_LANDMARKS) {
+  // المعالم والأحياء والشوارع المثبتة بإحداثيات OpenStreetMap تظهر أول النتائج،
+  // والضغط عليها يحددها على الخريطة الموجودة زي أي نتيجة بحث.
+  for (const lm of [...AL_MANZALA_LANDMARKS, ...MANZALA_OSM_LANDMARKS]) {
     const s = scoreCandidate([lm.name, lm.address, lm.city, ...lm.aliases], lm.lat, lm.lng);
     if (s > 0) {
       scored.push({
