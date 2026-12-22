@@ -781,8 +781,11 @@ export function registerHomeServicesRoutes(app: Express, deps: HomeServicesDeps 
     res.json({ sections: catalogPayload({ activeOnly: true, q: String(req.query.q || '').trim(), lat, lng }) });
   });
   // Full catalog for provider registration search / choosing jobs.
+  // Flat `services` list too: the merchant app reads it directly, and without
+  // it registration showed «قائمة الخدمات مش متاحة» with a full catalog.
   app.get('/api/home-services/catalog/all', (req: Request, res: Response) => {
-    res.json({ sections: catalogPayload({ activeOnly: false, q: String(req.query.q || '').trim() }) });
+    const sections = catalogPayload({ activeOnly: false, q: String(req.query.q || '').trim() });
+    res.json({ sections, services: sections.flatMap((s: any) => s.services) });
   });
   app.get('/api/home-services/contract', (_req: Request, res: Response) => {
     res.json(getProviderContract());
@@ -951,9 +954,7 @@ export function registerHomeServicesRoutes(app: Express, deps: HomeServicesDeps 
       const providerMode = String(body.provider_mode || 'mobile') === 'fixed' ? 'fixed' : 'mobile';
       const providerLat = body.lat != null && Number.isFinite(Number(body.lat)) ? Number(body.lat) : null;
       const providerLng = body.lng != null && Number.isFinite(Number(body.lng)) ? Number(body.lng) : null;
-      if (providerMode === 'fixed' && (providerLat == null || providerLng == null)) {
-        return res.status(400).json({ error: 'المقدم الثابت لازم يحدد إحداثيات مكانه' });
-      }
+      // No location capture at registration (أنس): fixed providers register without coordinates.
       // Warranty: the provider sets it himself; some professions may not allow it.
       let warrantyDays = Math.max(0, Math.min(3650, Math.round(Number(body.warranty_days || 0)) || 0));
       if (warrantyDays > 0 && serviceIds.length > 0) {
@@ -1154,9 +1155,6 @@ export function registerHomeServicesRoutes(app: Express, deps: HomeServicesDeps 
         : String(existing.provider_mode || 'mobile');
       const nextLat = body.lat !== undefined && body.lat != null && Number.isFinite(Number(body.lat)) ? Number(body.lat) : (existing.lat != null ? Number(existing.lat) : null);
       const nextLng = body.lng !== undefined && body.lng != null && Number.isFinite(Number(body.lng)) ? Number(body.lng) : (existing.lng != null ? Number(existing.lng) : null);
-      if (nextMode === 'fixed' && (nextLat == null || nextLng == null)) {
-        return res.status(400).json({ error: 'المقدم الثابت لازم يحدد إحداثيات مكانه' });
-      }
       const nextWarranty = body.warranty_days !== undefined
         ? Math.max(0, Math.min(3650, Math.round(Number(body.warranty_days || 0)) || 0))
         : Number(existing.warranty_days || 0);

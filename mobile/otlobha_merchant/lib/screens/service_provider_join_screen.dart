@@ -37,9 +37,6 @@ class _ServiceProviderJoinScreenState extends State<ServiceProviderJoinScreen> {
   List<Map<String, dynamic>> _services = [];
   Set<String> _selectedServiceIds = {};
   String _providerMode = 'mobile'; // mobile | fixed
-  double? _lat;
-  double? _lng;
-  bool _capturingLocation = false;
   String _contractVersion = '';
   String _contractText = '';
   bool _contractAccepted = false;
@@ -112,22 +109,6 @@ class _ServiceProviderJoinScreenState extends State<ServiceProviderJoinScreen> {
 
   bool get _anyWarrantyAllowed => _selectedServices.any(catalogWarrantyAllowed);
 
-  Future<void> _captureLocation() async {
-    setState(() => _capturingLocation = true);
-    final pos = await captureCurrentLocation(context, onError: (m) {
-      if (mounted) setState(() => _error = m);
-    });
-    if (!mounted) return;
-    setState(() {
-      _capturingLocation = false;
-      if (pos != null) {
-        _lat = pos.lat;
-        _lng = pos.lng;
-        _error = null;
-      }
-    });
-  }
-
   Future<void> _pickSingleImage({required bool isAvatar, required ImageSource source}) async {
     final picked = await SafeCameraPicker.pickImage(source: source, maxWidth: 1200, imageQuality: 80);
     if (picked == null) return;
@@ -173,8 +154,6 @@ class _ServiceProviderJoinScreenState extends State<ServiceProviderJoinScreen> {
       problem = 'يرجى استكمال الاسم ورقم الهاتف وكلمة المرور (6 أحرف على الأقل).';
     } else if (_selectedServiceIds.isEmpty) {
       problem = 'اختار وظيفة واحدة على الأقل من قائمة الخدمات (تقدر تختار كذا وظيفة).';
-    } else if (_providerMode == 'fixed' && (_lat == null || _lng == null)) {
-      problem = 'أنت مقدم ثابت: حدد موقع الورشة/المحل بزرار «تحديد موقعي» قبل التسجيل.';
     } else if (warrantyDays < 0) {
       problem = 'اكتب مدة الضمان بالأيام (ممكن صفر لو مش هتقدم ضمان).';
     } else if (warrantyDays > 0 && !_anyWarrantyAllowed) {
@@ -202,8 +181,6 @@ class _ServiceProviderJoinScreenState extends State<ServiceProviderJoinScreen> {
         'category_id': _selectedServices.isNotEmpty ? catalogSectionIdOf(_selectedServices.first) : '',
         'service_ids': _selectedServiceIds.toList(),
         'provider_mode': _providerMode,
-        if (_lat != null) 'lat': _lat,
-        if (_lng != null) 'lng': _lng,
         'warranty_days': warrantyDays,
         'contract_accepted': true,
         'contract_version': _contractVersion,
@@ -463,32 +440,6 @@ class _ServiceProviderJoinScreenState extends State<ServiceProviderJoinScreen> {
                   selected: {_providerMode},
                   onSelectionChanged: (sel) => setState(() => _providerMode = sel.first),
                 ),
-                const SizedBox(height: 8),
-                Row(
-                  children: [
-                    Expanded(
-                      child: OutlinedButton.icon(
-                        onPressed: _capturingLocation ? null : _captureLocation,
-                        icon: _capturingLocation
-                            ? const SizedBox(width: 16, height: 16, child: CircularProgressIndicator(strokeWidth: 2))
-                            : const Icon(Icons.my_location_rounded, size: 18),
-                        label: Text(_lat != null ? 'تم تحديد موقعك ✓ (غيّره)' : 'تحديد موقعي الحالي'),
-                      ),
-                    ),
-                  ],
-                ),
-                if (_lat != null && _lng != null)
-                  Padding(
-                    padding: const EdgeInsets.only(top: 4),
-                    child: Text('إحداثياتك: ${_lat!.toStringAsFixed(6)} , ${_lng!.toStringAsFixed(6)}',
-                        style: const TextStyle(fontSize: 11.5, color: Color(0xFF475569))),
-                  )
-                else if (_providerMode == 'fixed')
-                  const Padding(
-                    padding: EdgeInsets.only(top: 4),
-                    child: Text('المقدم الثابت لازم يحدد موقع ورشته عشان العميل يعرف يوصله.',
-                        style: TextStyle(fontSize: 11.5, color: Color(0xFFB45309), fontWeight: FontWeight.w700)),
-                  ),
                 const SizedBox(height: 10),
                 TextField(
                   controller: _warrantyDaysCtrl,

@@ -83,6 +83,14 @@ assert(r.status === 201, 'mobile provider registers');
 const p2 = r.payload.provider.id;
 db.prepare("UPDATE service_providers SET approval_status='approved' WHERE id IN (?,?)").run(p1, p2);
 
+// No location capture at registration (أنس): fixed provider registers with no coordinates.
+r = await call('POST', '/api/service-providers/register', { body: {
+  full_name: 'فني ثابت بلا موقع', phone: '01000000103', password: 'secret1',
+  service_ids: [svc.id], provider_mode: 'fixed', warranty_days: 0,
+  contract_accepted: true, contract_version: contract.version,
+}});
+assert(r.status === 201, `fixed provider registers without location (${JSON.stringify(r.payload)})`);
+
 // Catalog: every admin-active service shows, even with no provider (أنس 2026-12-22);
 // أنس controls visibility himself from admin via is_active.
 r = await call('GET', '/api/home-services/catalog', { query: { lat: '31.181', lng: '31.931' } });
@@ -90,6 +98,14 @@ const visible = r.payload.sections.flatMap((s: any) => s.services);
 assert(visible.length === 134, `all active services show even without providers (got ${visible.length})`);
 assert(visible.some((x: any) => x.providers_count === 0), 'service without provider still visible');
 assert(visible.find((x: any) => x.id === svc.id).providers_count === 2, 'provider count in catalog');
+// Provider-registration catalog: flat services list (merchant app reads it;
+// missing it showed «قائمة الخدمات مش متاحة» in تسجيل صنايعي).
+r = await call('GET', '/api/home-services/catalog/all');
+assert(r.payload.sections.length === 11, `registration sections listed (got ${r.payload.sections.length})`);
+assert(Array.isArray(r.payload.services) && r.payload.services.length === 134,
+  `registration flat services listed (got ${r.payload.services?.length})`);
+assert(r.payload.services.every((x: any) => x.id && x.section_id && x.name_ar),
+  'registration services carry id/section/name for the picker');
 // Admin catalog lists (the web admin calls these; missing GETs showed 0/0).
 r = await call('GET', '/api/admin/home-services/catalog/sections', { auth: { id: 'admin1', role: 'super_admin', fullName: 'أنس' } });
 assert(r.payload.sections.length === 11, `admin sections listed (got ${r.payload.sections.length})`);
