@@ -1333,7 +1333,8 @@ class MerchantApiClient {
     return [];
   }
 
-  /// type: text | image | voice | location | invoice | emergency.
+  /// type: text | image | location | invoice | emergency.
+  /// Voice records are customer-only; providers cannot send them.
   /// Redundant field aliases are sent so the payload matches whichever
   /// field names the server reads.
   Future<Map<String, dynamic>> sendServiceRequestMessage(String id, Map<String, dynamic> payload) async {

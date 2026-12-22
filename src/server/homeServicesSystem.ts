@@ -1813,8 +1813,9 @@ export function registerHomeServicesRoutes(app: Express, deps: HomeServicesDeps 
     return res.json({ ok: true, reassigned: Boolean(next), request: serializeServiceRequestRow(updated, {}) });
   });
 
-  // 10a2. Service chat: text, photos, voice records, fixed-provider
-  // coordinates button, invoice, emergency button (أنس). Open until the
+  // 10a2. Service chat: text, photos, customer-only voice records,
+  // fixed-provider coordinates button, invoice, emergency button (أنس).
+  // Open until the
   // job is closed with work photo + OTP; then read-only (admin may step in).
   const loadChatRequest = (req: Request, res: Response) => {
     const auth = req.auth!;
@@ -1860,6 +1861,11 @@ export function registerHomeServicesRoutes(app: Express, deps: HomeServicesDeps 
       const type = String(body.type || 'text').trim();
       if (!['text', 'image', 'voice', 'location', 'invoice', 'emergency'].includes(type)) {
         return res.status(400).json({ error: 'نوع الرسالة غير صالح' });
+      }
+      // Voice records are customer-only (أنس 2026-12-22): the provider
+      // replies in text/photos so شادي can monitor every provider word.
+      if (type === 'voice' && auth.role !== 'customer') {
+        return res.status(403).json({ error: 'الريكورد للعميل بس — رد على العميل كتابة أو بصورة' });
       }
       let mediaUrl = '';
       let lat: number | null = null;
