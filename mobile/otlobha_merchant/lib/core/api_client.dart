@@ -1194,10 +1194,14 @@ class MerchantApiClient {
     if (data is Map) {
       List<Map<String, dynamic>> rows(dynamic v) =>
           v is List ? v.whereType<Map>().map((e) => Map<String, dynamic>.from(e)).toList() : [];
-      return {
-        'sections': rows(data['sections'] ?? data['categories']),
-        'services': rows(data['services']),
-      };
+      final sections = rows(data['sections'] ?? data['categories']);
+      var services = rows(data['services']);
+      // Older servers nest services inside each section with no flat list;
+      // flatten them so registration never shows an empty catalog.
+      if (services.isEmpty) {
+        services = [for (final s in sections) ...rows(s['services'])];
+      }
+      return {'sections': sections, 'services': services};
     }
     return {'sections': <Map<String, dynamic>>[], 'services': <Map<String, dynamic>>[]};
   }
