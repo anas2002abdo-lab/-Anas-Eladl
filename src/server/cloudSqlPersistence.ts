@@ -114,7 +114,24 @@ const SYNCED_TABLES: TableRegistryEntry[] = [
   { name: 'whatsapp_settings', table: schema.whatsappSettings, pkName: 'id', pkColumn: schema.whatsappSettings.id },
   { name: 'whatsapp_auth_state', table: schema.whatsappAuthState, pkName: 'key', pkColumn: schema.whatsappAuthState.key },
   { name: 'whatsapp_message_logs', table: schema.whatsappMessageLogs, pkName: 'id', pkColumn: schema.whatsappMessageLogs.id },
+  // Home services / craftsmen (أنس 2026-12-22): these were missing from the
+  // registry, so craftsmen, service requests, chat, contract settings and
+  // moderation warnings lived only in the ephemeral local SQLite file and
+  // vanished on every container restart (catalog reseeded, people did not).
+  { name: 'home_service_categories', table: schema.homeServiceCategories, pkName: 'id', pkColumn: schema.homeServiceCategories.id },
+  { name: 'home_services_catalog', table: schema.homeServicesCatalog, pkName: 'id', pkColumn: schema.homeServicesCatalog.id },
+  { name: 'home_services_settings', table: schema.homeServicesSettings, pkName: 'key', pkColumn: schema.homeServicesSettings.key },
+  { name: 'service_providers', table: schema.serviceProviders, pkName: 'id', pkColumn: schema.serviceProviders.id },
+  { name: 'service_provider_services', table: schema.serviceProviderServices, pkName: 'id', pkColumn: schema.serviceProviderServices.id },
+  { name: 'home_service_requests', table: schema.homeServiceRequests, pkName: 'id', pkColumn: schema.homeServiceRequests.id },
+  { name: 'home_service_messages', table: schema.homeServiceMessages, pkName: 'id', pkColumn: schema.homeServiceMessages.id },
+  { name: 'chat_moderation_warnings', table: schema.chatModerationWarnings, pkName: 'id', pkColumn: schema.chatModerationWarnings.id },
+  { name: 'banned_phones', table: schema.bannedPhones, pkName: 'phone_normalized', pkColumn: schema.bannedPhones.phone_normalized },
 ];
+
+// Exported for the persistence guard test: every operational SQLite table
+// must be listed here or explicitly allowlisted there, never silently local.
+export const SYNCED_TABLE_NAMES: string[] = SYNCED_TABLES.map((t) => t.name);
 
 const INITIALIZED_META_KEY = 'initialized_v1';
 const DATA_VERSION_META_KEY = 'data_version';
@@ -146,6 +163,7 @@ let lastSyncedTotalChanges = -1;
 let lastSyncAt: string | null = null;
 let lastSyncError: string | null = null;
 let deltaTriggersReady = false;
+const deltaTrackedTables = new Set<string>();
 
 const sqliteColsCache = new Map<string, string[]>();
 
@@ -241,7 +259,9 @@ function getSqliteColumns(sqliteDb: Database.Database, tableName: string): strin
   if (cached) return cached;
   const info = sqliteDb.prepare(`PRAGMA table_info('${tableName}')`).all() as Array<{ name: string }>;
   const cols = info.map((c) => c.name);
-  sqliteColsCache.set(tableName, cols);
+  // Never cache "table does not exist yet": lazily created tables (home
+  // services) must join sync once they appear, not stay invisible forever.
+  if (cols.length > 0) sqliteColsCache.set(tableName, cols);
   return cols;
 }
 
@@ -311,8 +331,10 @@ function ensureDeltaSyncTracking(sqliteDb: Database.Database): void {
   `);
 
   for (const entry of SYNCED_TABLES) {
+    if (deltaTrackedTables.has(entry.name)) continue;
     const cols = getSqliteColumns(sqliteDb, entry.name);
     if (cols.length === 0 || !cols.includes(entry.pkName)) continue;
+    deltaTrackedTables.add(entry.name);
     const tbl = entry.name;
     const pk = entry.pkName;
     sqliteDb.exec(`
@@ -454,6 +476,30 @@ function captureSnapshotFromSqlite(sqliteDb: Database.Database): void {
   ensureDeltaSyncTracking(sqliteDb);
   clearDirtySyncLog(sqliteDb);
   lastSyncedTotalChanges = getSqliteTotalChanges(sqliteDb);
+}
+
+// The home-services tables joined the sync registry on 2026-12-22, after the
+// Cloud SQL database already existed. Create them from the server itself so
+// publishing never depends on an external migration step; IF NOT EXISTS
+// keeps this a no-op once they exist. Column shapes mirror schema.ts.
+const HOME_SERVICES_PG_DDL = [
+  `CREATE TABLE IF NOT EXISTS "home_service_categories" ("id" TEXT PRIMARY KEY, "slug" TEXT NOT NULL, "name_ar" TEXT NOT NULL, "name_en" TEXT NOT NULL DEFAULT '', "icon_key" TEXT NOT NULL DEFAULT 'handyman', "description_ar" TEXT NOT NULL DEFAULT '', "is_active" INTEGER NOT NULL DEFAULT 1, "sort_order" INTEGER NOT NULL DEFAULT 10, "created_at" TEXT NOT NULL DEFAULT '', "updated_at" TEXT NOT NULL DEFAULT '', "catalog_kind" TEXT NOT NULL DEFAULT 'legacy')`,
+  `CREATE TABLE IF NOT EXISTS "home_services_catalog" ("id" TEXT PRIMARY KEY, "section_id" TEXT NOT NULL, "name_ar" TEXT NOT NULL, "icon_key" TEXT NOT NULL DEFAULT 'handyman', "is_active" INTEGER NOT NULL DEFAULT 1, "warranty_allowed" INTEGER NOT NULL DEFAULT 1, "sort_order" INTEGER NOT NULL DEFAULT 10, "created_at" TEXT NOT NULL DEFAULT '', "updated_at" TEXT NOT NULL DEFAULT '')`,
+  `CREATE TABLE IF NOT EXISTS "home_services_settings" ("key" TEXT PRIMARY KEY, "value" TEXT NOT NULL DEFAULT '')`,
+  `CREATE TABLE IF NOT EXISTS "service_providers" ("id" TEXT PRIMARY KEY, "full_name" TEXT NOT NULL, "display_name_ar" TEXT NOT NULL, "phone" TEXT NOT NULL, "email" TEXT, "password_hash" TEXT NOT NULL, "category_id" TEXT NOT NULL, "specialties_json" TEXT NOT NULL DEFAULT '[]', "city" TEXT NOT NULL DEFAULT 'المنزلة', "zone_id" TEXT, "zone_name" TEXT NOT NULL DEFAULT 'وسط مدينة المنزلة', "address" TEXT NOT NULL DEFAULT '', "bio" TEXT NOT NULL DEFAULT '', "inspection_fee" DOUBLE PRECISION NOT NULL DEFAULT 50, "pricing_notes" TEXT NOT NULL DEFAULT '', "price_list_json" TEXT NOT NULL DEFAULT '[]', "working_hours" TEXT NOT NULL DEFAULT '9:00 ص - 9:00 م', "portfolio_photos_json" TEXT NOT NULL DEFAULT '[]', "avatar_url" TEXT NOT NULL DEFAULT '', "national_id" TEXT NOT NULL DEFAULT '', "national_id_photo_url" TEXT NOT NULL DEFAULT '', "approval_status" TEXT NOT NULL DEFAULT 'pending_review', "rejection_reason" TEXT, "admin_notes" TEXT, "is_available" INTEGER NOT NULL DEFAULT 1, "rating_avg" DOUBLE PRECISION NOT NULL DEFAULT 5, "rating_count" INTEGER NOT NULL DEFAULT 0, "completed_jobs_count" INTEGER NOT NULL DEFAULT 0, "token_version" INTEGER NOT NULL DEFAULT 0, "tracking_code" TEXT NOT NULL DEFAULT '', "created_at" TEXT NOT NULL DEFAULT '', "updated_at" TEXT NOT NULL DEFAULT '', "provider_mode" TEXT NOT NULL DEFAULT 'mobile', "lat" DOUBLE PRECISION, "lng" DOUBLE PRECISION, "warranty_days" INTEGER NOT NULL DEFAULT 0, "contract_version" INTEGER NOT NULL DEFAULT 0, "contract_accepted_at" TEXT, "contract_snapshot" TEXT NOT NULL DEFAULT '')`,
+  `CREATE TABLE IF NOT EXISTS "service_provider_services" ("id" TEXT PRIMARY KEY, "provider_id" TEXT NOT NULL, "service_id" TEXT NOT NULL)`,
+  `CREATE TABLE IF NOT EXISTS "home_service_requests" ("id" TEXT PRIMARY KEY, "request_number" TEXT NOT NULL, "customer_id" TEXT, "customer_name" TEXT NOT NULL, "customer_phone" TEXT NOT NULL, "category_id" TEXT NOT NULL, "category_name_ar" TEXT NOT NULL DEFAULT '', "provider_id" TEXT, "provider_name" TEXT, "provider_phone" TEXT, "title" TEXT NOT NULL DEFAULT '', "description" TEXT NOT NULL, "photos_json" TEXT NOT NULL DEFAULT '[]', "completion_photos_json" TEXT NOT NULL DEFAULT '[]', "price_status" TEXT NOT NULL DEFAULT '', "zone_id" TEXT, "address" TEXT NOT NULL, "lat" DOUBLE PRECISION, "lng" DOUBLE PRECISION, "preferred_time" TEXT NOT NULL DEFAULT 'في أقرب وقت', "inspection_fee" DOUBLE PRECISION NOT NULL DEFAULT 0, "quoted_price" DOUBLE PRECISION, "final_price" DOUBLE PRECISION, "status" TEXT NOT NULL DEFAULT 'pending', "completion_otp" TEXT NOT NULL, "customer_rating" INTEGER, "customer_review" TEXT, "admin_notes" TEXT, "created_at" TEXT NOT NULL DEFAULT '', "updated_at" TEXT NOT NULL DEFAULT '', "completed_at" TEXT, "service_id" TEXT, "service_name_ar" TEXT NOT NULL DEFAULT '', "voice_url" TEXT NOT NULL DEFAULT '', "location_type" TEXT NOT NULL DEFAULT 'custom', "problem_address" TEXT NOT NULL DEFAULT '', "offered_at" TEXT, "offer_expires_at" TEXT, "rejected_provider_ids_json" TEXT NOT NULL DEFAULT '[]', "arrived_at" TEXT, "warranty_days" INTEGER NOT NULL DEFAULT 0)`,
+  `CREATE TABLE IF NOT EXISTS "home_service_messages" ("id" TEXT PRIMARY KEY, "request_id" TEXT NOT NULL, "sender_role" TEXT NOT NULL, "sender_id" TEXT NOT NULL DEFAULT '', "sender_name" TEXT NOT NULL DEFAULT '', "type" TEXT NOT NULL DEFAULT 'text', "body" TEXT NOT NULL DEFAULT '', "media_url" TEXT NOT NULL DEFAULT '', "lat" DOUBLE PRECISION, "lng" DOUBLE PRECISION, "metadata_json" TEXT NOT NULL DEFAULT '{}', "created_at" TEXT NOT NULL DEFAULT '')`,
+  `CREATE TABLE IF NOT EXISTS "chat_moderation_warnings" ("id" TEXT PRIMARY KEY, "offender_role" TEXT NOT NULL, "offender_id" TEXT NOT NULL, "phone_normalized" TEXT NOT NULL DEFAULT '', "request_id" TEXT NOT NULL, "message_id" TEXT NOT NULL, "category" TEXT NOT NULL, "evidence" TEXT NOT NULL DEFAULT '', "warning_number" INTEGER NOT NULL DEFAULT 1, "action" TEXT NOT NULL DEFAULT 'warning', "created_at" TEXT NOT NULL DEFAULT '')`,
+  `CREATE TABLE IF NOT EXISTS "banned_phones" ("phone_normalized" TEXT PRIMARY KEY, "reason" TEXT NOT NULL DEFAULT '', "source_customer_id" TEXT NOT NULL DEFAULT '', "created_at" TEXT NOT NULL DEFAULT '')`,
+];
+
+async function ensureHomeServicesPgTables(): Promise<void> {
+  await withPgRetry('ensureHomeServicesPgTables', async () => {
+    for (const ddl of HOME_SERVICES_PG_DDL) {
+      await pgDb.execute(sql.raw(ddl));
+    }
+  });
 }
 
 async function fetchAllPgTables(): Promise<Map<string, Array<Record<string, unknown>>>> {
@@ -622,6 +668,7 @@ export async function ensureHydratedFromCloudSql(
   if (!hydrationPromise) {
     hydrationPromise = (async () => {
       try {
+        await ensureHomeServicesPgTables();
         const metaRows = await withPgRetry('readCloudSqlMeta', async () =>
           pgDb
             .select()
@@ -913,9 +960,7 @@ export async function syncChangesToCloudSql(
   let result = { tablesUpdated: 0, upserted: 0, deleted: 0 };
 
   const task = syncQueue.then(async () => {
-    if (!deltaTriggersReady) {
-      ensureDeltaSyncTracking(sqliteDb);
-    }
+    ensureDeltaSyncTracking(sqliteDb);
 
     const maxSeqRow = sqliteDb
       .prepare('SELECT MAX(seq) AS max_seq FROM _otlobha_dirty_sync')

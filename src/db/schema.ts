@@ -1722,3 +1722,167 @@ export const whatsappMessageLogs = pgTable(
 );
 
 
+
+// Home services / craftsmen (قسم الخدمات والصنايعية). These tables MUST stay
+// in the Cloud SQL sync registry (cloudSqlPersistence.ts): they used to live
+// only in the ephemeral local SQLite file, so every container restart wiped
+// registered craftsmen and service requests while the catalog reseeded.
+
+export const homeServiceCategories = pgTable('home_service_categories', {
+  id: text('id').primaryKey(),
+  slug: text('slug').notNull(),
+  name_ar: text('name_ar').notNull(),
+  name_en: text('name_en').notNull().default(''),
+  icon_key: text('icon_key').notNull().default('handyman'),
+  description_ar: text('description_ar').notNull().default(''),
+  is_active: integer('is_active').notNull().default(1),
+  sort_order: integer('sort_order').notNull().default(10),
+  created_at: text('created_at').notNull().default(''),
+  updated_at: text('updated_at').notNull().default(''),
+  catalog_kind: text('catalog_kind').notNull().default('legacy'),
+});
+
+export const homeServicesCatalog = pgTable('home_services_catalog', {
+  id: text('id').primaryKey(),
+  section_id: text('section_id').notNull(),
+  name_ar: text('name_ar').notNull(),
+  icon_key: text('icon_key').notNull().default('handyman'),
+  is_active: integer('is_active').notNull().default(1),
+  warranty_allowed: integer('warranty_allowed').notNull().default(1),
+  sort_order: integer('sort_order').notNull().default(10),
+  created_at: text('created_at').notNull().default(''),
+  updated_at: text('updated_at').notNull().default(''),
+});
+
+export const homeServicesSettings = pgTable('home_services_settings', {
+  key: text('key').primaryKey(),
+  value: text('value').notNull().default(''),
+});
+
+export const serviceProviders = pgTable('service_providers', {
+  id: text('id').primaryKey(),
+  full_name: text('full_name').notNull(),
+  display_name_ar: text('display_name_ar').notNull(),
+  phone: text('phone').notNull(),
+  email: text('email'),
+  password_hash: text('password_hash').notNull(),
+  category_id: text('category_id').notNull(),
+  specialties_json: text('specialties_json').notNull().default('[]'),
+  city: text('city').notNull().default('المنزلة'),
+  zone_id: text('zone_id'),
+  zone_name: text('zone_name').notNull().default('وسط مدينة المنزلة'),
+  address: text('address').notNull().default(''),
+  bio: text('bio').notNull().default(''),
+  inspection_fee: doublePrecision('inspection_fee').notNull().default(50),
+  pricing_notes: text('pricing_notes').notNull().default(''),
+  price_list_json: text('price_list_json').notNull().default('[]'),
+  working_hours: text('working_hours').notNull().default('9:00 ص - 9:00 م'),
+  portfolio_photos_json: text('portfolio_photos_json').notNull().default('[]'),
+  avatar_url: text('avatar_url').notNull().default(''),
+  national_id: text('national_id').notNull().default(''),
+  national_id_photo_url: text('national_id_photo_url').notNull().default(''),
+  approval_status: text('approval_status').notNull().default('pending_review'),
+  rejection_reason: text('rejection_reason'),
+  admin_notes: text('admin_notes'),
+  is_available: integer('is_available').notNull().default(1),
+  rating_avg: doublePrecision('rating_avg').notNull().default(5),
+  rating_count: integer('rating_count').notNull().default(0),
+  completed_jobs_count: integer('completed_jobs_count').notNull().default(0),
+  token_version: integer('token_version').notNull().default(0),
+  tracking_code: text('tracking_code').notNull().default(''),
+  created_at: text('created_at').notNull().default(''),
+  updated_at: text('updated_at').notNull().default(''),
+  provider_mode: text('provider_mode').notNull().default('mobile'),
+  lat: doublePrecision('lat'),
+  lng: doublePrecision('lng'),
+  warranty_days: integer('warranty_days').notNull().default(0),
+  contract_version: integer('contract_version').notNull().default(0),
+  contract_accepted_at: text('contract_accepted_at'),
+  contract_snapshot: text('contract_snapshot').notNull().default(''),
+});
+
+export const serviceProviderServices = pgTable('service_provider_services', {
+  id: text('id').primaryKey(),
+  provider_id: text('provider_id').notNull(),
+  service_id: text('service_id').notNull(),
+});
+
+export const homeServiceRequests = pgTable('home_service_requests', {
+  id: text('id').primaryKey(),
+  request_number: text('request_number').notNull(),
+  customer_id: text('customer_id'),
+  customer_name: text('customer_name').notNull(),
+  customer_phone: text('customer_phone').notNull(),
+  category_id: text('category_id').notNull(),
+  category_name_ar: text('category_name_ar').notNull().default(''),
+  provider_id: text('provider_id'),
+  provider_name: text('provider_name'),
+  provider_phone: text('provider_phone'),
+  title: text('title').notNull().default(''),
+  description: text('description').notNull(),
+  photos_json: text('photos_json').notNull().default('[]'),
+  completion_photos_json: text('completion_photos_json').notNull().default('[]'),
+  price_status: text('price_status').notNull().default(''),
+  zone_id: text('zone_id'),
+  address: text('address').notNull(),
+  lat: doublePrecision('lat'),
+  lng: doublePrecision('lng'),
+  preferred_time: text('preferred_time').notNull().default('في أقرب وقت'),
+  inspection_fee: doublePrecision('inspection_fee').notNull().default(0),
+  quoted_price: doublePrecision('quoted_price'),
+  final_price: doublePrecision('final_price'),
+  status: text('status').notNull().default('pending'),
+  completion_otp: text('completion_otp').notNull(),
+  customer_rating: integer('customer_rating'),
+  customer_review: text('customer_review'),
+  admin_notes: text('admin_notes'),
+  created_at: text('created_at').notNull().default(''),
+  updated_at: text('updated_at').notNull().default(''),
+  completed_at: text('completed_at'),
+  service_id: text('service_id'),
+  service_name_ar: text('service_name_ar').notNull().default(''),
+  voice_url: text('voice_url').notNull().default(''),
+  location_type: text('location_type').notNull().default('custom'),
+  problem_address: text('problem_address').notNull().default(''),
+  offered_at: text('offered_at'),
+  offer_expires_at: text('offer_expires_at'),
+  rejected_provider_ids_json: text('rejected_provider_ids_json').notNull().default('[]'),
+  arrived_at: text('arrived_at'),
+  warranty_days: integer('warranty_days').notNull().default(0),
+});
+
+export const homeServiceMessages = pgTable('home_service_messages', {
+  id: text('id').primaryKey(),
+  request_id: text('request_id').notNull(),
+  sender_role: text('sender_role').notNull(),
+  sender_id: text('sender_id').notNull().default(''),
+  sender_name: text('sender_name').notNull().default(''),
+  type: text('type').notNull().default('text'),
+  body: text('body').notNull().default(''),
+  media_url: text('media_url').notNull().default(''),
+  lat: doublePrecision('lat'),
+  lng: doublePrecision('lng'),
+  metadata_json: text('metadata_json').notNull().default('{}'),
+  created_at: text('created_at').notNull().default(''),
+});
+
+export const chatModerationWarnings = pgTable('chat_moderation_warnings', {
+  id: text('id').primaryKey(),
+  offender_role: text('offender_role').notNull(),
+  offender_id: text('offender_id').notNull(),
+  phone_normalized: text('phone_normalized').notNull().default(''),
+  request_id: text('request_id').notNull(),
+  message_id: text('message_id').notNull(),
+  category: text('category').notNull(),
+  evidence: text('evidence').notNull().default(''),
+  warning_number: integer('warning_number').notNull().default(1),
+  action: text('action').notNull().default('warning'),
+  created_at: text('created_at').notNull().default(''),
+});
+
+export const bannedPhones = pgTable('banned_phones', {
+  phone_normalized: text('phone_normalized').primaryKey(),
+  reason: text('reason').notNull().default(''),
+  source_customer_id: text('source_customer_id').notNull().default(''),
+  created_at: text('created_at').notNull().default(''),
+});
