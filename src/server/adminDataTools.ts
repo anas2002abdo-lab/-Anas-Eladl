@@ -8,24 +8,33 @@ import { requireAuth, requireRole } from './auth.ts';
 // (passwords, tokens, secrets, hashes, OTPs) are never exported or imported,
 // and account/role/session tables are never cleared.
 
-type SectionDef = { labelAr: string; tables: Array<[table: string, sheetAr: string]> };
+type SectionDef = {
+  labelAr: string;
+  tables: Array<[table: string, sheetAr: string]>;
+  // Tables the clear button may delete. Export/import cover `tables`, but
+  // clearing a page must never delete master/reference data that merely
+  // appears on it (merchants on the orders page, providers/catalog on the
+  // services page, wallets/coupons on the finance page, ...). Deleting
+  // merchants once cascade-deleted every store product and media row.
+  clearTables?: string[];
+};
 
 export const ADMIN_DATA_SECTIONS: Record<string, SectionDef> = {
   overview: { labelAr: 'لوحة المؤشرات', tables: [['admin_alerts', 'التنبيهات'], ['admin_tasks', 'المهام'], ['admin_alert_settings', 'إعدادات التنبيهات'], ['admin_task_events', 'أحداث المهام']] },
   main_categories: { labelAr: 'الأقسام الرئيسية', tables: [['platform_main_categories', 'الأقسام الرئيسية'], ['main_category_merchant_links', 'ربط المتاجر'], ['main_category_product_links', 'ربط المنتجات'], ['main_category_internal_links', 'الروابط الداخلية']] },
   master_catalog: { labelAr: 'الكتالوج المركزي', tables: [['master_products', 'المنتجات المركزية'], ['product_matching_requests', 'طلبات المطابقة'], ['catalog_merge_audit', 'سجل الدمج']] },
-  catalog: { labelAr: 'منتجات المتاجر والأقسام', tables: [['categories', 'الأقسام'], ['products', 'المنتجات'], ['product_images', 'صور المنتجات'], ['product_attributes', 'خصائص المنتجات'], ['product_deals', 'عروض المنتجات'], ['storefront_banners', 'البانرات'], ['store_notification_throttle', 'تهدئة إشعارات المتاجر']] },
+  catalog: { labelAr: 'منتجات المتاجر والأقسام', clearTables: ['categories', 'products', 'product_images', 'product_attributes', 'product_deals'], tables: [['categories', 'الأقسام'], ['products', 'المنتجات'], ['product_images', 'صور المنتجات'], ['product_attributes', 'خصائص المنتجات'], ['product_deals', 'عروض المنتجات'], ['storefront_banners', 'البانرات'], ['store_notification_throttle', 'تهدئة إشعارات المتاجر']] },
   rapid_pricing: { labelAr: 'التسعير السريع', tables: [['products', 'المنتجات والأسعار']] },
   recipes: { labelAr: 'الوصفات الذكية', tables: [['recipes', 'الوصفات'], ['recipe_ingredient_groups', 'مجموعات المكونات'], ['recipe_ingredients', 'المكونات'], ['recipe_ingredient_products', 'منتجات المكونات'], ['recipe_steps', 'خطوات التحضير']] },
   rewards: { labelAr: 'المكافآت افتّحها', tables: [['rewards_settings', 'الإعدادات'], ['reward_boxes', 'الصناديق'], ['reward_prizes', 'الجوائز'], ['reward_box_prizes', 'جوائز الصناديق'], ['reward_campaigns', 'الحملات'], ['customer_reward_accounts', 'حسابات العملاء'], ['customer_rewards', 'جوائز العملاء'], ['reward_key_ledger', 'سجل المفاتيح'], ['reward_box_openings', 'فتح الصناديق'], ['reward_audit_logs', 'سجل التدقيق'], ['radar_challenges', 'تحديات الرادار'], ['radar_settings', 'إعدادات الرادار'], ['scratch_coupon_cards', 'كروت كوبون الخدش'], ['scratch_coupon_settings', 'إعدادات كوبون الخدش']] },
   invoice_design: { labelAr: 'تصميم الفاتورة', tables: [['invoice_design_settings', 'إعدادات الفاتورة']] },
   merchant_onboarding: { labelAr: 'طلبات انضمام التجار', tables: [['merchant_onboarding_applications', 'طلبات الانضمام'], ['merchant_onboarding_documents', 'المستندات'], ['merchant_onboarding_history', 'السجل']] },
-  orders: { labelAr: 'الطلبات', tables: [['orders', 'الطلبات'], ['order_stores', 'متاجر الطلب'], ['deliveries', 'التوصيلات'], ['order_dispatch_attempts', 'محاولات الإسناد'], ['order_chat_messages', 'شات الطلبات'], ['merchants', 'المتاجر'], ['merchant_staff_members', 'موظفو المتاجر'], ['merchant_branding_media', 'وسائط المتاجر'], ['order_offer_migrations', 'سجل ترحيل العروض']] },
+  orders: { labelAr: 'الطلبات', clearTables: ['orders', 'order_stores', 'order_dispatch_attempts', 'order_chat_messages', 'order_offer_migrations'], tables: [['orders', 'الطلبات'], ['order_stores', 'متاجر الطلب'], ['deliveries', 'التوصيلات'], ['order_dispatch_attempts', 'محاولات الإسناد'], ['order_chat_messages', 'شات الطلبات'], ['merchants', 'المتاجر'], ['merchant_staff_members', 'موظفو المتاجر'], ['merchant_branding_media', 'وسائط المتاجر'], ['order_offer_migrations', 'سجل ترحيل العروض']] },
   store_reviews: { labelAr: 'تقييمات المتاجر', tables: [['store_reviews', 'التقييمات'], ['review_reports', 'بلاغات التقييمات'], ['store_review_settings', 'الإعدادات'], ['product_reviews', 'تقييمات المنتجات']] },
-  rides_management: { labelAr: 'المشاوير', tables: [['trips', 'المشاوير'], ['trip_chat_messages', 'شات المشاوير'], ['ride_offers', 'عروض المشاوير'], ['ride_status_history', 'سجل الحالة'], ['ride_fare_snapshots', 'لقطات الأجرة'], ['ride_vehicle_types', 'أنواع المركبات'], ['ride_fare_settings', 'إعدادات الأجرة'], ['ride_fare_history', 'سجل الأجرة'], ['ride_location_logs', 'سجل المواقع'], ['ride_disputes', 'نزاعات المشاوير'], ['travel_trips', 'رحلات السفر'], ['travel_bookings', 'حجوزات السفر']] },
+  rides_management: { labelAr: 'المشاوير', clearTables: ['trips', 'trip_chat_messages', 'ride_offers', 'ride_status_history', 'ride_fare_snapshots', 'ride_location_logs', 'ride_disputes', 'travel_bookings'], tables: [['trips', 'المشاوير'], ['trip_chat_messages', 'شات المشاوير'], ['ride_offers', 'عروض المشاوير'], ['ride_status_history', 'سجل الحالة'], ['ride_fare_snapshots', 'لقطات الأجرة'], ['ride_vehicle_types', 'أنواع المركبات'], ['ride_fare_settings', 'إعدادات الأجرة'], ['ride_fare_history', 'سجل الأجرة'], ['ride_location_logs', 'سجل المواقع'], ['ride_disputes', 'نزاعات المشاوير'], ['travel_trips', 'رحلات السفر'], ['travel_bookings', 'حجوزات السفر']] },
   parcels_cargo: { labelAr: 'الطرود والنقل', tables: [['cargo_move_requests', 'طلبات النقل'], ['cargo_move_media', 'وسائط النقل']] },
-  home_services: { labelAr: 'خدمات المنزل والصنايعية', tables: [['home_service_categories', 'أقسام الخدمات'], ['service_providers', 'مقدمو الخدمة'], ['service_provider_media', 'وسائط المقدمين'], ['home_service_requests', 'طلبات الخدمة'], ['home_services_catalog', 'كتالوج الخدمات'], ['home_services_settings', 'إعدادات الخدمات'], ['service_provider_services', 'وظائف المقدمين'], ['home_service_messages', 'شات الخدمات'], ['chat_moderation_warnings', 'تحذيرات الشات'], ['banned_phones', 'الهواتف المحظورة'], ['provider_support_messages', 'دعم الصنايعية']] },
-  customers: { labelAr: 'العملاء', tables: [['customers', 'العملاء'], ['store_follows', 'متابعة المتاجر'], ['customer_carts', 'سلال العملاء'], ['abandoned_cart_settings', 'إعدادات السلة المتروكة']] },
+  home_services: { labelAr: 'خدمات المنزل والصنايعية', clearTables: ['home_service_requests', 'home_service_messages'], tables: [['home_service_categories', 'أقسام الخدمات'], ['service_providers', 'مقدمو الخدمة'], ['service_provider_media', 'وسائط المقدمين'], ['home_service_requests', 'طلبات الخدمة'], ['home_services_catalog', 'كتالوج الخدمات'], ['home_services_settings', 'إعدادات الخدمات'], ['service_provider_services', 'وظائف المقدمين'], ['home_service_messages', 'شات الخدمات'], ['chat_moderation_warnings', 'تحذيرات الشات'], ['banned_phones', 'الهواتف المحظورة'], ['provider_support_messages', 'دعم الصنايعية']] },
+  customers: { labelAr: 'العملاء', clearTables: ['customers', 'store_follows', 'customer_carts'], tables: [['customers', 'العملاء'], ['store_follows', 'متابعة المتاجر'], ['customer_carts', 'سلال العملاء'], ['abandoned_cart_settings', 'إعدادات السلة المتروكة']] },
   captains: { labelAr: 'الكباتن', tables: [['captains', 'الكباتن'], ['captain_documents', 'المستندات'], ['captain_ratings', 'التقييمات'], ['captain_wallet_chat_messages', 'شات المحفظة'], ['captain_wallet_transactions', 'معاملات المحفظة']] },
   market: { labelAr: 'السوق', tables: [['market_listings', 'إعلانات السوق']] },
   support: { labelAr: 'التواصل والدعم والشاتات', tables: [['support_tickets', 'تذاكر الدعم'], ['support_messages', 'رسائل الشات'], ['complaints', 'الشكاوى']] },
@@ -34,7 +43,7 @@ export const ADMIN_DATA_SECTIONS: Record<string, SectionDef> = {
   whatsapp_alerts: { labelAr: 'إشعارات الواتساب', tables: [['whatsapp_settings', 'الإعدادات'], ['whatsapp_message_logs', 'سجل الرسائل']] },
   pricing: { labelAr: 'التسعير والتوزيع', tables: [['pricing_rules', 'قواعد التسعير'], ['dispatch_config', 'إعدادات التوزيع'], ['commission_settings', 'إعدادات العمولة'], ['financial_model_settings', 'النموذج المالي'], ['payment_settings', 'إعدادات الدفع']] },
   services: { labelAr: 'الخدمات والمناطق', tables: [['service_configs', 'الخدمات'], ['service_zones', 'مناطق التوصيل']] },
-  finance: { labelAr: 'الدفتر المالي والمحافظ', tables: [['ledger_entries', 'قيود الدفتر'], ['wallets', 'المحافظ'], ['settlements', 'التسويات'], ['driver_earnings_ledger', 'أرباح الكباتن'], ['pos_invoices', 'فواتير نقاط البيع'], ['coupons', 'الكوبونات'], ['daily_shift_operations', 'سجل عمليات الوردية']] },
+  finance: { labelAr: 'الدفتر المالي والمحافظ', clearTables: ['ledger_entries', 'settlements', 'driver_earnings_ledger', 'pos_invoices', 'daily_shift_operations'], tables: [['ledger_entries', 'قيود الدفتر'], ['wallets', 'المحافظ'], ['settlements', 'التسويات'], ['driver_earnings_ledger', 'أرباح الكباتن'], ['pos_invoices', 'فواتير نقاط البيع'], ['coupons', 'الكوبونات'], ['daily_shift_operations', 'سجل عمليات الوردية']] },
   daily_shift: { labelAr: 'سجل عمليات الوردية اليومية', tables: [['daily_shift_operations', 'سجل عمليات الوردية']] },
   cloud_db: { labelAr: 'قاعدة البيانات السحابية', tables: [['audit_logs', 'سجل التدقيق']] },
   governance: { labelAr: 'الصلاحيات والشكاوى والتدقيق', tables: [['audit_logs', 'سجل التدقيق'], ['complaints', 'الشكاوى'], ['admin_tasks', 'المهام'], ['admin_task_events', 'أحداث المهام'], ['account_deletion_requests', 'طلبات حذف الحساب']] },
@@ -263,20 +272,54 @@ export function importSectionRows(
 }
 
 export function clearSectionData(section: SectionDef): Record<string, number> {
+    const sectionTables = new Set(section.tables.map(([t]) => t));
+    const clearTables = (section.clearTables || section.tables.map(([t]) => t)).filter((t) =>
+      sectionTables.has(t)
+    );
+    const clearSet = new Set(clearTables);
     const deleted: Record<string, number> = {};
-    const run = db.transaction(() => {
-      db.pragma('foreign_keys = OFF');
-      try {
-        for (const [table] of [...section.tables].reverse()) {
+    const allTables = () =>
+      (db.prepare("SELECT name FROM sqlite_master WHERE type='table' AND name NOT LIKE 'sqlite_%'").all() as any[])
+        .map((r) => String(r.name));
+    const counts = () => {
+      const out = new Map<string, number>();
+      for (const table of allTables()) {
+        out.set(table, Number((db.prepare(`SELECT COUNT(*) AS c FROM "${table}"`).get() as any).c));
+      }
+      return out;
+    };
+    // PRAGMA foreign_keys is a no-op inside a transaction, so it must be
+    // switched off BEFORE the transaction starts; setting it inside (the
+    // old code) left ON DELETE CASCADE live and clearing the orders page
+    // cascade-deleted store products, recipe links and merchant media
+    // that were never in the export.
+    const fkWasOn = Number((db.pragma('foreign_keys', { simple: true }) as any) || 0) === 1;
+    db.pragma('foreign_keys = OFF');
+    try {
+      const before = counts();
+      const run = db.transaction(() => {
+        for (const table of [...clearTables].reverse()) {
           if (!tableExists(table)) continue;
           const info = db.prepare(`DELETE FROM "${table}"`).run();
           deleted[table] = Number(info.changes || 0);
         }
-      } finally {
-        db.pragma('foreign_keys = ON');
-      }
-    });
-    run();
+        // Guard: nothing outside the clear scope may lose rows. Any
+        // cascade (or trigger) reaching another table rolls the whole
+        // clear back instead of silently destroying unrelated data.
+        const after = counts();
+        for (const [table, count] of before) {
+          if (clearSet.has(table)) continue;
+          if ((after.get(table) ?? 0) < count) {
+            throw new Error(
+              `توقف المسح حماية للبيانات: جدول ${table} خارج نطاق الصفحة كان سيتأثر`
+            );
+          }
+        }
+      });
+      run();
+    } finally {
+      db.pragma(`foreign_keys = ${fkWasOn ? 'ON' : 'OFF'}`);
+    }
     try {
       db.exec('VACUUM');
     } catch (err) {
