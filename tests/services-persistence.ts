@@ -23,6 +23,9 @@ import {
   hydrateSqliteFromPgData,
   metaRowKey,
   parseMetaSyncedRows,
+  META_SIDECAR_TABLE_NAMES,
+  mergeSidecarRows,
+  idempotencyMetaKey,
 } from '../src/server/cloudSqlPersistence.ts';
 import * as schema from '../src/db/schema.ts';
 
@@ -238,6 +241,40 @@ const restoredSettlement = db.prepare('SELECT * FROM daily_shift_operations WHER
 assert(Boolean(restoredSettlement), 'settlement operation restored after restart');
 assert(restoredSettlement.gross_amount === 500 && restoredSettlement.cash_amount === 425, 'settlement amounts preserved');
 assert(restoredSettlement.order_ids_json === settlementRow.order_ids_json, 'settled order ids preserved, orders stay settled');
+
+// --- Sidecar extra columns + idempotency meta store (2026-12-22) ---
+// Core tables grew SQLite-only columns (orders offer state, chat channel,
+// coupon owner...) that sync silently dropped. They ride the meta store
+// as a sidecar; core existence wins and orphans never resurrect rows.
+for (const t of ['coupons', 'product_matching_requests', 'orders', 'order_chat_messages', 'ride_vehicle_types', 'deliveries']) {
+  assert(META_SIDECAR_TABLE_NAMES.includes(t), `${t} sidecar-synced`);
+  assert(SYNCED_TABLE_NAMES.includes(t), `${t} in sync registry`);
+}
+const mergedOrders = mergeSidecarRows(
+  [{ id: 'ord_1', status: 'ready' }],
+  [
+    { id: 'ord_1', status: 'stale', captain_offer_status: 'offered', delivered_at: null },
+    { id: 'ord_gone', captain_offer_status: 'offered' },
+  ],
+  'id',
+  new Set(['id', 'status'])
+);
+assert(mergedOrders.length === 1, 'sidecar orphan does not resurrect deleted core row');
+assert(mergedOrders[0].status === 'ready', 'core column wins over sidecar');
+assert(mergedOrders[0].captain_offer_status === 'offered', 'extra column restored from sidecar');
+const sidecarParsed = parseMetaSyncedRows([
+  { key: metaRowKey('orders', 'ord_1'), value: JSON.stringify({ id: 'ord_1', captain_offer_status: 'offered' }) },
+]);
+assert(sidecarParsed.get('orders')?.[0]?.captain_offer_status === 'offered', 'sidecar meta row parses');
+// Idempotency keys ride the meta store: no PG table write that could abort
+// the sync transaction and 503 the mutation.
+assert(idempotencyMetaKey('k1', 'scope1').startsWith('synced_row_v1:api_idempotency_keys:'), 'idempotency meta key');
+assert(!persistenceSrc.includes('.insert(schema.apiIdempotencyKeys)'), 'no PG idempotency insert');
+assert(!persistenceSrc.includes('.delete(schema.apiIdempotencyKeys)'), 'no PG idempotency delete');
+// One-time seed marker: after it, cloud wins even when empty, so a
+// dashboard clear stays cleared instead of resurrecting seeded defaults.
+assert(persistenceSrc.includes('meta_row_store_initialized_v1'), 'meta store initialized marker present');
+assert(persistenceSrc.includes('!metaStoreInitialized'), 'seed-up gated on marker');
 
 console.log('services-persistence: ALL PASS');
 process.exit(0);
