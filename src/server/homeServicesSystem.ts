@@ -2101,7 +2101,7 @@ export function registerHomeServicesRoutes(app: Express, deps: HomeServicesDeps 
 
       // Firm, respectful notices. The offender hears the consequence and
       // the next one; the other party only hears the request is cancelled.
-      const firmLine = 'إحنا محترمين مع المحترم، وشديدي الحزم مع قلة الأدب والاستهتار.';
+      const firmLine = 'التعامل عندنا له حدود واضحة، وتجاوزها له نتيجة مباشرة من غير تهاون.';
       if (offenderRole === 'customer') {
         deps.enqueueSystemPushNotification?.({
           targetApp: 'customer', recipientId: offenderId,
