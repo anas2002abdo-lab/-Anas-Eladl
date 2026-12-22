@@ -8,6 +8,7 @@ import {
   clearSectionData,
   importSectionRows,
 } from '../src/server/adminDataTools.ts';
+import { SYNCED_TABLE_NAMES } from '../src/server/cloudSqlPersistence.ts';
 
 initDatabase();
 const { initAdminOpsSchema } = await import('../src/server/adminOpsSystem.ts');
@@ -35,6 +36,23 @@ const expectedTabs = [
 ];
 for (const tab of expectedTabs) {
   if (!ADMIN_DATA_SECTIONS[tab]) throw new Error(`missing section ${tab}`);
+}
+// Every cloud-saved table must be reachable from the dashboard data tools
+// (export / import / clear), except accounts, roles, sessions and secrets,
+// which are never cleared from a page button.
+const NEVER_CLEAR = new Set([
+  'admin_users', 'roles', 'user_sessions',
+  'email_otp_codes', 'email_action_tokens', 'whatsapp_auth_state',
+]);
+const dashboardTables = new Set(
+  Object.values(ADMIN_DATA_SECTIONS).flatMap((section) => section.tables.map(([t]) => t))
+);
+for (const table of SYNCED_TABLE_NAMES) {
+  if (NEVER_CLEAR.has(table)) {
+    if (dashboardTables.has(table)) throw new Error(`${table} must never be dashboard-clearable`);
+  } else if (!dashboardTables.has(table)) {
+    throw new Error(`synced table ${table} is not reachable from any dashboard section`);
+  }
 }
 for (const [key, section] of Object.entries(ADMIN_DATA_SECTIONS)) {
   for (const [table] of section.tables) {

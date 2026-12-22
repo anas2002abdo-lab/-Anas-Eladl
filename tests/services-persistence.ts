@@ -130,6 +130,15 @@ for (const file of fs.readdirSync(serverDir)) {
   const text = fs.readFileSync(path.join(serverDir, file), 'utf8');
   for (const m of text.matchAll(/CREATE TABLE IF NOT EXISTS\s+"?([a-z_0-9]+)/g)) created.add(m[1]);
 }
+// server.ts creates admin_auto_chat_config outside src/server; it was the
+// one table still living local-only after the 2026-12-22 persistence fix.
+{
+  const text = fs.readFileSync(path.resolve(process.cwd(), 'server.ts'), 'utf8');
+  for (const m of text.matchAll(/CREATE TABLE IF NOT EXISTS\s+"?([a-z_0-9]+)/g)) created.add(m[1]);
+}
+assert(created.has('admin_auto_chat_config'), 'auto-chat config table found in server.ts');
+assert(SYNCED_TABLE_NAMES.includes('admin_auto_chat_config'), 'admin_auto_chat_config is in the Cloud SQL sync registry');
+assert(NEW_CLOUD_TABLE_NAMES.includes('admin_auto_chat_config'), 'admin_auto_chat_config syncs via the meta row store');
 const silentlyLocal = [...created].filter((t) => !SYNCED_TABLE_NAMES.includes(t) && !KNOWN_UNSYNCED.has(t));
 assert(silentlyLocal.length === 0, `no silently-local tables (found: ${silentlyLocal.join(', ')})`);
 
@@ -140,11 +149,11 @@ assert(silentlyLocal.length === 0, `no silently-local tables (found: ${silentlyL
 // API in 503. The 27 new tables must sync through the existing
 // cloud_sql_meta row store instead: no CREATE TABLE attempted for them,
 // and no silent local-only fallback.
-assert(NEW_CLOUD_TABLE_NAMES.length === 27, `27 new cloud tables (found ${NEW_CLOUD_TABLE_NAMES.length})`);
+assert(NEW_CLOUD_TABLE_NAMES.length === 28, `28 new cloud tables (found ${NEW_CLOUD_TABLE_NAMES.length})`);
 for (const t of NEW_CLOUD_TABLE_NAMES) {
   assert(SYNCED_TABLE_NAMES.includes(t), `${t} is in the sync registry`);
 }
-assert(new Set(NEW_CLOUD_TABLE_NAMES).size === 27, 'new cloud table names are unique');
+assert(new Set(NEW_CLOUD_TABLE_NAMES).size === 28, 'new cloud table names are unique');
 
 const persistenceSrc = fs.readFileSync(path.join(serverDir, 'cloudSqlPersistence.ts'), 'utf8');
 for (const t of NEW_CLOUD_TABLE_NAMES) {
@@ -195,6 +204,40 @@ assert(
   describePgError(wrapped) === '42501: permission denied for schema public',
   `describePgError surfaces pg cause (found: ${describePgError(wrapped)})`
 );
+
+// Daily-shift settlement (أنس 2026-12-22: «التسوية اليومية برضو ما
+// بتتحفظش»): a settlement operation must ride the same core-data save as
+// everything else, so settled orders stay settled across a restart instead
+// of reappearing unsettled.
+assert(NEW_CLOUD_TABLE_NAMES.includes('daily_shift_operations'), 'daily_shift_operations syncs via the meta row store');
+const settlementRow = {
+  id: 'shift_persist_test', party_type: 'captain', party_id: 'cap_1',
+  party_name: 'كابتن تجريبي', party_phone: '01000000000',
+  period_start: '2026-12-22 00:00:00', period_end: '2026-12-22 23:59:59',
+  orders_count: 2, gross_amount: 500, commission_amount: 75,
+  cash_amount: 425, network_amount: 0,
+  order_ids_json: JSON.stringify(['ord_1', 'ord_2']),
+  settled_by: 'أنس', settled_by_role: 'super_admin',
+  created_at: '2026-12-22 12:00:00',
+};
+db.prepare(
+  `INSERT OR REPLACE INTO daily_shift_operations
+   (id, party_type, party_id, party_name, party_phone, period_start, period_end,
+    orders_count, gross_amount, commission_amount, cash_amount, network_amount,
+    order_ids_json, settled_by, settled_by_role, created_at)
+   VALUES (@id, @party_type, @party_id, @party_name, @party_phone, @period_start, @period_end,
+    @orders_count, @gross_amount, @commission_amount, @cash_amount, @network_amount,
+    @order_ids_json, @settled_by, @settled_by_role, @created_at)`
+).run(settlementRow);
+// Simulate restart: local table wiped, cloud meta row hydrates it back.
+db.prepare('DELETE FROM daily_shift_operations').run();
+hydrateSqliteFromPgData(db as any, parseMetaSyncedRows([
+  { key: metaRowKey('daily_shift_operations', settlementRow.id), value: JSON.stringify(settlementRow) },
+]));
+const restoredSettlement = db.prepare('SELECT * FROM daily_shift_operations WHERE id = ?').get(settlementRow.id) as any;
+assert(Boolean(restoredSettlement), 'settlement operation restored after restart');
+assert(restoredSettlement.gross_amount === 500 && restoredSettlement.cash_amount === 425, 'settlement amounts preserved');
+assert(restoredSettlement.order_ids_json === settlementRow.order_ids_json, 'settled order ids preserved, orders stay settled');
 
 console.log('services-persistence: ALL PASS');
 process.exit(0);

@@ -147,6 +147,7 @@ const SYNCED_TABLES: TableRegistryEntry[] = [
   { name: 'admin_alert_settings', table: schema.adminAlertSettings, pkName: 'id', pkColumn: schema.adminAlertSettings.id },
   { name: 'order_dispatch_attempts', table: schema.orderDispatchAttempts, pkName: 'id', pkColumn: schema.orderDispatchAttempts.id },
   { name: 'order_offer_migrations', table: schema.orderOfferMigrations, pkName: 'key', pkColumn: schema.orderOfferMigrations.key },
+  { name: 'admin_auto_chat_config', table: schema.adminAutoChatConfig, pkName: 'id', pkColumn: schema.adminAutoChatConfig.id },
 ];
 
 // Exported for the persistence guard test: every operational SQLite table
@@ -183,7 +184,7 @@ let lastSyncedTotalChanges = -1;
 let lastSyncAt: string | null = null;
 let lastSyncError: string | null = null;
 let deltaTriggersReady = false;
-// The 27 tables that joined the registry on 2026-12-22 sync through the
+// The 28 tables that joined the registry on 2026-12-22 sync through the
 // existing cloud_sql_meta table (see META_ROW_PREFIX below): the Cloud SQL
 // runtime user has DML rights on existing tables but was refused CREATE
 // TABLE (42501), and that refusal must neither 503 the whole platform nor
@@ -533,6 +534,7 @@ export const NEW_CLOUD_TABLE_NAMES: string[] = [
   'scratch_coupon_cards', 'scratch_coupon_settings', 'cargo_move_requests',
   'cargo_move_media', 'admin_tasks', 'admin_task_events', 'admin_alerts',
   'admin_alert_settings', 'order_dispatch_attempts', 'order_offer_migrations',
+  'admin_auto_chat_config',
 ];
 const NEW_TABLE_NAME_SET = new Set(NEW_CLOUD_TABLE_NAMES);
 
