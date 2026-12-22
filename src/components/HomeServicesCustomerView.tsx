@@ -1,5 +1,5 @@
 import React, { useCallback, useEffect, useRef, useState } from 'react';
-import { Activity, Antenna, AppWindow, Armchair, ArrowUpDown, Bath, BatteryCharging, BedDouble, Bike, Blender, Blinds, BrickWall, Bug, Building, Building2, Cable, Camera, Car, CarFront, Cctv, CircleDot, ClipboardCheck, Cog, CookingPot, Cpu, Disc, Disc3, DoorClosed, DoorOpen, Drill, Droplets, Factory, Fence, Filter, Flame, Fuel, Gauge, Gem, Grid2x2, Hammer, HardHat, House, KeyRound, Layers, LayoutGrid, Leaf, LifeBuoy, Lightbulb, MapPin, Megaphone, Mic, Monitor, MonitorSmartphone, Navigation, PaintRoller, Paintbrush, Palette, PenTool, Printer, Receipt, RectangleHorizontal, RefreshCcw, Refrigerator, Ruler, SatelliteDish, Scissors, Search, Send, Settings, ShieldCheck, Shirt, ShowerHead, Siren, Smartphone, Snowflake, Sofa, Sparkles, Speaker, Sprout, Square, Star, Store, Sun, Tablet, Tractor, TreePine, Trees, Truck, Tv, Umbrella, Utensils, UtensilsCrossed, Warehouse, WashingMachine, Waves, Wifi, Wind, Wrench, X, Zap } from 'lucide-react';
+import { Activity, Antenna, AppWindow, Armchair, ArrowUpDown, Bath, BatteryCharging, BedDouble, Bike, Blinds, BrickWall, Bug, Building, Building2, Cable, Camera, Car, CarFront, Cctv, CircleDot, ClipboardCheck, Cog, CookingPot, Cpu, Disc, Disc3, DoorClosed, DoorOpen, Drill, Droplets, Factory, Fence, Filter, Flame, Fuel, Gauge, Gem, Grid2x2, Hammer, HardHat, House, KeyRound, Layers, LayoutGrid, Leaf, LifeBuoy, Lightbulb, MapPin, Megaphone, Mic, Monitor, MonitorSmartphone, Navigation, PaintRoller, Paintbrush, Palette, PenTool, Printer, Receipt, RectangleHorizontal, RefreshCcw, Refrigerator, Ruler, SatelliteDish, Scissors, Search, Send, Settings, ShieldCheck, Shirt, ShowerHead, Siren, Smartphone, Snowflake, Sofa, Sparkles, Speaker, Sprout, Square, Star, Store, Sun, Tablet, Tractor, TreePine, Trees, Truck, Tv, Umbrella, Utensils, UtensilsCrossed, Warehouse, WashingMachine, Waves, Wifi, Wind, Wrench, X, Zap } from 'lucide-react';
 
 
 // كل خدمة برسمة شبه مربعات «شغلانة» (مش مفتاح واحد للكل)،
@@ -25,7 +25,7 @@ const SERVICE_ICONS: Record<string, any> = {
   dishwasher: UtensilsCrossed,
   heater: Flame,
   oven: CookingPot,
-  appliance: Blender,
+  appliance: CookingPot,
   carpentry: Hammer,
   carpenter: Hammer,
   furniture_assembly: Armchair,
