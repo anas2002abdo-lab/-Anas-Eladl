@@ -2197,6 +2197,17 @@ export const orderDispatchAttempts = pgTable('order_dispatch_attempts', {
   responded_at: text('responded_at'),
 });
 
+export const adminAutoChatConfig = pgTable('admin_auto_chat_config', {
+  id: integer('id').primaryKey(),
+  enabled: integer('enabled').notNull().default(1),
+  message_type: text('message_type').notNull().default('text'),
+  message_text: text('message_text').notNull().default(''),
+  media_url: text('media_url').notNull().default(''),
+  poll_options: text('poll_options').notNull().default(''),
+  trigger_status: text('trigger_status').notNull().default('delivered'),
+  updated_at: text('updated_at'),
+});
+
 export const orderOfferMigrations = pgTable('order_offer_migrations', {
   key: text('key').primaryKey(),
   applied_at: text('applied_at').notNull().default(''),

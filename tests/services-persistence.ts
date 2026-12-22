@@ -130,6 +130,15 @@ for (const file of fs.readdirSync(serverDir)) {
   const text = fs.readFileSync(path.join(serverDir, file), 'utf8');
   for (const m of text.matchAll(/CREATE TABLE IF NOT EXISTS\s+"?([a-z_0-9]+)/g)) created.add(m[1]);
 }
+// server.ts creates admin_auto_chat_config outside src/server; it was the
+// one table still living local-only after the 2026-12-22 persistence fix.
+{
+  const text = fs.readFileSync(path.resolve(process.cwd(), 'server.ts'), 'utf8');
+  for (const m of text.matchAll(/CREATE TABLE IF NOT EXISTS\s+"?([a-z_0-9]+)/g)) created.add(m[1]);
+}
+assert(created.has('admin_auto_chat_config'), 'auto-chat config table found in server.ts');
+assert(SYNCED_TABLE_NAMES.includes('admin_auto_chat_config'), 'admin_auto_chat_config is in the Cloud SQL sync registry');
+assert(NEW_CLOUD_TABLE_NAMES.includes('admin_auto_chat_config'), 'admin_auto_chat_config syncs via the meta row store');
 const silentlyLocal = [...created].filter((t) => !SYNCED_TABLE_NAMES.includes(t) && !KNOWN_UNSYNCED.has(t));
 assert(silentlyLocal.length === 0, `no silently-local tables (found: ${silentlyLocal.join(', ')})`);
 
@@ -140,11 +149,11 @@ assert(silentlyLocal.length === 0, `no silently-local tables (found: ${silentlyL
 // API in 503. The 27 new tables must sync through the existing
 // cloud_sql_meta row store instead: no CREATE TABLE attempted for them,
 // and no silent local-only fallback.
-assert(NEW_CLOUD_TABLE_NAMES.length === 27, `27 new cloud tables (found ${NEW_CLOUD_TABLE_NAMES.length})`);
+assert(NEW_CLOUD_TABLE_NAMES.length === 28, `28 new cloud tables (found ${NEW_CLOUD_TABLE_NAMES.length})`);
 for (const t of NEW_CLOUD_TABLE_NAMES) {
   assert(SYNCED_TABLE_NAMES.includes(t), `${t} is in the sync registry`);
 }
-assert(new Set(NEW_CLOUD_TABLE_NAMES).size === 27, 'new cloud table names are unique');
+assert(new Set(NEW_CLOUD_TABLE_NAMES).size === 28, 'new cloud table names are unique');
 
 const persistenceSrc = fs.readFileSync(path.join(serverDir, 'cloudSqlPersistence.ts'), 'utf8');
 for (const t of NEW_CLOUD_TABLE_NAMES) {
