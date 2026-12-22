@@ -33,7 +33,7 @@ const VALID_REQUEST_STATUSES = new Set([
 export interface HomeServicesDeps {
   broadcastToRooms?: (rooms: string[], payload: Record<string, unknown>) => void;
   enqueueSystemPushNotification?: (payload: {
-    targetApp: 'customer' | 'merchant' | 'captain' | 'all';
+    targetApp: 'customer' | 'merchant' | 'captain' | 'admin' | 'all';
     recipientId?: string | null;
     titleAr: string;
     bodyAr: string;
@@ -713,7 +713,7 @@ export function registerHomeServicesRoutes(app: Express, deps: HomeServicesDeps 
       reassigned_provider_id: next ? String(next.id) : null,
     });
     deps.enqueueSystemPushNotification?.({
-      targetApp: 'all', recipientId: null,
+      targetApp: 'admin', recipientId: null,
       titleAr: `فني متاح رفض طلب خدمة #${String(row.request_number)}`,
       bodyAr: next ? `${reasonAr} — اتحول الطلب لفني تاني` : `${reasonAr} — مفيش فني تاني متاح`,
       category: 'alert', deepLink: 'home_services_admin', extraData: { service_request_id: String(row.id) },
@@ -1761,7 +1761,7 @@ export function registerHomeServicesRoutes(app: Express, deps: HomeServicesDeps 
       if (type === 'emergency') {
         deps.broadcastToRooms?.(['admin:all'], { type: 'home_service_emergency', request_id: String(row.id), request_number: String(row.request_number) });
         deps.enqueueSystemPushNotification?.({
-          targetApp: 'all', recipientId: null, category: 'alert',
+          targetApp: 'admin', recipientId: null, category: 'alert',
           titleAr: `طوارئ في طلب خدمة #${String(row.request_number)}`,
           bodyAr: `${String(row.customer_name)} بيطلب تدخل الإدارة فورًا`,
           deepLink: 'home_services_admin', extraData: { service_request_id: String(row.id) },
@@ -1770,7 +1770,8 @@ export function registerHomeServicesRoutes(app: Express, deps: HomeServicesDeps 
       const otherIsCustomer = auth.role === 'service_provider';
       const recipientId = otherIsCustomer ? (row.customer_id ? String(row.customer_id) : null)
         : auth.role === 'customer' && row.provider_id ? String(row.provider_id) : null;
-      if (recipientId) {
+      // Emergency goes to admin only (أنس): no generic chat push to the provider.
+      if (recipientId && type !== 'emergency') {
         deps.enqueueSystemPushNotification?.({
           targetApp: otherIsCustomer ? 'customer' : 'merchant', recipientId,
           titleAr: `رسالة في طلب الخدمة #${String(row.request_number)}`,

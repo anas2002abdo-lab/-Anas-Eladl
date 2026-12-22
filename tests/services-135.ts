@@ -150,11 +150,16 @@ r = await call('POST', '/api/home-services/requests/:id/messages', {
   body: { type: 'location' },
 });
 assert(r.status === 403 || r.status === 400, 'mobile/other provider cannot send coordinates button');
+const pushesBeforeEmergency = pushes.length;
 r = await call('POST', '/api/home-services/requests/:id/messages', {
   params: { id: reqId }, auth: { id: 'cust_s135', role: 'customer', fullName: 'عميل' },
   body: { type: 'emergency' },
 });
-assert(r.status === 201 && pushes.some((p) => String(p.titleAr).includes('طوارئ')), 'emergency reaches admin');
+const emergencyPushes = pushes.slice(pushesBeforeEmergency);
+assert(r.status === 201 && emergencyPushes.some((p) => String(p.titleAr).includes('طوارئ') && p.targetApp === 'admin'),
+  'emergency reaches admin');
+assert(emergencyPushes.length === 1 && emergencyPushes.every((p) => p.targetApp === 'admin'),
+  `emergency goes to admin only, not merchant/captain/all (got ${JSON.stringify(emergencyPushes.map((p) => p.targetApp))})`);
 r = await call('GET', '/api/home-services/requests/:id/messages', {
   params: { id: reqId }, auth: { id: 'cust_s135', role: 'customer', fullName: 'عميل' },
 });
@@ -170,7 +175,9 @@ r = await call('POST', '/api/home-services/requests/:id/reject', {
 });
 assert(r.status === 200 && r.payload.reassigned === true, 'refusal reassigns to next provider');
 assert(r.payload.request.provider_id === p2, 'request now with second provider');
-assert(pushes.some((p) => String(p.titleAr).includes('رفض')), 'admin notified of refusal');
+assert(pushes.some((p) => String(p.titleAr).includes('رفض') && p.targetApp === 'admin'), 'admin notified of refusal');
+assert(!pushes.some((p) => String(p.titleAr).includes('رفض') && p.targetApp !== 'admin'),
+  'refusal alert goes to admin only, not merchant/captain/all');
 
 // 10 minutes pass with no acceptance: expiry sweep moves it on (none left).
 db.prepare("UPDATE home_service_requests SET offer_expires_at = datetime('now','-1 minute') WHERE id = ?").run(reqId);
