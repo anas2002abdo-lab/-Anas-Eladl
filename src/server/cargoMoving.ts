@@ -7,7 +7,7 @@ import { deductCaptainWalletForCompletedWork } from './captainWalletSystem.ts';
 import { getCommissionSettings } from './commissionSystem.ts';
 import { ALL_ADMIN_ROLES, isOrderDispatchAdmin, requireAuth, requireRole } from './auth.ts';
 import { isCaptainCompatibleWithService } from './vehicleCompatibility.ts';
-import { isValidGpsCoord, recordCaptainLocationInMemory } from './engines.ts';
+import { isValidGpsCoord, recordCaptainLocationInMemory, runSmartDispatch } from './engines.ts';
 import {
   extractIdempotencyKey,
   saveIdempotentResponse,
@@ -33,7 +33,7 @@ export type CargoMoveStatus =
 export interface CargoMovingDeps {
   broadcastToRooms?: (rooms: string[], payload: Record<string, unknown>) => void;
   enqueueSystemPushNotification?: (payload: {
-    targetApp: 'customer' | 'merchant' | 'captain';
+    targetApp: 'customer' | 'merchant' | 'captain' | 'admin';
     recipientId?: string | null;
     titleAr: string;
     bodyAr: string;
@@ -584,8 +584,293 @@ function serializeCargoMoveRow(row: Record<string, unknown>, options: { includeO
   return out;
 }
 
+export interface CargoAutoAssignResult {
+  assigned: boolean;
+  captain_id: string | null;
+  captain_name: string | null;
+  reason_ar: string;
+  excluded: Array<{ captain_id: string; captain_name: string; code: string; reason: string }>;
+}
+
+// A scheduled move is auto-assigned once it is due within this lead time,
+// so the captain is not tied up days ahead and the customer still gets a
+// named captain before the appointment.
+const CARGO_AUTO_ASSIGN_LEAD_MS = 60 * 60 * 1000;
+// Marker an admin unassign leaves behind so the periodic sweep does not
+// immediately re-assign a move the admin deliberately took off a captain.
+export const CARGO_AUTO_ASSIGN_OFF_MARKER = '[auto-assign:off]';
+
+function notifyCargoAdmin(
+  deps: CargoMovingDeps,
+  row: Record<string, unknown>,
+  titleAr: string,
+  bodyAr: string,
+  category: 'alert' | 'operational' = 'operational'
+): void {
+  deps.broadcastToRooms?.(['admin:all'], {
+    type: 'cargo:updated',
+    cargo_move: serializeCargoMoveRow(row, { includeOtp: true }),
+  });
+  deps.enqueueSystemPushNotification?.({
+    targetApp: 'admin',
+    recipientId: null,
+    titleAr,
+    bodyAr,
+    category,
+    extraData: { deep_link: 'cargo_move', cargo_move_id: String(row.id) },
+  });
+}
+
+/**
+ * Auto-assign a pending cargo move to the best available cargo captain
+ * (approved, available, authorized for cargo, exact vehicle match, not
+ * already on an active cargo move, financially eligible — the same
+ * eligibility engine as product orders, nearest first), and always keep
+ * the admin informed: assigned (with the captain's name) or still
+ * pending (with the exclusion reasons). Manual admin assignment stays
+ * available afterwards to reassign or unassign.
+ */
+export function autoAssignCargoMove(
+  moveId: string,
+  deps: CargoMovingDeps = {},
+  options: { notifyAdminOnFailure?: boolean } = {}
+): CargoAutoAssignResult {
+  initCargoMovingSchema();
+  const fail = (reason_ar: string, excluded: CargoAutoAssignResult['excluded'] = []): CargoAutoAssignResult => {
+    const row = db.prepare('SELECT * FROM cargo_move_requests WHERE id = ?').get(moveId) as
+      | Record<string, unknown>
+      | undefined;
+    if (row && options.notifyAdminOnFailure !== false) {
+      notifyCargoAdmin(
+        deps,
+        row,
+        `طلب نقل أغراض ${row.request_number} لسه من غير كابتن`,
+        reason_ar,
+        'alert'
+      );
+    }
+    return { assigned: false, captain_id: null, captain_name: null, reason_ar, excluded };
+  };
+
+  const row = db.prepare('SELECT * FROM cargo_move_requests WHERE id = ?').get(moveId) as
+    | Record<string, unknown>
+    | undefined;
+  if (!row) return { assigned: false, captain_id: null, captain_name: null, reason_ar: 'طلب النقل غير موجود', excluded: [] };
+  if (String(row.status) !== 'pending' || row.captain_id) {
+    return {
+      assigned: Boolean(row.captain_id),
+      captain_id: row.captain_id ? String(row.captain_id) : null,
+      captain_name: row.captain_name ? String(row.captain_name) : null,
+      reason_ar: 'الطلب مش في انتظار إسناد',
+      excluded: [],
+    };
+  }
+  if (String(row.admin_notes || '').includes(CARGO_AUTO_ASSIGN_OFF_MARKER)) {
+    return { assigned: false, captain_id: null, captain_name: null, reason_ar: 'الإدارة وقفت الإسناد التلقائي للطلب ده', excluded: [] };
+  }
+
+  if (String(row.schedule_type || 'immediate') === 'scheduled') {
+    const dueAt = Date.parse(String(row.scheduled_at || ''));
+    if (Number.isFinite(dueAt) && dueAt - Date.now() > CARGO_AUTO_ASSIGN_LEAD_MS) {
+      return fail('طلب مجدول لموعد لاحق، هيتسند تلقائيًا قبل معاده بساعة والإدارة عندها علم بيه من دلوقتي');
+    }
+  }
+
+  const neededVehicle = (VALID_FINAL_VEHICLES.has(String(row.final_vehicle || ''))
+    ? String(row.final_vehicle)
+    : VALID_FINAL_VEHICLES.has(String(row.recommended_vehicle || ''))
+    ? String(row.recommended_vehicle)
+    : null) as CargoVehicleFinal | null;
+  if (!neededVehicle) {
+    return fail('العميل اختار «ساعدني أختار» من غير ترشيح عربية، فالطلب مستني الإدارة تحدد العربية وتسنده');
+  }
+
+  const pickupLat = Number(row.pickup_lat);
+  const pickupLng = Number(row.pickup_lng);
+  const dispatch = runSmartDispatch({
+    service_type: 'cargo',
+    required_vehicle: neededVehicle,
+    pickup_lat: Number.isFinite(pickupLat) && pickupLat !== 0 ? pickupLat : 31.15,
+    pickup_lng: Number.isFinite(pickupLng) && pickupLng !== 0 ? pickupLng : 31.93,
+    prefer_nearest: true,
+  });
+
+  // A captain already carrying an active cargo move must not take another.
+  const busyCargoIds = new Set(
+    (
+      db
+        .prepare(
+          `SELECT DISTINCT captain_id FROM cargo_move_requests
+           WHERE captain_id IS NOT NULL
+             AND status IN ('captain_assigned', 'driver_on_the_way', 'loading', 'in_transit')`
+        )
+        .all() as Array<{ captain_id: string }>
+    ).map((r) => String(r.captain_id))
+  );
+  const winner =
+    dispatch.candidates.find((c) => !busyCargoIds.has(String(c.captain_id))) || null;
+  const excluded = [...dispatch.excluded];
+  for (const c of dispatch.candidates) {
+    if (busyCargoIds.has(String(c.captain_id))) {
+      excluded.push({
+        captain_id: String(c.captain_id),
+        captain_name: c.full_name,
+        code: 'busy_cargo',
+        reason: 'مشغول حاليًا في طلب نقل أغراض نشط',
+      });
+    }
+  }
+  if (!winner) {
+    const reasons = excluded.slice(0, 4).map((e) => `${e.captain_name}: ${e.reason}`).join('؛ ');
+    return fail(
+      reasons
+        ? `مفيش كابتن نقل متاح ومؤهل دلوقتي (${reasons}) — الطلب هيفضل مستني وهيتسند تلقائيًا أول ما كابتن يبقى متاح، والإدارة تقدر تسنده يدويًا`
+        : 'مفيش كباتن نقل مسجلين ومتاحين دلوقتي — الطلب هيفضل مستني وهيتسند تلقائيًا أول ما كابتن يبقى متاح، والإدارة تقدر تسنده يدويًا',
+      excluded
+    );
+  }
+
+  const cap = db
+    .prepare('SELECT id, full_name, phone, plate_number, lat, lng FROM captains WHERE id = ?')
+    .get(winner.captain_id) as
+    | { id: string; full_name: string; phone?: string | null; plate_number?: string | null; lat?: number | null; lng?: number | null }
+    | undefined;
+  if (!cap) return fail('الكابتن المختار للإسناد التلقائي مش موجود', excluded);
+
+  const calc = calculateVehicleBreakdown(
+    neededVehicle,
+    Number(row.distance_km || 3.5),
+    Boolean(row.needs_workers),
+    Number(row.workers_count || 0)
+  );
+  const updated = db
+    .prepare(
+      `UPDATE cargo_move_requests
+       SET captain_id = ?, captain_name = ?, captain_phone = ?, captain_vehicle_plate = ?,
+           captain_lat = ?, captain_lng = ?, final_vehicle = ?,
+           base_fare = ?, distance_fare = ?, workers_fare = ?,
+           estimated_total = ?, final_total = ?,
+           status = 'captain_assigned', updated_at = datetime('now')
+       WHERE id = ? AND status = 'pending' AND captain_id IS NULL
+       RETURNING *`
+    )
+    .get(
+      cap.id,
+      cap.full_name,
+      cap.phone || '',
+      cap.plate_number || '',
+      cap.lat ?? null,
+      cap.lng ?? null,
+      neededVehicle,
+      calc.base_fare,
+      calc.distance_fare,
+      calc.workers_fare,
+      calc.total_fare,
+      calc.total_fare,
+      moveId
+    ) as Record<string, unknown> | undefined;
+  if (!updated) {
+    return { assigned: false, captain_id: null, captain_name: null, reason_ar: 'الطلب اتسند أو اتغير قبل ما الإسناد التلقائي يكمل', excluded };
+  }
+
+  try {
+    recordAuditLog({
+      actor_name: 'الإسناد التلقائي',
+      actor_role: 'system',
+      action: 'CARGO_AUTO_ASSIGN',
+      entity_type: 'cargo_move_requests',
+      entity_id: moveId,
+      details: `اتسند طلب النقل ${updated.request_number} تلقائيًا للكابتن ${cap.full_name} (${neededVehicle})`,
+    });
+  } catch { /* audit must never break assignment */ }
+
+  const serializedForCustomer = serializeCargoMoveRow(updated, { includeOtp: true });
+  if (updated.customer_id) {
+    deps.broadcastToRooms?.([`customer:${updated.customer_id}`], {
+      type: 'cargo:updated',
+      cargo_move: serializedForCustomer,
+    });
+    deps.enqueueSystemPushNotification?.({
+      targetApp: 'customer',
+      recipientId: String(updated.customer_id),
+      titleAr: `تم تعيين سائق لطلب النقل ${updated.request_number}`,
+      bodyAr: `الكابتن ${cap.full_name} سيقوم بنقل أغراضك — يمكنك متابعة موقعه مباشرة من التطبيق`,
+      category: 'operational',
+      extraData: { deep_link: 'cargo_move', cargo_move_id: moveId },
+    });
+  }
+  deps.broadcastToRooms?.([`captain:${cap.id}`], {
+    type: 'cargo:assigned',
+    cargo_move: serializeCargoMoveRow(updated, { includeOtp: false }),
+  });
+  deps.enqueueSystemPushNotification?.({
+    targetApp: 'captain',
+    recipientId: cap.id,
+    titleAr: `مهمة نقل أغراض جديدة (${updated.request_number})`,
+    bodyAr: `من ${updated.pickup_address} إلى ${updated.dropoff_address} — الإجمالي ${calc.total_fare} ج.م`,
+    category: 'operational',
+    extraData: { deep_link: 'parcels', cargo_move_id: moveId },
+  });
+  notifyCaptainTaskWhatsApp({
+    captainId: cap.id,
+    eventType: 'cargo_assigned_captain',
+    referenceType: 'cargo_move',
+    referenceId: moveId,
+    referenceNumber: String(updated.request_number),
+    serviceNameAr: 'مهمة نقل أغراض مسندة إليك',
+    pickupAddress: String(updated.pickup_address || ''),
+    dropoffAddress: String(updated.dropoff_address || ''),
+    totalAmount: calc.total_fare,
+    detailsAr: String(updated.items_description || ''),
+    allowBusy: true,
+  });
+  // The admin always knows: auto-assignment never happens silently.
+  notifyCargoAdmin(
+    deps,
+    updated,
+    `اتسند طلب نقل أغراض ${updated.request_number} تلقائيًا`,
+    `الكابتن ${cap.full_name} (${neededVehicle === 'quarter_truck' ? 'ربع نقل' : 'تروسيكل'}) — من ${updated.pickup_address} إلى ${updated.dropoff_address} — الإجمالي ${calc.total_fare} ج.م`
+  );
+
+  return {
+    assigned: true,
+    captain_id: cap.id,
+    captain_name: cap.full_name,
+    reason_ar: `اتسند تلقائيًا للكابتن ${cap.full_name}`,
+    excluded,
+  };
+}
+
+/** Retry pending cargo moves oldest-first (a captain may have just come
+ * available, or a scheduled move may have come due). Failure here does
+ * not re-notify the admin every minute — they were told at creation. */
+export function sweepPendingCargoMoves(deps: CargoMovingDeps = {}): number {
+  initCargoMovingSchema();
+  const pending = db
+    .prepare(
+      `SELECT id FROM cargo_move_requests
+       WHERE status = 'pending' AND captain_id IS NULL
+       ORDER BY created_at ASC LIMIT 20`
+    )
+    .all() as Array<{ id: string }>;
+  let assigned = 0;
+  for (const row of pending) {
+    try {
+      if (autoAssignCargoMove(row.id, deps, { notifyAdminOnFailure: false }).assigned) assigned += 1;
+    } catch { /* one bad row must not stop the sweep */ }
+  }
+  return assigned;
+}
+
 export function registerCargoMovingRoutes(app: Express, deps: CargoMovingDeps = {}): void {
   initCargoMovingSchema();
+
+  // Pending cargo moves retry auto-assignment every minute: a captain may
+  // have just come available, or a scheduled move may have come due.
+  const cargoSweepTimer = setInterval(() => {
+    try { sweepPendingCargoMoves(deps); } catch { /* sweep must never break requests */ }
+  }, 60 * 1000);
+  if (typeof (cargoSweepTimer as any)?.unref === 'function') (cargoSweepTimer as any).unref();
 
   const checkLimit = (req: Request, res: Response, bucket: string, max: number, windowMs: number): boolean => {
     if (!deps.checkRateLimit) return true;
@@ -860,44 +1145,69 @@ export function registerCargoMovingRoutes(app: Express, deps: CargoMovingDeps = 
         deliveryOtp
       );
 
+      // Auto-assign to the best available cargo captain right away; the
+      // admin is notified either way (assigned to whom, or why it is
+      // still pending), so assignment never happens behind their back.
+      let autoAssignment: CargoAutoAssignResult;
+      try {
+        autoAssignment = autoAssignCargoMove(id, deps);
+      } catch {
+        autoAssignment = {
+          assigned: false,
+          captain_id: null,
+          captain_name: null,
+          reason_ar: 'الإسناد التلقائي ما كملش، الطلب مستني إسناد الإدارة',
+          excluded: [],
+        };
+        const pendingRow = db.prepare('SELECT * FROM cargo_move_requests WHERE id = ?').get(id) as Record<string, unknown>;
+        notifyCargoAdmin(deps, pendingRow, `طلب نقل أغراض ${requestNumber} لسه من غير كابتن`, autoAssignment.reason_ar, 'alert');
+      }
       const created = db.prepare('SELECT * FROM cargo_move_requests WHERE id = ?').get(id) as Record<string, unknown>;
       const serialized = serializeCargoMoveRow(created, { includeOtp: true });
 
-      // Only captains actually authorized for cargo moving hear about a
-      // new cargo request; a product-delivery captain must not get it.
-      const capRooms = (
-        db
-          .prepare(
-            `SELECT id, vehicle_type, allowed_services_json, is_eligible_for_rides
-             FROM captains
-             WHERE verification_status = 'approved' AND availability_status = 'available'`
-          )
-          .all() as Array<Record<string, unknown>>
-      )
-        .filter((r) => isCaptainCompatibleWithService(r, 'cargo').compatible)
-        .map((r) => `captain:${String(r.id)}`);
-      deps.broadcastToRooms?.(['admin:all', ...capRooms], {
-        type: 'cargo:created',
-        cargo_move: serialized,
-      });
+      if (!autoAssignment.assigned) {
+        // Still open: only captains actually authorized for cargo moving
+        // hear about it; a product-delivery captain must not get it.
+        const capRooms = (
+          db
+            .prepare(
+              `SELECT id, vehicle_type, allowed_services_json, is_eligible_for_rides
+               FROM captains
+               WHERE verification_status = 'approved' AND availability_status = 'available'`
+            )
+            .all() as Array<Record<string, unknown>>
+        )
+          .filter((r) => isCaptainCompatibleWithService(r, 'cargo').compatible)
+          .map((r) => `captain:${String(r.id)}`);
+        deps.broadcastToRooms?.(['admin:all', ...capRooms], {
+          type: 'cargo:created',
+          cargo_move: serialized,
+        });
 
-      broadcastOpenTaskToAvailableCaptainsWhatsApp({
-        eventType: 'cargo_open_broadcast',
-        referenceType: 'cargo_move',
-        referenceId: id,
-        referenceNumber: requestNumber,
-        serviceType: 'cargo_moving',
-        serviceNameAr: `نقل أشيائك (${finalVehicle === 'quarter_truck' ? 'ربع نقل' : 'تروسيكل'})`,
-        requiredVehicle: finalVehicle || undefined,
-        pickupAddress,
-        dropoffAddress,
-        totalAmount: Number(estimate.estimated_total || 0),
-        detailsAr: itemsDescription || 'طلب نقل أغراض',
-      });
+        broadcastOpenTaskToAvailableCaptainsWhatsApp({
+          eventType: 'cargo_open_broadcast',
+          referenceType: 'cargo_move',
+          referenceId: id,
+          referenceNumber: requestNumber,
+          serviceType: 'cargo_moving',
+          serviceNameAr: `نقل أشيائك (${finalVehicle === 'quarter_truck' ? 'ربع نقل' : 'تروسيكل'})`,
+          requiredVehicle: finalVehicle || undefined,
+          pickupAddress,
+          dropoffAddress,
+          totalAmount: Number(estimate.estimated_total || 0),
+          detailsAr: itemsDescription || 'طلب نقل أغراض',
+        });
+      }
 
       const cargoResponsePayload = {
         ok: true,
         cargo_move: serialized,
+        auto_assignment: {
+          assigned: autoAssignment.assigned,
+          captain_id: autoAssignment.captain_id,
+          captain_name: autoAssignment.captain_name,
+          reason_ar: autoAssignment.reason_ar,
+        },
       };
       if (idempotencyKey) {
         saveIdempotentResponse({
@@ -1006,7 +1316,7 @@ export function registerCargoMovingRoutes(app: Express, deps: CargoMovingDeps = 
     const body = (req.body || {}) as Record<string, unknown>;
     const captainIdInput = body.captain_id !== undefined ? String(body.captain_id || '').trim() : undefined;
     const finalVehicleInput = body.final_vehicle !== undefined ? String(body.final_vehicle || '').trim() : undefined;
-    const adminNotesInput = body.admin_notes !== undefined ? String(body.admin_notes || '').trim().slice(0, 500) : undefined;
+    let adminNotesInput = body.admin_notes !== undefined ? String(body.admin_notes || '').trim().slice(0, 500) : undefined;
 
     if (captainIdInput !== undefined && !isOrderDispatchAdmin(auth)) {
       return res.status(403).json({
@@ -1024,6 +1334,11 @@ export function registerCargoMovingRoutes(app: Express, deps: CargoMovingDeps = 
 
     if (captainIdInput !== undefined) {
       if (captainIdInput === '') {
+        // Admin deliberately took the move off its captain: stop the
+        // auto-assign sweep from putting it straight back.
+        if (adminNotesInput === undefined && !String(row.admin_notes || '').includes(CARGO_AUTO_ASSIGN_OFF_MARKER)) {
+          adminNotesInput = `${String(row.admin_notes || '')} ${CARGO_AUTO_ASSIGN_OFF_MARKER}`.trim();
+        }
         nextCaptainId = null;
         nextCaptainName = null;
         nextCaptainPhone = null;
@@ -1059,6 +1374,9 @@ export function registerCargoMovingRoutes(app: Express, deps: CargoMovingDeps = 
           return res.status(400).json({
             error: cargoCompat.reason || 'مركبة الكابتن أو حسابه غير مصرح له بخدمة نقل الأغراض',
           });
+        }
+        if (adminNotesInput === undefined) {
+          adminNotesInput = String(row.admin_notes || '').replace(CARGO_AUTO_ASSIGN_OFF_MARKER, '').trim();
         }
         nextCaptainId = cap.id;
         nextCaptainName = cap.full_name;
