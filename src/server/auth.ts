@@ -2,7 +2,7 @@ import crypto from 'crypto';
 import type { IncomingMessage } from 'http';
 import type { NextFunction, Request, Response } from 'express';
 import type { WebSocket } from 'ws';
-import { db, uid } from './db.ts';
+import { db, isPhoneBanned, uid } from './db.ts';
 
 export const ACCESS_TOKEN_TTL_SEC = 24 * 60 * 60; // 24 hours (live session & token_version checked on every request)
 export const REFRESH_TOKEN_TTL_SEC = 90 * 24 * 60 * 60; // 90 days sliding window
@@ -1030,6 +1030,9 @@ export function loadLiveActor(userId: string, userRole: string): LoadedActor | n
   if (userRole === 'customer') {
     const row = db.prepare('SELECT * FROM customers WHERE id = ?').get(userId) as Record<string, unknown> | undefined;
     if (!row) return null;
+    // Chat-moderation ban (أنس 2026-12-22): suspended or phone-banned
+    // customers have no live session, whatever token they still hold.
+    if (String(row.status || 'active') === 'suspended' || isPhoneBanned(row.phone)) return null;
     const profile = {
       ...row,
       is_email_verified: Boolean(row.is_email_verified),
@@ -1069,6 +1072,14 @@ export function issueSessionForUser(
     tokenVersion: number;
   }
 ): IssuedTokens {
+  if (params.role === 'customer') {
+    const row = db.prepare('SELECT phone, status FROM customers WHERE id = ?').get(params.userId) as
+      | { phone?: string | null; status?: string | null }
+      | undefined;
+    if (row && (String(row.status || 'active') === 'suspended' || isPhoneBanned(row.phone))) {
+      throw new Error('هذا الحساب موقوف ورقم الهاتف محظور من دخول منصة اطلبها');
+    }
+  }
   const sessionId = uid('ses');
   const rawRefreshToken = crypto.randomBytes(48).toString('base64url');
   const refreshHash = sha256Token(rawRefreshToken);
@@ -1499,6 +1510,16 @@ export const AI_OFFICE_OPERATOR_ALLOWED_WRITES: AiOfficeOperatorAllowedWrite[] =
       !('quoted_price' in body) &&
       !('final_price' in body) &&
       bodyStatusNotIn(['completed', 'cancelled'])(body),
+  },
+  // Chat moderation (شادي/سارة, أنس 2026-12-22 permanent rule): firm
+  // enforcement of chat violations — warn, suspend provider, and on a
+  // customer's third violation delete + phone-ban. The handler itself
+  // verifies the message/offender, so this cannot be aimed elsewhere.
+  {
+    method: 'POST',
+    pattern: '/api/admin/home-services/requests/:id/chat-moderation/enforce',
+    roles: ['ai_office_manager', 'ai_orders_captains', 'ai_customer_support'],
+    bodyRule: bodyKeysSubset(['offender_role', 'message_id', 'category', 'evidence']),
   },
   // Support & complaints (سارة): reply, resolve/close, escalate.
   { method: 'POST', pattern: '/api/orders/:id/chat', roles: ['ai_office_manager', 'ai_customer_support'], bodyRule: chatAsAdminOnly },

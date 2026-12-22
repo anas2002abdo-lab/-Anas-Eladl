@@ -4,7 +4,8 @@
 // invoice, emergency), warranty set by provider, contract edit binding only
 // new registrants.
 // Run: OTLOBHA_DB_PATH=/tmp/otlobha-services135-test.db bun tests/services-135.ts
-import { db, initDatabase } from '../src/server/db.ts';
+import { db, initDatabase, isPhoneBanned } from '../src/server/db.ts';
+import { loadLiveActor } from '../src/server/auth.ts';
 import { ensureCommissionSchema } from '../src/server/commissionSystem.ts';
 import { getProviderContract, initHomeServicesTables, registerHomeServicesRoutes } from '../src/server/homeServicesSystem.ts';
 
@@ -223,6 +224,82 @@ r = await call('PATCH', '/api/admin/home-services/catalog/services/:id', {
   body: { warranty_allowed: false },
 });
 assert(r.status === 200, 'admin cancels warranty for a profession');
+
+
+// Chat moderation (أنس 2026-12-22): firm enforcement without waiting —
+// warn, suspend provider, third customer violation deletes + phone-bans.
+db.prepare(`INSERT OR IGNORE INTO customers (id, full_name, phone) VALUES ('cust_mod','عميل مخالف','01000000222')`).run();
+r = await call('POST', '/api/home-services/requests', {
+  auth: { id: 'cust_mod', role: 'customer', fullName: 'عميل مخالف' },
+  body: { service_id: svc.id, provider_id: p2, description: 'عطل كهربا', location_type: 'custom', address: 'المنزلة' },
+});
+assert(r.status === 201, `moderation request created (${JSON.stringify(r.payload)})`);
+const modReq = r.payload.request.id;
+const adminAuth = { id: 'gomaa', role: 'operations_manager', fullName: 'جمعة' };
+function insertMsg(id: string, role: string, senderId: string, body: string) {
+  db.prepare(`INSERT INTO home_service_messages (id, request_id, sender_role, sender_id, sender_name, type, body)
+    VALUES (?, ?, ?, ?, ?, 'text', ?)`).run(id, modReq, role, senderId, role, body);
+}
+pushes.length = 0;
+insertMsg('mod_m1', 'customer', 'cust_mod', 'ابعت رقمك وكلمني واتساب');
+r = await call('POST', '/api/admin/home-services/requests/:id/chat-moderation/enforce', {
+  params: { id: modReq }, auth: adminAuth,
+  body: { offender_role: 'customer', message_id: 'mod_m1', category: 'خروج برا المنصة أو تواصل خارجي', evidence: 'طلب رقم' },
+});
+assert(r.status === 200 && r.payload.warning_number === 1 && r.payload.action === 'warning'
+  && r.payload.request_status === 'cancelled', `first violation warns + cancels (${JSON.stringify(r.payload)})`);
+assert(pushes.some((x) => x.targetApp === 'customer' && x.recipientId === 'cust_mod'
+  && String(x.titleAr).includes('تحذير رسمي 1')), 'customer gets firm warning notice');
+// Replay never recounts.
+r = await call('POST', '/api/admin/home-services/requests/:id/chat-moderation/enforce', {
+  params: { id: modReq }, auth: adminAuth,
+  body: { offender_role: 'customer', message_id: 'mod_m1', category: 'خروج برا المنصة أو تواصل خارجي' },
+});
+assert(r.payload.already_enforced === true && r.payload.warning_number === 1, 'replay does not recount');
+// Wrong offender for the message is refused.
+r = await call('POST', '/api/admin/home-services/requests/:id/chat-moderation/enforce', {
+  params: { id: modReq }, auth: adminAuth,
+  body: { offender_role: 'service_provider', message_id: 'mod_m1', category: 'إساءة أو تحرش' },
+});
+assert(r.status === 400, 'enforcement cannot be aimed at the wrong party');
+// Second warning, then third deletes + bans the phone in any format.
+insertMsg('mod_m2', 'customer', 'cust_mod', 'كلام خارج الخدمة ومغازلة');
+r = await call('POST', '/api/admin/home-services/requests/:id/chat-moderation/enforce', {
+  params: { id: modReq }, auth: adminAuth,
+  body: { offender_role: 'customer', message_id: 'mod_m2', category: 'مغازلات أو كلام خارج الخدمة' },
+});
+assert(r.payload.warning_number === 2 && r.payload.action === 'warning', 'second violation warns');
+assert(!!loadLiveActor('cust_mod', 'customer'), 'customer still live after two warnings');
+insertMsg('mod_m3', 'customer', 'cust_mod', 'قلة أدب وشتيمة');
+pushes.length = 0;
+r = await call('POST', '/api/admin/home-services/requests/:id/chat-moderation/enforce', {
+  params: { id: modReq }, auth: adminAuth,
+  body: { offender_role: 'customer', message_id: 'mod_m3', category: 'إساءة أو تحرش' },
+});
+assert(r.payload.warning_number === 3 && r.payload.action === 'account_deleted_phone_banned',
+  `third violation deletes + bans (${JSON.stringify(r.payload)})`);
+assert(!db.prepare("SELECT id FROM customers WHERE id='cust_mod'").get(), 'customer account deleted on third');
+assert(isPhoneBanned('01000000222') && isPhoneBanned('+20 100 000 0222') && isPhoneBanned('00201000000222'),
+  'phone banned in every format');
+assert(!loadLiveActor('cust_mod', 'customer'), 'banned customer has no live session');
+let reRegisterBlocked = false;
+try {
+  db.prepare(`INSERT INTO customers (id, full_name, phone) VALUES ('cust_mod2','راجع','+201000000222')`).run();
+} catch { reRegisterBlocked = true; }
+assert(reRegisterBlocked, 'banned phone cannot re-register');
+// Provider violation: suspended immediately, sessions cut.
+insertMsg('mod_m4', 'service_provider', p2, 'كلمني برا التطبيق');
+pushes.length = 0;
+r = await call('POST', '/api/admin/home-services/requests/:id/chat-moderation/enforce', {
+  params: { id: modReq }, auth: adminAuth,
+  body: { offender_role: 'service_provider', message_id: 'mod_m4', category: 'خروج برا المنصة أو تواصل خارجي' },
+});
+assert(r.payload.action === 'provider_suspended', 'provider suspended on violation');
+const provRow = db.prepare('SELECT approval_status, is_available FROM service_providers WHERE id = ?').get(p2) as any;
+assert(provRow.approval_status === 'suspended' && Number(provRow.is_available) === 0, 'provider row suspended + unavailable');
+assert(!loadLiveActor(p2, 'service_provider'), 'suspended provider has no live session');
+assert(pushes.some((x) => x.targetApp === 'merchant' && x.recipientId === p2
+  && String(x.bodyAr).includes('توجه إلى مقر اطلبها فورًا')), 'provider told to head to HQ');
 
 console.log('services-135: ALL PASS');
 process.exit(0);
