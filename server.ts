@@ -79,7 +79,7 @@ import {
   handleOrderDeliveredForRewards,
   handleOrderCancelledForRewards,
 } from './src/server/rewardsSystem.ts';
-import { registerRadarRoutes } from './src/server/radarSystem.ts';
+import { initRadarTables, registerRadarRoutes } from './src/server/radarSystem.ts';
 import {
   ORDER_CHAT_LOCKED_MESSAGE_AR,
   canSendOrderChatMessage,
@@ -88,12 +88,13 @@ import {
   isPharmacyPrescriptionOrder,
   visibleChatChannels,
 } from './src/server/orderChatLock.ts';
-import { registerScratchCouponRoutes, personalCouponError } from './src/server/scratchCouponSystem.ts';
+import { initScratchCouponTables, registerScratchCouponRoutes, personalCouponError } from './src/server/scratchCouponSystem.ts';
 import {
   registerAbandonedCartRoutes,
   peekAbandonedCartDiscount,
   redeemAbandonedCartDiscountInTx,
   clearCustomerCartInTx,
+  initAbandonedCartTables,
 } from './src/server/abandonedCartSystem.ts';
 import {
   linkMerchantOffersToMainCategory,
@@ -105,9 +106,10 @@ import {
   registerAccountDeletionRoutes,
   startAccountDeletionMaintenance,
 } from './src/server/accountDeletionSystem.ts';
-import { registerCargoMovingRoutes } from './src/server/cargoMoving.ts';
+import { initCargoMovingSchema, registerCargoMovingRoutes } from './src/server/cargoMoving.ts';
 import {
   registerHomeServicesRoutes,
+  initHomeServicesTables,
   serializeServiceProviderRow,
 } from './src/server/homeServicesSystem.ts';
 import { registerTravelRoutes } from './src/server/travelSystem.ts';
@@ -137,7 +139,7 @@ import {
   registerCaptainWalletRoutes,
 } from './src/server/captainWalletSystem.ts';
 import { registerRapidPricingRoutes } from './src/server/rapidPricingSystem.ts';
-import { getCommissionSettings, registerCommissionRoutes } from './src/server/commissionSystem.ts';
+import { ensureCommissionSchema, getCommissionSettings, registerCommissionRoutes } from './src/server/commissionSystem.ts';
 import {
   type ProductAddonOption,
   formatOrderItemSummaryLine,
@@ -200,7 +202,7 @@ import {
   startOrderOfferSweep,
   type OrderOfferDeps,
 } from './src/server/orderOfferSystem.ts';
-import { registerDailyShiftRoutes } from './src/server/dailyShift.ts';
+import { ensureDailyShiftSchema, registerDailyShiftRoutes } from './src/server/dailyShift.ts';
 import { registerMerchantFinanceRoutes } from './src/server/merchantFinance.ts';
 import { registerPartyContactRoutes } from './src/server/partyContact.ts';
 import {
@@ -246,6 +248,16 @@ initDatabase();
 ensureAllPlatformServicesSeeded();
 initCaptainWalletTables();
 initAdminOpsSchema();
+// Create every Cloud-SQL-synced table before hydration (2026-12-22):
+// lazily created tables missed backfill/hydration and their first edit
+// could happen before delta triggers existed, silently never syncing.
+initHomeServicesTables();
+initRadarTables();
+initAbandonedCartTables();
+initCargoMovingSchema();
+ensureCommissionSchema();
+ensureDailyShiftSchema();
+initScratchCouponTables();
 ensureOrderOfferSchema();
 ensureBootstrapSuperAdmin();
 if (!isCloudSqlConfigured()) {
