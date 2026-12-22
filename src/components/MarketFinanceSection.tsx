@@ -198,6 +198,22 @@ export const MarketFinanceSection: React.FC<Props> = ({ lang, mode, isSuperAdmin
     onNotify(isAr ? 'تم إنشاء الكوبون التسويقي بنجاح' : 'Coupon created');
   };
 
+  const handleDeleteCoupon = async (coupon: CouponRecord) => {
+    const confirmed = window.confirm(
+      isAr
+        ? `متأكد إنك عايز تمسح الكوبون «${coupon.code}» نهائيًا؟ مش هينفع ترجّعه بعد المسح.`
+        : `Permanently delete coupon "${coupon.code}"? This cannot be undone.`
+    );
+    if (!confirmed) return;
+    try {
+      await api.deleteCoupon(coupon.id);
+      await loadData();
+      onNotify(isAr ? `تم مسح الكوبون «${coupon.code}» نهائيًا` : `Coupon "${coupon.code}" deleted`);
+    } catch (err) {
+      onNotify((err as Error).message);
+    }
+  };
+
   if (mode === 'market') {
     return (
       <div className="space-y-6">
@@ -649,15 +665,26 @@ export const MarketFinanceSection: React.FC<Props> = ({ lang, mode, isSuperAdmin
                       <span className="font-mono-num font-bold text-slate-900">
                         {c.code} · {c.discount_value} ج.م ({c.funded_by})
                       </span>
-                      <button
-                        onClick={async () => {
-                          await api.toggleCoupon(c.id, !c.is_active);
-                          await loadData();
-                        }}
-                        className="text-slate-600 underline"
-                      >
-                        {c.is_active ? (isAr ? 'تعطيل' : 'Disable') : isAr ? 'تفعيل' : 'Enable'}
-                      </button>
+                      <div className="flex items-center gap-3">
+                        <button
+                          onClick={async () => {
+                            await api.toggleCoupon(c.id, !c.is_active);
+                            await loadData();
+                          }}
+                          className="text-slate-600 underline"
+                        >
+                          {c.is_active ? (isAr ? 'تعطيل' : 'Disable') : isAr ? 'تفعيل' : 'Enable'}
+                        </button>
+                        <button
+                          type="button"
+                          onClick={() => void handleDeleteCoupon(c)}
+                          className="inline-flex items-center gap-1 font-bold text-red-700 underline"
+                          aria-label={isAr ? `مسح الكوبون ${c.code}` : `Delete coupon ${c.code}`}
+                        >
+                          <Trash2 className="h-3.5 w-3.5" aria-hidden="true" />
+                          {isAr ? 'مسح' : 'Delete'}
+                        </button>
+                      </div>
                     </div>
                   ))}
                 </div>

@@ -395,6 +395,10 @@ export const api = {
     request('/api/coupons', { method: 'POST', body: JSON.stringify(body) }),
   toggleCoupon: (id: string, is_active: boolean) =>
     request('/api/coupons/' + id, { method: 'PATCH', body: JSON.stringify({ is_active }) }),
+  deleteCoupon: (id: string) =>
+    request<{ ok: boolean; id: string; code: string }>('/api/coupons/' + encodeURIComponent(id), {
+      method: 'DELETE',
+    }),
   getComplaints: () => request<any[]>('/api/complaints'),
   updateComplaint: (id: string, body: Record<string, unknown>) =>
     request('/api/complaints/' + id, { method: 'PATCH', body: JSON.stringify(body) }),
