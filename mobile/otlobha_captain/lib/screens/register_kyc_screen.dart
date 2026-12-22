@@ -211,9 +211,7 @@ class _RegisterKycScreenState extends State<RegisterKycScreen> {
         password.length < 4 ||
         _nameCtrl.text.trim().isEmpty ||
         _phoneCtrl.text.trim().isEmpty ||
-        _nidCtrl.text.trim().isEmpty ||
-        _modelCtrl.text.trim().isEmpty ||
-        _plateCtrl.text.trim().isEmpty) {
+        _nidCtrl.text.trim().isEmpty) {
       ScaffoldMessenger.of(context).showSnackBar(
         const SnackBar(
           content: Text('يرجى إدخال اسم المستخدم (3 أحرف+) وكلمة المرور (4 أحرف+) وكافة البيانات الأساسية'),
@@ -234,9 +232,9 @@ class _RegisterKycScreenState extends State<RegisterKycScreen> {
         'zone_name': _zoneName,
         'vehicle_type': _vehicleType,
         if (_brandCtrl.text.trim().isNotEmpty) 'vehicle_brand': _brandCtrl.text.trim(),
-        'vehicle_model': _modelCtrl.text.trim(),
+        if (_modelCtrl.text.trim().isNotEmpty) 'vehicle_model': _modelCtrl.text.trim(),
         if (_colorCtrl.text.trim().isNotEmpty) 'vehicle_color': _colorCtrl.text.trim(),
-        'plate_number': _plateCtrl.text.trim(),
+        if (_plateCtrl.text.trim().isNotEmpty) 'plate_number': _plateCtrl.text.trim(),
         if (_licenseNumCtrl.text.trim().isNotEmpty) 'license_number': _licenseNumCtrl.text.trim(),
         if (_regNumCtrl.text.trim().isNotEmpty) 'registration_number': _regNumCtrl.text.trim(),
         if (_insuranceNumCtrl.text.trim().isNotEmpty) 'insurance_number': _insuranceNumCtrl.text.trim(),
@@ -516,7 +514,7 @@ class _RegisterKycScreenState extends State<RegisterKycScreen> {
             ),
             const SizedBox(height: 16),
 
-            const Text('باقي مستندات التوثيق المطلوبة', style: TextStyle(fontWeight: FontWeight.bold)),
+            const Text('مستندات التوثيق', style: TextStyle(fontWeight: FontWeight.bold)),
             const SizedBox(height: 8),
             ..._docLabels.entries.map((entry) {
               final picked = _capturedBytes[entry.key] != null;

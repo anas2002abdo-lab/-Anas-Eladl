@@ -15800,8 +15800,8 @@ app.post('/api/mobile/captain/register', (req, res) => {
     allowed_services,
     doc_images,
   } = req.body;
-  if (!full_name || !phone || !national_id || !plate_number || !username || !password) {
-    return res.status(400).json({ error: 'الاسم والهاتف والرقم القومي ورقم اللوحة واسم المستخدم وكلمة المرور مطلوبة' });
+  if (!full_name || !phone || !national_id || !username || !password) {
+    return res.status(400).json({ error: 'الاسم والهاتف والرقم القومي واسم المستخدم وكلمة المرور مطلوبة' });
   }
   const normalizedUsername = String(username).trim().toLowerCase();
   if (!/^[a-zA-Z0-9._-]{3,32}$/.test(normalizedUsername)) {
@@ -15861,9 +15861,9 @@ app.post('/api/mobile/captain/register', (req, res) => {
     zone_name || 'وسط مدينة المنزلة',
     vehicle_type || 'moto',
     vehicle_brand ? String(vehicle_brand).trim() : '',
-    vehicle_model || 'مركبة مسجلة',
+    vehicle_model ? String(vehicle_model).trim() : '',
     vehicle_color ? String(vehicle_color).trim() : '',
-    String(plate_number).trim(),
+    plate_number ? String(plate_number).trim() : '',
     license_number ? String(license_number).trim() : '',
     registration_number ? String(registration_number).trim() : '',
     insurance_number ? String(insurance_number).trim() : '',
@@ -15884,7 +15884,13 @@ app.post('/api/mobile/captain/register', (req, res) => {
   ];
   const imagesMap = (doc_images && typeof doc_images === 'object' ? doc_images : {}) as Record<string, string>;
   const insDoc = db.prepare('INSERT INTO captain_documents (id, captain_id, doc_type, label_ar, review_status, expires_at, image_url) VALUES (?, ?, ?, ?, ?, ?, ?)');
+  // Unlicensed tuk-tuks/motorcycles/tricycles are common locally: the plate,
+  // vehicle registration, driving licence and insurance photos are not
+  // required, so no pending document row is created for them unless the
+  // captain actually uploaded one.
+  const optionalDocTypes = new Set(['vehicle_plate', 'vehicle_license', 'driving_license', 'insurance_doc']);
   for (const [dt, lbl] of docTypes) {
+    if (optionalDocTypes.has(dt) && !imagesMap[dt]) continue;
     insDoc.run(uid('doc'), id, dt, lbl, 'pending', '2027-12-31', imagesMap[dt] || null);
   }
   recordAuditLog({
@@ -15893,7 +15899,7 @@ app.post('/api/mobile/captain/register', (req, res) => {
     action: 'CAPTAIN_REGISTERED',
     entity_type: 'captains',
     entity_id: id,
-    details: `تسجيل كابتن جديد (@${normalizedUsername}) بمركبة ${vehicle_type} - ${vehicle_model || ''} (${plate_number}) — قيد المراجعة`,
+    details: `تسجيل كابتن جديد (@${normalizedUsername}) بمركبة ${vehicle_type}${vehicle_model ? ` - ${vehicle_model}` : ''}${plate_number ? ` (${plate_number})` : ''} — قيد المراجعة`,
   });
   broadcastToRooms(['admin:all'], {
     type: 'captains:updated',
