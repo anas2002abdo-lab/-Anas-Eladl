@@ -1,6 +1,6 @@
 import crypto from 'crypto';
 import type { Express, Request, Response } from 'express';
-import { db, hashPassword, uid } from './db.ts';
+import { db, hashPassword, normalizePhoneForBan, uid } from './db.ts';
 import { assertServiceEnabled } from './serviceControl.ts';
 import { getCommissionSettings } from './commissionSystem.ts';
 import { ALL_ADMIN_ROLES, isAdminAuth, requireAuth, requireRole } from './auth.ts';
@@ -381,6 +381,67 @@ export function initHomeServicesTables() {
   // databases seeded with the old name. Only the exact old seed name is
   // replaced, so a later admin rename is never overridden on restart.
   db.prepare("UPDATE home_service_categories SET name_ar = 'صيانة السيارات', updated_at = datetime('now') WHERE id = 'hsec_cars_motorcycles' AND name_ar = 'سيارات وموتوسيكلات وتوكتوك'").run();
+
+  // Chat moderation (أنس 2026-12-22): durable warning count per offender.
+  // «احنا محترمين مع المحترم وشديدي الحزم مع قلة الأدب والاستهتار» —
+  // no suspicious chat, no exchanging numbers, no flirting/profanity,
+  // nothing outside the service. Staff warn and suspend firmly without
+  // waiting for أنس; a customer's third violation deletes the account
+  // and bans the phone (banned_phones + triggers live in db.ts).
+  db.exec(`
+    CREATE TABLE IF NOT EXISTS chat_moderation_warnings (
+      id TEXT PRIMARY KEY,
+      offender_role TEXT NOT NULL,
+      offender_id TEXT NOT NULL,
+      phone_normalized TEXT NOT NULL DEFAULT '',
+      request_id TEXT NOT NULL,
+      message_id TEXT NOT NULL,
+      category TEXT NOT NULL,
+      evidence TEXT NOT NULL DEFAULT '',
+      warning_number INTEGER NOT NULL DEFAULT 1,
+      action TEXT NOT NULL DEFAULT 'warning',
+      created_at TEXT NOT NULL DEFAULT (datetime('now')),
+      UNIQUE (request_id, message_id, offender_role)
+    );
+    CREATE INDEX IF NOT EXISTS idx_chat_warnings_offender
+      ON chat_moderation_warnings(offender_role, offender_id);
+    CREATE INDEX IF NOT EXISTS idx_chat_warnings_phone
+      ON chat_moderation_warnings(phone_normalized);
+    CREATE TABLE IF NOT EXISTS banned_phones (
+      phone_normalized TEXT PRIMARY KEY,
+      reason TEXT NOT NULL DEFAULT '',
+      source_customer_id TEXT NOT NULL DEFAULT '',
+      created_at TEXT NOT NULL DEFAULT (datetime('now'))
+    );
+  `);
+  // The SRV-35068 incident (2026-12-22) was enforced manually before this
+  // system existed: request cancelled, customer warned (warning #1),
+  // provider suspended. Seed it once so the count continues honestly.
+  const priorReq = db.prepare(
+    "SELECT id, customer_id, customer_phone, provider_id, provider_phone FROM home_service_requests WHERE request_number = 'SRV-35068'"
+  ).get() as Record<string, any> | undefined;
+  if (priorReq) {
+    const seedWarning = db.prepare(`
+      INSERT OR IGNORE INTO chat_moderation_warnings
+        (id, offender_role, offender_id, phone_normalized, request_id, message_id, category, evidence, warning_number, action)
+      VALUES (?, ?, ?, ?, ?, 'manual-2026-12-22', ?, ?, 1, ?)
+    `);
+    if (priorReq.customer_id) {
+      seedWarning.run(uid('cmw'), 'customer', String(priorReq.customer_id),
+        normalizePhoneForBan(priorReq.customer_phone), String(priorReq.id),
+        'تقليل السعر المسجل للتهرب من عمولة المنصة',
+        'اتفاق على 150 وكتابة 5 في التطبيق — تحذير يدوي بقرار أنس قبل تفعيل النظام',
+        'warning');
+    }
+    if (priorReq.provider_id) {
+      seedWarning.run(uid('cmw'), 'service_provider', String(priorReq.provider_id),
+        normalizePhoneForBan(priorReq.provider_phone), String(priorReq.id),
+        'تقليل السعر المسجل للتهرب من عمولة المنصة',
+        'اتفاق على 150 وكتابة 5 في التطبيق — إيقاف يدوي بقرار أنس قبل تفعيل النظام',
+        'provider_suspended');
+    }
+  }
+
   const contractRow = db.prepare("SELECT value FROM home_services_settings WHERE key = 'contract_text'").get() as { value: string } | undefined;
   if (!contractRow) {
     db.prepare("INSERT INTO home_services_settings (key, value) VALUES ('contract_text', ?), ('contract_version', '1')").run(DEFAULT_PROVIDER_CONTRACT);
@@ -1923,6 +1984,175 @@ export function registerHomeServicesRoutes(app: Express, deps: HomeServicesDeps 
       db.prepare("UPDATE home_service_requests SET status = 'cancelled', updated_at = datetime('now') WHERE id = ?").run(id);
       const updated = db.prepare('SELECT * FROM home_service_requests WHERE id = ?').get(id) as Record<string, any>;
       return res.json({ ok: true, request: serializeServiceRequestRow(updated, { includeOtp: true }) });
+    }
+  );
+
+
+  // Chat-moderation enforcement (أنس 2026-12-22 permanent rule): staff
+  // act firmly without waiting for أنس — «احنا محترمين مع المحترم
+  // وشديدي الحزم مع قلة الأدب والاستهتار». One verified violation =
+  // request cancelled + offender warned; a provider is suspended; a
+  // customer warned twice is deleted and phone-banned on the third.
+  // Idempotent per (request, message, offender): replays never recount.
+  app.post(
+    '/api/admin/home-services/requests/:id/chat-moderation/enforce',
+    requireAuth,
+    requireRole(...ALL_ADMIN_ROLES),
+    (req: Request, res: Response) => {
+      const auth = req.auth!;
+      const id = String(req.params.id || '').trim();
+      const offenderRole = String(req.body?.offender_role || '').trim();
+      const messageId = String(req.body?.message_id || '').trim();
+      const category = String(req.body?.category || '').trim().slice(0, 200);
+      const evidence = String(req.body?.evidence || '').trim().slice(0, 500);
+      if (!['customer', 'service_provider'].includes(offenderRole) || !messageId || !category) {
+        return res.status(400).json({ error: 'بيانات مخالفة الشات ناقصة' });
+      }
+      const row = db.prepare('SELECT * FROM home_service_requests WHERE id = ?').get(id) as Record<string, any> | undefined;
+      if (!row) return res.status(404).json({ error: 'طلب الخدمة غير موجود' });
+      const msg = db.prepare('SELECT * FROM home_service_messages WHERE id = ? AND request_id = ?').get(messageId, id) as Record<string, any> | undefined;
+      if (!msg) return res.status(404).json({ error: 'رسالة الشات غير موجودة في هذا الطلب' });
+      if (String(msg.sender_role || '') !== offenderRole) {
+        return res.status(400).json({ error: 'مرسل الرسالة لا يطابق المخالف المبلغ عنه' });
+      }
+      const offenderId = offenderRole === 'customer'
+        ? String(row.customer_id || '')
+        : String(row.provider_id || '');
+      if (!offenderId) return res.status(400).json({ error: 'المخالف غير مرتبط بهذا الطلب' });
+      if (msg.sender_id && String(msg.sender_id) !== offenderId) {
+        return res.status(400).json({ error: 'مرسل الرسالة لا يطابق طرف الطلب' });
+      }
+
+      const existing = db.prepare(
+        'SELECT * FROM chat_moderation_warnings WHERE request_id = ? AND message_id = ? AND offender_role = ?'
+      ).get(id, messageId, offenderRole) as Record<string, any> | undefined;
+      if (existing) {
+        return res.json({
+          ok: true, already_enforced: true,
+          warning_number: Number(existing.warning_number || 1),
+          action: String(existing.action || 'warning'),
+          request_status: String(row.status || ''),
+        });
+      }
+
+      const customerRow = offenderRole === 'customer'
+        ? db.prepare('SELECT * FROM customers WHERE id = ?').get(offenderId) as Record<string, any> | undefined
+        : undefined;
+      const rawPhone = offenderRole === 'customer'
+        ? String(customerRow?.phone || row.customer_phone || '')
+        : String(row.provider_phone || '');
+      const phoneNormalized = normalizePhoneForBan(rawPhone);
+      const prior = db.prepare(
+        `SELECT COUNT(*) c FROM chat_moderation_warnings
+         WHERE offender_role = ? AND (offender_id = ? OR (? != '' AND phone_normalized = ?))`
+      ).get(offenderRole, offenderId, phoneNormalized, phoneNormalized) as { c: number };
+      const warningNumber = Number(prior.c || 0) + 1;
+      const action = offenderRole === 'service_provider'
+        ? 'provider_suspended'
+        : warningNumber >= 3
+          ? 'account_deleted_phone_banned'
+          : 'warning';
+      const requestNumber = String(row.request_number || id);
+      const wasActive = !['completed', 'cancelled'].includes(String(row.status || ''));
+
+      const enforceTx = db.transaction(() => {
+        db.prepare(`
+          INSERT INTO chat_moderation_warnings
+            (id, offender_role, offender_id, phone_normalized, request_id, message_id, category, evidence, warning_number, action)
+          VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?)
+        `).run(uid('cmw'), offenderRole, offenderId, phoneNormalized, id, messageId,
+          category, evidence || String(msg.body || '').slice(0, 500), warningNumber, action);
+        if (wasActive) {
+          db.prepare(
+            "UPDATE home_service_requests SET status = 'cancelled', offer_expires_at = NULL, updated_at = datetime('now') WHERE id = ?"
+          ).run(id);
+        }
+        if (offenderRole === 'service_provider') {
+          db.prepare(
+            `UPDATE service_providers
+             SET approval_status = 'suspended', is_available = 0,
+                 token_version = COALESCE(token_version, 0) + 1,
+                 rejection_reason = ?, updated_at = datetime('now')
+             WHERE id = ?`
+          ).run(`إيقاف بسبب مخالفة شات: ${category}`, offenderId);
+          db.prepare("DELETE FROM user_sessions WHERE user_id = ? AND user_role = 'service_provider'").run(offenderId);
+        }
+        if (action === 'account_deleted_phone_banned') {
+          const phones = [rawPhone, String(customerRow?.secondary_phone || '')]
+            .map(normalizePhoneForBan).filter(Boolean);
+          for (const phone of [...new Set(phones)]) {
+            db.prepare(
+              `INSERT INTO banned_phones (phone_normalized, reason, source_customer_id)
+               VALUES (?, ?, ?)
+               ON CONFLICT(phone_normalized) DO UPDATE SET reason = excluded.reason`
+            ).run(phone, `مخالفة شات ثالثة: ${category}`, offenderId);
+          }
+          db.prepare("DELETE FROM user_sessions WHERE user_id = ? AND user_role = 'customer'").run(offenderId);
+          try { db.prepare('DELETE FROM push_device_tokens WHERE user_id = ?').run(offenderId); } catch { /* table optional */ }
+          const deleted = db.prepare('DELETE FROM customers WHERE id = ?').run(offenderId);
+          if (!deleted.changes) {
+            db.prepare(
+              "UPDATE customers SET status = 'suspended', password_hash = '', token_version = COALESCE(token_version, 0) + 1 WHERE id = ?"
+            ).run(offenderId);
+          }
+        }
+      });
+      enforceTx();
+
+      // Firm, respectful notices. The offender hears the consequence and
+      // the next one; the other party only hears the request is cancelled.
+      const firmLine = 'إحنا محترمين مع المحترم، وشديدي الحزم مع قلة الأدب والاستهتار.';
+      if (offenderRole === 'customer') {
+        deps.enqueueSystemPushNotification?.({
+          targetApp: 'customer', recipientId: offenderId,
+          titleAr: action === 'account_deleted_phone_banned'
+            ? 'تم مسح حسابك وحظر رقم هاتفك'
+            : `تحذير رسمي ${warningNumber} من 2 — مخالفة في شات الخدمة`,
+          bodyAr: action === 'account_deleted_phone_banned'
+            ? `دي المخالفة التالتة (${category}) في طلب #${requestNumber}. تم إلغاء الطلب ومسح حسابك وحظر رقم هاتفك من دخول منصة اطلبها. ${firmLine}`
+            : `رصدنا مخالفة (${category}) في شات طلب #${requestNumber} واتلغى الطلب فورًا. ده التحذير ${warningNumber}؛ ${warningNumber === 1 ? 'لو اتكررت هيبقى تحذير تاني، والتالتة مسح حساب وحظر هاتف' : 'المخالفة الجاية هي التالتة: مسح حساب وحظر رقم الهاتف من المنصة'}. ممنوع تبادل الأرقام أو المغازلات أو قلة الأدب أو أي كلام خارج الخدمة. ${firmLine}`,
+          category: 'compliance', deepLink: 'service_requests', orderId: id,
+        });
+        if (row.provider_id && wasActive) {
+          deps.enqueueSystemPushNotification?.({
+            targetApp: 'merchant', recipientId: String(row.provider_id),
+            titleAr: `اتلغى طلب الخدمة #${requestNumber}`,
+            bodyAr: 'اتلغى الطلب بقرار إدارة بسبب مخالفة قواعد الشات من الطرف الآخر. شكرًا لالتزامك.',
+            category: 'operational', deepLink: 'service_provider_requests', orderId: id,
+          });
+        }
+      } else {
+        deps.enqueueSystemPushNotification?.({
+          targetApp: 'merchant', recipientId: offenderId,
+          titleAr: 'تم إيقاف حسابك — مخالفة في شات الخدمة',
+          bodyAr: `رصدنا مخالفة (${category}) في شات طلب #${requestNumber}، واتلغى الطلب واتوقف حسابك فورًا. توجه إلى مقر اطلبها فورًا لمراجعة الإيقاف، وإلا سيتم اتخاذ إجراء قانوني. ممنوع تبادل الأرقام أو المغازلات أو قلة الأدب أو أي كلام خارج الخدمة. ${firmLine}`,
+          category: 'compliance', deepLink: 'service_provider_requests', orderId: id,
+        });
+        if (row.customer_id && wasActive) {
+          deps.enqueueSystemPushNotification?.({
+            targetApp: 'customer', recipientId: String(row.customer_id),
+            titleAr: `اتلغى طلب الخدمة #${requestNumber}`,
+            bodyAr: 'اتلغى الطلب بقرار إدارة بسبب مخالفة مقدم الخدمة لقواعد الشات، وتم إيقاف حسابه. تقدر تطلب فني تاني من التطبيق، وإحنا تحت أمر حضرتك.',
+            category: 'operational', deepLink: 'service_requests', orderId: id,
+          });
+        }
+      }
+
+      deps.recordAuditLog?.({
+        actor_name: auth.fullName,
+        actor_role: auth.role,
+        action: 'CHAT_MODERATION_ENFORCED',
+        entity_type: 'home_service_requests',
+        entity_id: id,
+        details: `مخالفة شات (${category}) من ${offenderRole} في طلب #${requestNumber} — تحذير رقم ${warningNumber} — الإجراء: ${action}`,
+        reason: category,
+      });
+
+      return res.json({
+        ok: true, already_enforced: false,
+        warning_number: warningNumber, action,
+        request_status: wasActive ? 'cancelled' : String(row.status || ''),
+      });
     }
   );
 

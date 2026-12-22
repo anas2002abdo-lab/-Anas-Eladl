@@ -133,7 +133,31 @@ export function sha256Otp(phone: string, role: string, code: string): string {
   return crypto.createHash('sha256').update(`${phone}:${role}:${code}`).digest('hex');
 }
 
+
+// Chat-moderation phone ban (أنس 2026-12-22): a customer warned twice
+// whose third violation deletes the account must not re-enter with the
+// same phone. Normalization folds +20 / 0020 / 20 prefixes to the local
+// Egyptian 01xxxxxxxxx shape so formatting cannot dodge the ban.
+export function normalizePhoneForBan(raw: unknown): string {
+  let digits = String(raw || '').replace(/[^0-9]/g, '');
+  if (digits.startsWith('0020')) digits = '0' + digits.slice(4);
+  else if (digits.startsWith('20') && digits.length === 12) digits = '0' + digits.slice(2);
+  return digits;
+}
+
+export function isPhoneBanned(raw: unknown): boolean {
+  const phone = normalizePhoneForBan(raw);
+  if (!phone) return false;
+  try {
+    const row = db.prepare('SELECT phone_normalized FROM banned_phones WHERE phone_normalized = ?').get(phone);
+    return Boolean(row);
+  } catch {
+    return false; // table not created yet (pre-initDatabase)
+  }
+}
+
 export function initDatabase(): void {
+
   db.exec(`
     CREATE TABLE IF NOT EXISTS service_configs (
       service_key TEXT PRIMARY KEY,
@@ -1664,6 +1688,63 @@ export function initDatabase(): void {
     CREATE INDEX IF NOT EXISTS idx_captains_dispatch ON captains(verification_status, availability_status, vehicle_type);
     CREATE INDEX IF NOT EXISTS idx_order_chat_order ON order_chat_messages(order_id);
     CREATE INDEX IF NOT EXISTS idx_products_offer_popular ON products(is_available, is_offer DESC, purchase_count DESC);
+  `);
+
+
+  // Chat moderation (أنس 2026-12-22): «احنا محترمين مع المحترم وشديدي
+  // الحزم مع قلة الأدب والاستهتار». Warnings are counted durably per
+  // offender; a customer's third violation deletes the account and bans
+  // the phone. Triggers are the backstop: no registration/profile path
+  // can recreate or switch to a banned phone, however it is formatted.
+  db.exec(`
+    CREATE TABLE IF NOT EXISTS chat_moderation_warnings (
+      id TEXT PRIMARY KEY,
+      offender_role TEXT NOT NULL,
+      offender_id TEXT NOT NULL,
+      phone_normalized TEXT NOT NULL DEFAULT '',
+      request_id TEXT NOT NULL,
+      message_id TEXT NOT NULL,
+      category TEXT NOT NULL,
+      evidence TEXT NOT NULL DEFAULT '',
+      warning_number INTEGER NOT NULL DEFAULT 1,
+      action TEXT NOT NULL DEFAULT 'warning',
+      created_at TEXT NOT NULL DEFAULT (datetime('now')),
+      UNIQUE (request_id, message_id, offender_role)
+    );
+    CREATE INDEX IF NOT EXISTS idx_chat_warnings_offender
+      ON chat_moderation_warnings(offender_role, offender_id);
+    CREATE INDEX IF NOT EXISTS idx_chat_warnings_phone
+      ON chat_moderation_warnings(phone_normalized);
+    CREATE TABLE IF NOT EXISTS banned_phones (
+      phone_normalized TEXT PRIMARY KEY,
+      reason TEXT NOT NULL DEFAULT '',
+      source_customer_id TEXT NOT NULL DEFAULT '',
+      created_at TEXT NOT NULL DEFAULT (datetime('now'))
+    );
+  `);
+  const bannedPhoneExpr = (col: string) => `CASE
+      WHEN REPLACE(REPLACE(REPLACE(REPLACE(REPLACE(COALESCE(${col}, ''), ' ', ''), '-', ''), '(', ''), ')', ''), '+', '') LIKE '0020%'
+        THEN '0' || SUBSTR(REPLACE(REPLACE(REPLACE(REPLACE(REPLACE(COALESCE(${col}, ''), ' ', ''), '-', ''), '(', ''), ')', ''), '+', ''), 5)
+      WHEN REPLACE(REPLACE(REPLACE(REPLACE(REPLACE(COALESCE(${col}, ''), ' ', ''), '-', ''), '(', ''), ')', ''), '+', '') LIKE '20%'
+        AND LENGTH(REPLACE(REPLACE(REPLACE(REPLACE(REPLACE(COALESCE(${col}, ''), ' ', ''), '-', ''), '(', ''), ')', ''), '+', '')) = 12
+        THEN '0' || SUBSTR(REPLACE(REPLACE(REPLACE(REPLACE(REPLACE(COALESCE(${col}, ''), ' ', ''), '-', ''), '(', ''), ')', ''), '+', ''), 3)
+      ELSE REPLACE(REPLACE(REPLACE(REPLACE(REPLACE(COALESCE(${col}, ''), ' ', ''), '-', ''), '(', ''), ')', ''), '+', '')
+    END`;
+  db.exec(`
+    CREATE TRIGGER IF NOT EXISTS trg_customers_banned_phone_insert
+    BEFORE INSERT ON customers
+    WHEN NEW.phone IS NOT NULL AND TRIM(NEW.phone) != ''
+      AND EXISTS (SELECT 1 FROM banned_phones WHERE phone_normalized = ${bannedPhoneExpr('NEW.phone')})
+    BEGIN
+      SELECT RAISE(ABORT, 'رقم الهاتف محظور من دخول منصة اطلبها');
+    END;
+    CREATE TRIGGER IF NOT EXISTS trg_customers_banned_phone_update
+    BEFORE UPDATE OF phone ON customers
+    WHEN NEW.phone IS NOT NULL AND TRIM(NEW.phone) != ''
+      AND EXISTS (SELECT 1 FROM banned_phones WHERE phone_normalized = ${bannedPhoneExpr('NEW.phone')})
+    BEGIN
+      SELECT RAISE(ABORT, 'رقم الهاتف محظور من دخول منصة اطلبها');
+    END;
   `);
 
   // Storefront categories are managed exclusively by Admin / Master Catalog — never auto-seeded on startup.
