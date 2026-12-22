@@ -157,6 +157,12 @@ export const SYNCED_TABLE_NAMES: string[] = SYNCED_TABLES.map((t) => t.name);
 const INITIALIZED_META_KEY = 'initialized_v1';
 const DATA_VERSION_META_KEY = 'data_version';
 const BACKFILLED_TABLES_META_KEY = 'backfilled_tables_v2';
+// Set once the cloud_sql_meta row store has been seeded from local rows.
+// Before it exists, local rows seed up (rescuing anything written while an
+// older build ran those tables local-only); after it, the cloud store is
+// authoritative even when empty, so a dashboard clear stays cleared and
+// seeded defaults never resurrect deleted rows on restart.
+const META_STORE_INITIALIZED_META_KEY = 'meta_row_store_initialized_v1';
 const JWT_ACCESS_SECRET_META_KEY = 'jwt_access_secret_v1';
 const JWT_REFRESH_SECRET_META_KEY = 'jwt_refresh_secret_v1';
 const UPSERT_CHUNK_SIZE = 150;
@@ -248,8 +254,11 @@ async function sleepMs(ms: number): Promise<void> {
   await new Promise((resolve) => setTimeout(resolve, ms));
 }
 
-async function withPgRetry<T>(label: string, fn: () => Promise<T>, maxAttempts = 5): Promise<T> {
-  const backoffs = [350, 800, 1600, 2600];
+async function withPgRetry<T>(label: string, fn: () => Promise<T>, maxAttempts = 8): Promise<T> {
+  // Transient-only retries (permanent errors throw at once): Cloud SQL
+  // scale-to-zero wake-up can take tens of seconds, and riding it out here
+  // keeps the platform up instead of answering maintenance 503s meanwhile.
+  const backoffs = [350, 800, 1600, 2600, 4000, 6000, 8000];
   let lastErr: unknown;
   for (let attempt = 1; attempt <= maxAttempts; attempt++) {
     try {
@@ -482,12 +491,36 @@ async function hydrateIdempotencyKeysFromPg(sqliteDb: Database.Database): Promis
   if (cols.length === 0) return;
   try {
     const nowIso = new Date().toISOString();
-    const rows = await withPgRetry('hydrateIdempotencyKeys', () =>
+    const byComposite = new Map<string, Record<string, unknown>>();
+    // Legacy PG table rows first (if that table exists at all), then the
+    // meta row store overlays them; meta is the only write path now.
+    try {
+      const legacyRows = await withPgRetry('hydrateIdempotencyKeysLegacy', () =>
+        pgDb
+          .select()
+          .from(schema.apiIdempotencyKeys)
+          .where(gt(schema.apiIdempotencyKeys.expires_at, nowIso))
+      );
+      for (const r of legacyRows) {
+        byComposite.set(`${r.idempotency_key}${IDEMPOTENCY_KEY_SEP}${r.scope}`, r as Record<string, unknown>);
+      }
+    } catch {
+      // No legacy table (CREATE was refused): meta store alone is fine.
+    }
+    const metaRows = await withPgRetry('hydrateIdempotencyKeysMeta', async () =>
       pgDb
-        .select()
-        .from(schema.apiIdempotencyKeys)
-        .where(gt(schema.apiIdempotencyKeys.expires_at, nowIso))
+        .select({ key: schema.cloudSqlMeta.key, value: schema.cloudSqlMeta.value })
+        .from(schema.cloudSqlMeta)
+        .where(sql`starts_with(${schema.cloudSqlMeta.key}, ${metaRowKey(IDEMPOTENCY_TABLE_NAME, '')})`)
     );
+    for (const row of metaRows) {
+      const parsed: unknown = JSON.parse(row.value);
+      if (!parsed || typeof parsed !== 'object' || Array.isArray(parsed)) continue;
+      const r = parsed as Record<string, unknown>;
+      if (String(r.expires_at ?? '') <= nowIso) continue;
+      byComposite.set(`${r.idempotency_key}${IDEMPOTENCY_KEY_SEP}${r.scope}`, r);
+    }
+    const rows = [...byComposite.values()];
     setDeltaSyncPaused(sqliteDb, true);
     try {
       const tx = sqliteDb.transaction(() => {
@@ -538,6 +571,23 @@ export const NEW_CLOUD_TABLE_NAMES: string[] = [
 ];
 const NEW_TABLE_NAME_SET = new Set(NEW_CLOUD_TABLE_NAMES);
 
+// Core tables whose SQLite schema grew columns the PG table does not have
+// (added by local ALTER TABLE migrations; the runtime user cannot ALTER
+// the PG table either). Those columns were silently dropped on sync and
+// wiped on hydration. The full row also rides the meta row store as a
+// sidecar: existence and core columns stay authoritative in the PG table,
+// the sidecar only restores the extra columns. Verified 2026-12-22 by
+// comparing every synced table's SQLite columns against the PG schema.
+export const META_SIDECAR_TABLE_NAMES: string[] = [
+  'coupons', // customer_id, expires_at, is_shareable
+  'product_matching_requests', // addons_json, addons_text
+  'orders', // preparing_at, captain_assigned_at, delivered_at, captain_offer_*
+  'order_chat_messages', // chat_channel
+  'ride_vehicle_types', // allowed_services_json
+  'deliveries', // delivered_at
+];
+const META_SIDECAR_TABLE_NAME_SET = new Set(META_SIDECAR_TABLE_NAMES);
+
 // Row store inside the pre-existing cloud_sql_meta table: one meta row per
 // synced row, key `synced_row_v1:<table>:<pk>`, value the JSON row. This
 // needs only the DML rights the runtime user already holds, so no CREATE
@@ -550,11 +600,18 @@ export function metaRowKey(tableName: string, pk: string): string {
   return `${META_ROW_PREFIX}${tableName}:${pk}`;
 }
 
+// api_idempotency_keys has no PG table the runtime user can create (same
+// 42501 wall), and writing it inside the sync transaction would abort
+// every mutation that records a key. It rides the meta row store too.
+export function idempotencyMetaKey(idempotencyKey: string, scope: string): string {
+  return metaRowKey(IDEMPOTENCY_TABLE_NAME, `${idempotencyKey}${IDEMPOTENCY_KEY_SEP}${scope}`);
+}
+
 export function parseMetaSyncedRows(
   metaRows: Array<{ key: string; value: string }>
 ): Map<string, Array<Record<string, unknown>>> {
   const result = new Map<string, Array<Record<string, unknown>>>(
-    NEW_CLOUD_TABLE_NAMES.map((name) => [name, []])
+    [...NEW_CLOUD_TABLE_NAMES, ...META_SIDECAR_TABLE_NAMES].map((name) => [name, []])
   );
   for (const row of metaRows) {
     if (!row.key.startsWith(META_ROW_PREFIX)) continue;
@@ -571,6 +628,28 @@ export function parseMetaSyncedRows(
     bucket.push(parsed as Record<string, unknown>);
   }
   return result;
+}
+
+// Overlay only the extra (non-PG) columns from sidecar rows onto core PG
+// rows. Core existence wins: a sidecar row with no core row is an orphan
+// (e.g. seeded locally, deleted in cloud) and never resurrects the row.
+export function mergeSidecarRows(
+  coreRows: Array<Record<string, unknown>>,
+  sidecarRows: Array<Record<string, unknown>>,
+  pkName: string,
+  pgColumnNames: Set<string>
+): Array<Record<string, unknown>> {
+  if (sidecarRows.length === 0) return coreRows;
+  const sidecarByPk = new Map(sidecarRows.map((r) => [String(r[pkName]), r]));
+  return coreRows.map((row) => {
+    const sidecar = sidecarByPk.get(String(row[pkName]));
+    if (!sidecar) return row;
+    const merged = { ...row };
+    for (const [key, value] of Object.entries(sidecar)) {
+      if (!pgColumnNames.has(key)) merged[key] = value;
+    }
+    return merged;
+  });
 }
 
 async function fetchMetaSyncedTables(): Promise<Map<string, Array<Record<string, unknown>>>> {
@@ -651,7 +730,15 @@ async function fetchAllPgTables(): Promise<Map<string, Array<Record<string, unkn
   // parse failure throws and hydration fails safe with 503, exactly like a
   // core table. They are never served from local rows alone.
   const metaTables = await fetchMetaSyncedTables();
-  for (const [name, rows] of metaTables) result.set(name, rows);
+  for (const [name, rows] of metaTables) {
+    if (META_SIDECAR_TABLE_NAME_SET.has(name)) {
+      const entry = TABLE_REGISTRY_BY_NAME.get(name)!;
+      const pgCols = new Set(Object.keys(getTableColumns(entry.table)));
+      result.set(name, mergeSidecarRows(result.get(name) || [], rows, entry.pkName, pgCols));
+    } else {
+      result.set(name, rows);
+    }
+  }
   return result;
 }
 
@@ -754,6 +841,15 @@ function localRowsForPg(
     .map((r) => normalizeRowForPg(entry, r));
 }
 
+function localRawRows(
+  sqliteDb: Database.Database,
+  entry: TableRegistryEntry
+): Array<Record<string, unknown>> {
+  if (getSqliteColumns(sqliteDb, entry.name).length === 0) return [];
+  const rows = sqliteDb.prepare(`SELECT * FROM "${entry.name}"`).all() as Array<Record<string, unknown>>;
+  return rows.filter((r) => r[entry.pkName] !== null && r[entry.pkName] !== undefined);
+}
+
 async function seedCloudSqlFromSqlite(sqliteDb: Database.Database): Promise<string> {
   const initialVersion = makeNextDataVersion();
   const coreEntries = SYNCED_TABLES.filter((e) => !NEW_TABLE_NAME_SET.has(e.name));
@@ -803,14 +899,32 @@ async function seedCloudSqlFromSqlite(sqliteDb: Database.Database): Promise<stri
     }
     backfilledNames.add(entry.name);
   }
+  // Sidecar extra columns seed with the core rows they belong to.
+  for (const entry of SYNCED_TABLES.filter((e) => META_SIDECAR_TABLE_NAME_SET.has(e.name))) {
+    const rows = localRawRows(sqliteDb, entry);
+    if (rows.length > 0) {
+      await withPgRetry(`seedSidecar:${entry.name}`, () =>
+        pgDb.transaction(async (tx) => {
+          await upsertMetaRows(tx as unknown as typeof pgDb, entry, rows);
+        })
+      );
+    }
+  }
   await withPgRetry('seedBackfilledMeta', async () => {
     await pgDb
       .insert(schema.cloudSqlMeta)
-      .values({
-        key: BACKFILLED_TABLES_META_KEY,
-        value: JSON.stringify([...backfilledNames]),
-        updated_at: new Date(),
-      })
+      .values([
+        {
+          key: BACKFILLED_TABLES_META_KEY,
+          value: JSON.stringify([...backfilledNames]),
+          updated_at: new Date(),
+        },
+        {
+          key: META_STORE_INITIALIZED_META_KEY,
+          value: new Date().toISOString(),
+          updated_at: new Date(),
+        },
+      ])
       .onConflictDoUpdate({
         target: schema.cloudSqlMeta.key,
         set: { value: sql.raw('excluded."value"'), updated_at: sql.raw('excluded."updated_at"') },
@@ -875,6 +989,7 @@ export async function ensureHydratedFromCloudSql(
                 INITIALIZED_META_KEY,
                 DATA_VERSION_META_KEY,
                 BACKFILLED_TABLES_META_KEY,
+                META_STORE_INITIALIZED_META_KEY,
               ])
             )
         );
@@ -882,6 +997,7 @@ export async function ensureHydratedFromCloudSql(
         const initMeta = metaRows.find((r) => r.key === INITIALIZED_META_KEY);
         const verMeta = metaRows.find((r) => r.key === DATA_VERSION_META_KEY);
         const backfilledMeta = metaRows.find((r) => r.key === BACKFILLED_TABLES_META_KEY);
+        const metaStoreInitialized = metaRows.some((r) => r.key === META_STORE_INITIALIZED_META_KEY);
         const backfilledSet = new Set<string>();
         if (backfilledMeta?.value) {
           try {
@@ -934,22 +1050,24 @@ export async function ensureHydratedFromCloudSql(
           let resolvedVersion = verMeta?.value ?? null;
           {
             // Backfill newly synced tables up to Cloud SQL instead of wiping
-            // their local rows. New tables always get considered: if their
-            // cloud row store is still empty (first publish, or rows were
-            // written while a local-only fallback ran) local rows seed up
-            // even when an older build already marked them backfilled.
-            // Once the store holds rows and the table is marked, cloud wins
-            // strictly, so deletions are respected. Any write failure
-            // throws: no table is left silently local-only.
+            // their local rows. Meta-store tables seed up only until the
+            // store is marked initialized: that one-time rescue lifts rows
+            // written while an older build ran them local-only, and after
+            // the marker the cloud store is authoritative even when empty,
+            // so dashboard clears stay cleared and seeded defaults never
+            // resurrect deleted rows. Any write failure throws: no table
+            // is left silently local-only.
             const resolvedBackfilled = new Set(backfilledSet);
             const seededUp: Array<{ name: string; count: number }> = [];
             const entriesToConsider = SYNCED_TABLES.filter(
-              (entry) => !backfilledSet.has(entry.name) || NEW_TABLE_NAME_SET.has(entry.name)
+              (entry) =>
+                !backfilledSet.has(entry.name) ||
+                (NEW_TABLE_NAME_SET.has(entry.name) && !metaStoreInitialized)
             );
             for (const entry of entriesToConsider) {
               const pgRows = preloadedTables.get(entry.name) || [];
               const isNew = NEW_TABLE_NAME_SET.has(entry.name);
-              if (pgRows.length > 0 && (!isNew || backfilledSet.has(entry.name))) {
+              if (pgRows.length > 0 && !isNew) {
                 resolvedBackfilled.add(entry.name);
                 continue;
               }
@@ -971,6 +1089,30 @@ export async function ensureHydratedFromCloudSql(
               seededUp.push({ name: entry.name, count: toSeed.length });
             }
 
+            // One-time sidecar seed: extra SQLite-only columns of core
+            // tables (orders offer state, chat channel, ...) lift into the
+            // meta store for rows that exist in the core PG table.
+            if (!metaStoreInitialized) {
+              const metaBuckets = await fetchMetaSyncedTables();
+              for (const entry of SYNCED_TABLES.filter((e) => META_SIDECAR_TABLE_NAME_SET.has(e.name))) {
+                const coreRows = preloadedTables.get(entry.name) || [];
+                const corePks = new Set(coreRows.map((r) => String(r[entry.pkName])));
+                const bucketPks = new Set((metaBuckets.get(entry.name) || []).map((r) => String(r[entry.pkName])));
+                const toSeed = localRawRows(sqliteDb, entry).filter(
+                  (r) => corePks.has(String(r[entry.pkName])) && !bucketPks.has(String(r[entry.pkName]))
+                );
+                if (toSeed.length === 0) continue;
+                await withPgRetry(`backfillSidecar:${entry.name}`, () =>
+                  pgDb.transaction(async (tx) => {
+                    await upsertMetaRows(tx as unknown as typeof pgDb, entry, toSeed);
+                  })
+                );
+                const pgCols = new Set(Object.keys(getTableColumns(entry.table)));
+                preloadedTables.set(entry.name, mergeSidecarRows(coreRows, toSeed, entry.pkName, pgCols));
+                seededUp.push({ name: `${entry.name}:sidecar`, count: toSeed.length });
+              }
+            }
+
             const nextBackfillVersion =
               seededUp.length > 0 ? makeNextDataVersion() : resolvedVersion || makeNextDataVersion();
             await withPgRetry('backfillMetaToCloudSql', async () => {
@@ -980,6 +1122,11 @@ export async function ensureHydratedFromCloudSql(
                   {
                     key: BACKFILLED_TABLES_META_KEY,
                     value: JSON.stringify([...resolvedBackfilled]),
+                    updated_at: new Date(),
+                  },
+                  {
+                    key: META_STORE_INITIALIZED_META_KEY,
+                    value: new Date().toISOString(),
                     updated_at: new Date(),
                   },
                   ...(seededUp.length > 0
@@ -1192,6 +1339,7 @@ export async function syncChangesToCloudSql(
     const tableDeltas: Array<{
       entry: TableRegistryEntry;
       upserts: Array<Record<string, unknown>>;
+      rawUpserts: Array<Record<string, unknown>>;
       deletes: string[];
     }> = [];
 
@@ -1203,6 +1351,7 @@ export async function syncChangesToCloudSql(
       const pkList = Array.from(pkSet);
       const foundPks = new Set<string>();
       const upserts: Array<Record<string, unknown>> = [];
+      const rawUpserts: Array<Record<string, unknown>> = [];
 
       for (let i = 0; i < pkList.length; i += SQLITE_IN_CHUNK) {
         const chunk = pkList.slice(i, i + SQLITE_IN_CHUNK);
@@ -1216,6 +1365,7 @@ export async function syncChangesToCloudSql(
           const pkStr = String(pkRaw);
           foundPks.add(pkStr);
           upserts.push(normalizeRowForPg(entry, row));
+          if (META_SIDECAR_TABLE_NAME_SET.has(entry.name)) rawUpserts.push(row);
         }
       }
 
@@ -1227,7 +1377,7 @@ export async function syncChangesToCloudSql(
       }
 
       if (upserts.length > 0 || deletes.length > 0) {
-        tableDeltas.push({ entry, upserts, deletes });
+        tableDeltas.push({ entry, upserts, rawUpserts, deletes });
       }
     }
 
@@ -1294,6 +1444,9 @@ export async function syncChangesToCloudSql(
               if (NEW_TABLE_NAME_SET.has(delta.entry.name)) {
                 await deleteMetaRows(tx as unknown as typeof pgDb, delta.entry, delta.deletes);
               } else {
+                if (META_SIDECAR_TABLE_NAME_SET.has(delta.entry.name)) {
+                  await deleteMetaRows(tx as unknown as typeof pgDb, delta.entry, delta.deletes);
+                }
                 for (let i = 0; i < delta.deletes.length; i += DELETE_CHUNK_SIZE) {
                   const chunk = delta.deletes.slice(i, i + DELETE_CHUNK_SIZE);
                   await tx.delete(delta.entry.table).where(inArray(delta.entry.pkColumn, chunk));
@@ -1307,35 +1460,39 @@ export async function syncChangesToCloudSql(
           for (const delta of tableDeltas) {
             if (delta.upserts.length > 0) {
               await writeEntryRows(tx as unknown as typeof pgDb, delta.entry, delta.upserts);
+              if (delta.rawUpserts.length > 0) {
+                await upsertMetaRows(tx as unknown as typeof pgDb, delta.entry, delta.rawUpserts);
+              }
               totalUpserted += delta.upserts.length;
             }
           }
 
-          // 2b. Sync api_idempotency_keys deltas
+          // 2b. Sync api_idempotency_keys deltas through the meta row
+          // store (no PG table exists for them; writing one would abort
+          // the whole sync transaction and 503 the mutation).
           for (const del of idemDeletes) {
             await tx
-              .delete(schema.apiIdempotencyKeys)
-              .where(
-                and(
-                  eq(schema.apiIdempotencyKeys.idempotency_key, del.idempotency_key),
-                  eq(schema.apiIdempotencyKeys.scope, del.scope)
-                )
-              );
+              .delete(schema.cloudSqlMeta)
+              .where(eq(schema.cloudSqlMeta.key, idempotencyMetaKey(del.idempotency_key, del.scope)));
             totalDeleted += 1;
           }
           if (idemUpserts.length > 0) {
             for (let i = 0; i < idemUpserts.length; i += UPSERT_CHUNK_SIZE) {
               const chunk = idemUpserts.slice(i, i + UPSERT_CHUNK_SIZE);
               await tx
-                .insert(schema.apiIdempotencyKeys)
-                .values(chunk)
+                .insert(schema.cloudSqlMeta)
+                .values(
+                  chunk.map((row) => ({
+                    key: idempotencyMetaKey(row.idempotency_key, row.scope),
+                    value: JSON.stringify(row),
+                    updated_at: new Date(),
+                  }))
+                )
                 .onConflictDoUpdate({
-                  target: [schema.apiIdempotencyKeys.idempotency_key, schema.apiIdempotencyKeys.scope],
+                  target: schema.cloudSqlMeta.key,
                   set: {
-                    actor_id: sql.raw('excluded."actor_id"'),
-                    status_code: sql.raw('excluded."status_code"'),
-                    response_json: sql.raw('excluded."response_json"'),
-                    expires_at: sql.raw('excluded."expires_at"'),
+                    value: sql.raw('excluded."value"'),
+                    updated_at: sql.raw('excluded."updated_at"'),
                   },
                 });
             }
@@ -1458,6 +1615,6 @@ export function getCloudSqlPersistenceStatus(): {
     // No table runs local-only anymore: the new tables sync through
     // cloud_sql_meta, and a failure there fails safe instead of degrading.
     unavailable_tables: [],
-    meta_synced_tables: [...NEW_CLOUD_TABLE_NAMES],
+    meta_synced_tables: [...NEW_CLOUD_TABLE_NAMES, ...META_SIDECAR_TABLE_NAMES, IDEMPOTENCY_TABLE_NAME],
   };
 }
