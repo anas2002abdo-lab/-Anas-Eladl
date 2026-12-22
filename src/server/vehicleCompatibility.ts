@@ -46,7 +46,7 @@ const ADDITIONAL_PROJECT_VEHICLES: SeedVehicleType[] = [
     description_ar: 'تروسيكل لنقل الطرود والأغراض الخفيفة والمتوسطة',
     icon_key: 'tricycle',
     max_passengers: 1,
-    required_docs: ['national_id', 'vehicle_license', 'vehicle_front', 'vehicle_back'],
+    required_docs: ['national_id', 'vehicle_front', 'vehicle_back'],
     routing_profile: 'tuktuk',
     allowed_services: ['parcels', 'cargo'],
     sort_order: 4,
@@ -63,7 +63,7 @@ const ADDITIONAL_PROJECT_VEHICLES: SeedVehicleType[] = [
     description_ar: 'سيارة ربع نقل لنقل الأثاث والأجهزة والأغراض الثقيلة',
     icon_key: 'truck',
     max_passengers: 2,
-    required_docs: ['national_id', 'driver_license', 'vehicle_license', 'vehicle_front', 'vehicle_back'],
+    required_docs: ['national_id', 'vehicle_front', 'vehicle_back'],
     routing_profile: 'car',
     allowed_services: ['cargo'],
     sort_order: 5,
@@ -80,7 +80,7 @@ const ADDITIONAL_PROJECT_VEHICLES: SeedVehicleType[] = [
     description_ar: 'ميكروباص للمشاوير الجماعية ونقل الأغراض المتوسطة',
     icon_key: 'microbus',
     max_passengers: 14,
-    required_docs: ['national_id', 'driver_license', 'vehicle_license', 'vehicle_front', 'vehicle_back'],
+    required_docs: ['national_id', 'vehicle_front', 'vehicle_back'],
     routing_profile: 'car',
     allowed_services: ['rides', 'cargo'],
     sort_order: 6,
@@ -138,6 +138,36 @@ export function normalizeAllowedServices(raw: unknown): VehicleServiceKey[] {
   return VEHICLE_SERVICE_KEYS.filter((k) => seen.has(k));
 }
 
+// Plate / vehicle registration / driving licence / insurance documents are
+// not required for captain registration (many local tuk-tuks, motorcycles
+// and tricycles are unlicensed), so they are stripped from the required-docs
+// lists of already-seeded vehicle types too.
+const OPTIONAL_VEHICLE_DOCS = new Set([
+  'vehicle_plate',
+  'vehicle_license',
+  'driver_license',
+  'driving_license',
+  'insurance_doc',
+  'رخصة القيادة السارية',
+  'رخصة قيادة دراجة نارية',
+  'رخصة القيادة',
+  'استمارة المركبة',
+  'استمارة الدراجة',
+  'تصريح/استمارة المركبة',
+  'وثيقة التأمين',
+]);
+
+export function stripOptionalVehicleDocs(docs: unknown): string[] {
+  if (!Array.isArray(docs)) return [];
+  const out: string[] = [];
+  for (const doc of docs) {
+    const label = String(doc || '').trim();
+    if (!label || OPTIONAL_VEHICLE_DOCS.has(label)) continue;
+    out.push(label === 'صور السيارة واللوحة' ? 'صور السيارة' : label);
+  }
+  return [...new Set(out)];
+}
+
 export function initVehicleCompatibilitySchema() {
   const cols = db.prepare('PRAGMA table_info(ride_vehicle_types)').all() as Array<{ name: string }>;
   const hasAllowedServices = cols.some((c) => c.name === 'allowed_services_json');
@@ -157,6 +187,24 @@ export function initVehicleCompatibilitySchema() {
     if (!raw) {
       const defaults = DEFAULT_VEHICLE_TYPE_SERVICES[String(row.code)] || ['rides'];
       updateDefaultStmt.run(JSON.stringify(defaults), row.code);
+    }
+  }
+
+  // Remove the now-optional vehicle documents from existing required-docs lists
+  const docRows = db
+    .prepare('SELECT code, required_docs_json FROM ride_vehicle_types')
+    .all() as Array<{ code: string; required_docs_json?: string | null }>;
+  const updateDocsStmt = db.prepare('UPDATE ride_vehicle_types SET required_docs_json = ? WHERE code = ?');
+  for (const row of docRows) {
+    let parsed: unknown = [];
+    try {
+      parsed = JSON.parse(String(row.required_docs_json || '[]'));
+    } catch {
+      parsed = [];
+    }
+    const cleaned = stripOptionalVehicleDocs(parsed);
+    if (JSON.stringify(cleaned) !== JSON.stringify(parsed)) {
+      updateDocsStmt.run(JSON.stringify(cleaned), row.code);
     }
   }
 

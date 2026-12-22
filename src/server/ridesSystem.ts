@@ -400,7 +400,7 @@ export function ensureRidesSchema(): void {
       description_ar: 'سيارة مكيفة ومريحة للمشاوير العائلية والطرق الرئيسية والسريعة',
       icon_key: 'car',
       max_passengers: 4,
-      required_docs: ['الهوية الوطنية / الإقامة', 'رخصة القيادة السارية', 'استمارة المركبة', 'وثيقة التأمين', 'صور السيارة واللوحة'],
+      required_docs: ['الهوية الوطنية / الإقامة', 'صور السيارة'],
       routing_profile: 'car',
       sort_order: 1,
       fare: {
@@ -424,7 +424,7 @@ export function ensureRidesSchema(): void {
       description_ar: 'وصول أسرع داخل الزحام لراكب واحد بتكلفة اقتصادية',
       icon_key: 'moto',
       max_passengers: 1,
-      required_docs: ['الهوية الوطنية / الإقامة', 'رخصة قيادة دراجة نارية', 'استمارة الدراجة', 'وثيقة التأمين'],
+      required_docs: ['الهوية الوطنية / الإقامة'],
       routing_profile: 'moto',
       sort_order: 2,
       fare: {
@@ -448,7 +448,7 @@ export function ensureRidesSchema(): void {
       description_ar: 'مثالي للشوارع الداخلية والأحياء السكنية القريبة حتى 3 ركاب',
       icon_key: 'tuktuk',
       max_passengers: 3,
-      required_docs: ['الهوية الوطنية / الإقامة', 'رخصة القيادة', 'تصريح/استمارة المركبة'],
+      required_docs: ['الهوية الوطنية / الإقامة'],
       routing_profile: 'tuktuk',
       sort_order: 3,
       fare: {

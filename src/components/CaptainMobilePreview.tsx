@@ -574,13 +574,11 @@ export const CaptainMobilePreview: React.FC<Props> = ({ lang, captains, orders, 
       !regPassword ||
       !regName.trim() ||
       !regPhone.trim() ||
-      !regNationalId.trim() ||
-      !regVehicleModel.trim() ||
-      !regPlate.trim()
+      !regNationalId.trim()
     ) {
       onNotify(
         isAr
-          ? 'يرجى استكمال اسم المستخدم وكلمة المرور والاسم والهاتف والرقم القومي ونوع/موديل المركبة ورقم اللوحة'
+          ? 'يرجى استكمال اسم المستخدم وكلمة المرور والاسم والهاتف والرقم القومي'
           : 'Complete all required fields'
       );
       return;
@@ -594,8 +592,8 @@ export const CaptainMobilePreview: React.FC<Props> = ({ lang, captains, orders, 
         national_id: regNationalId,
         zone_name: regZone,
         vehicle_type: regVehicleType,
-        vehicle_model: regVehicleModel.trim(),
-        plate_number: regPlate,
+        ...(regVehicleModel.trim() ? { vehicle_model: regVehicleModel.trim() } : {}),
+        ...(regPlate.trim() ? { plate_number: regPlate.trim() } : {}),
         allowed_services: ['stores', 'parcels'],
         doc_images: {
           vehicle_front: regVehiclePhoto1 || undefined,
@@ -1406,7 +1404,7 @@ export const CaptainMobilePreview: React.FC<Props> = ({ lang, captains, orders, 
     <form onSubmit={handleRegister} className="bg-white border border-slate-200 rounded-2xl p-5 space-y-4">
       <div className="flex items-center justify-between gap-2">
         <h3 className="text-base font-bold text-slate-900">
-          {isAr ? 'تسجيل طيار جديد (حساب دخول + الـ 9 مستندات)' : 'Register New Captain'}
+          {isAr ? 'تسجيل طيار جديد' : 'Register New Captain'}
         </h3>
       </div>
 
@@ -1494,7 +1492,6 @@ export const CaptainMobilePreview: React.FC<Props> = ({ lang, captains, orders, 
         </select>
         <input
           type="text"
-          required
           placeholder={
             regVehicleType === 'moto'
               ? 'اكتب نوع وموديل الموتوسيكل (مثال: هوجن 5)'
@@ -1510,7 +1507,6 @@ export const CaptainMobilePreview: React.FC<Props> = ({ lang, captains, orders, 
         />
         <input
           type="text"
-          required
           placeholder="رقم اللوحة (مثال: د ق هـ 4512)"
           value={regPlate}
           onChange={(e) => setRegPlate(e.target.value)}
@@ -1565,7 +1561,7 @@ export const CaptainMobilePreview: React.FC<Props> = ({ lang, captains, orders, 
 
       <label className="flex items-center gap-2 text-xs text-slate-700">
         <input type="checkbox" checked={regDocsReady} onChange={(e) => setRegDocsReady(e.target.checked)} />
-        <span>إرفاق حزمة الـ 9 مستندات المطلوبة (صور المركبة + اللوحة + رخصة المركبة + رخصة القيادة + القومي + السيلفي)</span>
+        <span>إرفاق مستندات التوثيق (صور المركبة + القومي + السيلفي)</span>
       </label>
       <div className="flex gap-2">
         <button type="submit" className="px-4 py-2.5 bg-orange-600 text-white rounded-lg text-xs font-semibold min-h-[44px]">
