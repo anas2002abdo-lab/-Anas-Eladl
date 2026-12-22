@@ -161,11 +161,31 @@ assert(r.status === 201 && emergencyPushes.some((p) => String(p.titleAr).include
   'emergency reaches admin');
 assert(emergencyPushes.length === 1 && emergencyPushes.every((p) => p.targetApp === 'admin'),
   `emergency goes to admin only, not merchant/captain/all (got ${JSON.stringify(emergencyPushes.map((p) => p.targetApp))})`);
+// Voice records are customer-only (أنس 2026-12-22): customer sends,
+// provider (and admin) are refused and nothing is stored for them.
+r = await call('POST', '/api/home-services/requests/:id/messages', {
+  params: { id: reqId }, auth: { id: 'cust_s135', role: 'customer', fullName: 'عميل' },
+  body: { type: 'voice', media_data_url: voice },
+});
+assert(r.status === 201, `customer sends voice record (${JSON.stringify(r.payload)})`);
+r = await call('POST', '/api/home-services/requests/:id/messages', {
+  params: { id: reqId }, auth: { id: p1, role: 'service_provider', fullName: 'فني أول' },
+  body: { type: 'voice', media_data_url: voice },
+});
+assert(r.status === 403, `provider cannot send voice record (${JSON.stringify(r.payload)})`);
+r = await call('POST', '/api/home-services/requests/:id/messages', {
+  params: { id: reqId }, auth: { id: 'gomaa', role: 'operations_manager', fullName: 'جمعة' },
+  body: { type: 'voice', media_data_url: voice },
+});
+assert(r.status === 403, 'voice record is customer-only, not admin either');
 r = await call('GET', '/api/home-services/requests/:id/messages', {
   params: { id: reqId }, auth: { id: 'cust_s135', role: 'customer', fullName: 'عميل' },
 });
 const types = r.payload.messages.map((m: any) => m.type);
 assert(types.includes('voice') && types.includes('location') && types.includes('emergency'), 'chat carries voice/location/emergency');
+const voiceMsgs = r.payload.messages.filter((m: any) => m.type === 'voice');
+assert(voiceMsgs.length === 2 && voiceMsgs.every((m: any) => m.sender_role === 'customer'),
+  `only customer voice records stored (got ${JSON.stringify(voiceMsgs.map((m: any) => m.sender_role))})`);
 const loc = r.payload.messages.find((m: any) => m.type === 'location');
 assert(String(loc.metadata.google_maps_url).includes('google.com/maps'), 'coordinates open Google Maps');
 

@@ -1,11 +1,8 @@
 import 'dart:async';
 import 'dart:convert';
-import 'dart:io';
 
 import 'package:flutter/material.dart';
 import 'package:image_picker/image_picker.dart';
-import 'package:permission_handler/permission_handler.dart';
-import 'package:record/record.dart';
 import 'package:url_launcher/url_launcher.dart';
 
 import '../core/api_client.dart';
@@ -14,8 +11,9 @@ import '../widgets/service_catalog_picker.dart';
 import '../widgets/voice_message_player.dart';
 
 /// Chat between the service provider and the customer for one home-service
-/// request: text / image / voice / location (fixed providers only) /
-/// invoice / emergency.
+/// request: text / image / location (fixed providers only) / invoice /
+/// emergency. Voice records are customer-only (أنس 2026-12-22); the
+/// provider can play the customer's record but cannot send one.
 class ServiceRequestChatScreen extends StatefulWidget {
   final MerchantApiClient api;
   final String requestId;
@@ -44,12 +42,9 @@ class ServiceRequestChatScreen extends StatefulWidget {
 class _ServiceRequestChatScreenState extends State<ServiceRequestChatScreen> {
   final TextEditingController _msgCtrl = TextEditingController();
   final ScrollController _scrollCtrl = ScrollController();
-  final AudioRecorder _recorder = AudioRecorder();
   List<Map<String, dynamic>> _messages = [];
   bool _loading = true;
   bool _sending = false;
-  bool _recording = false;
-  DateTime? _recordStartedAt;
   Timer? _pollTimer;
 
   bool get _isFixed => widget.providerMode == 'fixed';
@@ -67,7 +62,6 @@ class _ServiceRequestChatScreenState extends State<ServiceRequestChatScreen> {
     _pollTimer?.cancel();
     _msgCtrl.dispose();
     _scrollCtrl.dispose();
-    _recorder.dispose();
     super.dispose();
   }
 
@@ -140,51 +134,6 @@ class _ServiceRequestChatScreenState extends State<ServiceRequestChatScreen> {
       'image_data_url': dataUrl,
       'image_url': dataUrl,
       'attachment_data_url': dataUrl,
-    });
-  }
-
-  Future<void> _toggleRecording() async {
-    if (_recording) {
-      final path = await _recorder.stop();
-      final started = _recordStartedAt;
-      setState(() => _recording = false);
-      if (path == null) return;
-      try {
-        final bytes = await File(path).readAsBytes();
-        if (bytes.isEmpty) return;
-        final dataUrl = 'data:audio/mp4;base64,${base64Encode(bytes)}';
-        final seconds = started == null
-            ? null
-            : DateTime.now().difference(started).inSeconds;
-        await _send({
-          ..._textPayload('voice', ''),
-          'voice_data_url': dataUrl,
-          'audio_data_url': dataUrl,
-          'attachment_data_url': dataUrl,
-          if (seconds != null) 'duration_seconds': seconds,
-        });
-      } catch (_) {
-        _snack('تعذر إرسال الريكورد');
-      }
-      return;
-    }
-    final mic = await Permission.microphone.request();
-    if (!mic.isGranted) {
-      _snack(
-          'محتاجين إذن الميكروفون عشان تسجل ريكورد. فعّله من إعدادات التطبيق.');
-      return;
-    }
-    if (!await _recorder.hasPermission()) {
-      _snack('محتاجين إذن الميكروفون عشان تسجل ريكورد.');
-      return;
-    }
-    final path =
-        '${Directory.systemTemp.path}/otlobha_voice_${DateTime.now().millisecondsSinceEpoch}.m4a';
-    await _recorder.start(const RecordConfig(encoder: AudioEncoder.aacLc),
-        path: path);
-    setState(() {
-      _recording = true;
-      _recordStartedAt = DateTime.now();
     });
   }
 
@@ -439,7 +388,7 @@ class _ServiceRequestChatScreenState extends State<ServiceRequestChatScreen> {
                           child: Padding(
                             padding: EdgeInsets.all(24),
                             child: Text(
-                              'لسه مفيش رسائل — كلم العميل هنا نص أو صورة أو ريكورد، وابعت الفاتورة من الزرار تحت.',
+                              'لسه مفيش رسائل — كلم العميل هنا نص أو صورة، وابعت الفاتورة من الزرار تحت.',
                               textAlign: TextAlign.center,
                               style: TextStyle(color: Color(0xFF64748B)),
                             ),
@@ -551,20 +500,6 @@ class _ServiceRequestChatScreenState extends State<ServiceRequestChatScreen> {
                               ? null
                               : () => _sendImage(ImageSource.camera),
                         ),
-                        ActionChip(
-                          avatar: Icon(
-                              _recording
-                                  ? Icons.stop_circle_outlined
-                                  : Icons.mic_none_outlined,
-                              size: 17,
-                              color:
-                                  _recording ? const Color(0xFFDC2626) : null),
-                          label: Text(
-                              _recording ? 'إيقاف وإرسال الريكورد' : 'ريكورد'),
-                          backgroundColor:
-                              _recording ? const Color(0xFFFEF2F2) : null,
-                          onPressed: _sending ? null : _toggleRecording,
-                        ),
                         if (_isFixed)
                           ActionChip(
                             avatar: const Icon(Icons.location_on_outlined,
@@ -593,9 +528,7 @@ class _ServiceRequestChatScreenState extends State<ServiceRequestChatScreen> {
                           child: TextField(
                             controller: _msgCtrl,
                             decoration: InputDecoration(
-                              hintText: _recording
-                                  ? 'بيتسجل دلوقتي… دوس إيقاف للإرسال'
-                                  : 'اكتب رسالة للعميل…',
+                              hintText: 'اكتب رسالة للعميل…',
                               border: OutlineInputBorder(
                                   borderRadius: BorderRadius.circular(14)),
                               isDense: true,
