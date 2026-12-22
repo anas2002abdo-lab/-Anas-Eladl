@@ -12,6 +12,10 @@ import { getAuth } from 'firebase-admin/auth';
 import { getMessaging } from 'firebase-admin/messaging';
 import { getStorage } from 'firebase-admin/storage';
 import { db, uid } from './db.ts';
+import {
+  isCaptainCompatibleWithService,
+  type VehicleServiceKey,
+} from './vehicleCompatibility.ts';
 
 export type PushUserRole = 'customer' | 'captain' | 'merchant' | 'admin';
 
@@ -524,7 +528,15 @@ export function unregisterDeviceToken(params: {
 }
 
 
-const CAPTAIN_DISPATCH_DEEP_LINKS = new Set(['order', 'trip', 'parcel', 'parcels', 'ride_offer']);
+const CAPTAIN_DISPATCH_DEEP_LINKS = new Set([
+  'order',
+  'trip',
+  'parcel',
+  'parcels',
+  'ride_offer',
+  'cargo',
+  'cargo_move',
+]);
 
 /** A dispatch notification invites a captain to take a new task. Chat,
  * wallet, profile and general announcements are not dispatch and keep
@@ -553,27 +565,73 @@ export function isCaptainDispatchNotification(params: {
   );
 }
 
-export function getAvailableCaptainIdsForDispatch(): string[] {
+/** Which captain service a dispatch invitation belongs to. A cargo-only
+ * captain must never be invited to a product order (and vice versa), so
+ * the audience is filtered by this key, not just by availability. */
+export function captainDispatchServiceKey(params: {
+  deepLink?: string | null;
+  orderId?: string | null;
+  tripId?: string | null;
+  parcelId?: string | null;
+  extraData?: Record<string, string> | null;
+}): VehicleServiceKey | null {
+  const extra = params.extraData || {};
+  if (String(extra.cargo_move_id || '').trim()) return 'cargo';
+  const declared = String(extra.service_type || extra.serviceType || '').trim().toLowerCase();
+  if (declared === 'stores' || declared === 'pharmacy' || declared === 'products') return 'stores';
+  if (declared === 'parcels' || declared === 'parcel') return 'parcels';
+  if (declared === 'rides' || declared === 'ride' || declared === 'trip') return 'rides';
+  if (declared === 'cargo' || declared === 'cargo_moving' || declared === 'moving') return 'cargo';
+  if (params.orderId) return 'stores';
+  if (params.tripId) return 'rides';
+  if (params.parcelId) return 'parcels';
+  const deepLink = String(params.deepLink || extra.deep_link || '')
+    .trim()
+    .toLowerCase()
+    .split(':')[0];
+  if (deepLink === 'order') return 'stores';
+  if (deepLink === 'trip' || deepLink === 'ride_offer') return 'rides';
+  if (deepLink === 'parcel' || deepLink === 'parcels') return 'parcels';
+  if (deepLink === 'cargo' || deepLink === 'cargo_move') return 'cargo';
+  return null;
+}
+
+export function getAvailableCaptainIdsForDispatch(
+  serviceKey?: VehicleServiceKey | null
+): string[] {
   try {
-    return (
-      db
-        .prepare(
-          `SELECT id FROM captains
-           WHERE verification_status = 'approved' AND availability_status = 'available'`
-        )
-        .all() as Array<{ id: string }>
-    ).map((r) => String(r.id));
+    const rows = db
+      .prepare(
+        `SELECT id, vehicle_type, allowed_services_json, is_eligible_for_rides FROM captains
+         WHERE verification_status = 'approved' AND availability_status = 'available'`
+      )
+      .all() as Array<Record<string, unknown>>;
+    return rows
+      .filter(
+        (r) => !serviceKey || isCaptainCompatibleWithService(r, serviceKey).compatible
+      )
+      .map((r) => String(r.id));
   } catch {
     return [];
   }
 }
 
-function captainIsAvailableForDispatch(captainId: string): boolean {
+function captainIsAvailableForDispatch(
+  captainId: string,
+  serviceKey?: VehicleServiceKey | null
+): boolean {
   try {
     const row = db
-      .prepare('SELECT verification_status, availability_status FROM captains WHERE id = ?')
-      .get(captainId) as { verification_status?: string; availability_status?: string } | undefined;
-    return row?.verification_status === 'approved' && row?.availability_status === 'available';
+      .prepare(
+        `SELECT verification_status, availability_status, vehicle_type,
+                allowed_services_json, is_eligible_for_rides
+         FROM captains WHERE id = ?`
+      )
+      .get(captainId) as Record<string, unknown> | undefined;
+    if (row?.verification_status !== 'approved' || row?.availability_status !== 'available') {
+      return false;
+    }
+    return !serviceKey || isCaptainCompatibleWithService(row, serviceKey).compatible;
   } catch {
     return false;
   }
@@ -1243,13 +1301,22 @@ export async function createAndSendNotification(params: {
           extraData: params.extraData,
         })
       : false;
+  const dispatchServiceKey = captainDispatch
+    ? captainDispatchServiceKey({
+        deepLink,
+        orderId: params.orderId,
+        tripId: params.tripId,
+        parcelId: params.parcelId,
+        extraData: params.extraData,
+      })
+    : null;
   const captainRecipientIds: string[] | null = !captainDispatch
     ? null
     : recipientId
-      ? recipientOwnsTask || captainIsAvailableForDispatch(recipientId)
+      ? recipientOwnsTask || captainIsAvailableForDispatch(recipientId, dispatchServiceKey)
         ? [recipientId]
         : []
-      : getAvailableCaptainIdsForDispatch();
+      : getAvailableCaptainIdsForDispatch(dispatchServiceKey);
 
   if (captainDispatch && appTarget === 'captain' && captainRecipientIds !== null && captainRecipientIds.length === 0) {
     return {

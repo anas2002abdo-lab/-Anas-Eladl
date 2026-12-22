@@ -10526,18 +10526,19 @@ app.get('/api/mobile/customer/bootstrap', (req, res) => {
         `SELECT * FROM notifications
          WHERE target_app IN ('captain', 'all')
            AND (recipient_id IS NULL OR recipient_id = ?)
+           -- Legacy recipient-less dispatch rows were broadcast to every
+           -- captain: they surface for captains who registered after the
+           -- order and for captains of another service (e.g. cargo-only).
+           -- New dispatch writes one row per eligible captain, so hide the
+           -- legacy broadcast rows from every captain inbox.
            AND NOT (
              recipient_id IS NULL
-             AND category = 'operational'
-             AND LOWER(COALESCE(deep_link, '')) IN ('order', 'trip', 'parcel', 'parcels', 'ride_offer')
-             AND NOT EXISTS (
-               SELECT 1 FROM captains c
-               WHERE c.id = ? AND c.verification_status = 'approved' AND c.availability_status = 'available'
-             )
+             AND category IN ('operational', 'alert')
+             AND LOWER(COALESCE(deep_link, '')) IN ('order', 'trip', 'parcel', 'parcels', 'ride_offer', 'cargo', 'cargo_move')
            )
          ORDER BY created_at DESC LIMIT 30`
       )
-      .all(targetCaptainId, targetCaptainId) as Array<Record<string, unknown>>;
+      .all(targetCaptainId) as Array<Record<string, unknown>>;
     ratings = db
       .prepare('SELECT * FROM captain_ratings WHERE captain_id = ? ORDER BY COALESCE(submitted_at, created_at) DESC LIMIT 40')
       .all(targetCaptainId) as Array<Record<string, unknown>>;
@@ -11864,17 +11865,13 @@ app.get('/api/mobile/notifications/background-poll', (req, res) => {
              AND COALESCE(is_read, 0) = 0
              AND NOT (? = 1 AND LOWER(COALESCE(deep_link, '')) = 'verify_email' AND recipient_id IS NULL)
              AND NOT (
-               ? = 'captain' AND recipient_id IS NULL AND category = 'operational'
-               AND LOWER(COALESCE(deep_link, '')) IN ('order', 'trip', 'parcel', 'parcels', 'ride_offer')
-               AND NOT EXISTS (
-                 SELECT 1 FROM captains c
-                 WHERE c.id = ? AND c.verification_status = 'approved' AND c.availability_status = 'available'
-               )
+               ? = 'captain' AND recipient_id IS NULL AND category IN ('operational', 'alert')
+               AND LOWER(COALESCE(deep_link, '')) IN ('order', 'trip', 'parcel', 'parcels', 'ride_offer', 'cargo', 'cargo_move')
              )
            ORDER BY created_at DESC
            LIMIT ?`
         )
-        .all(appName, recipientId, customerIsVerified ? 1 : 0, appName, recipientId, limit) as Array<Record<string, unknown>>)
+        .all(appName, recipientId, customerIsVerified ? 1 : 0, appName, limit) as Array<Record<string, unknown>>)
     : (db
         .prepare(
           `SELECT id, target_app, category, title_ar, body_ar, deep_link, is_read, created_at
@@ -11884,8 +11881,8 @@ app.get('/api/mobile/notifications/background-poll', (req, res) => {
              AND COALESCE(is_read, 0) = 0
              AND LOWER(COALESCE(deep_link, '')) != 'verify_email'
              AND NOT (
-               ? = 'captain' AND category = 'operational'
-               AND LOWER(COALESCE(deep_link, '')) IN ('order', 'trip', 'parcel', 'parcels', 'ride_offer')
+               ? = 'captain' AND category IN ('operational', 'alert')
+               AND LOWER(COALESCE(deep_link, '')) IN ('order', 'trip', 'parcel', 'parcels', 'ride_offer', 'cargo', 'cargo_move')
              )
            ORDER BY created_at DESC
            LIMIT ?`
@@ -11952,16 +11949,12 @@ app.get('/api/mobile/notifications', requireAuth, (req, res) => {
          AND (recipient_id IS NULL OR recipient_id = ?)
          AND NOT (? = 1 AND LOWER(COALESCE(deep_link, '')) = 'verify_email' AND recipient_id IS NULL)
          AND NOT (
-           ? = 'captain' AND recipient_id IS NULL AND category = 'operational'
-           AND LOWER(COALESCE(deep_link, '')) IN ('order', 'trip', 'parcel', 'parcels', 'ride_offer')
-           AND NOT EXISTS (
-             SELECT 1 FROM captains c
-             WHERE c.id = ? AND c.verification_status = 'approved' AND c.availability_status = 'available'
-           )
+           ? = 'captain' AND recipient_id IS NULL AND category IN ('operational', 'alert')
+           AND LOWER(COALESCE(deep_link, '')) IN ('order', 'trip', 'parcel', 'parcels', 'ride_offer', 'cargo', 'cargo_move')
          )
        ORDER BY created_at DESC LIMIT 40`
     )
-    .all(appName, recipientId, customerIsVerified ? 1 : 0, appName, recipientId) as Array<Record<string, unknown>>;
+    .all(appName, recipientId, customerIsVerified ? 1 : 0, appName) as Array<Record<string, unknown>>;
   res.json(rows.map((n) => ({ ...n, is_read: Boolean(n.is_read) })));
 });
 
