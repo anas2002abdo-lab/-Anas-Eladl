@@ -89,6 +89,7 @@ import {
   visibleChatChannels,
 } from './src/server/orderChatLock.ts';
 import { initScratchCouponTables, registerScratchCouponRoutes, personalCouponError } from './src/server/scratchCouponSystem.ts';
+import { deleteCouponById } from './src/server/couponDeletion.ts';
 import {
   registerAbandonedCartRoutes,
   peekAbandonedCartDiscount,
@@ -9504,6 +9505,18 @@ app.patch('/api/coupons/:id', requireAuth, requirePermission('coupons.manage'), 
   const { is_active } = req.body;
   db.prepare('UPDATE coupons SET is_active = ? WHERE id = ?').run(is_active ? 1 : 0, id);
   res.json({ ok: true });
+});
+
+app.delete('/api/coupons/:id', requireAuth, requirePermission('coupons.manage'), (req, res) => {
+  const deleted = deleteCouponById(req.params.id);
+  if (!deleted) return res.status(404).json({ error: 'الكوبون غير موجود' });
+  recordAuditLog({
+    action: 'COUPON_DELETED',
+    entity_type: 'coupons',
+    entity_id: deleted.id,
+    details: `مسح الكوبون ${deleted.code} نهائيًا`,
+  });
+  res.json({ ok: true, id: deleted.id, code: deleted.code });
 });
 
 app.get(
