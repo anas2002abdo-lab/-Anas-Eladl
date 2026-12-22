@@ -29,6 +29,14 @@ await createAndSendNotification({ ...base, deepLink: 'radar:ch_1' });
 await createAndSendNotification({ ...base, deepLink: 'cart' });
 await createAndSendNotification({ ...base, deepLink: 'support' });
 // Other apps keep plain deep links (captain/merchant handlers expect them).
+// The captain must be receiving orders for a dispatch notification to exist.
+db.prepare(
+  `INSERT INTO captains
+   (id, user_id, full_name, phone, national_id, zone_name, vehicle_type, vehicle_model,
+    plate_number, allowed_services_json, verification_status, availability_status, lat, lng)
+   VALUES ('cap_1', 'cap_1', 'كابتن', '01000000001', 'nid_cap_1', 'وسط المنزلة', 'moto', 'test',
+           'A1', '["stores"]', 'approved', 'available', 31.15, 31.93)`
+).run();
 await createAndSendNotification({ ...base, targetApp: 'captain', recipientId: 'cap_1', deepLink: 'order', orderId: 'ord_1' });
 await createAndSendNotification({ ...base, targetApp: 'merchant', recipientId: 'mer_1', deepLink: 'order', orderId: 'ord_1' });
 
