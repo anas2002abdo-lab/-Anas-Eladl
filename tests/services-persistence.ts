@@ -7,6 +7,15 @@ import path from 'path';
 import { getTableColumns } from 'drizzle-orm';
 import { db, initDatabase } from '../src/server/db.ts';
 import { initHomeServicesTables, syncProviderServices, providerServiceIds } from '../src/server/homeServicesSystem.ts';
+import { initCaptainWalletTables } from '../src/server/captainWalletSystem.ts';
+import { initAdminOpsSchema } from '../src/server/adminOpsSystem.ts';
+import { ensureOrderOfferSchema } from '../src/server/orderOfferSystem.ts';
+import { initRadarTables } from '../src/server/radarSystem.ts';
+import { initAbandonedCartTables } from '../src/server/abandonedCartSystem.ts';
+import { initCargoMovingSchema } from '../src/server/cargoMoving.ts';
+import { ensureCommissionSchema } from '../src/server/commissionSystem.ts';
+import { ensureDailyShiftSchema } from '../src/server/dailyShift.ts';
+import { initScratchCouponTables } from '../src/server/scratchCouponSystem.ts';
 import { SYNCED_TABLE_NAMES } from '../src/server/cloudSqlPersistence.ts';
 import * as schema from '../src/db/schema.ts';
 
@@ -14,6 +23,15 @@ function assert(cond: boolean, msg: string) { if (!cond) throw new Error(msg); }
 
 initDatabase();
 initHomeServicesTables();
+initCaptainWalletTables();
+initAdminOpsSchema();
+ensureOrderOfferSchema();
+initRadarTables();
+initAbandonedCartTables();
+initCargoMovingSchema();
+ensureCommissionSchema();
+ensureDailyShiftSchema();
+initScratchCouponTables();
 
 const SERVICES_TABLES = [
   'home_service_categories',
@@ -30,6 +48,17 @@ const SERVICES_TABLES = [
 for (const t of SERVICES_TABLES) {
   assert(SYNCED_TABLE_NAMES.includes(t), `${t} is in the Cloud SQL sync registry`);
 }
+const REMAINING_TABLES = [
+  'captain_wallet_transactions', 'captain_wallet_chat_messages',
+  'daily_shift_operations', 'commission_settings', 'customer_carts',
+  'abandoned_cart_settings', 'radar_challenges', 'radar_settings',
+  'scratch_coupon_cards', 'scratch_coupon_settings', 'cargo_move_requests',
+  'cargo_move_media', 'admin_tasks', 'admin_task_events', 'admin_alerts',
+  'admin_alert_settings', 'order_dispatch_attempts', 'order_offer_migrations',
+];
+for (const t of REMAINING_TABLES) {
+  assert(SYNCED_TABLE_NAMES.includes(t), `${t} is in the Cloud SQL sync registry`);
+}
 
 // Every SQLite column of the services tables must exist in the PG schema,
 // otherwise hydration would silently drop that column's data.
@@ -44,6 +73,24 @@ const PG_BY_TABLE: Record<string, any> = {
   home_service_messages: schema.homeServiceMessages,
   chat_moderation_warnings: schema.chatModerationWarnings,
   banned_phones: schema.bannedPhones,
+  captain_wallet_transactions: schema.captainWalletTransactions,
+  captain_wallet_chat_messages: schema.captainWalletChatMessages,
+  daily_shift_operations: schema.dailyShiftOperations,
+  commission_settings: schema.commissionSettings,
+  customer_carts: schema.customerCarts,
+  abandoned_cart_settings: schema.abandonedCartSettings,
+  radar_challenges: schema.radarChallenges,
+  radar_settings: schema.radarSettings,
+  scratch_coupon_cards: schema.scratchCouponCards,
+  scratch_coupon_settings: schema.scratchCouponSettings,
+  cargo_move_requests: schema.cargoMoveRequests,
+  cargo_move_media: schema.cargoMoveMedia,
+  admin_tasks: schema.adminTasks,
+  admin_task_events: schema.adminTaskEvents,
+  admin_alerts: schema.adminAlerts,
+  admin_alert_settings: schema.adminAlertSettings,
+  order_dispatch_attempts: schema.orderDispatchAttempts,
+  order_offer_migrations: schema.orderOfferMigrations,
 };
 for (const [table, pg] of Object.entries(PG_BY_TABLE)) {
   const sqliteCols = (db.prepare(`PRAGMA table_info('${table}')`).all() as Array<{ name: string }>).map((c) => c.name);
@@ -68,13 +115,6 @@ assert(link.id === `prov_persist_test|${svc.id}`, 'provider-service link has syn
 const KNOWN_UNSYNCED = new Set([
   '_otlobha_dirty_sync', '_otlobha_sync_ctrl', // sync machinery itself
   'api_idempotency_keys', // synced separately (composite key)
-  // Pre-existing local-only tables, tracked for a follow-up persistence pass:
-  'abandoned_cart_settings', 'admin_alert_settings', 'admin_alerts',
-  'admin_task_events', 'admin_tasks', 'captain_wallet_chat_messages',
-  'captain_wallet_transactions', 'cargo_move_media', 'cargo_move_requests',
-  'commission_settings', 'customer_carts', 'daily_shift_operations',
-  'order_dispatch_attempts', 'order_offer_migrations', 'radar_challenges',
-  'radar_settings', 'scratch_coupon_cards', 'scratch_coupon_settings',
 ]);
 const serverDir = path.resolve(process.cwd(), 'src/server');
 const created = new Set<string>();
