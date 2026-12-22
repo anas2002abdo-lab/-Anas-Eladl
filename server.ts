@@ -228,6 +228,7 @@ import {
   awaitPendingPushNotifications,
   createAndSendNotification,
   enqueueSystemPushNotification,
+  getAvailableCaptainIdsForDispatch,
   getFcmStatus,
   MAX_NOTIFICATIONS_KEEP,
   probeFcmAuth,
@@ -842,6 +843,10 @@ setNotificationCreatedListener((ev) => {
   if (ev.targetApp === 'captain' || ev.targetApp === 'all') {
     if (ev.recipientId) {
       broadcastToRooms([`captain:${ev.recipientId}`], wsPayload);
+    } else if (Array.isArray(ev.captainRecipientIds)) {
+      // New-task dispatch: only captains receiving orders right now.
+      const capRooms = ev.captainRecipientIds.map((cid) => `captain:${cid}`);
+      if (capRooms.length > 0) broadcastToRooms(capRooms, wsPayload);
     } else {
       const capRooms = Array.from(chatRooms.keys()).filter((k) => k.startsWith('captain:'));
       if (capRooms.length > 0) broadcastToRooms(capRooms, wsPayload);
@@ -1625,9 +1630,11 @@ function reconcileAndDispatchSingleOrder(
 
   broadcastOrderChat(orderId, { type: 'order:status', order_id: orderId, status: 'ready_for_pickup' });
   const readyRestriction = getOrderDedicatedCaptainRestriction({ orderId });
-  const liveCapRoomsReady = readyRestriction.restricted
-    ? readyRestriction.allowedCaptainIds.map((cid) => `captain:${cid}`)
-    : Array.from(chatRooms.keys()).filter((k) => k.startsWith('captain:'));
+  const availableCaptainIdsReady = new Set(getAvailableCaptainIdsForDispatch());
+  const liveCapRoomsReady = (readyRestriction.restricted
+    ? readyRestriction.allowedCaptainIds.filter((cid) => availableCaptainIdsReady.has(cid))
+    : Array.from(availableCaptainIdsReady)
+  ).map((cid) => `captain:${cid}`);
   broadcastToRooms(['admins', 'admin:all', ...liveCapRoomsReady], {
     type: 'ORDER_READY_FOR_DISPATCH',
     order_id: orderId,
@@ -6851,9 +6858,11 @@ app.patch(
     });
   } else if (!captainId && nextStatus === 'ready_for_pickup' && !wasAlreadyReadyLegacy) {
     const legacyRestriction = getOrderDedicatedCaptainRestriction({ orderId: id });
-    const liveCapRoomsLegacy = legacyRestriction.restricted
-      ? legacyRestriction.allowedCaptainIds.map((cid) => `captain:${cid}`)
-      : Array.from(chatRooms.keys()).filter((k) => k.startsWith('captain:'));
+    const availableCaptainIdsLegacy = new Set(getAvailableCaptainIdsForDispatch());
+    const liveCapRoomsLegacy = (legacyRestriction.restricted
+      ? legacyRestriction.allowedCaptainIds.filter((cid) => availableCaptainIdsLegacy.has(cid))
+      : Array.from(availableCaptainIdsLegacy)
+    ).map((cid) => `captain:${cid}`);
     broadcastToRooms(['admins', 'admin:all', ...liveCapRoomsLegacy], {
       type: 'ORDER_READY_FOR_DISPATCH',
       order_id: id,
@@ -7324,9 +7333,11 @@ app.patch(
       reconcileAndDispatchSingleOrder(id, { forceReadyNotify: true });
     } else {
       const admRestriction = getOrderDedicatedCaptainRestriction({ orderId: id });
-      const liveCapRoomsAdm = admRestriction.restricted
-        ? admRestriction.allowedCaptainIds.map((cid) => `captain:${cid}`)
-        : Array.from(chatRooms.keys()).filter((k) => k.startsWith('captain:'));
+      const availableCaptainIdsAdm = new Set(getAvailableCaptainIdsForDispatch());
+      const liveCapRoomsAdm = (admRestriction.restricted
+        ? admRestriction.allowedCaptainIds.filter((cid) => availableCaptainIdsAdm.has(cid))
+        : Array.from(availableCaptainIdsAdm)
+      ).map((cid) => `captain:${cid}`);
       broadcastToRooms(['admins', 'admin:all', ...liveCapRoomsAdm], {
         type: 'ORDER_READY_FOR_DISPATCH',
         order_id: id,
@@ -10511,8 +10522,22 @@ app.get('/api/mobile/customer/bootstrap', (req, res) => {
       .get(targetCaptainId) as Record<string, unknown> | undefined;
     if (wRow) wallet = { ...wRow, is_frozen: Boolean(wRow.is_frozen) };
     notifications = db
-      .prepare("SELECT * FROM notifications WHERE target_app IN ('captain', 'all') AND (recipient_id IS NULL OR recipient_id = ?) ORDER BY created_at DESC LIMIT 30")
-      .all(targetCaptainId) as Array<Record<string, unknown>>;
+      .prepare(
+        `SELECT * FROM notifications
+         WHERE target_app IN ('captain', 'all')
+           AND (recipient_id IS NULL OR recipient_id = ?)
+           AND NOT (
+             recipient_id IS NULL
+             AND category = 'operational'
+             AND LOWER(COALESCE(deep_link, '')) IN ('order', 'trip', 'parcel', 'parcels', 'ride_offer')
+             AND NOT EXISTS (
+               SELECT 1 FROM captains c
+               WHERE c.id = ? AND c.verification_status = 'approved' AND c.availability_status = 'available'
+             )
+           )
+         ORDER BY created_at DESC LIMIT 30`
+      )
+      .all(targetCaptainId, targetCaptainId) as Array<Record<string, unknown>>;
     ratings = db
       .prepare('SELECT * FROM captain_ratings WHERE captain_id = ? ORDER BY COALESCE(submitted_at, created_at) DESC LIMIT 40')
       .all(targetCaptainId) as Array<Record<string, unknown>>;
@@ -11838,10 +11863,18 @@ app.get('/api/mobile/notifications/background-poll', (req, res) => {
              AND (recipient_id IS NULL OR recipient_id = ?)
              AND COALESCE(is_read, 0) = 0
              AND NOT (? = 1 AND LOWER(COALESCE(deep_link, '')) = 'verify_email' AND recipient_id IS NULL)
+             AND NOT (
+               ? = 'captain' AND recipient_id IS NULL AND category = 'operational'
+               AND LOWER(COALESCE(deep_link, '')) IN ('order', 'trip', 'parcel', 'parcels', 'ride_offer')
+               AND NOT EXISTS (
+                 SELECT 1 FROM captains c
+                 WHERE c.id = ? AND c.verification_status = 'approved' AND c.availability_status = 'available'
+               )
+             )
            ORDER BY created_at DESC
            LIMIT ?`
         )
-        .all(appName, recipientId, customerIsVerified ? 1 : 0, limit) as Array<Record<string, unknown>>)
+        .all(appName, recipientId, customerIsVerified ? 1 : 0, appName, recipientId, limit) as Array<Record<string, unknown>>)
     : (db
         .prepare(
           `SELECT id, target_app, category, title_ar, body_ar, deep_link, is_read, created_at
@@ -11850,10 +11883,14 @@ app.get('/api/mobile/notifications/background-poll', (req, res) => {
              AND recipient_id IS NULL
              AND COALESCE(is_read, 0) = 0
              AND LOWER(COALESCE(deep_link, '')) != 'verify_email'
+             AND NOT (
+               ? = 'captain' AND category = 'operational'
+               AND LOWER(COALESCE(deep_link, '')) IN ('order', 'trip', 'parcel', 'parcels', 'ride_offer')
+             )
            ORDER BY created_at DESC
            LIMIT ?`
         )
-        .all(appName, limit) as Array<Record<string, unknown>>);
+        .all(appName, appName, limit) as Array<Record<string, unknown>>);
 
   const notifications = rows.map((n) => {
     const category = String(n.category || 'operational');
@@ -11914,9 +11951,17 @@ app.get('/api/mobile/notifications', requireAuth, (req, res) => {
        WHERE (target_app = ? OR target_app = 'all')
          AND (recipient_id IS NULL OR recipient_id = ?)
          AND NOT (? = 1 AND LOWER(COALESCE(deep_link, '')) = 'verify_email' AND recipient_id IS NULL)
+         AND NOT (
+           ? = 'captain' AND recipient_id IS NULL AND category = 'operational'
+           AND LOWER(COALESCE(deep_link, '')) IN ('order', 'trip', 'parcel', 'parcels', 'ride_offer')
+           AND NOT EXISTS (
+             SELECT 1 FROM captains c
+             WHERE c.id = ? AND c.verification_status = 'approved' AND c.availability_status = 'available'
+           )
+         )
        ORDER BY created_at DESC LIMIT 40`
     )
-    .all(appName, recipientId, customerIsVerified ? 1 : 0) as Array<Record<string, unknown>>;
+    .all(appName, recipientId, customerIsVerified ? 1 : 0, appName, recipientId) as Array<Record<string, unknown>>;
   res.json(rows.map((n) => ({ ...n, is_read: Boolean(n.is_read) })));
 });
 
@@ -12269,7 +12314,7 @@ app.post('/api/mobile/rides', requireAuth, requireRole('customer', ...ALL_ADMIN_
 
   const createdTrip = db.prepare('SELECT * FROM trips WHERE id = ?').get(id) as Record<string, unknown>;
   const liveCapRoomsTrip = !preferredCapId
-    ? Array.from(chatRooms.keys()).filter((k) => k.startsWith('captain:'))
+    ? getAvailableCaptainIdsForDispatch().map((cid) => `captain:${cid}`)
     : [];
   broadcastToRooms(
     [
@@ -12277,7 +12322,9 @@ app.post('/api/mobile/rides', requireAuth, requireRole('customer', ...ALL_ADMIN_
       'admin:all',
       ...liveCapRoomsTrip,
       ...(rawCustId ? [`customer:${rawCustId}`] : []),
-      ...(preferredCapId ? [`captain:${preferredCapId}`] : []),
+      ...(preferredCapId && getAvailableCaptainIdsForDispatch().includes(preferredCapId)
+        ? [`captain:${preferredCapId}`]
+        : []),
     ],
     {
       type: 'trip:created',
@@ -13149,7 +13196,7 @@ app.post('/api/mobile/parcels', requireAuth, requireRole('customer', ...ALL_ADMI
 
   const liveCapRoomsParcel = assignedCapId
     ? [`captain:${assignedCapId}`]
-    : Array.from(chatRooms.keys()).filter((k) => k.startsWith('captain:'));
+    : getAvailableCaptainIdsForDispatch().map((cid) => `captain:${cid}`);
   broadcastToRooms(['admin:all', 'rides:all', ...liveCapRoomsParcel], {
     type: 'parcel:created',
     parcel_id: id,

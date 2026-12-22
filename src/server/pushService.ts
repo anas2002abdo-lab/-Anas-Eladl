@@ -523,11 +523,115 @@ export function unregisterDeviceToken(params: {
   return { deactivated: 0 };
 }
 
+
+const CAPTAIN_DISPATCH_DEEP_LINKS = new Set(['order', 'trip', 'parcel', 'parcels', 'ride_offer']);
+
+/** A dispatch notification invites a captain to take a new task. Chat,
+ * wallet, profile and general announcements are not dispatch and keep
+ * reaching the captain while he is not receiving orders. */
+export function isCaptainDispatchNotification(params: {
+  targetApp?: string | null;
+  category?: string | null;
+  deepLink?: string | null;
+  channelId?: string | null;
+  urgentOrder?: boolean;
+  extraData?: Record<string, string> | null;
+}): boolean {
+  const app = String(params.targetApp || '').toLowerCase();
+  if (app !== 'captain' && app !== 'all') return false;
+  const category = String(params.category || 'operational').toLowerCase();
+  if (category !== 'operational' && category !== 'alert') return false;
+  const deepLink = String(params.deepLink || '').trim().toLowerCase().split(':')[0];
+  const extraDeepLink = String(params.extraData?.deep_link || '').trim().toLowerCase().split(':')[0];
+  if (deepLink.includes('chat') || extraDeepLink.includes('chat')) return false;
+  return Boolean(
+    params.urgentOrder ||
+      params.channelId === 'otlobha_dispatch_channel' ||
+      params.channelId === 'otlobha_urgent_orders_channel' ||
+      CAPTAIN_DISPATCH_DEEP_LINKS.has(deepLink) ||
+      CAPTAIN_DISPATCH_DEEP_LINKS.has(extraDeepLink)
+  );
+}
+
+export function getAvailableCaptainIdsForDispatch(): string[] {
+  try {
+    return (
+      db
+        .prepare(
+          `SELECT id FROM captains
+           WHERE verification_status = 'approved' AND availability_status = 'available'`
+        )
+        .all() as Array<{ id: string }>
+    ).map((r) => String(r.id));
+  } catch {
+    return [];
+  }
+}
+
+function captainIsAvailableForDispatch(captainId: string): boolean {
+  try {
+    const row = db
+      .prepare('SELECT verification_status, availability_status FROM captains WHERE id = ?')
+      .get(captainId) as { verification_status?: string; availability_status?: string } | undefined;
+    return row?.verification_status === 'approved' && row?.availability_status === 'available';
+  } catch {
+    return false;
+  }
+}
+
+/** The captain already owns this task (accepted/manual assignment), so a
+ * ready/cancel update about it is not a new-order invitation. A timed
+ * offer, a dedicated-store invitation and a preferred-trip invitation are
+ * not ownership yet and require the captain to be receiving orders. */
+function captainAlreadyOwnsDispatchTask(params: {
+  recipientId: string;
+  orderId?: string | null;
+  tripId?: string | null;
+  parcelId?: string | null;
+  extraData?: Record<string, string> | null;
+}): boolean {
+  try {
+    if (params.orderId) {
+      const row = db
+        .prepare('SELECT captain_id, captain_offer_status FROM orders WHERE id = ?')
+        .get(params.orderId) as { captain_id?: string | null; captain_offer_status?: string | null } | undefined;
+      return Boolean(
+        row &&
+          String(row.captain_id || '') === params.recipientId &&
+          String(row.captain_offer_status || '') !== 'offered'
+      );
+    }
+    if (params.tripId) {
+      const row = db.prepare('SELECT captain_id FROM trips WHERE id = ?').get(params.tripId) as
+        | { captain_id?: string | null }
+        | undefined;
+      return Boolean(row && String(row.captain_id || '') === params.recipientId);
+    }
+    if (params.parcelId) {
+      const row = db.prepare('SELECT captain_id FROM deliveries WHERE id = ?').get(params.parcelId) as
+        | { captain_id?: string | null }
+        | undefined;
+      return Boolean(row && String(row.captain_id || '') === params.recipientId);
+    }
+    const cargoId = String(params.extraData?.cargo_move_id || '').trim();
+    if (cargoId) {
+      const row = db.prepare('SELECT captain_id FROM cargo_move_requests WHERE id = ?').get(cargoId) as
+        | { captain_id?: string | null }
+        | undefined;
+      return Boolean(row && String(row.captain_id || '') === params.recipientId);
+    }
+  } catch {
+    return false;
+  }
+  return false;
+}
+
 export function getActiveTokensForAudience(params: {
   targetApp: string;
   recipientId?: string | null;
   targetZone?: string | null;
   category?: string | null;
+  captainRecipientIds?: string[] | null;
 }): string[] {
   const app = String(params.targetApp || 'customer').toLowerCase();
   const recipientId = params.recipientId ? String(params.recipientId).trim() : '';
@@ -558,7 +662,26 @@ export function getActiveTokensForAudience(params: {
   const tokens = new Set<string>();
 
   if (app === 'captain' || app === 'all') {
-    if (zone && !isOperational) {
+    if (Array.isArray(params.captainRecipientIds)) {
+      // Dispatch: only the named, currently-available captains. Never fall
+      // back to every captain token when that list is empty.
+      const ids = Array.from(new Set(params.captainRecipientIds.map((v) => String(v || '').trim()).filter(Boolean)));
+      if (ids.length > 0) {
+        const placeholders = ids.map(() => '?').join(', ');
+        const rows = db
+          .prepare(
+            `SELECT DISTINCT t.fcm_token
+             FROM push_device_tokens t
+             JOIN captains c ON c.id = t.user_id
+             WHERE t.is_active = 1 AND t.user_role = 'captain'
+               AND c.id IN (${placeholders})
+               AND c.verification_status = 'approved'
+               AND c.availability_status = 'available'`
+          )
+          .all(...ids) as Array<{ fcm_token: string }>;
+        for (const r of rows) tokens.add(r.fcm_token);
+      }
+    } else if (zone && !isOperational) {
       const zoneRows = db
         .prepare(
           `SELECT DISTINCT t.fcm_token
@@ -573,7 +696,7 @@ export function getActiveTokensForAudience(params: {
 
     // For operational order/trip dispatch (or when zone-filtered captain query yields 0 tokens),
     // broadcast to all active non-suspended captains with registered tokens so no new order alert is silently dropped.
-    if (isOperational || !zone || tokens.size === 0) {
+    if (!Array.isArray(params.captainRecipientIds) && (isOperational || !zone || tokens.size === 0)) {
       const rows = db
         .prepare(
           `SELECT DISTINCT t.fcm_token
@@ -967,6 +1090,7 @@ export interface NotificationCreatedEvent {
   targetApp: string;
   targetZone: string;
   recipientId: string | null;
+  captainRecipientIds?: string[] | null;
   category: string;
   titleAr: string;
   bodyAr: string;
@@ -1096,36 +1220,112 @@ export async function createAndSendNotification(params: {
     ? 'otlobha_urgent_orders_channel'
     : params.channelId || resolveChannelId(category, deepLink, appTarget);
 
+  // A captain who switched receiving orders off must not get a new-task
+  // invitation by direct token, recipient topic, broadcast topic, inbox
+  // row or WebSocket. Updates about a task he already owns, chat and
+  // wallet notices are not invitations and still reach him.
+  const captainDispatch = isCaptainDispatchNotification({
+    targetApp: appTarget,
+    category,
+    deepLink,
+    channelId: resolvedChannel,
+    urgentOrder,
+    extraData: params.extraData,
+  });
+  const recipientId = params.recipientId ? String(params.recipientId).trim() : '';
+  const recipientOwnsTask =
+    captainDispatch && recipientId
+      ? captainAlreadyOwnsDispatchTask({
+          recipientId,
+          orderId: params.orderId,
+          tripId: params.tripId,
+          parcelId: params.parcelId,
+          extraData: params.extraData,
+        })
+      : false;
+  const captainRecipientIds: string[] | null = !captainDispatch
+    ? null
+    : recipientId
+      ? recipientOwnsTask || captainIsAvailableForDispatch(recipientId)
+        ? [recipientId]
+        : []
+      : getAvailableCaptainIdsForDispatch();
+
+  if (captainDispatch && appTarget === 'captain' && captainRecipientIds !== null && captainRecipientIds.length === 0) {
+    return {
+      id,
+      fcm_topic: fcmTopic,
+      audience_count: 0,
+      fcm_delivery: {
+        fcm_enabled: false,
+        reason: 'no_available_captains',
+        targeted_devices: 0,
+        sent_count: 0,
+        failed_count: 0,
+        deactivated_tokens: 0,
+        topic_sent: false,
+      },
+    };
+  }
+
   const tokens = getActiveTokensForAudience({
     targetApp: appTarget,
     recipientId: params.recipientId,
     targetZone: zoneTarget,
     category,
+    // For an owned task the recipient may be busy/offline; his own tokens
+    // are fetched by recipientId above. For a new-task invitation only
+    // currently-available captains are ever targeted.
+    captainRecipientIds:
+      captainDispatch && !recipientOwnsTask ? captainRecipientIds : null,
   });
 
   const audienceCount =
-    params.audienceCount !== undefined
-      ? params.audienceCount
-      : params.recipientId
-      ? 1
-      : Math.max(tokens.length, 1);
+    captainDispatch && appTarget === 'captain'
+      ? (captainRecipientIds?.length ?? 0)
+      : params.audienceCount !== undefined
+        ? params.audienceCount
+        : params.recipientId
+          ? 1
+          : Math.max(tokens.length, 1);
 
-  db.prepare(
+  const insertNotification = db.prepare(
     `INSERT INTO notifications (id, target_app, target_zone, recipient_id, category, title_ar, body_ar, deep_link, fcm_topic, audience_count, is_read, sent_by)
      VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?, 0, ?)`
-  ).run(
-    id,
-    appTarget,
-    zoneTarget,
-    params.recipientId || null,
-    category,
-    titleClean,
-    bodyClean,
-    deepLink,
-    fcmTopic,
-    audienceCount,
-    params.sentBy || 'النظام'
   );
+  if (captainDispatch && appTarget === 'captain' && !recipientId) {
+    // One inbox row per available captain instead of a recipient-less row
+    // every offline captain could see when opening the app.
+    (captainRecipientIds || []).forEach((captainId, index) => {
+      insertNotification.run(
+        index === 0 ? id : uid('ntf'),
+        appTarget,
+        zoneTarget,
+        captainId,
+        category,
+        titleClean,
+        bodyClean,
+        deepLink,
+        fcmTopic,
+        audienceCount,
+        params.sentBy || 'النظام'
+      );
+    });
+  } else {
+    insertNotification.run(
+      id,
+      appTarget,
+      zoneTarget,
+      params.recipientId || null,
+      category,
+      titleClean,
+      bodyClean,
+      deepLink,
+      fcmTopic,
+      audienceCount,
+      params.sentBy || 'النظام'
+    );
+  }
 
   // Enforce platform-wide cap: automatically keep only the latest N notifications (default 20)
   pruneNotificationsToLimit();
@@ -1136,6 +1336,7 @@ export async function createAndSendNotification(params: {
       targetApp: appTarget,
       targetZone: zoneTarget,
       recipientId: params.recipientId || null,
+      captainRecipientIds: captainDispatch ? captainRecipientIds : null,
       category,
       titleAr: titleClean,
       bodyAr: bodyClean,
@@ -1190,6 +1391,7 @@ export async function createAndSendNotification(params: {
       : null;
 
   const isCaptainOperationalBroadcast =
+    !captainDispatch &&
     !params.recipientId &&
     (appTarget === 'captain' || appTarget === 'all') &&
     category === 'operational';
@@ -1204,6 +1406,7 @@ export async function createAndSendNotification(params: {
       ? 'otlobha_admin_all'
       : 'otlobha_customer_all';
   const eagerBroadcastTopic =
+    !captainDispatch &&
     !params.recipientId &&
     (isCaptainOperationalBroadcast || (zoneTarget === 'all' && tokens.length === 0))
       ? broadcastTopicName
@@ -1263,7 +1466,7 @@ export async function createAndSendNotification(params: {
 
   let broadcastRes = eagerBroadcastRes;
   let broadcastTopicUsed = eagerBroadcastTopic;
-  if (!broadcastRes && !params.recipientId && zoneTarget === 'all' && fcmDelivery.sent_count === 0) {
+  if (!captainDispatch && !broadcastRes && !params.recipientId && zoneTarget === 'all' && fcmDelivery.sent_count === 0) {
     broadcastTopicUsed = broadcastTopicName;
     broadcastRes = await sendPushToTopic(broadcastTopicUsed, pushPayload);
   }
