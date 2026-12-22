@@ -183,6 +183,11 @@ let lastSyncedTotalChanges = -1;
 let lastSyncAt: string | null = null;
 let lastSyncError: string | null = null;
 let deltaTriggersReady = false;
+// The 27 tables that joined the registry on 2026-12-22 sync through the
+// existing cloud_sql_meta table (see META_ROW_PREFIX below): the Cloud SQL
+// runtime user has DML rights on existing tables but was refused CREATE
+// TABLE (42501), and that refusal must neither 503 the whole platform nor
+// leave these tables silently local-only.
 const deltaTrackedTables = new Set<string>();
 
 const sqliteColsCache = new Map<string, string[]>();
@@ -263,6 +268,26 @@ async function withPgRetry<T>(label: string, fn: () => Promise<T>, maxAttempts =
     }
   }
   throw lastErr;
+}
+
+// Drizzle wraps the real pg error as `cause`; its own message is only
+// "Failed query: <sql> params: ...", which hid the actual reason (e.g.
+// permission denied) behind the 2026-12-22 outage. Surface code + cause.
+export function describePgError(err: unknown): string {
+  let cur: unknown = err;
+  let code = '';
+  let message = '';
+  for (let depth = 0; depth < 5 && cur && typeof cur === 'object'; depth++) {
+    const e = cur as { code?: unknown; message?: unknown; cause?: unknown };
+    if (!code && e.code) code = String(e.code);
+    const msg = typeof e.message === 'string' ? e.message.trim() : '';
+    if (msg && !msg.startsWith('Failed query:')) message = msg;
+    if (!e.cause || e.cause === cur) break;
+    cur = e.cause;
+  }
+  if (!message) message = err instanceof Error ? err.message : String(err);
+  const text = code ? `${code}: ${message}` : message;
+  return text.length > 500 ? `${text.slice(0, 500)}…` : text;
 }
 
 function getSqliteTotalChanges(sqliteDb: Database.Database): number {
@@ -498,76 +523,137 @@ function captureSnapshotFromSqlite(sqliteDb: Database.Database): void {
   lastSyncedTotalChanges = getSqliteTotalChanges(sqliteDb);
 }
 
-// The home-services tables joined the sync registry on 2026-12-22, after the
-// Cloud SQL database already existed. Create them from the server itself so
-// publishing never depends on an external migration step; IF NOT EXISTS
-// keeps this a no-op once they exist. Column shapes mirror schema.ts.
-const HOME_SERVICES_PG_DDL = [
-  `CREATE TABLE IF NOT EXISTS "home_service_categories" ("id" TEXT PRIMARY KEY, "slug" TEXT NOT NULL, "name_ar" TEXT NOT NULL, "name_en" TEXT NOT NULL DEFAULT '', "icon_key" TEXT NOT NULL DEFAULT 'handyman', "description_ar" TEXT NOT NULL DEFAULT '', "is_active" INTEGER NOT NULL DEFAULT 1, "sort_order" INTEGER NOT NULL DEFAULT 10, "created_at" TEXT NOT NULL DEFAULT '', "updated_at" TEXT NOT NULL DEFAULT '', "catalog_kind" TEXT NOT NULL DEFAULT 'legacy')`,
-  `CREATE TABLE IF NOT EXISTS "home_services_catalog" ("id" TEXT PRIMARY KEY, "section_id" TEXT NOT NULL, "name_ar" TEXT NOT NULL, "icon_key" TEXT NOT NULL DEFAULT 'handyman', "is_active" INTEGER NOT NULL DEFAULT 1, "warranty_allowed" INTEGER NOT NULL DEFAULT 1, "sort_order" INTEGER NOT NULL DEFAULT 10, "created_at" TEXT NOT NULL DEFAULT '', "updated_at" TEXT NOT NULL DEFAULT '')`,
-  `CREATE TABLE IF NOT EXISTS "home_services_settings" ("key" TEXT PRIMARY KEY, "value" TEXT NOT NULL DEFAULT '')`,
-  `CREATE TABLE IF NOT EXISTS "service_providers" ("id" TEXT PRIMARY KEY, "full_name" TEXT NOT NULL, "display_name_ar" TEXT NOT NULL, "phone" TEXT NOT NULL, "email" TEXT, "password_hash" TEXT NOT NULL, "category_id" TEXT NOT NULL, "specialties_json" TEXT NOT NULL DEFAULT '[]', "city" TEXT NOT NULL DEFAULT 'المنزلة', "zone_id" TEXT, "zone_name" TEXT NOT NULL DEFAULT 'وسط مدينة المنزلة', "address" TEXT NOT NULL DEFAULT '', "bio" TEXT NOT NULL DEFAULT '', "inspection_fee" DOUBLE PRECISION NOT NULL DEFAULT 50, "pricing_notes" TEXT NOT NULL DEFAULT '', "price_list_json" TEXT NOT NULL DEFAULT '[]', "working_hours" TEXT NOT NULL DEFAULT '9:00 ص - 9:00 م', "portfolio_photos_json" TEXT NOT NULL DEFAULT '[]', "avatar_url" TEXT NOT NULL DEFAULT '', "national_id" TEXT NOT NULL DEFAULT '', "national_id_photo_url" TEXT NOT NULL DEFAULT '', "approval_status" TEXT NOT NULL DEFAULT 'pending_review', "rejection_reason" TEXT, "admin_notes" TEXT, "is_available" INTEGER NOT NULL DEFAULT 1, "rating_avg" DOUBLE PRECISION NOT NULL DEFAULT 5, "rating_count" INTEGER NOT NULL DEFAULT 0, "completed_jobs_count" INTEGER NOT NULL DEFAULT 0, "token_version" INTEGER NOT NULL DEFAULT 0, "tracking_code" TEXT NOT NULL DEFAULT '', "created_at" TEXT NOT NULL DEFAULT '', "updated_at" TEXT NOT NULL DEFAULT '', "provider_mode" TEXT NOT NULL DEFAULT 'mobile', "lat" DOUBLE PRECISION, "lng" DOUBLE PRECISION, "warranty_days" INTEGER NOT NULL DEFAULT 0, "contract_version" INTEGER NOT NULL DEFAULT 0, "contract_accepted_at" TEXT, "contract_snapshot" TEXT NOT NULL DEFAULT '')`,
-  `CREATE TABLE IF NOT EXISTS "service_provider_services" ("id" TEXT PRIMARY KEY, "provider_id" TEXT NOT NULL, "service_id" TEXT NOT NULL)`,
-  `CREATE TABLE IF NOT EXISTS "home_service_requests" ("id" TEXT PRIMARY KEY, "request_number" TEXT NOT NULL, "customer_id" TEXT, "customer_name" TEXT NOT NULL, "customer_phone" TEXT NOT NULL, "category_id" TEXT NOT NULL, "category_name_ar" TEXT NOT NULL DEFAULT '', "provider_id" TEXT, "provider_name" TEXT, "provider_phone" TEXT, "title" TEXT NOT NULL DEFAULT '', "description" TEXT NOT NULL, "photos_json" TEXT NOT NULL DEFAULT '[]', "completion_photos_json" TEXT NOT NULL DEFAULT '[]', "price_status" TEXT NOT NULL DEFAULT '', "zone_id" TEXT, "address" TEXT NOT NULL, "lat" DOUBLE PRECISION, "lng" DOUBLE PRECISION, "preferred_time" TEXT NOT NULL DEFAULT 'في أقرب وقت', "inspection_fee" DOUBLE PRECISION NOT NULL DEFAULT 0, "quoted_price" DOUBLE PRECISION, "final_price" DOUBLE PRECISION, "status" TEXT NOT NULL DEFAULT 'pending', "completion_otp" TEXT NOT NULL, "customer_rating" INTEGER, "customer_review" TEXT, "admin_notes" TEXT, "created_at" TEXT NOT NULL DEFAULT '', "updated_at" TEXT NOT NULL DEFAULT '', "completed_at" TEXT, "service_id" TEXT, "service_name_ar" TEXT NOT NULL DEFAULT '', "voice_url" TEXT NOT NULL DEFAULT '', "location_type" TEXT NOT NULL DEFAULT 'custom', "problem_address" TEXT NOT NULL DEFAULT '', "offered_at" TEXT, "offer_expires_at" TEXT, "rejected_provider_ids_json" TEXT NOT NULL DEFAULT '[]', "arrived_at" TEXT, "warranty_days" INTEGER NOT NULL DEFAULT 0)`,
-  `CREATE TABLE IF NOT EXISTS "home_service_messages" ("id" TEXT PRIMARY KEY, "request_id" TEXT NOT NULL, "sender_role" TEXT NOT NULL, "sender_id" TEXT NOT NULL DEFAULT '', "sender_name" TEXT NOT NULL DEFAULT '', "type" TEXT NOT NULL DEFAULT 'text', "body" TEXT NOT NULL DEFAULT '', "media_url" TEXT NOT NULL DEFAULT '', "lat" DOUBLE PRECISION, "lng" DOUBLE PRECISION, "metadata_json" TEXT NOT NULL DEFAULT '{}', "created_at" TEXT NOT NULL DEFAULT '')`,
-  `CREATE TABLE IF NOT EXISTS "chat_moderation_warnings" ("id" TEXT PRIMARY KEY, "offender_role" TEXT NOT NULL, "offender_id" TEXT NOT NULL, "phone_normalized" TEXT NOT NULL DEFAULT '', "request_id" TEXT NOT NULL, "message_id" TEXT NOT NULL, "category" TEXT NOT NULL, "evidence" TEXT NOT NULL DEFAULT '', "warning_number" INTEGER NOT NULL DEFAULT 1, "action" TEXT NOT NULL DEFAULT 'warning', "created_at" TEXT NOT NULL DEFAULT '')`,
-  `CREATE TABLE IF NOT EXISTS "banned_phones" ("phone_normalized" TEXT PRIMARY KEY, "reason" TEXT NOT NULL DEFAULT '', "source_customer_id" TEXT NOT NULL DEFAULT '', "created_at" TEXT NOT NULL DEFAULT '')`,
+export const NEW_CLOUD_TABLE_NAMES: string[] = [
+  'home_service_categories', 'home_services_catalog', 'home_services_settings',
+  'service_providers', 'service_provider_services', 'home_service_requests',
+  'home_service_messages', 'chat_moderation_warnings', 'banned_phones',
+  'captain_wallet_transactions', 'captain_wallet_chat_messages',
+  'daily_shift_operations', 'commission_settings', 'customer_carts',
+  'abandoned_cart_settings', 'radar_challenges', 'radar_settings',
+  'scratch_coupon_cards', 'scratch_coupon_settings', 'cargo_move_requests',
+  'cargo_move_media', 'admin_tasks', 'admin_task_events', 'admin_alerts',
+  'admin_alert_settings', 'order_dispatch_attempts', 'order_offer_migrations',
 ];
+const NEW_TABLE_NAME_SET = new Set(NEW_CLOUD_TABLE_NAMES);
 
-// Same create-from-server pattern for the remaining 18 tables.
-const REMAINING_TABLES_PG_DDL = [
-  `CREATE TABLE IF NOT EXISTS "captain_wallet_transactions" ("id" TEXT PRIMARY KEY, "captain_id" TEXT NOT NULL, "wallet_id" TEXT NOT NULL, "tx_type" TEXT NOT NULL, "direction" TEXT NOT NULL, "amount" DOUBLE PRECISION NOT NULL, "requested_amount" DOUBLE PRECISION NOT NULL DEFAULT 0, "balance_before" DOUBLE PRECISION NOT NULL, "balance_after" DOUBLE PRECISION NOT NULL, "payment_method" TEXT NOT NULL DEFAULT '', "reference_type" TEXT NOT NULL DEFAULT '', "reference_id" TEXT NOT NULL DEFAULT '', "reference_number" TEXT NOT NULL DEFAULT '', "note_ar" TEXT NOT NULL DEFAULT '', "actor_id" TEXT NOT NULL DEFAULT '', "actor_name" TEXT NOT NULL DEFAULT '', "idempotency_key" TEXT NOT NULL, "created_at" TEXT NOT NULL DEFAULT '')`,
-  `CREATE TABLE IF NOT EXISTS "captain_wallet_chat_messages" ("id" TEXT PRIMARY KEY, "captain_id" TEXT NOT NULL, "sender_role" TEXT NOT NULL, "sender_id" TEXT NOT NULL DEFAULT '', "sender_name" TEXT NOT NULL DEFAULT '', "message_text" TEXT NOT NULL DEFAULT '', "payment_method" TEXT NOT NULL DEFAULT '', "claimed_amount" DOUBLE PRECISION NOT NULL DEFAULT 0, "receipt_image_url" TEXT NOT NULL DEFAULT '', "topup_status" TEXT NOT NULL DEFAULT 'none', "credited_amount" DOUBLE PRECISION NOT NULL DEFAULT 0, "reviewed_by_id" TEXT, "reviewed_by_name" TEXT, "reviewed_at" TEXT, "is_read_by_admin" INTEGER NOT NULL DEFAULT 0, "is_read_by_captain" INTEGER NOT NULL DEFAULT 0, "created_at" TEXT NOT NULL DEFAULT '')`,
-  `CREATE TABLE IF NOT EXISTS "daily_shift_operations" ("id" TEXT PRIMARY KEY, "party_type" TEXT NOT NULL, "party_id" TEXT NOT NULL, "party_name" TEXT NOT NULL DEFAULT '', "party_phone" TEXT NOT NULL DEFAULT '', "period_start" TEXT NOT NULL, "period_end" TEXT NOT NULL, "orders_count" INTEGER NOT NULL DEFAULT 0, "gross_amount" DOUBLE PRECISION NOT NULL DEFAULT 0, "commission_amount" DOUBLE PRECISION NOT NULL DEFAULT 0, "cash_amount" DOUBLE PRECISION NOT NULL DEFAULT 0, "network_amount" DOUBLE PRECISION NOT NULL DEFAULT 0, "order_ids_json" TEXT NOT NULL DEFAULT '[]', "settled_by" TEXT NOT NULL DEFAULT '', "settled_by_role" TEXT NOT NULL DEFAULT '', "created_at" TEXT NOT NULL DEFAULT '')`,
-  `CREATE TABLE IF NOT EXISTS "commission_settings" ("id" TEXT PRIMARY KEY, "captain_delivery_commission_pct" DOUBLE PRECISION NOT NULL DEFAULT 15, "default_merchant_commission_pct" DOUBLE PRECISION NOT NULL DEFAULT 5, "parcels_commission_pct" DOUBLE PRECISION NOT NULL DEFAULT 20, "rides_commission_pct" DOUBLE PRECISION NOT NULL DEFAULT 12, "travel_commission_pct" DOUBLE PRECISION NOT NULL DEFAULT 10, "cargo_commission_pct" DOUBLE PRECISION NOT NULL DEFAULT 15, "home_services_commission_pct" DOUBLE PRECISION NOT NULL DEFAULT 10, "market_commission_pct" DOUBLE PRECISION NOT NULL DEFAULT 5, "updated_by" TEXT NOT NULL DEFAULT 'system', "updated_at" TEXT NOT NULL DEFAULT '')`,
-  `CREATE TABLE IF NOT EXISTS "customer_carts" ("customer_id" TEXT PRIMARY KEY, "items_json" TEXT NOT NULL DEFAULT '[]', "fingerprint" TEXT NOT NULL DEFAULT '', "subtotal" DOUBLE PRECISION NOT NULL DEFAULT 0, "item_count" INTEGER NOT NULL DEFAULT 0, "stage" INTEGER NOT NULL DEFAULT 0, "discount_status" TEXT NOT NULL DEFAULT 'none', "discount_amount" DOUBLE PRECISION NOT NULL DEFAULT 0, "discount_offered_at" TEXT, "discount_redeemed_order_id" TEXT, "updated_at" TEXT NOT NULL DEFAULT '')`,
-  `CREATE TABLE IF NOT EXISTS "abandoned_cart_settings" ("id" TEXT PRIMARY KEY, "is_enabled" INTEGER NOT NULL DEFAULT 1, "reminder1_hours" DOUBLE PRECISION NOT NULL DEFAULT 2, "reminder2_hours" DOUBLE PRECISION NOT NULL DEFAULT 48, "discount_days" DOUBLE PRECISION NOT NULL DEFAULT 10, "discount_amount" DOUBLE PRECISION NOT NULL DEFAULT 10, "discount_min_subtotal" DOUBLE PRECISION NOT NULL DEFAULT 300, "updated_at" TEXT NOT NULL DEFAULT '')`,
-  `CREATE TABLE IF NOT EXISTS "radar_challenges" ("id" TEXT PRIMARY KEY, "customer_id" TEXT NOT NULL, "captain_id" TEXT NOT NULL, "captain_has_order" INTEGER NOT NULL, "is_key_eligible" INTEGER NOT NULL DEFAULT 0, "cycle_key" TEXT NOT NULL, "day_key" TEXT NOT NULL, "status" TEXT NOT NULL DEFAULT 'pending', "customer_answer" INTEGER, "is_correct" INTEGER, "key_granted" INTEGER NOT NULL DEFAULT 0, "created_at" TEXT NOT NULL DEFAULT '', "expires_at" TEXT NOT NULL, "answered_at" TEXT)`,
-  `CREATE TABLE IF NOT EXISTS "radar_settings" ("id" TEXT PRIMARY KEY, "is_enabled" INTEGER NOT NULL DEFAULT 0, "monthly_limit" INTEGER NOT NULL DEFAULT 10, "eligible_limit" INTEGER NOT NULL DEFAULT 3, "daily_limit" INTEGER NOT NULL DEFAULT 1, "radius_meters" INTEGER NOT NULL DEFAULT 1500, "cycle_start_day" INTEGER NOT NULL DEFAULT 1, "challenge_ttl_hours" INTEGER NOT NULL DEFAULT 12, "updated_at" TEXT NOT NULL DEFAULT '')`,
-  `CREATE TABLE IF NOT EXISTS "scratch_coupon_cards" ("id" TEXT PRIMARY KEY, "customer_id" TEXT NOT NULL, "coupon_id" TEXT, "coupon_code" TEXT NOT NULL DEFAULT '', "status" TEXT NOT NULL DEFAULT 'issued', "keys_spent" INTEGER NOT NULL DEFAULT 0, "prize_name_ar" TEXT NOT NULL DEFAULT '', "discount_type" TEXT NOT NULL DEFAULT 'fixed', "discount_value" DOUBLE PRECISION NOT NULL DEFAULT 0, "max_discount" DOUBLE PRECISION NOT NULL DEFAULT 0, "min_order_amount" DOUBLE PRECISION NOT NULL DEFAULT 0, "estimated_cost" DOUBLE PRECISION NOT NULL DEFAULT 0, "issued_at" TEXT NOT NULL DEFAULT '', "scratched_at" TEXT, "expires_at" TEXT)`,
-  `CREATE TABLE IF NOT EXISTS "scratch_coupon_settings" ("id" TEXT PRIMARY KEY, "is_enabled" INTEGER NOT NULL DEFAULT 1, "keys_per_card" INTEGER NOT NULL DEFAULT 1, "max_cards_per_customer_per_day" INTEGER NOT NULL DEFAULT 3, "budget_cap" DOUBLE PRECISION NOT NULL DEFAULT 25000, "spent_budget" DOUBLE PRECISION NOT NULL DEFAULT 0, "validity_days" INTEGER NOT NULL DEFAULT 14, "allow_sharing" INTEGER NOT NULL DEFAULT 1, "prizes_json" TEXT NOT NULL DEFAULT '[]', "updated_at" TEXT NOT NULL DEFAULT '')`,
-  `CREATE TABLE IF NOT EXISTS "cargo_move_requests" ("id" TEXT PRIMARY KEY, "request_number" TEXT NOT NULL, "customer_id" TEXT, "customer_name" TEXT NOT NULL, "customer_phone" TEXT NOT NULL DEFAULT '', "zone_id" TEXT NOT NULL DEFAULT 'zn_city_center', "vehicle_choice" TEXT NOT NULL, "recommended_vehicle" TEXT, "final_vehicle" TEXT, "ai_recommendation_json" TEXT, "pickup_address" TEXT NOT NULL, "pickup_lat" DOUBLE PRECISION, "pickup_lng" DOUBLE PRECISION, "dropoff_address" TEXT NOT NULL, "dropoff_lat" DOUBLE PRECISION, "dropoff_lng" DOUBLE PRECISION, "distance_km" DOUBLE PRECISION NOT NULL DEFAULT 3.5, "items_description" TEXT NOT NULL DEFAULT '', "photos_json" TEXT NOT NULL DEFAULT '[]', "needs_workers" INTEGER NOT NULL DEFAULT 0, "workers_count" INTEGER NOT NULL DEFAULT 0, "floor_notes" TEXT NOT NULL DEFAULT '', "schedule_type" TEXT NOT NULL DEFAULT 'immediate', "scheduled_at" TEXT, "base_fare" DOUBLE PRECISION NOT NULL DEFAULT 0, "distance_fare" DOUBLE PRECISION NOT NULL DEFAULT 0, "workers_fare" DOUBLE PRECISION NOT NULL DEFAULT 0, "estimated_total" DOUBLE PRECISION NOT NULL DEFAULT 0, "estimated_min_total" DOUBLE PRECISION, "estimated_max_total" DOUBLE PRECISION, "final_total" DOUBLE PRECISION, "status" TEXT NOT NULL DEFAULT 'pending', "captain_id" TEXT, "captain_name" TEXT, "captain_phone" TEXT, "captain_vehicle_plate" TEXT, "captain_lat" DOUBLE PRECISION, "captain_lng" DOUBLE PRECISION, "delivery_otp" TEXT NOT NULL, "customer_confirmed_at" TEXT, "delivered_at" TEXT, "cancelled_at" TEXT, "cancellation_reason" TEXT, "admin_notes" TEXT NOT NULL DEFAULT '', "created_at" TEXT NOT NULL DEFAULT '', "updated_at" TEXT NOT NULL DEFAULT '')`,
-  `CREATE TABLE IF NOT EXISTS "cargo_move_media" ("id" TEXT PRIMARY KEY, "mime_type" TEXT NOT NULL, "data_url" TEXT NOT NULL, "byte_size" INTEGER NOT NULL DEFAULT 0, "created_at" TEXT NOT NULL DEFAULT '')`,
-  `CREATE TABLE IF NOT EXISTS "admin_tasks" ("id" TEXT PRIMARY KEY, "title_ar" TEXT NOT NULL, "description_ar" TEXT NOT NULL, "task_type" TEXT NOT NULL DEFAULT 'general', "priority" TEXT NOT NULL DEFAULT 'important', "status" TEXT NOT NULL DEFAULT 'new', "assigned_to_id" TEXT NOT NULL, "assigned_to_name" TEXT NOT NULL, "assigned_to_role" TEXT NOT NULL, "assigned_by_id" TEXT NOT NULL, "assigned_by_name" TEXT NOT NULL, "related_order_id" TEXT, "related_alert_id" TEXT, "due_at" TEXT, "accepted_at" TEXT, "completed_at" TEXT, "staff_notes" TEXT, "dedupe_key" TEXT, "created_at" TEXT NOT NULL DEFAULT '', "updated_at" TEXT NOT NULL DEFAULT '')`,
-  `CREATE TABLE IF NOT EXISTS "admin_task_events" ("id" TEXT PRIMARY KEY, "task_id" TEXT NOT NULL, "event_type" TEXT NOT NULL, "actor_id" TEXT, "actor_name" TEXT NOT NULL, "actor_role" TEXT NOT NULL, "old_status" TEXT, "new_status" TEXT, "note" TEXT, "created_at" TEXT NOT NULL DEFAULT '')`,
-  `CREATE TABLE IF NOT EXISTS "admin_alerts" ("id" TEXT PRIMARY KEY, "alert_type" TEXT NOT NULL, "severity" TEXT NOT NULL DEFAULT 'important', "target_role" TEXT NOT NULL DEFAULT 'operations_manager', "entity_type" TEXT NOT NULL, "entity_id" TEXT NOT NULL, "order_id" TEXT, "title_ar" TEXT NOT NULL, "body_ar" TEXT NOT NULL, "dedupe_key" TEXT NOT NULL, "occurred_at" TEXT NOT NULL, "first_notified_at" TEXT, "last_notified_at" TEXT, "escalation_level" INTEGER NOT NULL DEFAULT 0, "status" TEXT NOT NULL DEFAULT 'open', "assigned_admin_id" TEXT, "assigned_admin_name" TEXT, "action_taken" TEXT, "resolved_by_id" TEXT, "resolved_by_name" TEXT, "resolved_at" TEXT, "metadata_json" TEXT NOT NULL DEFAULT '{}', "created_at" TEXT NOT NULL DEFAULT '', "updated_at" TEXT NOT NULL DEFAULT '')`,
-  `CREATE TABLE IF NOT EXISTS "admin_alert_settings" ("id" INTEGER PRIMARY KEY, "enabled" INTEGER NOT NULL DEFAULT 1, "unassigned_alert_min" INTEGER NOT NULL DEFAULT 5, "unassigned_urgent_min" INTEGER NOT NULL DEFAULT 10, "max_assign_attempts_urgent" INTEGER NOT NULL DEFAULT 3, "merchant_accept_delay_min" INTEGER NOT NULL DEFAULT 5, "merchant_prep_delay_min" INTEGER NOT NULL DEFAULT 15, "captain_stalled_min" INTEGER NOT NULL DEFAULT 7, "delivery_delay_min" INTEGER NOT NULL DEFAULT 35, "escalation_interval_min" INTEGER NOT NULL DEFAULT 5, "updated_by" TEXT, "updated_at" TEXT NOT NULL DEFAULT '')`,
-  `CREATE TABLE IF NOT EXISTS "order_dispatch_attempts" ("id" TEXT PRIMARY KEY, "order_id" TEXT NOT NULL, "captain_id" TEXT, "captain_name" TEXT, "attempt_number" INTEGER NOT NULL DEFAULT 1, "status" TEXT NOT NULL DEFAULT 'offered', "reason" TEXT, "triggered_by" TEXT NOT NULL DEFAULT 'system', "created_at" TEXT NOT NULL DEFAULT '', "responded_at" TEXT)`,
-  `CREATE TABLE IF NOT EXISTS "order_offer_migrations" ("key" TEXT PRIMARY KEY, "applied_at" TEXT NOT NULL DEFAULT '')`,
-];
+// Row store inside the pre-existing cloud_sql_meta table: one meta row per
+// synced row, key `synced_row_v1:<table>:<pk>`, value the JSON row. This
+// needs only the DML rights the runtime user already holds, so no CREATE
+// TABLE is ever attempted for the new tables. Writes ride the same PG
+// transaction and data_version bump as every core table; a failure throws
+// and fails safe (503 / sync rollback) instead of running local-only.
+const META_ROW_PREFIX = 'synced_row_v1:';
 
-async function ensureHomeServicesPgTables(): Promise<void> {
-  await withPgRetry('ensureHomeServicesPgTables', async () => {
-    for (const ddl of HOME_SERVICES_PG_DDL) {
-      await pgDb.execute(sql.raw(ddl));
-    }
-    for (const ddl of REMAINING_TABLES_PG_DDL) {
-      await pgDb.execute(sql.raw(ddl));
-    }
-  });
+export function metaRowKey(tableName: string, pk: string): string {
+  return `${META_ROW_PREFIX}${tableName}:${pk}`;
 }
 
+export function parseMetaSyncedRows(
+  metaRows: Array<{ key: string; value: string }>
+): Map<string, Array<Record<string, unknown>>> {
+  const result = new Map<string, Array<Record<string, unknown>>>(
+    NEW_CLOUD_TABLE_NAMES.map((name) => [name, []])
+  );
+  for (const row of metaRows) {
+    if (!row.key.startsWith(META_ROW_PREFIX)) continue;
+    const rest = row.key.slice(META_ROW_PREFIX.length);
+    const sep = rest.indexOf(':');
+    if (sep < 0) continue;
+    const tableName = rest.slice(0, sep);
+    const bucket = result.get(tableName);
+    if (!bucket) continue; // unknown/future table: leave its rows untouched
+    const parsed: unknown = JSON.parse(row.value);
+    if (!parsed || typeof parsed !== 'object' || Array.isArray(parsed)) {
+      throw new Error(`Corrupt synced row in cloud_sql_meta for ${tableName}`);
+    }
+    bucket.push(parsed as Record<string, unknown>);
+  }
+  return result;
+}
+
+async function fetchMetaSyncedTables(): Promise<Map<string, Array<Record<string, unknown>>>> {
+  const rows = await withPgRetry('fetchMetaSyncedTables', async () =>
+    pgDb
+      .select({ key: schema.cloudSqlMeta.key, value: schema.cloudSqlMeta.value })
+      .from(schema.cloudSqlMeta)
+      .where(sql`starts_with(${schema.cloudSqlMeta.key}, ${META_ROW_PREFIX})`)
+  );
+  return parseMetaSyncedRows(rows);
+}
+
+async function upsertMetaRows(
+  executor: typeof pgDb,
+  entry: TableRegistryEntry,
+  normalizedRows: Array<Record<string, unknown>>
+): Promise<void> {
+  const chunkSize = getUpsertChunkSize(entry.name);
+  for (let i = 0; i < normalizedRows.length; i += chunkSize) {
+    const chunk = normalizedRows.slice(i, i + chunkSize);
+    await executor
+      .insert(schema.cloudSqlMeta)
+      .values(
+        chunk.map((row) => ({
+          key: metaRowKey(entry.name, String(row[entry.pkName])),
+          value: JSON.stringify(row),
+          updated_at: new Date(),
+        }))
+      )
+      .onConflictDoUpdate({
+        target: schema.cloudSqlMeta.key,
+        set: {
+          value: sql.raw('excluded."value"'),
+          updated_at: sql.raw('excluded."updated_at"'),
+        },
+      });
+  }
+}
+
+async function deleteMetaRows(
+  executor: typeof pgDb,
+  entry: TableRegistryEntry,
+  pks: string[]
+): Promise<void> {
+  for (let i = 0; i < pks.length; i += DELETE_CHUNK_SIZE) {
+    const chunk = pks.slice(i, i + DELETE_CHUNK_SIZE);
+    await executor
+      .delete(schema.cloudSqlMeta)
+      .where(inArray(schema.cloudSqlMeta.key, chunk.map((pk) => metaRowKey(entry.name, pk))));
+  }
+}
+
+/**
+ * Fetch every synced table, strictly. Core tables read their own PG table;
+ * the 27 new tables read the cloud_sql_meta row store. Any failure throws
+ * and hydration fails safe with 503 rather than serving local-only data.
+ */
 async function fetchAllPgTables(): Promise<Map<string, Array<Record<string, unknown>>>> {
-  return withPgRetry('fetchAllPgTables', async () => {
-    const result = new Map<string, Array<Record<string, unknown>>>();
-    const BATCH_CONCURRENCY = 6;
-    for (let i = 0; i < SYNCED_TABLES.length; i += BATCH_CONCURRENCY) {
-      const slice = SYNCED_TABLES.slice(i, i + BATCH_CONCURRENCY);
+  const result = new Map<string, Array<Record<string, unknown>>>();
+  const BATCH_CONCURRENCY = 6;
+  const coreEntries = SYNCED_TABLES.filter((e) => !NEW_TABLE_NAME_SET.has(e.name));
+
+  await withPgRetry('fetchCorePgTables', async () => {
+    result.clear();
+    for (let i = 0; i < coreEntries.length; i += BATCH_CONCURRENCY) {
+      const slice = coreEntries.slice(i, i + BATCH_CONCURRENCY);
       const fetched = await Promise.all(
         slice.map(async (entry) => {
           const rows = (await pgDb.select().from(entry.table)) as Array<Record<string, unknown>>;
           return { name: entry.name, rows };
         })
       );
-      for (const item of fetched) {
-        result.set(item.name, item.rows);
-      }
+      for (const item of fetched) result.set(item.name, item.rows);
     }
-    return result;
   });
+
+  // New tables come from the cloud_sql_meta row store, strictly: a read or
+  // parse failure throws and hydration fails safe with 503, exactly like a
+  // core table. They are never served from local rows alone.
+  const metaTables = await fetchMetaSyncedTables();
+  for (const [name, rows] of metaTables) result.set(name, rows);
+  return result;
 }
 
-function hydrateSqliteFromPgData(
+export function hydrateSqliteFromPgData(
   sqliteDb: Database.Database,
   pgData: Map<string, Array<Record<string, unknown>>>,
   rebuildFtsFn?: () => void
@@ -577,6 +663,9 @@ function hydrateSqliteFromPgData(
   try {
     const tx = sqliteDb.transaction(() => {
       for (const entry of SYNCED_TABLES) {
+        // Absent from the map = not loaded from Cloud SQL. Never delete
+        // local rows we could not load first.
+        if (!pgData.has(entry.name)) continue;
         const sqliteCols = getSqliteColumns(sqliteDb, entry.name);
         if (sqliteCols.length === 0) continue;
 
@@ -619,40 +708,74 @@ function makeNextDataVersion(): string {
   return `${Date.now()}:${crypto.randomUUID().slice(0, 8)}`;
 }
 
+async function upsertRowsToPg(
+  executor: typeof pgDb,
+  entry: TableRegistryEntry,
+  normalizedRows: Array<Record<string, unknown>>
+): Promise<void> {
+  const conflictSet = buildConflictUpdateSet(entry);
+  const chunkSize = getUpsertChunkSize(entry.name);
+  for (let i = 0; i < normalizedRows.length; i += chunkSize) {
+    const chunk = normalizedRows.slice(i, i + chunkSize);
+    await executor
+      .insert(entry.table)
+      .values(chunk as never)
+      .onConflictDoUpdate({
+        target: entry.pkColumn,
+        set: conflictSet as never,
+      });
+  }
+}
+
+// Single write path for a table's rows: core tables upsert their own PG
+// table, new tables upsert cloud_sql_meta row-store entries.
+async function writeEntryRows(
+  executor: typeof pgDb,
+  entry: TableRegistryEntry,
+  normalizedRows: Array<Record<string, unknown>>
+): Promise<void> {
+  if (NEW_TABLE_NAME_SET.has(entry.name)) {
+    await upsertMetaRows(executor, entry, normalizedRows);
+  } else {
+    await upsertRowsToPg(executor, entry, normalizedRows);
+  }
+}
+
+function localRowsForPg(
+  sqliteDb: Database.Database,
+  entry: TableRegistryEntry
+): Array<Record<string, unknown>> {
+  if (getSqliteColumns(sqliteDb, entry.name).length === 0) return [];
+  const rows = sqliteDb.prepare(`SELECT * FROM "${entry.name}"`).all() as Array<Record<string, unknown>>;
+  return rows
+    .filter((r) => r[entry.pkName] !== null && r[entry.pkName] !== undefined)
+    .map((r) => normalizeRowForPg(entry, r));
+}
+
 async function seedCloudSqlFromSqlite(sqliteDb: Database.Database): Promise<string> {
   const initialVersion = makeNextDataVersion();
+  const coreEntries = SYNCED_TABLES.filter((e) => !NEW_TABLE_NAME_SET.has(e.name));
+  const newEntries = SYNCED_TABLES.filter((e) => NEW_TABLE_NAME_SET.has(e.name));
+  const backfilledNames = new Set<string>(coreEntries.map((e) => e.name));
+
+  // Core seed stays one strict transaction with the initialized marker.
   await withPgRetry('seedCloudSqlFromSqlite', async () => {
     await pgDb.transaction(async (tx) => {
-      for (const entry of SYNCED_TABLES) {
-        const rows = sqliteDb.prepare(`SELECT * FROM "${entry.name}"`).all() as Array<Record<string, unknown>>;
-        if (rows.length === 0) continue;
-
-        const normalizedRows = rows
-          .filter((r) => r[entry.pkName] !== null && r[entry.pkName] !== undefined)
-          .map((r) => normalizeRowForPg(entry, r));
-
-        const conflictSet = buildConflictUpdateSet(entry);
-        const chunkSize = getUpsertChunkSize(entry.name);
-        for (let i = 0; i < normalizedRows.length; i += chunkSize) {
-          const chunk = normalizedRows.slice(i, i + chunkSize);
-          await tx
-            .insert(entry.table)
-            .values(chunk as never)
-            .onConflictDoUpdate({
-              target: entry.pkColumn,
-              set: conflictSet as never,
-            });
-        }
+      for (const entry of coreEntries) {
+        const rows = localRowsForPg(sqliteDb, entry);
+        if (rows.length > 0) await upsertRowsToPg(tx as unknown as typeof pgDb, entry, rows);
       }
-
       const nowIso = new Date().toISOString();
-      const allTableNamesJson = JSON.stringify(SYNCED_TABLES.map((t) => t.name));
       await tx
         .insert(schema.cloudSqlMeta)
         .values([
           { key: INITIALIZED_META_KEY, value: nowIso, updated_at: new Date() },
           { key: DATA_VERSION_META_KEY, value: initialVersion, updated_at: new Date() },
-          { key: BACKFILLED_TABLES_META_KEY, value: allTableNamesJson, updated_at: new Date() },
+          {
+            key: BACKFILLED_TABLES_META_KEY,
+            value: JSON.stringify([...backfilledNames]),
+            updated_at: new Date(),
+          },
         ])
         .onConflictDoUpdate({
           target: schema.cloudSqlMeta.key,
@@ -662,6 +785,34 @@ async function seedCloudSqlFromSqlite(sqliteDb: Database.Database): Promise<stri
           },
         });
     });
+  });
+
+  // New tables seed into the cloud_sql_meta row store, strictly: a failure
+  // throws and hydration fails safe; the next attempt backfills them via
+  // the unbackfilled path instead of serving them local-only.
+  for (const entry of newEntries) {
+    const rows = localRowsForPg(sqliteDb, entry);
+    if (rows.length > 0) {
+      await withPgRetry(`seedNewTable:${entry.name}`, () =>
+        pgDb.transaction(async (tx) => {
+          await writeEntryRows(tx as unknown as typeof pgDb, entry, rows);
+        })
+      );
+    }
+    backfilledNames.add(entry.name);
+  }
+  await withPgRetry('seedBackfilledMeta', async () => {
+    await pgDb
+      .insert(schema.cloudSqlMeta)
+      .values({
+        key: BACKFILLED_TABLES_META_KEY,
+        value: JSON.stringify([...backfilledNames]),
+        updated_at: new Date(),
+      })
+      .onConflictDoUpdate({
+        target: schema.cloudSqlMeta.key,
+        set: { value: sql.raw('excluded."value"'), updated_at: sql.raw('excluded."updated_at"') },
+      });
   });
   return initialVersion;
 }
@@ -713,7 +864,6 @@ export async function ensureHydratedFromCloudSql(
   if (!hydrationPromise) {
     hydrationPromise = (async () => {
       try {
-        await ensureHomeServicesPgTables();
         const metaRows = await withPgRetry('readCloudSqlMeta', async () =>
           pgDb
             .select()
@@ -779,69 +929,74 @@ export async function ensureHydratedFromCloudSql(
           // Safe one-time backfill for newly added tables that start empty in PostgreSQL
           // (e.g. platform_main_categories, recipes, ride_vehicle_types, store_review_settings)
           // so local seed or pre-existing rows are pushed UP to Cloud SQL instead of wiped.
-          const unbackfilledEntries = SYNCED_TABLES.filter((entry) => !backfilledSet.has(entry.name));
           let resolvedVersion = verMeta?.value ?? null;
-          if (unbackfilledEntries.length > 0) {
-            const tablesToSeedUp: Array<{ entry: TableRegistryEntry; rows: Array<Record<string, unknown>> }> = [];
-            for (const entry of unbackfilledEntries) {
+          {
+            // Backfill newly synced tables up to Cloud SQL instead of wiping
+            // their local rows. New tables always get considered: if their
+            // cloud row store is still empty (first publish, or rows were
+            // written while a local-only fallback ran) local rows seed up
+            // even when an older build already marked them backfilled.
+            // Once the store holds rows and the table is marked, cloud wins
+            // strictly, so deletions are respected. Any write failure
+            // throws: no table is left silently local-only.
+            const resolvedBackfilled = new Set(backfilledSet);
+            const seededUp: Array<{ name: string; count: number }> = [];
+            const entriesToConsider = SYNCED_TABLES.filter(
+              (entry) => !backfilledSet.has(entry.name) || NEW_TABLE_NAME_SET.has(entry.name)
+            );
+            for (const entry of entriesToConsider) {
               const pgRows = preloadedTables.get(entry.name) || [];
-              if (pgRows.length > 0) continue;
-              const sqliteCols = getSqliteColumns(sqliteDb, entry.name);
-              if (sqliteCols.length === 0) continue;
-              const localRows = sqliteDb
-                .prepare(`SELECT * FROM "${entry.name}"`)
-                .all() as Array<Record<string, unknown>>;
-              const normalized = localRows
-                .filter((r) => r[entry.pkName] !== null && r[entry.pkName] !== undefined)
-                .map((r) => normalizeRowForPg(entry, r));
-              if (normalized.length > 0) {
-                tablesToSeedUp.push({ entry, rows: normalized });
+              const isNew = NEW_TABLE_NAME_SET.has(entry.name);
+              if (pgRows.length > 0 && (!isNew || backfilledSet.has(entry.name))) {
+                resolvedBackfilled.add(entry.name);
+                continue;
               }
+              const pgPks = new Set(pgRows.map((r) => String(r[entry.pkName])));
+              const toSeed = localRowsForPg(sqliteDb, entry).filter(
+                (r) => !pgPks.has(String(r[entry.pkName]))
+              );
+              if (toSeed.length === 0) {
+                resolvedBackfilled.add(entry.name);
+                continue;
+              }
+              await withPgRetry(`backfillTable:${entry.name}`, () =>
+                pgDb.transaction(async (tx) => {
+                  await writeEntryRows(tx as unknown as typeof pgDb, entry, toSeed);
+                })
+              );
+              preloadedTables.set(entry.name, [...pgRows, ...toSeed]);
+              resolvedBackfilled.add(entry.name);
+              seededUp.push({ name: entry.name, count: toSeed.length });
             }
 
-            const allTableNamesJson = JSON.stringify(SYNCED_TABLES.map((t) => t.name));
-            const nextBackfillVersion = tablesToSeedUp.length > 0 ? makeNextDataVersion() : resolvedVersion || makeNextDataVersion();
-            await withPgRetry('backfillNewTablesToCloudSql', async () => {
-              await pgDb.transaction(async (tx) => {
-                for (const item of tablesToSeedUp) {
-                  const conflictSet = buildConflictUpdateSet(item.entry);
-                  const chunkSize = getUpsertChunkSize(item.entry.name);
-                  for (let i = 0; i < item.rows.length; i += chunkSize) {
-                    const chunk = item.rows.slice(i, i + chunkSize);
-                    await tx
-                      .insert(item.entry.table)
-                      .values(chunk as never)
-                      .onConflictDoUpdate({
-                        target: item.entry.pkColumn,
-                        set: conflictSet as never,
-                      });
-                  }
-                }
-                await tx
-                  .insert(schema.cloudSqlMeta)
-                  .values([
-                    { key: BACKFILLED_TABLES_META_KEY, value: allTableNamesJson, updated_at: new Date() },
-                    ...(tablesToSeedUp.length > 0
-                      ? [{ key: DATA_VERSION_META_KEY, value: nextBackfillVersion, updated_at: new Date() }]
-                      : []),
-                  ])
-                  .onConflictDoUpdate({
-                    target: schema.cloudSqlMeta.key,
-                    set: {
-                      value: sql.raw('excluded."value"'),
-                      updated_at: sql.raw('excluded."updated_at"'),
-                    },
-                  });
-              });
+            const nextBackfillVersion =
+              seededUp.length > 0 ? makeNextDataVersion() : resolvedVersion || makeNextDataVersion();
+            await withPgRetry('backfillMetaToCloudSql', async () => {
+              await pgDb
+                .insert(schema.cloudSqlMeta)
+                .values([
+                  {
+                    key: BACKFILLED_TABLES_META_KEY,
+                    value: JSON.stringify([...resolvedBackfilled]),
+                    updated_at: new Date(),
+                  },
+                  ...(seededUp.length > 0
+                    ? [{ key: DATA_VERSION_META_KEY, value: nextBackfillVersion, updated_at: new Date() }]
+                    : []),
+                ])
+                .onConflictDoUpdate({
+                  target: schema.cloudSqlMeta.key,
+                  set: {
+                    value: sql.raw('excluded."value"'),
+                    updated_at: sql.raw('excluded."updated_at"'),
+                  },
+                });
             });
 
-            if (tablesToSeedUp.length > 0) {
-              for (const item of tablesToSeedUp) {
-                preloadedTables.set(item.entry.name, item.rows);
-              }
+            if (seededUp.length > 0) {
               resolvedVersion = nextBackfillVersion;
               console.log(
-                `[CloudSQL] Backfilled ${tablesToSeedUp.length} newly synced tables into PostgreSQL (${tablesToSeedUp.map((t) => `${t.entry.name}=${t.rows.length}`).join(', ')})`
+                `[CloudSQL] Backfilled ${seededUp.length} newly synced tables into PostgreSQL (${seededUp.map((t) => `${t.name}=${t.count}`).join(', ')})`
               );
             }
           }
@@ -921,7 +1076,7 @@ export async function ensureHydratedFromCloudSql(
         lastSyncError = null;
       } catch (err) {
         hydrationPromise = null;
-        lastSyncError = err instanceof Error ? err.message : 'Unknown hydration error';
+        lastSyncError = describePgError(err);
         console.error('[CloudSQL] Hydration error:', lastSyncError);
         throw new CloudSqlUnavailableError();
       }
@@ -967,7 +1122,7 @@ export async function ensureFreshFromCloudSql(
         localDataVersion = remoteVersion;
       }
     } catch (err) {
-      lastSyncError = err instanceof Error ? err.message : 'Unknown freshness check error';
+      lastSyncError = describePgError(err);
       console.error('[CloudSQL] Freshness check error:', lastSyncError);
       // On mutating requests, fail safe with 503 rather than writing against potentially stale data
       if (forceCheck) {
@@ -1134,9 +1289,13 @@ export async function syncChangesToCloudSql(
           for (let idx = tableDeltas.length - 1; idx >= 0; idx--) {
             const delta = tableDeltas[idx];
             if (delta.deletes.length > 0) {
-              for (let i = 0; i < delta.deletes.length; i += DELETE_CHUNK_SIZE) {
-                const chunk = delta.deletes.slice(i, i + DELETE_CHUNK_SIZE);
-                await tx.delete(delta.entry.table).where(inArray(delta.entry.pkColumn, chunk));
+              if (NEW_TABLE_NAME_SET.has(delta.entry.name)) {
+                await deleteMetaRows(tx as unknown as typeof pgDb, delta.entry, delta.deletes);
+              } else {
+                for (let i = 0; i < delta.deletes.length; i += DELETE_CHUNK_SIZE) {
+                  const chunk = delta.deletes.slice(i, i + DELETE_CHUNK_SIZE);
+                  await tx.delete(delta.entry.table).where(inArray(delta.entry.pkColumn, chunk));
+                }
               }
               totalDeleted += delta.deletes.length;
             }
@@ -1145,18 +1304,7 @@ export async function syncChangesToCloudSql(
           // 2. Apply all UPSERTs in FORWARD order (parent tables before child tables)
           for (const delta of tableDeltas) {
             if (delta.upserts.length > 0) {
-              const conflictSet = buildConflictUpdateSet(delta.entry);
-              const chunkSize = getUpsertChunkSize(delta.entry.name);
-              for (let i = 0; i < delta.upserts.length; i += chunkSize) {
-                const chunk = delta.upserts.slice(i, i + chunkSize);
-                await tx
-                  .insert(delta.entry.table)
-                  .values(chunk as never)
-                  .onConflictDoUpdate({
-                    target: delta.entry.pkColumn,
-                    set: conflictSet as never,
-                  });
-              }
+              await writeEntryRows(tx as unknown as typeof pgDb, delta.entry, delta.upserts);
               totalUpserted += delta.upserts.length;
             }
           }
@@ -1224,7 +1372,7 @@ export async function syncChangesToCloudSql(
         deleted: totalDeleted,
       };
     } catch (err) {
-      lastSyncError = err instanceof Error ? err.message : 'Unknown write-through error';
+      lastSyncError = describePgError(err);
       console.error(`[CloudSQL] Write-through sync failed (${reason}):`, lastSyncError);
 
       // Prevent silent divergence where SQLite shows unsaved rows that vanish after container idle/restart:
@@ -1296,6 +1444,8 @@ export function getCloudSqlPersistenceStatus(): {
   data_version: string | null;
   last_sync_at: string | null;
   last_sync_error: string | null;
+  unavailable_tables: string[];
+  meta_synced_tables: string[];
 } {
   return {
     configured: isCloudSqlConfigured(),
@@ -1303,5 +1453,9 @@ export function getCloudSqlPersistenceStatus(): {
     data_version: localDataVersion,
     last_sync_at: lastSyncAt,
     last_sync_error: lastSyncError,
+    // No table runs local-only anymore: the new tables sync through
+    // cloud_sql_meta, and a failure there fails safe instead of degrading.
+    unavailable_tables: [],
+    meta_synced_tables: [...NEW_CLOUD_TABLE_NAMES],
   };
 }

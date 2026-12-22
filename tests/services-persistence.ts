@@ -16,7 +16,14 @@ import { initCargoMovingSchema } from '../src/server/cargoMoving.ts';
 import { ensureCommissionSchema } from '../src/server/commissionSystem.ts';
 import { ensureDailyShiftSchema } from '../src/server/dailyShift.ts';
 import { initScratchCouponTables } from '../src/server/scratchCouponSystem.ts';
-import { SYNCED_TABLE_NAMES } from '../src/server/cloudSqlPersistence.ts';
+import {
+  SYNCED_TABLE_NAMES,
+  NEW_CLOUD_TABLE_NAMES,
+  describePgError,
+  hydrateSqliteFromPgData,
+  metaRowKey,
+  parseMetaSyncedRows,
+} from '../src/server/cloudSqlPersistence.ts';
 import * as schema from '../src/db/schema.ts';
 
 function assert(cond: boolean, msg: string) { if (!cond) throw new Error(msg); }
@@ -125,6 +132,69 @@ for (const file of fs.readdirSync(serverDir)) {
 }
 const silentlyLocal = [...created].filter((t) => !SYNCED_TABLE_NAMES.includes(t) && !KNOWN_UNSYNCED.has(t));
 assert(silentlyLocal.length === 0, `no silently-local tables (found: ${silentlyLocal.join(', ')})`);
+
+
+// --- No-CREATE sync guard (2026-12-22 outage) ---
+// The first CREATE TABLE for a newly synced table was refused in Cloud SQL
+// (runtime user has DML only, 42501) and aborted hydration, putting every
+// API in 503. The 27 new tables must sync through the existing
+// cloud_sql_meta row store instead: no CREATE TABLE attempted for them,
+// and no silent local-only fallback.
+assert(NEW_CLOUD_TABLE_NAMES.length === 27, `27 new cloud tables (found ${NEW_CLOUD_TABLE_NAMES.length})`);
+for (const t of NEW_CLOUD_TABLE_NAMES) {
+  assert(SYNCED_TABLE_NAMES.includes(t), `${t} is in the sync registry`);
+}
+assert(new Set(NEW_CLOUD_TABLE_NAMES).size === 27, 'new cloud table names are unique');
+
+const persistenceSrc = fs.readFileSync(path.join(serverDir, 'cloudSqlPersistence.ts'), 'utf8');
+for (const t of NEW_CLOUD_TABLE_NAMES) {
+  assert(
+    !persistenceSrc.includes(`CREATE TABLE IF NOT EXISTS "${t}"`),
+    `no CREATE TABLE attempted for ${t} in Cloud SQL`
+  );
+}
+assert(!persistenceSrc.includes('unavailableNewTables'), 'no local-only isolation state remains');
+assert(!persistenceSrc.includes('local-only on this run'), 'no silent local-only fallback remains');
+
+// Meta row store roundtrip: rows written as cloud_sql_meta entries parse
+// back grouped by table, with types intact.
+const metaRows = [
+  { key: metaRowKey('service_providers', 'prov_1'), value: JSON.stringify({ id: 'prov_1', full_name: 'علي', rating_avg: 4.5, email: null }) },
+  { key: metaRowKey('banned_phones', '01000000000'), value: JSON.stringify({ phone_normalized: '01000000000', reason: 'test', source_customer_id: '', created_at: '' }) },
+  { key: 'data_version', value: '123:abc' },
+];
+const parsed = parseMetaSyncedRows(metaRows);
+assert(parsed.get('service_providers')?.[0]?.full_name === 'علي', 'meta row parses back');
+assert(parsed.get('service_providers')?.[0]?.rating_avg === 4.5, 'meta row keeps number type');
+assert(parsed.get('service_providers')?.[0]?.email === null, 'meta row keeps null');
+assert(parsed.get('home_service_requests')?.length === 0, 'empty new table present as empty, not absent');
+let corruptThrew = false;
+try {
+  parseMetaSyncedRows([{ key: metaRowKey('banned_phones', 'x'), value: '"not-an-object"' }]);
+} catch { corruptThrew = true; }
+assert(corruptThrew, 'corrupt meta row throws instead of silently dropping data');
+
+// Hydration from the cloud map replaces local new-table rows: a local row
+// absent from the cloud store is removed, proving the cloud is authoritative
+// and the table is not running local-only.
+db.prepare(
+  "INSERT OR REPLACE INTO banned_phones (phone_normalized, reason, source_customer_id, created_at) VALUES ('01999999999', 'stale-local', '', '')"
+).run();
+// (Real meta rows are normalized with defaults before writing, so they are
+// complete; hydrate here with the complete banned_phones row only.)
+hydrateSqliteFromPgData(db as any, parseMetaSyncedRows([metaRows[1]]));
+const stale = db.prepare("SELECT phone_normalized FROM banned_phones WHERE phone_normalized = '01999999999'").get() as any;
+assert(!stale, 'stale local row removed by cloud hydration');
+const fromCloud = db.prepare("SELECT phone_normalized FROM banned_phones WHERE phone_normalized = '01000000000'").get() as any;
+assert(Boolean(fromCloud), 'cloud meta row hydrated into local table');
+
+// The real pg cause must surface, not drizzle's "Failed query" wrapper.
+const wrapped = new Error('Failed query: CREATE TABLE ...\nparams: ');
+(wrapped as any).cause = Object.assign(new Error('permission denied for schema public'), { code: '42501' });
+assert(
+  describePgError(wrapped) === '42501: permission denied for schema public',
+  `describePgError surfaces pg cause (found: ${describePgError(wrapped)})`
+);
 
 console.log('services-persistence: ALL PASS');
 process.exit(0);
