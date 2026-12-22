@@ -314,9 +314,10 @@ export function initHomeServicesTables() {
       updated_at TEXT NOT NULL DEFAULT (datetime('now'))
     );
     CREATE TABLE IF NOT EXISTS service_provider_services (
+      id TEXT PRIMARY KEY,
       provider_id TEXT NOT NULL,
       service_id TEXT NOT NULL,
-      PRIMARY KEY (provider_id, service_id)
+      UNIQUE (provider_id, service_id)
     );
     CREATE TABLE IF NOT EXISTS home_service_messages (
       id TEXT PRIMARY KEY,
@@ -338,6 +339,13 @@ export function initHomeServicesTables() {
       value TEXT NOT NULL DEFAULT ''
     );
   `);
+
+  // service_provider_services gained a single-column id (provider|service)
+  // so Cloud SQL delta sync can track it like every other table; without it
+  // a craftsman's chosen jobs lived only in ephemeral local SQLite.
+  addCol('service_provider_services', 'id', 'id TEXT');
+  db.exec("UPDATE service_provider_services SET id = provider_id || '|' || service_id WHERE id IS NULL OR id = ''");
+  db.exec('CREATE UNIQUE INDEX IF NOT EXISTS idx_sps_id ON service_provider_services(id)');
 
   // Seed the approved services catalog (134 after removing taxi only;
   // the cars/motorcycles/tuk-tuk section stays visible per أنس).
@@ -532,8 +540,8 @@ export function providerServiceIds(providerId: string): string[] {
 }
 export function syncProviderServices(providerId: string, serviceIds: string[]) {
   db.prepare('DELETE FROM service_provider_services WHERE provider_id = ?').run(providerId);
-  const ins = db.prepare('INSERT OR IGNORE INTO service_provider_services (provider_id, service_id) VALUES (?, ?)');
-  for (const id of serviceIds) ins.run(providerId, id);
+  const ins = db.prepare('INSERT OR IGNORE INTO service_provider_services (id, provider_id, service_id) VALUES (?, ?, ?)');
+  for (const id of serviceIds) ins.run(`${providerId}|${id}`, providerId, id);
 }
 function validCatalogServiceIds(raw: unknown): string[] {
   if (!Array.isArray(raw)) return [];
