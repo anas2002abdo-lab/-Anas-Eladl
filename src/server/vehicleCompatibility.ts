@@ -265,11 +265,18 @@ export function getVehicleTypeCompatibility(vehicleType: string): VehicleCompati
       allowed_services: [],
     };
   }
-  const row = db
-    .prepare('SELECT code, name_ar, is_active, allowed_services_json FROM ride_vehicle_types WHERE code = ?')
-    .get(code) as
+  let row:
     | { code: string; name_ar?: string; is_active?: number; allowed_services_json?: string }
     | undefined;
+  try {
+    row = db
+      .prepare('SELECT code, name_ar, is_active, allowed_services_json FROM ride_vehicle_types WHERE code = ?')
+      .get(code) as typeof row;
+  } catch {
+    // Vehicle matrix not initialized yet (early boot / isolated tests):
+    // fall through to the built-in defaults below instead of throwing.
+    row = undefined;
+  }
 
   if (!row) {
     const fallback = DEFAULT_VEHICLE_TYPE_SERVICES[code] || [];

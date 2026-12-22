@@ -17,8 +17,8 @@ if (!orderCols.some((c) => c.name === 'captain_offer_status')) {
 const insertCaptain = db.prepare(
   `INSERT INTO captains
    (id, user_id, full_name, phone, national_id, zone_name, vehicle_type, vehicle_model,
-    plate_number, allowed_services_json, verification_status, availability_status, lat, lng)
-   VALUES (?, ?, ?, ?, ?, 'وسط المنزلة', 'moto', 'test', ?, '["stores","rides","parcels"]', ?, ?, 31.15, 31.93)`
+    plate_number, allowed_services_json, is_eligible_for_rides, verification_status, availability_status, lat, lng)
+   VALUES (?, ?, ?, ?, ?, 'وسط المنزلة', 'moto', 'test', ?, '["stores","rides","parcels"]', 1, ?, ?, 31.15, 31.93)`
 );
 insertCaptain.run('cap_avail', 'cap_avail', 'متاح', '01000000001', 'nid_avail', 'A1', 'approved', 'available');
 insertCaptain.run('cap_off', 'cap_off', 'مقفول', '01000000002', 'nid_off', 'A2', 'approved', 'offline');

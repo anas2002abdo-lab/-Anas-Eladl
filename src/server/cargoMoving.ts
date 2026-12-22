@@ -863,11 +863,19 @@ export function registerCargoMovingRoutes(app: Express, deps: CargoMovingDeps = 
       const created = db.prepare('SELECT * FROM cargo_move_requests WHERE id = ?').get(id) as Record<string, unknown>;
       const serialized = serializeCargoMoveRow(created, { includeOtp: true });
 
+      // Only captains actually authorized for cargo moving hear about a
+      // new cargo request; a product-delivery captain must not get it.
       const capRooms = (
         db
-          .prepare("SELECT id FROM captains WHERE verification_status = 'approved' AND availability_status = 'available'")
-          .all() as Array<{ id: string }>
-      ).map((r) => `captain:${String(r.id)}`);
+          .prepare(
+            `SELECT id, vehicle_type, allowed_services_json, is_eligible_for_rides
+             FROM captains
+             WHERE verification_status = 'approved' AND availability_status = 'available'`
+          )
+          .all() as Array<Record<string, unknown>>
+      )
+        .filter((r) => isCaptainCompatibleWithService(r, 'cargo').compatible)
+        .map((r) => `captain:${String(r.id)}`);
       deps.broadcastToRooms?.(['admin:all', ...capRooms], {
         type: 'cargo:created',
         cargo_move: serialized,
