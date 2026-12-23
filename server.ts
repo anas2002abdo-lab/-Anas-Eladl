@@ -339,9 +339,14 @@ app.use('/api', async (req, res, next) => {
         postHydrationReconciled = true;
         try {
           const seededServices = ensureAllPlatformServicesSeeded();
+          // Re-seed the home-services catalog AFTER hydration: the boot-time
+          // seed runs before Cloud SQL hydration, which replaces the local
+          // tables with the cloud copy and wipes catalog rows added in a new
+          // release (e.g. «عمال تحميل وتنزيل» never appeared live, 2026-12-23).
+          const homeServicesSeed = initHomeServicesTables();
           const bootRes = ensureBootstrapSuperAdmin();
           const recon = reconcileAllExistingProductsToMasterCatalog();
-          if (seededServices.changed || bootRes.created || recon.reconciled > 0 || recon.new_masters > 0) {
+          if (seededServices.changed || homeServicesSeed.changed || bootRes.created || recon.reconciled > 0 || recon.new_masters > 0) {
             await syncChangesToCloudSql(db, 'startup:post_hydration_init', rebuildProductsFtsIndex);
           }
         } catch (reconErr) {
