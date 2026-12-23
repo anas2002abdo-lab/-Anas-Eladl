@@ -2481,9 +2481,15 @@ export const api = {
       `/api/cargo-moves${status ? `?status=${encodeURIComponent(status)}` : ''}`,
       { cache: 'no-store' }
     ),
+  getCargoSettings: () => request<{ settings: any }>('/api/cargo-moves/settings', { cache: 'no-store' }),
+  saveCargoSettings: (settings: any) =>
+    request<{ ok: boolean; settings: any }>('/api/cargo-moves/settings', {
+      method: 'PUT',
+      body: JSON.stringify(settings),
+    }),
   assignCargoMove: (
     id: string,
-    body: { captain_id?: string; final_vehicle?: 'tricycle' | 'quarter_truck'; final_total?: number; admin_notes?: string }
+    body: { captain_id?: string; final_vehicle?: string; final_total?: number; admin_notes?: string }
   ) =>
     request<{ ok: boolean; cargo_move: any }>(`/api/cargo-moves/${encodeURIComponent(id)}/assign`, {
       method: 'PATCH',

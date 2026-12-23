@@ -16,7 +16,8 @@ ensureCommissionSchema();
 initHomeServicesTables();
 
 const total = (db.prepare('SELECT COUNT(*) c FROM home_services_catalog').get() as any).c;
-assert(total === 134, `catalog has 134 services after removing taxi only (got ${total})`);
+assert(total === 135, `catalog has 135 services incl cargo workers (got ${total})`);
+assert(!!db.prepare("SELECT id FROM home_services_catalog WHERE id='hsvc_cargo_loading_unloading' AND name_ar='عمال تحميل وتنزيل'").get(), 'cargo workers service seeded');
 const cars = db.prepare("SELECT name_ar, is_active FROM home_service_categories WHERE slug='cars_motorcycles'").get() as any;
 assert(Number(cars.is_active) === 1, 'cars section visible as أنس edited it');
 assert(cars.name_ar === 'صيانة السيارات', 'cars section named صيانة السيارات per أنس');
@@ -96,28 +97,28 @@ assert(r.status === 201, `fixed provider registers without location (${JSON.stri
 // أنس controls visibility himself from admin via is_active.
 r = await call('GET', '/api/home-services/catalog', { query: { lat: '31.181', lng: '31.931' } });
 const visible = r.payload.sections.flatMap((s: any) => s.services);
-assert(visible.length === 134, `all active services show even without providers (got ${visible.length})`);
+assert(visible.length === 135, `all active services show even without providers (got ${visible.length})`);
 assert(visible.some((x: any) => x.providers_count === 0), 'service without provider still visible');
 assert(visible.find((x: any) => x.id === svc.id).providers_count === 2, 'provider count in catalog');
 // Provider-registration catalog: flat services list (merchant app reads it;
 // missing it showed «قائمة الخدمات مش متاحة» in تسجيل صنايعي).
 r = await call('GET', '/api/home-services/catalog/all');
-assert(r.payload.sections.length === 11, `registration sections listed (got ${r.payload.sections.length})`);
-assert(Array.isArray(r.payload.services) && r.payload.services.length === 134,
+assert(r.payload.sections.length === 12, `registration sections listed (got ${r.payload.sections.length})`);
+assert(Array.isArray(r.payload.services) && r.payload.services.length === 135,
   `registration flat services listed (got ${r.payload.services?.length})`);
 assert(r.payload.services.every((x: any) => x.id && x.section_id && x.name_ar),
   'registration services carry id/section/name for the picker');
 // Admin catalog lists (the web admin calls these; missing GETs showed 0/0).
 r = await call('GET', '/api/admin/home-services/catalog/sections', { auth: { id: 'admin1', role: 'super_admin', fullName: 'أنس' } });
-assert(r.payload.sections.length === 11, `admin sections listed (got ${r.payload.sections.length})`);
+assert(r.payload.sections.length === 12, `admin sections listed (got ${r.payload.sections.length})`);
 r = await call('GET', '/api/admin/home-services/catalog/services', { auth: { id: 'admin1', role: 'super_admin', fullName: 'أنس' } });
-assert(r.payload.services.length === 134, `admin services listed (got ${r.payload.services.length})`);
+assert(r.payload.services.length === 135, `admin services listed (got ${r.payload.services.length})`);
 // Admin hiding a service still removes it from the customer catalog.
 const noProv = visible.find((x: any) => x.providers_count === 0);
 db.prepare('UPDATE home_services_catalog SET is_active = 0 WHERE id = ?').run(noProv.id);
 r = await call('GET', '/api/home-services/catalog', { query: { lat: '31.181', lng: '31.931' } });
 const afterHide = r.payload.sections.flatMap((s: any) => s.services);
-assert(afterHide.length === 133 && !afterHide.some((x: any) => x.id === noProv.id), 'admin-hidden service disappears');
+assert(afterHide.length === 134 && !afterHide.some((x: any) => x.id === noProv.id), 'admin-hidden service disappears');
 db.prepare('UPDATE home_services_catalog SET is_active = 1 WHERE id = ?').run(noProv.id);
 
 // Providers sorted nearest first, mode + warranty visible.

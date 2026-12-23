@@ -18,8 +18,10 @@ import {
   notifyCaptainTaskWhatsApp,
 } from './whatsappService.ts';
 
-export type CargoVehicleChoice = 'tricycle' | 'quarter_truck' | 'help_me_choose';
-export type CargoVehicleFinal = 'tricycle' | 'quarter_truck';
+export type CargoVehicleChoice = string;
+export type CargoVehicleFinal = string;
+export const CARGO_WORKERS_SERVICE_ID = 'hsvc_cargo_loading_unloading';
+export const CARGO_OFFER_TIMEOUT_SEC = 90;
 export type CargoScheduleType = 'immediate' | 'scheduled';
 export type CargoMoveStatus =
   | 'pending'
@@ -44,8 +46,6 @@ export interface CargoMovingDeps {
   getClientIp?: (req: Request) => string;
 }
 
-const VALID_VEHICLE_CHOICES = new Set<string>(['tricycle', 'quarter_truck', 'help_me_choose']);
-const VALID_FINAL_VEHICLES = new Set<string>(['tricycle', 'quarter_truck']);
 const VALID_STATUSES = new Set<string>([
   'pending',
   'captain_assigned',
@@ -60,37 +60,63 @@ const ALLOWED_IMAGE_MIME_RE = /^data:(image\/(?:jpeg|jpg|png|webp));base64,([A-Z
 const MAX_PHOTO_BYTES = 5 * 1024 * 1024; // 5 MB per photo
 const MAX_PHOTOS_PER_REQUEST = 5;
 
-const CARGO_PRICING_CONFIG: Record<
-  CargoVehicleFinal,
-  {
-    name_ar: string;
-    subtitle_ar: string;
-    capacity_ar: string;
-    base_fare: number;
-    per_km: number;
-    min_fare: number;
-    worker_fee: number;
-  }
-> = {
-  tricycle: {
-    name_ar: 'تروسيكل',
-    subtitle_ar: 'مناسب للأغراض المتوسطة والكراتين والأجهزة الصغيرة',
-    capacity_ar: 'حتى ~450 كجم · كراتين / غسالة / بوتاجاز / مكتب صغير',
-    base_fare: 55,
-    per_km: 10,
-    min_fare: 70,
-    worker_fee: 75,
-  },
-  quarter_truck: {
-    name_ar: 'ربع نقل',
-    subtitle_ar: 'مناسب للأثاث الكامل والأجهزة الكبيرة والحمولات الثقيلة',
-    capacity_ar: 'حتى ~1500 كجم · غرف نوم / أنتريه / ثلاجة كبيرة / نقل عفش',
-    base_fare: 140,
-    per_km: 18,
-    min_fare: 170,
-    worker_fee: 90,
-  },
+export interface CargoVehicleSetting {
+  id: string; name_ar: string; subtitle_ar: string; capacity_ar: string;
+  captain_vehicle_type: string; base_fare: number; per_km: number;
+  min_fare: number; worker_fee: number; is_active: boolean; sort_order: number;
+}
+export interface CargoSettings { vehicles: CargoVehicleSetting[]; worker_service_id: string; }
+const DEFAULT_CARGO_SETTINGS: CargoSettings = {
+  worker_service_id: CARGO_WORKERS_SERVICE_ID,
+  vehicles: [
+    { id:'tricycle', name_ar:'تروسيكل', subtitle_ar:'مناسب للأغراض المتوسطة والكراتين والأجهزة الصغيرة', capacity_ar:'حتى ~450 كجم · كراتين / غسالة / بوتاجاز / مكتب صغير', captain_vehicle_type:'tricycle', base_fare:55, per_km:10, min_fare:70, worker_fee:75, is_active:true, sort_order:1 },
+    { id:'quarter_truck', name_ar:'ربع نقل', subtitle_ar:'مناسب للأثاث الكامل والأجهزة الكبيرة والحمولات الثقيلة', capacity_ar:'حتى ~1500 كجم · غرف نوم / أنتريه / ثلاجة كبيرة / نقل عفش', captain_vehicle_type:'quarter_truck', base_fare:140, per_km:18, min_fare:170, worker_fee:90, is_active:true, sort_order:2 },
+  ],
 };
+function ensureCargoSettingsTable(): void {
+  db.exec("CREATE TABLE IF NOT EXISTS home_services_settings (key TEXT PRIMARY KEY, value TEXT NOT NULL DEFAULT '')");
+}
+function normalizeCargoSettings(raw: unknown): CargoSettings {
+  const obj = raw && typeof raw === 'object' ? raw as Record<string, unknown> : {};
+  const rows = Array.isArray(obj.vehicles) ? obj.vehicles : [];
+  const seen = new Set<string>(); const vehicles: CargoVehicleSetting[] = [];
+  for (const item of rows) {
+    if (!item || typeof item !== 'object') continue;
+    const r = item as Record<string, unknown>;
+    const id = String(r.id || '').trim().toLowerCase().replace(/[^a-z0-9_-]/g,'_').slice(0,60);
+    const name = String(r.name_ar || '').trim().slice(0,80);
+    if (!id || !name || seen.has(id) || id === 'help_me_choose') continue;
+    seen.add(id);
+    const num=(v:unknown,d:number)=>{const n=Number(v);return Number.isFinite(n)&&n>=0?Math.round(n*100)/100:d;};
+    vehicles.push({ id, name_ar:name, subtitle_ar:String(r.subtitle_ar||'').trim().slice(0,180),
+      capacity_ar:String(r.capacity_ar||'').trim().slice(0,180),
+      captain_vehicle_type:String(r.captain_vehicle_type||id).trim().slice(0,60)||id,
+      base_fare:num(r.base_fare,0), per_km:num(r.per_km,0), min_fare:num(r.min_fare,0),
+      worker_fee:num(r.worker_fee,0), is_active:r.is_active!==false && r.is_active!==0,
+      sort_order:Number.isFinite(Number(r.sort_order))?Number(r.sort_order):vehicles.length+1 });
+  }
+  return { vehicles: vehicles.length?vehicles.sort((a,b)=>a.sort_order-b.sort_order):structuredClone(DEFAULT_CARGO_SETTINGS.vehicles),
+    worker_service_id:String(obj.worker_service_id||CARGO_WORKERS_SERVICE_ID).trim()||CARGO_WORKERS_SERVICE_ID };
+}
+export function getCargoSettings(): CargoSettings {
+  try { ensureCargoSettingsTable();
+    const row=db.prepare("SELECT value FROM home_services_settings WHERE key='cargo_settings_v1'").get() as {value?:string}|undefined;
+    if(row?.value) return normalizeCargoSettings(JSON.parse(row.value));
+  } catch {}
+  return structuredClone(DEFAULT_CARGO_SETTINGS);
+}
+export function saveCargoSettings(raw: unknown): CargoSettings {
+  const next=normalizeCargoSettings(raw);
+  if(!next.vehicles.some(v=>v.is_active)) throw new Error('لازم عربية واحدة مفعلة على الأقل في إعدادات نقل الأغراض');
+  ensureCargoSettingsTable();
+  db.prepare("INSERT INTO home_services_settings (key,value) VALUES ('cargo_settings_v1',?) ON CONFLICT(key) DO UPDATE SET value=excluded.value").run(JSON.stringify(next));
+  return next;
+}
+export function activeCargoVehicles(): CargoVehicleSetting[] { return getCargoSettings().vehicles.filter(v=>v.is_active); }
+function cargoVehicleById(id: unknown, activeOnly=false): CargoVehicleSetting|null {
+  const key=String(id||'').trim();
+  return getCargoSettings().vehicles.find(v=>v.id===key && (!activeOnly||v.is_active))||null;
+}
 
 export function initCargoMovingSchema(): void {
   db.exec(`
@@ -155,6 +181,19 @@ export function initCargoMovingSchema(): void {
     CREATE INDEX IF NOT EXISTS idx_cargo_moves_captain ON cargo_move_requests(captain_id, status);
     CREATE INDEX IF NOT EXISTS idx_cargo_moves_status ON cargo_move_requests(status, created_at DESC);
   `);
+  const cols = new Set((db.prepare('PRAGMA table_info(cargo_move_requests)').all() as Array<{name:string}>).map(c=>c.name));
+  const add=(name:string,ddl:string)=>{ if(!cols.has(name)) db.exec(`ALTER TABLE cargo_move_requests ADD COLUMN ${ddl}`); };
+  add('offered_captain_id','offered_captain_id TEXT');
+  add('offered_captain_name','offered_captain_name TEXT');
+  add('offer_expires_at','offer_expires_at TEXT');
+  add('rejected_captain_ids_json',"rejected_captain_ids_json TEXT NOT NULL DEFAULT '[]'");
+  add('captain_accepted_at','captain_accepted_at TEXT');
+  add('workers_json',"workers_json TEXT NOT NULL DEFAULT '[]'");
+  add('workers_service_id','workers_service_id TEXT');
+  add('workers_dispatch_at','workers_dispatch_at TEXT');
+  add('workers_notified_at','workers_notified_at TEXT');
+  add('items_json',"items_json TEXT NOT NULL DEFAULT '[]'");
+  ensureCargoSettingsTable();
 }
 
 function haversineKm(lat1: number, lng1: number, lat2: number, lng2: number): number {
@@ -217,92 +256,43 @@ export interface VehicleFareBreakdown {
 }
 
 export function calculateVehicleBreakdown(
-  vehicle: CargoVehicleFinal,
-  distanceKm: number,
-  needsWorkers: boolean,
-  workersCount: number
+  vehicle: CargoVehicleFinal, distanceKm: number, needsWorkers: boolean, workersCount: number
 ): VehicleFareBreakdown {
-  const cfg = CARGO_PRICING_CONFIG[vehicle];
-  const safeWorkers = needsWorkers ? Math.min(4, Math.max(1, Math.round(workersCount || 1))) : 0;
+  const cfg = cargoVehicleById(vehicle) || DEFAULT_CARGO_SETTINGS.vehicles[0];
+  const safeWorkers = needsWorkers ? Math.min(10, Math.max(1, Math.round(workersCount || 1))) : 0;
   const distanceFare = Math.round(distanceKm * cfg.per_km);
   const tripSubtotal = Math.max(cfg.min_fare, cfg.base_fare + distanceFare);
   const workersFare = safeWorkers * cfg.worker_fee;
-  const totalFare = tripSubtotal + workersFare;
-  return {
-    vehicle_type: vehicle,
-    name_ar: cfg.name_ar,
-    subtitle_ar: cfg.subtitle_ar,
-    capacity_ar: cfg.capacity_ar,
-    distance_km: distanceKm,
-    base_fare: cfg.base_fare,
-    distance_fare: Math.max(0, tripSubtotal - cfg.base_fare),
-    workers_count: safeWorkers,
-    worker_unit_fee: cfg.worker_fee,
-    workers_fare: workersFare,
-    total_fare: totalFare,
-  };
+  return { vehicle_type:cfg.id, name_ar:cfg.name_ar, subtitle_ar:cfg.subtitle_ar, capacity_ar:cfg.capacity_ar,
+    distance_km:distanceKm, base_fare:cfg.base_fare, distance_fare:Math.max(0,tripSubtotal-cfg.base_fare),
+    workers_count:safeWorkers, worker_unit_fee:cfg.worker_fee, workers_fare:workersFare,
+    total_fare:tripSubtotal+workersFare };
 }
-
 export function estimateCargoMovePricing(input: {
-  vehicle_choice?: unknown;
-  recommended_vehicle?: unknown;
-  pickup_lat?: unknown;
-  pickup_lng?: unknown;
-  dropoff_lat?: unknown;
-  dropoff_lng?: unknown;
-  zone_id?: unknown;
-  needs_workers?: unknown;
-  workers_count?: unknown;
-  schedule_type?: unknown;
+  vehicle_choice?: unknown; recommended_vehicle?: unknown; pickup_lat?: unknown; pickup_lng?: unknown;
+  dropoff_lat?: unknown; dropoff_lng?: unknown; zone_id?: unknown; needs_workers?: unknown;
+  workers_count?: unknown; schedule_type?: unknown;
 }) {
-  const rawChoice = String(input.vehicle_choice || 'tricycle').trim();
-  const vehicleChoice: CargoVehicleChoice = VALID_VEHICLE_CHOICES.has(rawChoice)
-    ? (rawChoice as CargoVehicleChoice)
-    : 'tricycle';
-  const rawRec = String(input.recommended_vehicle || '').trim();
-  const recommendedVehicle: CargoVehicleFinal | null = VALID_FINAL_VEHICLES.has(rawRec)
-    ? (rawRec as CargoVehicleFinal)
-    : null;
-  const needsWorkers = Boolean(input.needs_workers);
-  const workersCount = needsWorkers ? Math.min(4, Math.max(1, Number(input.workers_count) || 1)) : 0;
-  const scheduleType: CargoScheduleType = String(input.schedule_type) === 'scheduled' ? 'scheduled' : 'immediate';
-
-  const { distance_km, is_estimated_by_zone } = resolveDistanceKm(input);
-
-  const tricycle = calculateVehicleBreakdown('tricycle', distance_km, needsWorkers, workersCount);
-  const quarterTruck = calculateVehicleBreakdown('quarter_truck', distance_km, needsWorkers, workersCount);
-
-  const effectiveVehicle: CargoVehicleFinal | null =
-    vehicleChoice === 'tricycle'
-      ? 'tricycle'
-      : vehicleChoice === 'quarter_truck'
-      ? 'quarter_truck'
-      : recommendedVehicle;
-
-  const selectedBreakdown =
-    effectiveVehicle === 'quarter_truck'
-      ? quarterTruck
-      : effectiveVehicle === 'tricycle'
-      ? tricycle
-      : null;
-
-  return {
-    vehicle_choice: vehicleChoice,
-    effective_vehicle: effectiveVehicle,
-    distance_km,
-    is_estimated_by_zone,
-    needs_workers: needsWorkers,
-    workers_count: workersCount,
-    schedule_type: scheduleType,
-    selected: selectedBreakdown,
-    estimated_total: selectedBreakdown ? selectedBreakdown.total_fare : tricycle.total_fare,
-    estimated_min_total: tricycle.total_fare,
-    estimated_max_total: quarterTruck.total_fare,
-    options: {
-      tricycle,
-      quarter_truck: quarterTruck,
-    },
-  };
+  const settings=getCargoSettings(); const active=settings.vehicles.filter(v=>v.is_active);
+  const rawChoice=String(input.vehicle_choice||active[0]?.id||'tricycle').trim();
+  const vehicleChoice=rawChoice==='help_me_choose'||active.some(v=>v.id===rawChoice)?rawChoice:(active[0]?.id||'tricycle');
+  const rawRec=String(input.recommended_vehicle||'').trim();
+  const recommendedVehicle=active.some(v=>v.id===rawRec)?rawRec:null;
+  const needsWorkers=Boolean(input.needs_workers);
+  const workersCount=needsWorkers?Math.min(10,Math.max(1,Number(input.workers_count)||1)):0;
+  const scheduleType:CargoScheduleType=String(input.schedule_type)==='scheduled'?'scheduled':'immediate';
+  const {distance_km,is_estimated_by_zone}=resolveDistanceKm(input);
+  const options:Record<string,VehicleFareBreakdown>={};
+  for(const v of active) options[v.id]=calculateVehicleBreakdown(v.id,distance_km,needsWorkers,workersCount);
+  const effectiveVehicle=vehicleChoice!=='help_me_choose'?vehicleChoice:recommendedVehicle;
+  const selected=effectiveVehicle?options[effectiveVehicle]||null:null;
+  const totals=Object.values(options).map(o=>o.total_fare);
+  return { vehicle_choice:vehicleChoice, effective_vehicle:effectiveVehicle, distance_km, is_estimated_by_zone,
+    needs_workers:needsWorkers, workers_count:workersCount, schedule_type:scheduleType, selected,
+    estimated_total:selected?selected.total_fare:(totals[0]||0),
+    estimated_min_total:totals.length?Math.min(...totals):0,
+    estimated_max_total:totals.length?Math.max(...totals):0,
+    options, vehicles:active, worker_service_id:settings.worker_service_id };
 }
 
 function validateAndPersistCargoPhotos(rawPhotos: unknown): string[] {
@@ -478,14 +468,14 @@ async function recommendCargoVehicleWithGemini(params: {
   const recommended: CargoVehicleFinal =
     parsed.recommended_vehicle === 'quarter_truck' ? 'quarter_truck' : 'tricycle';
   const workersCount = parsed.suggested_needs_workers
-    ? Math.min(4, Math.max(1, Number(parsed.suggested_workers_count) || 1))
+    ? Math.min(10, Math.max(1, Number(parsed.suggested_workers_count) || 1))
     : 0;
 
   return {
     recommended_vehicle: recommended,
-    recommended_vehicle_ar: CARGO_PRICING_CONFIG[recommended].name_ar,
+    recommended_vehicle_ar: cargoVehicleById(recommended)?.name_ar || recommended,
     confidence: parsed.confidence || 'medium',
-    reason_ar: String(parsed.reason_ar || '').trim() || `نرشح لك ${CARGO_PRICING_CONFIG[recommended].name_ar} بناءً على الأغراض الموضحة.`,
+    reason_ar: String(parsed.reason_ar || '').trim() || `نرشح لك ${cargoVehicleById(recommended)?.name_ar || recommended} بناءً على الأغراض الموضحة.`,
     suggested_needs_workers: Boolean(parsed.suggested_needs_workers),
     suggested_workers_count: workersCount,
     tips_ar: String(parsed.tips_ar || '').trim(),
@@ -511,6 +501,9 @@ function serializeCargoMoveRow(row: Record<string, unknown>, options: { includeO
     }
   }
 
+  const parseArr=(v:unknown)=>{try{const x=JSON.parse(String(v||'[]'));return Array.isArray(x)?x:[];}catch{return[];}};
+  const workers=parseArr(row.workers_json);
+  const items=parseArr(row.items_json);
   const finalVehicle = row.final_vehicle ? String(row.final_vehicle) : null;
   const recommendedVehicle = row.recommended_vehicle ? String(row.recommended_vehicle) : null;
   const vehicleChoice = String(row.vehicle_choice || 'tricycle');
@@ -525,20 +518,8 @@ function serializeCargoMoveRow(row: Record<string, unknown>, options: { includeO
     vehicle_choice: vehicleChoice,
     recommended_vehicle: recommendedVehicle,
     final_vehicle: finalVehicle,
-    vehicle_label_ar:
-      finalVehicle === 'quarter_truck'
-        ? 'ربع نقل'
-        : finalVehicle === 'tricycle'
-        ? 'تروسيكل'
-        : vehicleChoice === 'quarter_truck'
-        ? 'ربع نقل'
-        : vehicleChoice === 'tricycle'
-        ? 'تروسيكل'
-        : recommendedVehicle === 'quarter_truck'
-        ? 'ساعدني أختار (مقترح: ربع نقل)'
-        : recommendedVehicle === 'tricycle'
-        ? 'ساعدني أختار (مقترح: تروسيكل)'
-        : 'ساعدني أختار',
+    vehicle_label_ar: cargoVehicleById(finalVehicle||vehicleChoice)?.name_ar ||
+      (recommendedVehicle ? `ساعدني أختار (مقترح: ${cargoVehicleById(recommendedVehicle)?.name_ar||recommendedVehicle})` : 'ساعدني أختار'),
     ai_recommendation: aiRecommendation,
     pickup_address: row.pickup_address,
     pickup_lat: row.pickup_lat,
@@ -548,6 +529,13 @@ function serializeCargoMoveRow(row: Record<string, unknown>, options: { includeO
     dropoff_lng: row.dropoff_lng,
     distance_km: Number(row.distance_km || 0),
     items_description: row.items_description || '',
+    items,
+    workers,
+    workers_service_id: row.workers_service_id || null,
+    workers_dispatch_at: row.workers_dispatch_at || null,
+    workers_notified_at: row.workers_notified_at || null,
+    workers_accepted_count: workers.filter((w:any)=>w.status==='accepted'||w.status==='arrived').length,
+    workers_arrived_count: workers.filter((w:any)=>w.status==='arrived').length,
     photos,
     needs_workers: Boolean(row.needs_workers),
     workers_count: Number(row.workers_count || 0),
@@ -566,6 +554,10 @@ function serializeCargoMoveRow(row: Record<string, unknown>, options: { includeO
     captain_name: row.captain_name || null,
     captain_phone: row.captain_phone || null,
     captain_vehicle_plate: row.captain_vehicle_plate || null,
+    offered_captain_id: row.offered_captain_id || null,
+    offered_captain_name: row.offered_captain_name || null,
+    offer_expires_at: row.offer_expires_at || null,
+    captain_accepted_at: row.captain_accepted_at || null,
     captain_lat: row.captain_lat != null ? Number(row.captain_lat) : null,
     captain_lng: row.captain_lng != null ? Number(row.captain_lng) : null,
     customer_confirmed_at: row.customer_confirmed_at || null,
@@ -586,6 +578,7 @@ function serializeCargoMoveRow(row: Record<string, unknown>, options: { includeO
 
 export interface CargoAutoAssignResult {
   assigned: boolean;
+  offered?: boolean;
   captain_id: string | null;
   captain_name: string | null;
   reason_ar: string;
@@ -621,8 +614,76 @@ function notifyCargoAdmin(
   });
 }
 
+
+export interface CargoWorkerAssignment { provider_id:string; name:string; phone:string; avatar_url:string; rating_avg:number; rating_count:number; status:'invited'|'accepted'|'arrived'|'declined'; invited_at:string; responded_at?:string|null; arrived_at?:string|null; }
+function parseWorkers(row:Record<string,unknown>):CargoWorkerAssignment[]{try{const x=JSON.parse(String(row.workers_json||'[]'));return Array.isArray(x)?x:[];}catch{return[];}}
+function saveWorkers(moveId:string,workers:CargoWorkerAssignment[],notified=false){
+  db.prepare(`UPDATE cargo_move_requests SET workers_json=?, workers_notified_at=CASE WHEN ? THEN COALESCE(workers_notified_at,datetime('now')) ELSE workers_notified_at END, updated_at=datetime('now') WHERE id=?`).run(JSON.stringify(workers),notified?1:0,moveId);
+}
+function workerCandidates(row:Record<string,unknown>,exclude:Set<string>){
+  const serviceId=String(row.workers_service_id||getCargoSettings().worker_service_id);
+  let rows:Array<Record<string,any>>=[];
+  try{rows=db.prepare(`SELECT p.* FROM service_providers p JOIN service_provider_services s ON s.provider_id=p.id
+    WHERE s.service_id=? AND p.approval_status='approved' AND COALESCE(p.is_available,1)=1`).all(serviceId) as Array<Record<string,any>>;}catch{return[];}
+  const lat=Number(row.pickup_lat),lng=Number(row.pickup_lng);
+  return rows.filter(r=>!exclude.has(String(r.id))).sort((a,b)=>{
+    const d=(r:any)=>Number.isFinite(lat)&&Number.isFinite(lng)&&r.lat!=null&&r.lng!=null?haversineKm(lat,lng,Number(r.lat),Number(r.lng)):1e9;
+    return d(a)-d(b)||Number(b.rating_avg||0)-Number(a.rating_avg||0);
+  });
+}
+/** Invite exactly the number of workers the customer asked for. A decline
+ * invites the next provider of the configured services-section job. */
+export function dispatchCargoWorkers(moveId:string,deps:CargoMovingDeps={},force=false):number{
+  initCargoMovingSchema();
+  const row=db.prepare('SELECT * FROM cargo_move_requests WHERE id=?').get(moveId) as Record<string,unknown>|undefined;
+  if(!row||!row.needs_workers||Number(row.workers_count||0)<1||['delivered','cancelled'].includes(String(row.status)))return 0;
+  const due=row.workers_dispatch_at?Date.parse(String(row.workers_dispatch_at)):NaN;
+  if(!force&&Number.isFinite(due)&&due>Date.now())return 0;
+  const needed=Number(row.workers_count); let workers=parseWorkers(row);
+  const active=workers.filter(w=>['invited','accepted','arrived'].includes(w.status));
+  if(active.length>=needed)return 0;
+  const exclude=new Set(workers.map(w=>w.provider_id));
+  // A provider already committed to another active cargo job is not invited twice.
+  try{const busy=db.prepare(`SELECT workers_json FROM cargo_move_requests WHERE id<>? AND status NOT IN ('delivered','cancelled')`).all(moveId) as Array<{workers_json:string}>;
+    for(const b of busy){try{for(const w of JSON.parse(b.workers_json||'[]'))if(['invited','accepted','arrived'].includes(w.status))exclude.add(String(w.provider_id));}catch{}}}catch{}
+  const candidates=workerCandidates(row,exclude); let invited=0;
+  for(const c of candidates){
+    if(active.length+invited>=needed)break;
+    const w:CargoWorkerAssignment={provider_id:String(c.id),name:String(c.display_name_ar||c.full_name||'عامل تحميل وتنزيل'),phone:String(c.phone||''),avatar_url:String(c.avatar_url||''),rating_avg:Number(c.rating_avg||0),rating_count:Number(c.rating_count||0),status:'invited',invited_at:new Date().toISOString(),responded_at:null,arrived_at:null};
+    workers.push(w);invited++;
+    deps.broadcastToRooms?.([`merchant:${w.provider_id}`,`service_provider:${w.provider_id}`],{type:'cargo:worker_invited',cargo_move:serializeCargoMoveRow({...row,workers_json:JSON.stringify(workers)})});
+    deps.enqueueSystemPushNotification?.({targetApp:'merchant',recipientId:w.provider_id,titleAr:`مهمة تحميل وتنزيل ${row.request_number}`,bodyAr:`${row.pickup_address} ← ${row.dropoff_address} — اضغط للقبول أو الرفض`,category:'operational',extraData:{deep_link:'cargo_worker',cargo_move_id:moveId}});
+  }
+  if(invited)saveWorkers(moveId,workers,true);
+  if(active.length+invited<needed){
+    notifyCargoAdmin(deps,{...row,workers_json:JSON.stringify(workers)},`عمال طلب النقل ${row.request_number} لسه ما اكتملوش`,`المطلوب ${needed} عامل، والمدعوين/المقبولين ${active.length+invited} — مفيش مقدمين خدمة تحميل وتنزيل متاحين كفاية دلوقتي`,'alert');
+  }
+  return invited;
+}
+export function respondCargoWorker(moveId:string,providerId:string,action:'accept'|'decline'|'arrived',deps:CargoMovingDeps={}){
+  initCargoMovingSchema();
+  const row=db.prepare('SELECT * FROM cargo_move_requests WHERE id=?').get(moveId) as Record<string,unknown>|undefined;
+  if(!row)return{ok:false,error:'طلب النقل غير موجود'};
+  let workers=parseWorkers(row); const w=workers.find(x=>x.provider_id===providerId);
+  if(!w)return{ok:false,error:'الدعوة دي مش موجهة ليك'};
+  if(action==='accept'){if(w.status==='declined')return{ok:false,error:'الدعوة اترفضت قبل كده'};w.status=w.status==='arrived'?'arrived':'accepted';w.responded_at=new Date().toISOString();}
+  if(action==='decline'){w.status='declined';w.responded_at=new Date().toISOString();}
+  if(action==='arrived'){if(w.status!=='accepted'&&w.status!=='arrived')return{ok:false,error:'اقبل المهمة الأول قبل تأكيد الوصول'};w.status='arrived';w.arrived_at=new Date().toISOString();}
+  saveWorkers(moveId,workers);
+  const updated=db.prepare('SELECT * FROM cargo_move_requests WHERE id=?').get(moveId) as Record<string,unknown>;
+  const rooms=['admin:all']; if(updated.customer_id)rooms.push(`customer:${updated.customer_id}`); if(updated.captain_id)rooms.push(`captain:${updated.captain_id}`); if(updated.offered_captain_id)rooms.push(`captain:${updated.offered_captain_id}`);
+  deps.broadcastToRooms?.(rooms,{type:'cargo:updated',cargo_move:serializeCargoMoveRow(updated)});
+  if(action==='decline')dispatchCargoWorkers(moveId,deps,true);
+  return{ok:true,cargo_move:serializeCargoMoveRow(db.prepare('SELECT * FROM cargo_move_requests WHERE id=?').get(moveId) as Record<string,unknown>)};
+}
+function workersReady(row:Record<string,unknown>,arrived=false):boolean{
+  if(!row.needs_workers||Number(row.workers_count||0)<1)return true;
+  const workers=parseWorkers(row); const n=workers.filter(w=>arrived?w.status==='arrived':(w.status==='accepted'||w.status==='arrived')).length;
+  return n>=Number(row.workers_count);
+}
+
 /**
- * Auto-assign a pending cargo move to the best available cargo captain
+ * Offer a pending cargo move to the best available cargo captain
  * (approved, available, authorized for cargo, exact vehicle match, not
  * already on an active cargo move, financially eligible — the same
  * eligibility engine as product orders, nearest first), and always keep
@@ -631,235 +692,101 @@ function notifyCargoAdmin(
  * available afterwards to reassign or unassign.
  */
 export function autoAssignCargoMove(
-  moveId: string,
-  deps: CargoMovingDeps = {},
-  options: { notifyAdminOnFailure?: boolean } = {}
+  moveId: string, deps: CargoMovingDeps = {}, options: { notifyAdminOnFailure?: boolean } = {}
 ): CargoAutoAssignResult {
   initCargoMovingSchema();
-  const fail = (reason_ar: string, excluded: CargoAutoAssignResult['excluded'] = []): CargoAutoAssignResult => {
-    const row = db.prepare('SELECT * FROM cargo_move_requests WHERE id = ?').get(moveId) as
-      | Record<string, unknown>
-      | undefined;
-    if (row && options.notifyAdminOnFailure !== false) {
-      notifyCargoAdmin(
-        deps,
-        row,
-        `طلب نقل أغراض ${row.request_number} لسه من غير كابتن`,
-        reason_ar,
-        'alert'
-      );
-    }
-    return { assigned: false, captain_id: null, captain_name: null, reason_ar, excluded };
+  const fail=(reason_ar:string,excluded:CargoAutoAssignResult['excluded']=[]):CargoAutoAssignResult=>{
+    const row=db.prepare('SELECT * FROM cargo_move_requests WHERE id=?').get(moveId) as Record<string,unknown>|undefined;
+    if(row&&options.notifyAdminOnFailure!==false)notifyCargoAdmin(deps,row,`طلب نقل أغراض ${row.request_number} لسه من غير سواق`,reason_ar,'alert');
+    return{assigned:false,offered:false,captain_id:null,captain_name:null,reason_ar,excluded};
   };
-
-  const row = db.prepare('SELECT * FROM cargo_move_requests WHERE id = ?').get(moveId) as
-    | Record<string, unknown>
-    | undefined;
-  if (!row) return { assigned: false, captain_id: null, captain_name: null, reason_ar: 'طلب النقل غير موجود', excluded: [] };
-  if (String(row.status) !== 'pending' || row.captain_id) {
-    return {
-      assigned: Boolean(row.captain_id),
-      captain_id: row.captain_id ? String(row.captain_id) : null,
-      captain_name: row.captain_name ? String(row.captain_name) : null,
-      reason_ar: 'الطلب مش في انتظار إسناد',
-      excluded: [],
-    };
-  }
-  if (String(row.admin_notes || '').includes(CARGO_AUTO_ASSIGN_OFF_MARKER)) {
-    return { assigned: false, captain_id: null, captain_name: null, reason_ar: 'الإدارة وقفت الإسناد التلقائي للطلب ده', excluded: [] };
-  }
-
-  if (String(row.schedule_type || 'immediate') === 'scheduled') {
-    const dueAt = Date.parse(String(row.scheduled_at || ''));
-    if (Number.isFinite(dueAt) && dueAt - Date.now() > CARGO_AUTO_ASSIGN_LEAD_MS) {
-      return fail('طلب مجدول لموعد لاحق، هيتسند تلقائيًا قبل معاده بساعة والإدارة عندها علم بيه من دلوقتي');
-    }
-  }
-
-  const neededVehicle = (VALID_FINAL_VEHICLES.has(String(row.final_vehicle || ''))
-    ? String(row.final_vehicle)
-    : VALID_FINAL_VEHICLES.has(String(row.recommended_vehicle || ''))
-    ? String(row.recommended_vehicle)
-    : null) as CargoVehicleFinal | null;
-  if (!neededVehicle) {
-    return fail('العميل اختار «ساعدني أختار» من غير ترشيح عربية، فالطلب مستني الإدارة تحدد العربية وتسنده');
-  }
-
-  const pickupLat = Number(row.pickup_lat);
-  const pickupLng = Number(row.pickup_lng);
-  const dispatch = runSmartDispatch({
-    service_type: 'cargo',
-    required_vehicle: neededVehicle,
-    pickup_lat: Number.isFinite(pickupLat) && pickupLat !== 0 ? pickupLat : 31.15,
-    pickup_lng: Number.isFinite(pickupLng) && pickupLng !== 0 ? pickupLng : 31.93,
-    prefer_nearest: true,
-  });
-
-  // A captain already carrying an active cargo move must not take another.
-  const busyCargoIds = new Set(
-    (
-      db
-        .prepare(
-          `SELECT DISTINCT captain_id FROM cargo_move_requests
-           WHERE captain_id IS NOT NULL
-             AND status IN ('captain_assigned', 'driver_on_the_way', 'loading', 'in_transit')`
-        )
-        .all() as Array<{ captain_id: string }>
-    ).map((r) => String(r.captain_id))
-  );
-  const winner =
-    dispatch.candidates.find((c) => !busyCargoIds.has(String(c.captain_id))) || null;
-  const excluded = [...dispatch.excluded];
-  for (const c of dispatch.candidates) {
-    if (busyCargoIds.has(String(c.captain_id))) {
-      excluded.push({
-        captain_id: String(c.captain_id),
-        captain_name: c.full_name,
-        code: 'busy_cargo',
-        reason: 'مشغول حاليًا في طلب نقل أغراض نشط',
-      });
-    }
-  }
-  if (!winner) {
-    const reasons = excluded.slice(0, 4).map((e) => `${e.captain_name}: ${e.reason}`).join('؛ ');
-    return fail(
-      reasons
-        ? `مفيش كابتن نقل متاح ومؤهل دلوقتي (${reasons}) — الطلب هيفضل مستني وهيتسند تلقائيًا أول ما كابتن يبقى متاح، والإدارة تقدر تسنده يدويًا`
-        : 'مفيش كباتن نقل مسجلين ومتاحين دلوقتي — الطلب هيفضل مستني وهيتسند تلقائيًا أول ما كابتن يبقى متاح، والإدارة تقدر تسنده يدويًا',
-      excluded
-    );
-  }
-
-  const cap = db
-    .prepare('SELECT id, full_name, phone, plate_number, lat, lng FROM captains WHERE id = ?')
-    .get(winner.captain_id) as
-    | { id: string; full_name: string; phone?: string | null; plate_number?: string | null; lat?: number | null; lng?: number | null }
-    | undefined;
-  if (!cap) return fail('الكابتن المختار للإسناد التلقائي مش موجود', excluded);
-
-  const calc = calculateVehicleBreakdown(
-    neededVehicle,
-    Number(row.distance_km || 3.5),
-    Boolean(row.needs_workers),
-    Number(row.workers_count || 0)
-  );
-  const updated = db
-    .prepare(
-      `UPDATE cargo_move_requests
-       SET captain_id = ?, captain_name = ?, captain_phone = ?, captain_vehicle_plate = ?,
-           captain_lat = ?, captain_lng = ?, final_vehicle = ?,
-           base_fare = ?, distance_fare = ?, workers_fare = ?,
-           estimated_total = ?, final_total = ?,
-           status = 'captain_assigned', updated_at = datetime('now')
-       WHERE id = ? AND status = 'pending' AND captain_id IS NULL
-       RETURNING *`
-    )
-    .get(
-      cap.id,
-      cap.full_name,
-      cap.phone || '',
-      cap.plate_number || '',
-      cap.lat ?? null,
-      cap.lng ?? null,
-      neededVehicle,
-      calc.base_fare,
-      calc.distance_fare,
-      calc.workers_fare,
-      calc.total_fare,
-      calc.total_fare,
-      moveId
-    ) as Record<string, unknown> | undefined;
-  if (!updated) {
-    return { assigned: false, captain_id: null, captain_name: null, reason_ar: 'الطلب اتسند أو اتغير قبل ما الإسناد التلقائي يكمل', excluded };
-  }
-
-  try {
-    recordAuditLog({
-      actor_name: 'الإسناد التلقائي',
-      actor_role: 'system',
-      action: 'CARGO_AUTO_ASSIGN',
-      entity_type: 'cargo_move_requests',
-      entity_id: moveId,
-      details: `اتسند طلب النقل ${updated.request_number} تلقائيًا للكابتن ${cap.full_name} (${neededVehicle})`,
-    });
-  } catch { /* audit must never break assignment */ }
-
-  const serializedForCustomer = serializeCargoMoveRow(updated, { includeOtp: true });
-  if (updated.customer_id) {
-    deps.broadcastToRooms?.([`customer:${updated.customer_id}`], {
-      type: 'cargo:updated',
-      cargo_move: serializedForCustomer,
-    });
-    deps.enqueueSystemPushNotification?.({
-      targetApp: 'customer',
-      recipientId: String(updated.customer_id),
-      titleAr: `تم تعيين سائق لطلب النقل ${updated.request_number}`,
-      bodyAr: `الكابتن ${cap.full_name} سيقوم بنقل أغراضك — يمكنك متابعة موقعه مباشرة من التطبيق`,
-      category: 'operational',
-      extraData: { deep_link: 'cargo_move', cargo_move_id: moveId },
-    });
-  }
-  deps.broadcastToRooms?.([`captain:${cap.id}`], {
-    type: 'cargo:assigned',
-    cargo_move: serializeCargoMoveRow(updated, { includeOtp: false }),
-  });
-  deps.enqueueSystemPushNotification?.({
-    targetApp: 'captain',
-    recipientId: cap.id,
-    titleAr: `مهمة نقل أغراض جديدة (${updated.request_number})`,
-    bodyAr: `من ${updated.pickup_address} إلى ${updated.dropoff_address} — الإجمالي ${calc.total_fare} ج.م`,
-    category: 'operational',
-    extraData: { deep_link: 'parcels', cargo_move_id: moveId },
-  });
-  notifyCaptainTaskWhatsApp({
-    captainId: cap.id,
-    eventType: 'cargo_assigned_captain',
-    referenceType: 'cargo_move',
-    referenceId: moveId,
-    referenceNumber: String(updated.request_number),
-    serviceNameAr: 'مهمة نقل أغراض مسندة إليك',
-    pickupAddress: String(updated.pickup_address || ''),
-    dropoffAddress: String(updated.dropoff_address || ''),
-    totalAmount: calc.total_fare,
-    detailsAr: String(updated.items_description || ''),
-    allowBusy: true,
-  });
-  // The admin always knows: auto-assignment never happens silently.
-  notifyCargoAdmin(
-    deps,
-    updated,
-    `اتسند طلب نقل أغراض ${updated.request_number} تلقائيًا`,
-    `الكابتن ${cap.full_name} (${neededVehicle === 'quarter_truck' ? 'ربع نقل' : 'تروسيكل'}) — من ${updated.pickup_address} إلى ${updated.dropoff_address} — الإجمالي ${calc.total_fare} ج.م`
-  );
-
-  return {
-    assigned: true,
-    captain_id: cap.id,
-    captain_name: cap.full_name,
-    reason_ar: `اتسند تلقائيًا للكابتن ${cap.full_name}`,
-    excluded,
-  };
+  const row=db.prepare('SELECT * FROM cargo_move_requests WHERE id=?').get(moveId) as Record<string,unknown>|undefined;
+  if(!row)return{assigned:false,offered:false,captain_id:null,captain_name:null,reason_ar:'طلب النقل غير موجود',excluded:[]};
+  if(row.captain_id)return{assigned:true,offered:false,captain_id:String(row.captain_id),captain_name:row.captain_name?String(row.captain_name):null,reason_ar:'السواق قبل الطلب',excluded:[]};
+  if(String(row.status)!=='pending')return{assigned:false,offered:false,captain_id:null,captain_name:null,reason_ar:'الطلب مش في انتظار سواق',excluded:[]};
+  if(row.offered_captain_id&&row.offer_expires_at&&Date.parse(String(row.offer_expires_at))>Date.now())
+    return{assigned:false,offered:true,captain_id:String(row.offered_captain_id),captain_name:row.offered_captain_name?String(row.offered_captain_name):null,reason_ar:'الطلب معروض على سواق ومستني قبوله أو رفضه',excluded:[]};
+  if(String(row.admin_notes||'').includes(CARGO_AUTO_ASSIGN_OFF_MARKER))return{assigned:false,offered:false,captain_id:null,captain_name:null,reason_ar:'الإدارة وقفت الإسناد التلقائي للطلب ده',excluded:[]};
+  // أنس: scheduled move — driver is offered immediately; only workers wait until one hour before.
+  const neededVehicleId=cargoVehicleById(row.final_vehicle,true)?.id||cargoVehicleById(row.recommended_vehicle,true)?.id||null;
+  if(!neededVehicleId)return fail('العميل اختار «ساعدني أختار» من غير ترشيح عربية، فالطلب مستني الإدارة تحدد العربية');
+  const vehicle=cargoVehicleById(neededVehicleId,true)!;
+  let rejected:string[]=[];try{rejected=JSON.parse(String(row.rejected_captain_ids_json||'[]'));}catch{}
+  const pickupLat=Number(row.pickup_lat),pickupLng=Number(row.pickup_lng);
+  const dispatch=runSmartDispatch({service_type:'cargo',required_vehicle:vehicle.captain_vehicle_type,
+    pickup_lat:Number.isFinite(pickupLat)&&pickupLat!==0?pickupLat:31.15,
+    pickup_lng:Number.isFinite(pickupLng)&&pickupLng!==0?pickupLng:31.93,prefer_nearest:true,exclude_captain_ids:rejected});
+  const busy=new Set((db.prepare(`SELECT captain_id FROM cargo_move_requests WHERE captain_id IS NOT NULL AND status IN ('captain_assigned','driver_on_the_way','loading','in_transit')
+    UNION SELECT offered_captain_id FROM cargo_move_requests WHERE offered_captain_id IS NOT NULL AND id<>? AND status='pending'`).all(moveId) as Array<{captain_id:string}>).map(r=>String(r.captain_id)));
+  const winner=dispatch.candidates.find(c=>!busy.has(String(c.captain_id)))||null;
+  const excluded=[...dispatch.excluded];
+  for(const c of dispatch.candidates)if(busy.has(String(c.captain_id)))excluded.push({captain_id:String(c.captain_id),captain_name:c.full_name,code:'busy_cargo',reason:'مشغول حاليًا في طلب نقل أغراض'});
+  if(!winner){const reasons=excluded.slice(0,4).map(e=>`${e.captain_name}: ${e.reason}`).join('؛ ');
+    return fail(reasons?`مفيش سواق نقل متاح ومؤهل دلوقتي (${reasons}) — الطلب هيتعرض تلقائيًا أول ما سواق يبقى متاح`:'مفيش سواقين نقل متاحين دلوقتي — الطلب هيتعرض تلقائيًا أول ما سواق يبقى متاح',excluded);}
+  const cap=db.prepare('SELECT id,full_name,phone,plate_number,lat,lng FROM captains WHERE id=?').get(winner.captain_id) as any;
+  if(!cap)return fail('السواق المختار مش موجود',excluded);
+  const calc=calculateVehicleBreakdown(neededVehicleId,Number(row.distance_km||3.5),Boolean(row.needs_workers),Number(row.workers_count||0));
+  const expires=new Date(Date.now()+CARGO_OFFER_TIMEOUT_SEC*1000).toISOString();
+  const updated=db.prepare(`UPDATE cargo_move_requests SET offered_captain_id=?,offered_captain_name=?,offer_expires_at=?,final_vehicle=?,
+    base_fare=?,distance_fare=?,workers_fare=?,estimated_total=?,final_total=?,updated_at=datetime('now')
+    WHERE id=? AND status='pending' AND captain_id IS NULL RETURNING *`).get(cap.id,cap.full_name,expires,neededVehicleId,calc.base_fare,calc.distance_fare,calc.workers_fare,calc.total_fare,calc.total_fare,moveId) as Record<string,unknown>|undefined;
+  if(!updated)return{assigned:false,offered:false,captain_id:null,captain_name:null,reason_ar:'الطلب اتغير قبل عرض الأوردر',excluded};
+  try{recordAuditLog({actor_name:'الإسناد التلقائي',actor_role:'system',action:'CARGO_OFFER',entity_type:'cargo_move_requests',entity_id:moveId,details:`اتعرض طلب النقل ${updated.request_number} على السواق ${cap.full_name} لمدة ${CARGO_OFFER_TIMEOUT_SEC} ثانية`});}catch{}
+  deps.broadcastToRooms?.([`captain:${cap.id}`],{type:'cargo:offered',cargo_move:serializeCargoMoveRow(updated)});
+  deps.enqueueSystemPushNotification?.({targetApp:'captain',recipientId:cap.id,titleAr:`أوردر نقل أغراض جديد (${updated.request_number})`,bodyAr:`من ${updated.pickup_address} إلى ${updated.dropoff_address} — الإجمالي ${calc.total_fare} ج.م — اقبل أو ارفض خلال دقيقة ونص`,category:'operational',extraData:{deep_link:'parcels',cargo_move_id:moveId,urgent:'1'}});
+  notifyCaptainTaskWhatsApp({captainId:cap.id,eventType:'cargo_assigned_captain',referenceType:'cargo_move',referenceId:moveId,referenceNumber:String(updated.request_number),serviceNameAr:'أوردر نقل أغراض معروض عليك',pickupAddress:String(updated.pickup_address||''),dropoffAddress:String(updated.dropoff_address||''),totalAmount:calc.total_fare,detailsAr:String(updated.items_description||''),allowBusy:true});
+  notifyCargoAdmin(deps,updated,`اتعرض طلب نقل أغراض ${updated.request_number} على سواق`,`السواق ${cap.full_name} (${vehicle.name_ar}) قدامه دقيقة ونص يقبل أو يرفض — من ${updated.pickup_address} إلى ${updated.dropoff_address}`);
+  return{assigned:false,offered:true,captain_id:cap.id,captain_name:cap.full_name,reason_ar:`اتعرض الأوردر على السواق ${cap.full_name} ومستني قبوله`,excluded};
 }
 
-/** Retry pending cargo moves oldest-first (a captain may have just come
- * available, or a scheduled move may have come due). Failure here does
- * not re-notify the admin every minute — they were told at creation. */
-export function sweepPendingCargoMoves(deps: CargoMovingDeps = {}): number {
+export function respondCargoCaptainOffer(moveId:string,captainId:string,accept:boolean,deps:CargoMovingDeps={}){
   initCargoMovingSchema();
-  const pending = db
-    .prepare(
-      `SELECT id FROM cargo_move_requests
-       WHERE status = 'pending' AND captain_id IS NULL
-       ORDER BY created_at ASC LIMIT 20`
-    )
-    .all() as Array<{ id: string }>;
-  let assigned = 0;
-  for (const row of pending) {
-    try {
-      if (autoAssignCargoMove(row.id, deps, { notifyAdminOnFailure: false }).assigned) assigned += 1;
-    } catch { /* one bad row must not stop the sweep */ }
+  const row=db.prepare('SELECT * FROM cargo_move_requests WHERE id=?').get(moveId) as Record<string,unknown>|undefined;
+  if(!row)return{ok:false,error:'طلب النقل غير موجود'};
+  if(String(row.offered_captain_id||'')!==captainId)return{ok:false,error:'الأوردر ده مش معروض عليك دلوقتي'};
+  if(row.offer_expires_at&&Date.parse(String(row.offer_expires_at))<=Date.now()){
+    expireCargoOffer(row,deps);return{ok:false,error:'مهلة قبول الأوردر خلصت واتحول لسواق تاني'};
   }
-  return assigned;
+  if(!accept){
+    let rejected:string[]=[];try{rejected=JSON.parse(String(row.rejected_captain_ids_json||'[]'));}catch{}
+    if(!rejected.includes(captainId))rejected.push(captainId);
+    db.prepare(`UPDATE cargo_move_requests SET offered_captain_id=NULL,offered_captain_name=NULL,offer_expires_at=NULL,rejected_captain_ids_json=?,updated_at=datetime('now') WHERE id=?`).run(JSON.stringify(rejected),moveId);
+    notifyCargoAdmin(deps,row,`السواق رفض أوردر النقل ${row.request_number}`,`${row.offered_captain_name||'السواق'} رفض، وهنعرضه على سواق تاني`,'alert');
+    const next=autoAssignCargoMove(moveId,deps);
+    return{ok:true,rejected:true,next_offer:next};
+  }
+  const cap=db.prepare('SELECT id,full_name,phone,plate_number,lat,lng FROM captains WHERE id=?').get(captainId) as any;
+  if(!cap)return{ok:false,error:'حساب السواق مش موجود'};
+  const updated=db.prepare(`UPDATE cargo_move_requests SET captain_id=?,captain_name=?,captain_phone=?,captain_vehicle_plate=?,captain_lat=?,captain_lng=?,
+    offered_captain_id=NULL,offered_captain_name=NULL,offer_expires_at=NULL,captain_accepted_at=datetime('now'),status='captain_assigned',updated_at=datetime('now')
+    WHERE id=? AND offered_captain_id=? AND status='pending' RETURNING *`).get(cap.id,cap.full_name,cap.phone||'',cap.plate_number||'',cap.lat??null,cap.lng??null,moveId,captainId) as Record<string,unknown>|undefined;
+  if(!updated)return{ok:false,error:'الأوردر اتغير قبل القبول'};
+  const serialized=serializeCargoMoveRow(updated,{includeOtp:true});
+  const rooms=['admin:all',`captain:${cap.id}`];if(updated.customer_id)rooms.push(`customer:${updated.customer_id}`);
+  deps.broadcastToRooms?.(rooms,{type:'cargo:updated',cargo_move:serializeCargoMoveRow(updated)});
+  if(updated.customer_id)deps.enqueueSystemPushNotification?.({targetApp:'customer',recipientId:String(updated.customer_id),titleAr:`السواق قبل طلب النقل ${updated.request_number}`,bodyAr:`${cap.full_name} قبل الأوردر وهيتحرك بعد اكتمال العمال المطلوبين`,category:'operational',extraData:{deep_link:'cargo_move',cargo_move_id:moveId}});
+  notifyCargoAdmin(deps,updated,`السواق قبل أوردر النقل ${updated.request_number}`,`${cap.full_name} قبل الأوردر`);
+  return{ok:true,accepted:true,cargo_move:serialized};
+}
+function expireCargoOffer(row:Record<string,unknown>,deps:CargoMovingDeps){
+  let rejected:string[]=[];try{rejected=JSON.parse(String(row.rejected_captain_ids_json||'[]'));}catch{}
+  const offered=String(row.offered_captain_id||'');if(offered&&!rejected.includes(offered))rejected.push(offered);
+  db.prepare(`UPDATE cargo_move_requests SET offered_captain_id=NULL,offered_captain_name=NULL,offer_expires_at=NULL,rejected_captain_ids_json=?,updated_at=datetime('now') WHERE id=?`).run(JSON.stringify(rejected),String(row.id));
+  notifyCargoAdmin(deps,row,`مهلة أوردر النقل ${row.request_number} خلصت`,`${row.offered_captain_name||'السواق'} ما ردش في دقيقة ونص، وهنعرضه على سواق تاني`,'alert');
+  autoAssignCargoMove(String(row.id),deps);
+}
+
+/** Retry pending offers and dispatch scheduled workers one hour before. */
+export function sweepPendingCargoMoves(deps: CargoMovingDeps = {}): number {
+  initCargoMovingSchema(); let changed=0;
+  const expired=db.prepare(`SELECT * FROM cargo_move_requests WHERE status='pending' AND offered_captain_id IS NOT NULL AND offer_expires_at IS NOT NULL AND offer_expires_at<=?`).all(new Date().toISOString()) as Array<Record<string,unknown>>;
+  for(const row of expired){try{expireCargoOffer(row,deps);changed++;}catch{}}
+  const pending=db.prepare(`SELECT id FROM cargo_move_requests WHERE status='pending' AND captain_id IS NULL AND offered_captain_id IS NULL ORDER BY created_at ASC LIMIT 20`).all() as Array<{id:string}>;
+  for(const row of pending){try{if(autoAssignCargoMove(row.id,deps,{notifyAdminOnFailure:false}).offered)changed++;}catch{}}
+  const workerDue=db.prepare(`SELECT id FROM cargo_move_requests WHERE needs_workers=1 AND workers_notified_at IS NULL AND status NOT IN ('delivered','cancelled')
+    AND (workers_dispatch_at IS NULL OR workers_dispatch_at<=?) ORDER BY created_at ASC LIMIT 20`).all(new Date().toISOString()) as Array<{id:string}>;
+  for(const row of workerDue){try{changed+=dispatchCargoWorkers(row.id,deps);}catch{}}
+  return changed;
 }
 
 export function registerCargoMovingRoutes(app: Express, deps: CargoMovingDeps = {}): void {
@@ -906,6 +833,30 @@ export function registerCargoMovingRoutes(app: Express, deps: CargoMovingDeps = 
     res.setHeader('X-Content-Type-Options', 'nosniff');
     res.setHeader('Cache-Control', 'public, max-age=86400');
     res.send(buf);
+  });
+
+
+  app.get('/api/cargo-moves/settings', (_req:Request,res:Response)=>{ res.json({ok:true,settings:getCargoSettings()}); });
+  app.put('/api/cargo-moves/settings', requireAuth, requireRole(...ALL_ADMIN_ROLES), (req:Request,res:Response)=>{
+    try{const settings=saveCargoSettings(req.body?.settings||req.body);recordAuditLog({actor_name:req.auth!.fullName,actor_role:req.auth!.role,action:'CARGO_SETTINGS_UPDATED',entity_type:'cargo_settings',entity_id:'default',details:`عربيات نقل الأغراض: ${settings.vehicles.filter(v=>v.is_active).map(v=>v.name_ar).join('، ')}`});res.json({ok:true,settings});}
+    catch(e){res.status(400).json({error:(e as Error).message});}
+  });
+  app.post('/api/cargo-moves/:id/offer/respond', requireAuth, requireRole('captain'), (req:Request,res:Response)=>{
+    const r=respondCargoCaptainOffer(String(req.params.id),req.auth!.id,req.body?.accept===true,deps);
+    res.status(r.ok?200:400).json(r);
+  });
+  app.get('/api/cargo-moves/workers/mine', requireAuth, (req:Request,res:Response)=>{
+    if(req.auth!.actorType!=='service_provider')return res.status(403).json({error:'لعمال التحميل والتنزيل بس'});
+    const rows=db.prepare(`SELECT * FROM cargo_move_requests WHERE status NOT IN ('delivered','cancelled') ORDER BY created_at DESC LIMIT 100`).all() as Array<Record<string,unknown>>;
+    const items=rows.filter(r=>parseWorkers(r).some(w=>w.provider_id===req.auth!.id)).map(r=>serializeCargoMoveRow(r));
+    res.json({items});
+  });
+  app.post('/api/cargo-moves/:id/workers/respond', requireAuth, (req:Request,res:Response)=>{
+    if(req.auth!.actorType!=='service_provider')return res.status(403).json({error:'لعمال التحميل والتنزيل بس'});
+    const action=String(req.body?.action||'');
+    if(!['accept','decline','arrived'].includes(action))return res.status(400).json({error:'إجراء غير صالح'});
+    const r=respondCargoWorker(String(req.params.id),req.auth!.id,action as any,deps);
+    res.status(r.ok?200:400).json(r);
   });
 
   // 1. Live price estimation before booking confirmation
@@ -989,8 +940,8 @@ export function registerCargoMovingRoutes(app: Express, deps: CargoMovingDeps = 
       const body = (req.body || {}) as Record<string, unknown>;
 
       const rawChoice = String(body.vehicle_choice || '').trim();
-      if (!VALID_VEHICLE_CHOICES.has(rawChoice)) {
-        return res.status(400).json({ error: 'يرجى اختيار نوع العربية (تروسيكل أو ربع نقل أو ساعدني أختار)' });
+      if (rawChoice !== 'help_me_choose' && !cargoVehicleById(rawChoice, true)) {
+        return res.status(400).json({ error: 'يرجى اختيار عربية مفعلة من إعدادات نقل الأغراض' });
       }
       const vehicleChoice = rawChoice as CargoVehicleChoice;
 
@@ -1029,15 +980,8 @@ export function registerCargoMovingRoutes(app: Express, deps: CargoMovingDeps = 
       }
 
       const rawRec = String(body.recommended_vehicle || '').trim();
-      const recommendedVehicle: CargoVehicleFinal | null = VALID_FINAL_VEHICLES.has(rawRec)
-        ? (rawRec as CargoVehicleFinal)
-        : null;
-      const finalVehicle: CargoVehicleFinal | null =
-        vehicleChoice === 'tricycle'
-          ? 'tricycle'
-          : vehicleChoice === 'quarter_truck'
-          ? 'quarter_truck'
-          : null;
+      const recommendedVehicle: CargoVehicleFinal | null = cargoVehicleById(rawRec, true)?.id || null;
+      const finalVehicle: CargoVehicleFinal | null = vehicleChoice === 'help_me_choose' ? null : vehicleChoice;
 
       const estimate = estimateCargoMovePricing({
         vehicle_choice: vehicleChoice,
@@ -1086,6 +1030,11 @@ export function registerCargoMovingRoutes(app: Express, deps: CargoMovingDeps = 
           ? JSON.stringify(body.ai_recommendation)
           : null;
 
+      const cargoSettings=getCargoSettings();
+      const workersDispatchAt = estimate.needs_workers
+        ? (scheduleType==='scheduled'&&scheduledAt ? new Date(Date.parse(scheduledAt)-60*60*1000).toISOString() : new Date().toISOString())
+        : null;
+      const itemsJson=JSON.stringify(Array.isArray(body.items)?body.items.slice(0,30).map((x:any)=>({name_ar:String(x?.name_ar||x?.name||'').slice(0,80),quantity:Math.max(1,Math.min(99,Number(x?.quantity)||1))})).filter((x:any)=>x.name_ar):[]);
       db.prepare(`
         INSERT INTO cargo_move_requests (
           id, request_number, customer_id, customer_name, customer_phone, zone_id,
@@ -1097,7 +1046,7 @@ export function registerCargoMovingRoutes(app: Express, deps: CargoMovingDeps = 
           schedule_type, scheduled_at,
           base_fare, distance_fare, workers_fare,
           estimated_total, estimated_min_total, estimated_max_total, final_total,
-          status, delivery_otp
+          status, delivery_otp, items_json, workers_service_id, workers_dispatch_at
         ) VALUES (
           ?, ?, ?, ?, ?, ?,
           ?, ?, ?, ?,
@@ -1108,7 +1057,7 @@ export function registerCargoMovingRoutes(app: Express, deps: CargoMovingDeps = 
           ?, ?,
           ?, ?, ?,
           ?, ?, ?, ?,
-          'pending', ?
+          'pending', ?, ?, ?, ?
         )
       `).run(
         id,
@@ -1142,7 +1091,7 @@ export function registerCargoMovingRoutes(app: Express, deps: CargoMovingDeps = 
         estimate.estimated_min_total,
         estimate.estimated_max_total,
         estimate.selected ? estimate.selected.total_fare : null,
-        deliveryOtp
+        deliveryOtp, itemsJson, cargoSettings.worker_service_id, workersDispatchAt
       );
 
       // Auto-assign to the best available cargo captain right away; the
@@ -1162,10 +1111,11 @@ export function registerCargoMovingRoutes(app: Express, deps: CargoMovingDeps = 
         const pendingRow = db.prepare('SELECT * FROM cargo_move_requests WHERE id = ?').get(id) as Record<string, unknown>;
         notifyCargoAdmin(deps, pendingRow, `طلب نقل أغراض ${requestNumber} لسه من غير كابتن`, autoAssignment.reason_ar, 'alert');
       }
+      try { dispatchCargoWorkers(id, deps); } catch { /* admin was/will be alerted by sweep */ }
       const created = db.prepare('SELECT * FROM cargo_move_requests WHERE id = ?').get(id) as Record<string, unknown>;
       const serialized = serializeCargoMoveRow(created, { includeOtp: true });
 
-      if (!autoAssignment.assigned) {
+      if (!autoAssignment.assigned && !autoAssignment.offered) {
         // Still open: only captains actually authorized for cargo moving
         // hear about it; a product-delivery captain must not get it.
         const capRooms = (
@@ -1190,7 +1140,7 @@ export function registerCargoMovingRoutes(app: Express, deps: CargoMovingDeps = 
           referenceId: id,
           referenceNumber: requestNumber,
           serviceType: 'cargo_moving',
-          serviceNameAr: `نقل أشيائك (${finalVehicle === 'quarter_truck' ? 'ربع نقل' : 'تروسيكل'})`,
+          serviceNameAr: `نقل أشيائك (${cargoVehicleById(finalVehicle)?.name_ar || 'عربية نقل'})`,
           requiredVehicle: finalVehicle || undefined,
           pickupAddress,
           dropoffAddress,
@@ -1204,6 +1154,7 @@ export function registerCargoMovingRoutes(app: Express, deps: CargoMovingDeps = 
         cargo_move: serialized,
         auto_assignment: {
           assigned: autoAssignment.assigned,
+          offered: Boolean(autoAssignment.offered),
           captain_id: autoAssignment.captain_id,
           captain_name: autoAssignment.captain_name,
           reason_ar: autoAssignment.reason_ar,
@@ -1246,22 +1197,18 @@ export function registerCargoMovingRoutes(app: Express, deps: CargoMovingDeps = 
     }
 
     if (auth.actorType === 'captain') {
-      rows = (
-        statusFilter && VALID_STATUSES.has(statusFilter)
-          ? db
-              .prepare(
-                'SELECT * FROM cargo_move_requests WHERE captain_id = ? AND status = ? ORDER BY created_at DESC LIMIT 60'
-              )
-              .all(auth.id, statusFilter)
-          : db
-              .prepare('SELECT * FROM cargo_move_requests WHERE captain_id = ? ORDER BY created_at DESC LIMIT 60')
-              .all(auth.id)
-      ) as Array<Record<string, unknown>>;
+      rows = db.prepare(`SELECT * FROM cargo_move_requests WHERE (captain_id=? OR offered_captain_id=?)
+        ${statusFilter && VALID_STATUSES.has(statusFilter) ? 'AND status=?' : ''} ORDER BY created_at DESC LIMIT 60`)
+        .all(...(statusFilter && VALID_STATUSES.has(statusFilter) ? [auth.id,auth.id,statusFilter] : [auth.id,auth.id])) as Array<Record<string, unknown>>;
       return res.json({
         items: rows.map((r) => serializeCargoMoveRow(r, { includeOtp: false })),
       });
     }
 
+    if (auth.actorType === 'service_provider') {
+      const all=db.prepare(`SELECT * FROM cargo_move_requests ORDER BY created_at DESC LIMIT 100`).all() as Array<Record<string,unknown>>;
+      return res.json({items:all.filter(r=>parseWorkers(r).some(w=>w.provider_id===auth.id)).map(r=>serializeCargoMoveRow(r))});
+    }
     if (auth.actorType === 'admin') {
       rows = (
         statusFilter && VALID_STATUSES.has(statusFilter)
@@ -1290,10 +1237,11 @@ export function registerCargoMovingRoutes(app: Express, deps: CargoMovingDeps = 
     }
 
     const isOwner = auth.actorType === 'customer' && String(row.customer_id || '') === auth.id;
-    const isAssignedCaptain = auth.actorType === 'captain' && String(row.captain_id || '') === auth.id;
+    const isAssignedCaptain = auth.actorType === 'captain' && (String(row.captain_id || '') === auth.id || String(row.offered_captain_id || '') === auth.id);
+    const isWorker = auth.actorType === 'service_provider' && parseWorkers(row).some(w=>w.provider_id===auth.id);
     const isAdmin = auth.actorType === 'admin';
 
-    if (!isOwner && !isAssignedCaptain && !isAdmin) {
+    if (!isOwner && !isAssignedCaptain && !isWorker && !isAdmin) {
       return res.status(403).json({ error: 'غير مصرح لك بالاطلاع على هذا الطلب' });
     }
 
@@ -1395,7 +1343,7 @@ export function registerCargoMovingRoutes(app: Express, deps: CargoMovingDeps = 
     let nextEstimatedTotal = Number(row.estimated_total || 0);
     let nextFinalTotal = row.final_total != null ? Number(row.final_total) : nextEstimatedTotal;
 
-    if (finalVehicleInput && VALID_FINAL_VEHICLES.has(finalVehicleInput)) {
+    if (finalVehicleInput && cargoVehicleById(finalVehicleInput)) {
       nextFinalVehicle = finalVehicleInput;
       const calc = calculateVehicleBreakdown(
         finalVehicleInput as CargoVehicleFinal,
@@ -1417,6 +1365,14 @@ export function registerCargoMovingRoutes(app: Express, deps: CargoMovingDeps = 
       }
     }
 
+    const manualOffer = Boolean(nextCaptainId && String(row.captain_id||'')!==nextCaptainId && ['pending','captain_assigned'].includes(nextStatus));
+    const manualOfferCaptainId = manualOffer ? nextCaptainId : null;
+    const manualOfferCaptainName = manualOffer ? nextCaptainName : null;
+    if (manualOffer) {
+      db.prepare(`UPDATE cargo_move_requests SET offered_captain_id=?,offered_captain_name=?,offer_expires_at=?,captain_id=NULL,captain_name=NULL,captain_phone=NULL,captain_vehicle_plate=NULL,status='pending',updated_at=datetime('now') WHERE id=?`)
+        .run(nextCaptainId,nextCaptainName,new Date(Date.now()+CARGO_OFFER_TIMEOUT_SEC*1000).toISOString(),id);
+      nextCaptainId=null;nextCaptainName=null;nextCaptainPhone=null;nextCaptainPlate=null;nextStatus='pending';
+    }
     db.prepare(`
       UPDATE cargo_move_requests
       SET captain_id = ?, captain_name = ?, captain_phone = ?, captain_vehicle_plate = ?,
@@ -1462,26 +1418,27 @@ export function registerCargoMovingRoutes(app: Express, deps: CargoMovingDeps = 
         });
       }
     }
-    if (nextCaptainId) {
-      deps.broadcastToRooms?.([`captain:${nextCaptainId}`], {
+    const notifyCaptainId = nextCaptainId || manualOfferCaptainId;
+    if (notifyCaptainId) {
+      deps.broadcastToRooms?.([`captain:${notifyCaptainId}`], {
         type: 'cargo:assigned',
         cargo_move: serializeCargoMoveRow(updated, { includeOtp: false }),
       });
       deps.enqueueSystemPushNotification?.({
         targetApp: 'captain',
-        recipientId: nextCaptainId,
-        titleAr: `مهمة نقل أغراض جديدة (${updated.request_number})`,
+        recipientId: notifyCaptainId,
+        titleAr: manualOffer ? `أوردر نقل معروض عليك (${updated.request_number})` : `مهمة نقل أغراض جديدة (${updated.request_number})`,
         bodyAr: `من ${updated.pickup_address} إلى ${updated.dropoff_address} — الإجمالي ${nextFinalTotal} ج.م`,
         category: 'operational',
         extraData: { deep_link: 'parcels', cargo_move_id: id },
       });
       notifyCaptainTaskWhatsApp({
-        captainId: nextCaptainId,
+        captainId: notifyCaptainId,
         eventType: 'cargo_assigned_captain',
         referenceType: 'cargo_move',
         referenceId: id,
         referenceNumber: String(updated.request_number),
-        serviceNameAr: 'مهمة نقل أغراض مسندة إليك',
+        serviceNameAr: manualOffer ? 'أوردر نقل أغراض معروض عليك' : 'مهمة نقل أغراض مسندة إليك',
         pickupAddress: String(updated.pickup_address || ''),
         dropoffAddress: String(updated.dropoff_address || ''),
         totalAmount: Number(nextFinalTotal || 0),
@@ -1517,6 +1474,12 @@ export function registerCargoMovingRoutes(app: Express, deps: CargoMovingDeps = 
         return res.status(400).json({ error: 'حالة الطلب غير صالحة' });
       }
 
+      if (auth.actorType==='captain' && nextStatus==='driver_on_the_way' && !workersReady(row,false)) {
+        return res.status(400).json({error:`ما ينفعش تتحرك إلا بوجود العمال: المقبولين ${parseWorkers(row).filter(w=>w.status==='accepted'||w.status==='arrived').length} من ${row.workers_count}`});
+      }
+      if (auth.actorType==='captain' && nextStatus==='loading' && !workersReady(row,true)) {
+        return res.status(400).json({error:`استنى وصول العمال لمكان التحميل: الواصلين ${parseWorkers(row).filter(w=>w.status==='arrived').length} من ${row.workers_count}`});
+      }
       if (nextStatus === 'delivered' && auth.actorType === 'captain') {
         const otpInput = String(body.delivery_otp || body.otp || '').trim();
         if (otpInput !== String(row.delivery_otp || '')) {

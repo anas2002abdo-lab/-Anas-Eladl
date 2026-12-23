@@ -1,4 +1,4 @@
-// قسم خدمات اطلبها — 134 خدمة (135 اعتمدها أنس وعدّلها بنفسه 2026-12-21،
+// قسم خدمات اطلبها — 135 خدمة (134 + عمال تحميل وتنزيل بأمر أنس 2026-12-23؛ أصلها 134 خدمة (135 اعتمدها أنس وعدّلها بنفسه 2026-12-21،
 // ثم قرر إظهار قسم السيارات والموتوسيكلات والتوكتوك كما عدّله وحذف
 // خدمة سيارات الأجرة (تاكسي) وحدها لأن عنده خدمة توصيل، ثم سمّى
 // القسم «صيانة السيارات»).
@@ -159,5 +159,8 @@ export const HOME_SERVICES_CATALOG_135: CatalogSectionSeed[] = [
     { id:'hsvc_198', name_ar:"أخصائي/ة حلاق رجالي", icon_key:'barber', sort_order:2 },
     { id:'hsvc_199', name_ar:"أخصائية كوفير نسائي", icon_key:'salon', sort_order:3 },
     { id:'hsvc_201', name_ar:"فنان/ة رسم حنة", icon_key:'henna', sort_order:4 },
+  ] },
+  { id:'hsec_cargo_workers', slug:'cargo_workers', name_ar:"نقل وتحميل", icon_key:'truck', sort_order:12, is_active:1, services:[
+    { id:'hsvc_cargo_loading_unloading', name_ar:"عمال تحميل وتنزيل", icon_key:'truck', sort_order:1 },
   ] },
 ];

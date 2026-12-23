@@ -1295,6 +1295,26 @@ class MerchantApiClient {
     return [];
   }
 
+  Future<List<Map<String, dynamic>>> fetchMyCargoWorkerJobs() async {
+    final uri = Uri.parse('${MerchantAppConfig.normalizedBaseUrl}/api/cargo-moves/workers/mine');
+    final res = await _authedRequest(() => http.get(uri, headers: _headers()).timeout(const Duration(seconds: 20)));
+    final data = _decode(res);
+    if (data is Map && data['items'] is List) {
+      return (data['items'] as List).whereType<Map>().map((e) => Map<String, dynamic>.from(e)).toList();
+    }
+    return [];
+  }
+
+  Future<void> respondCargoWorker(String moveId, String action) async {
+    final uri = Uri.parse(
+      '${MerchantAppConfig.normalizedBaseUrl}/api/cargo-moves/${Uri.encodeComponent(moveId)}/workers/respond',
+    );
+    final res = await _authedRequest(() => http
+        .post(uri, headers: _headers(), body: jsonEncode({'action': action}))
+        .timeout(const Duration(seconds: 20)));
+    _decode(res);
+  }
+
   Future<Map<String, dynamic>> updateServiceRequestStatus(String id, Map<String, dynamic> payload) async {
     final uri = Uri.parse(
       '${MerchantAppConfig.normalizedBaseUrl}/api/home-services/requests/${Uri.encodeComponent(id)}/status',

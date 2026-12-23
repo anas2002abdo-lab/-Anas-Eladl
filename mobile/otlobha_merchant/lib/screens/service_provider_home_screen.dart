@@ -32,6 +32,7 @@ class _ServiceProviderHomeScreenState extends State<ServiceProviderHomeScreen> w
   late TabController _tabs;
   late Map<String, dynamic> _profile;
   List<Map<String, dynamic>> _requests = [];
+  List<Map<String, dynamic>> _cargoWorkerJobs = [];
   int _unreadNotifications = 0;
   int _unreadSupport = 0;
   bool _loading = true;
@@ -127,6 +128,7 @@ class _ServiceProviderHomeScreenState extends State<ServiceProviderHomeScreen> w
         widget.api.fetchHomeServicesCatalogAll().catchError((_) => <String, dynamic>{}),
         widget.api.fetchNotifications().catchError((_) => <Map<String, dynamic>>[]),
         widget.api.fetchProviderSupportMessages().catchError((_) => <Map<String, dynamic>>[]),
+        widget.api.fetchMyCargoWorkerJobs().catchError((_) => <Map<String, dynamic>>[]),
       ]);
       if (!mounted) return;
       final freshProfile = results[0] as Map<String, dynamic>;
@@ -153,6 +155,7 @@ class _ServiceProviderHomeScreenState extends State<ServiceProviderHomeScreen> w
           _services = (catalog['services'] as List).cast<Map<String, dynamic>>();
         }
         _requests = freshReqs;
+        _cargoWorkerJobs = results[5] as List<Map<String, dynamic>>;
         final notifs = results[3] as List<Map<String, dynamic>>;
         _unreadNotifications =
             notifs.where((e) => e['is_read'] != true && e['is_read'] != 1).length;
@@ -648,7 +651,57 @@ class _ServiceProviderHomeScreenState extends State<ServiceProviderHomeScreen> w
     );
   }
 
+  Widget _cargoWorkerCard(Map<String, dynamic> m) {
+    final mine = ((m['workers'] as List?) ?? const []).whereType<Map>()
+        .map((e) => Map<String, dynamic>.from(e))
+        .where((w) => w['provider_id'].toString() == (_profile['id'] ?? '').toString()).toList();
+    final myStatus = mine.isEmpty ? 'invited' : mine.first['status'].toString();
+    Future<void> act(String action) async {
+      try { await widget.api.respondCargoWorker(m['id'].toString(), action); await _loadAll(); }
+      catch (e) { if (mounted) ScaffoldMessenger.of(context).showSnackBar(SnackBar(content: Text('$e'))); }
+    }
+    return Card(margin: const EdgeInsets.only(bottom: 10), color: const Color(0xFFFFFBEB),
+      shape: RoundedRectangleBorder(borderRadius: BorderRadius.circular(16), side: const BorderSide(color: Color(0xFFF5C542))),
+      child: Padding(padding: const EdgeInsets.all(14), child: Column(crossAxisAlignment: CrossAxisAlignment.start, children: [
+        Row(children: [
+          const Icon(Icons.groups_rounded, color: Color(0xFFB91C1C), size: 30),
+          const SizedBox(width: 8),
+          Expanded(child: Text('${m['request_number']} · مهمة تحميل وتنزيل', style: const TextStyle(fontWeight: FontWeight.w900, fontSize: 15))),
+          Chip(label: Text(myStatus == 'arrived' ? 'وصلت' : myStatus == 'accepted' ? 'قبلت المهمة' : 'دعوة جديدة')),
+        ]),
+        Text('التحميل: ${m['pickup_address']}'),
+        Text('الوصول: ${m['dropoff_address']}'),
+        Text('الأغراض: ${m['items_description'] ?? ''}'),
+        Text(m['schedule_type'] == 'scheduled' ? 'الموعد: ${m['scheduled_at']}' : 'الموعد: فوري دلوقتي',
+          style: const TextStyle(fontWeight: FontWeight.bold)),
+        Text('مطلوب ${m['workers_count']} عمال · قبل ${m['workers_accepted_count']} · وصل ${m['workers_arrived_count']}'),
+        const SizedBox(height: 10),
+        if (myStatus == 'invited') Row(children: [
+          Expanded(child: OutlinedButton(onPressed: () => act('decline'), child: const Text('مش هقدر'))),
+          const SizedBox(width: 10),
+          Expanded(flex: 2, child: ElevatedButton(onPressed: () => act('accept'),
+            style: ElevatedButton.styleFrom(backgroundColor: const Color(0xFF059669), foregroundColor: Colors.white),
+            child: const Text('قبول المهمة', style: TextStyle(fontWeight: FontWeight.w900)))),
+        ]),
+        if (myStatus == 'accepted') ElevatedButton(onPressed: () => act('arrived'),
+          style: ElevatedButton.styleFrom(backgroundColor: const Color(0xFFB91C1C), foregroundColor: Colors.white, minimumSize: const Size.fromHeight(48)),
+          child: const Text('أنا وصلت مكان التحميل', style: TextStyle(fontWeight: FontWeight.w900))),
+      ])));
+  }
+
   Widget _buildRequestsTab() {
+    if (_cargoWorkerJobs.isNotEmpty) {
+      return RefreshIndicator(onRefresh: _loadAll, child: ListView(padding: const EdgeInsets.all(14), children: [
+        const Text('مهام عمال التحميل والتنزيل', style: TextStyle(fontWeight: FontWeight.w900, fontSize: 16)),
+        const SizedBox(height: 8),
+        ..._cargoWorkerJobs.map(_cargoWorkerCard),
+        if (_requests.isNotEmpty) const Padding(padding: EdgeInsets.symmetric(vertical: 8),
+          child: Text('طلبات الخدمات', style: TextStyle(fontWeight: FontWeight.w900, fontSize: 16))),
+        ..._requests.map((r) => Card(child: ListTile(
+          title: Text('${r['request_number'] ?? ''} · ${r['service_name_ar'] ?? ''}', style: const TextStyle(fontWeight: FontWeight.bold)),
+          subtitle: Text((r['description'] ?? '').toString())))),
+      ]));
+    }
     if (_requests.isEmpty) {
       return RefreshIndicator(
         onRefresh: _loadAll,
