@@ -291,6 +291,12 @@ export const CustomerMobilePreview: React.FC<Props> = ({ lang, onNotify, onRefre
   const [selectedMerchantId, setSelectedMerchantId] = useState<string>('');
   const [cart, setCart] = useState<Record<string, number>>({});
   const [cartAddonsByKey, setCartAddonsByKey] = useState<Record<string, ProductAddonOption[]>>({});
+  const [cartPrescription, setCartPrescription] = useState<{
+    merchant_id: string;
+    merchant_name: string;
+    free_order_text: string;
+    prescription_image_url: string | null;
+  } | null>(null);
   const [freeTextOrder, setFreeTextOrder] = useState('');
   const [orderChannel, setOrderChannel] = useState<'catalog' | 'free_text' | 'voice' | 'image'>('catalog');
   const [isExpress, setIsExpress] = useState(false);
@@ -1035,7 +1041,12 @@ export const CustomerMobilePreview: React.FC<Props> = ({ lang, onNotify, onRefre
     if (found) return Boolean(found.is_open_now);
     return fallbackFlag !== false;
   };
-  const cartHasClosedStore = cartGroups.some((g) => !isMerchantOpen(g.merchant_id));
+  const cartDistinctStoreCount =
+    cartGroups.length +
+    (cartPrescription && !cartGroups.some((g) => g.merchant_id === cartPrescription.merchant_id) ? 1 : 0);
+  const cartHasClosedStore =
+    cartGroups.some((g) => !isMerchantOpen(g.merchant_id)) ||
+    Boolean(cartPrescription && !isMerchantOpen(cartPrescription.merchant_id));
   const selectedFreeOrderStoreClosed =
     orderChannel !== 'catalog' && Boolean(selectedStoreMerchant) && !Boolean(selectedStoreMerchant?.is_open_now);
   const checkoutBlockedByClosedStore =
@@ -1704,7 +1715,7 @@ export const CustomerMobilePreview: React.FC<Props> = ({ lang, onNotify, onRefre
 
   const handleSubmitStoreOrder = async () => {
     if (requireCustomerAccount('لإتمام وإرسال الطلب', 'place an order')) return;
-    if (orderChannel === 'catalog' && cartItems.length === 0) {
+    if (orderChannel === 'catalog' && cartItems.length === 0 && !cartPrescription) {
       onNotify(isAr ? 'أضف منتجًا واحدًا على الأقل إلى السلة' : 'Add at least one item to cart');
       return;
     }
@@ -1767,7 +1778,20 @@ export const CustomerMobilePreview: React.FC<Props> = ({ lang, onNotify, onRefre
             (checkoutPaymentMethod === 'vodafone_cash' || checkoutPaymentMethod === 'instapay') && paymentProofImageUrl
               ? paymentProofImageUrl
               : undefined,
-          stores: cartGroups.map((grp) => ({
+          stores: [
+            ...(cartPrescription
+              ? [
+                  {
+                    merchant_id: cartPrescription.merchant_id,
+                    order_channel: 'prescription',
+                    free_order_text: cartPrescription.free_order_text,
+                    prescription_image_url: cartPrescription.prescription_image_url,
+                    subtotal: 0,
+                    items: [],
+                  },
+                ]
+              : []),
+            ...cartGroups.map((grp) => ({
             merchant_id: grp.merchant_id,
             order_channel: 'catalog',
             free_order_text: grp.items
@@ -1785,11 +1809,12 @@ export const CustomerMobilePreview: React.FC<Props> = ({ lang, onNotify, onRefre
               unit_price: c.unitPrice,
               addons: c.addons.length > 0 ? c.addons : undefined,
             })),
-          })),
+            })),
+          ],
         });
         createdOrderId = res.id || res.order?.id || '';
         createdOrderNumber = res.order_number || '';
-        createdStoreCount = res.store_count || cartGroups.length;
+        createdStoreCount = res.store_count || cartDistinctStoreCount;
       } else {
         const res = await api.createOrder({
           customer_id: customerSession?.id,
@@ -1825,6 +1850,7 @@ export const CustomerMobilePreview: React.FC<Props> = ({ lang, onNotify, onRefre
     }
     setCart({});
     setCartAddonsByKey({});
+    setCartPrescription(null);
     setFreeTextOrder('');
     setPaymentProofImageUrl('');
     setCouponCode('');
@@ -1923,7 +1949,6 @@ export const CustomerMobilePreview: React.FC<Props> = ({ lang, onNotify, onRefre
   };
 
   const handleSubmitRx = async () => {
-    if (requireCustomerAccount('لإرسال الروشتة للصيدلية', 'submit a prescription')) return;
     if (!pharmacyId) return;
     if (selectedPharmacyClosed) {
       onNotify(isAr ? `عذرًا، صيدلية "${selectedPharmacyMerchant?.business_name_ar}" مغلقة حاليًا` : 'Selected pharmacy is closed');
@@ -1933,37 +1958,25 @@ export const CustomerMobilePreview: React.FC<Props> = ({ lang, onNotify, onRefre
       onNotify(isAr ? 'اكتب اسم الدواء أو أرفق صورة للروشتة أولًا' : 'Enter medication details or attach Rx photo');
       return;
     }
-    const zone = zones.find((z) => z.id === selectedZoneId);
     const noteText = rxText.trim()
       ? rxImageUrl
         ? `${rxText.trim()} (مرفق صورة روشتة)`
         : rxText.trim()
       : 'روشتة طبية مرفقة بالصورة';
-    const res = await api.createOrder({
-      customer_id: customerSession?.id,
-      customer_name: customerName,
-      customer_phone: customerPhone,
+    // الروشتة تروح للسلة مش للصيدلية على طول، عشان العميل يقدر
+    // يضيف حاجة من محل تاني في نفس الطلب قبل الإرسال.
+    setCartPrescription({
       merchant_id: pharmacyId,
-      zone_id: selectedZoneId,
-      zone_name: zone?.name_ar || 'وسط مدينة المنزلة',
-      address_landmark: addressLandmark,
-      order_channel: 'prescription',
+      merchant_name: selectedPharmacyMerchant?.business_name_ar || 'الصيدلية',
       free_order_text: noteText,
       prescription_image_url: rxImageUrl || null,
-      is_express: true,
-      subtotal: 0,
-      ...(hasExplicitPickupCoords ? { customer_lat: pickupLat, customer_lng: pickupLng, gps_source: 'explicit' } : { gps_source: 'default' }),
-      payment_method: 'cash',
     });
-    if (res.id) {
-      setTrackedOrderId(res.id);
-    }
     setRxText('');
     setRxImageUrl('');
     setRxImageName('');
-    await Promise.all([loadBootstrap(true), onRefreshCore()]);
-    onNotify(isAr ? `تم إرسال الروشتة #${res.order_number} للصيدلي — تابع حالة التجهيز الآن` : `Rx #${res.order_number} submitted`);
-    setTab('profile');
+    setOrderChannel('catalog');
+    setTab('cart');
+    onNotify(isAr ? 'اتضافت الروشتة للسلة — تقدر تضيف حاجة من محل تاني قبل الإرسال' : 'Prescription added to cart');
   };
 
   const handleDetectMyGps = () => {
@@ -2269,7 +2282,7 @@ export const CustomerMobilePreview: React.FC<Props> = ({ lang, onNotify, onRefre
 
   const selectedZone = zones.find((z) => z.id === selectedZoneId);
   const singleDeliveryFee = selectedZone ? 15 + selectedZone.remote_area_fee + (isExpress ? 10 : 0) : 15;
-  const extraStoreCount = orderChannel === 'catalog' ? Math.max(0, cartGroups.length - 1) : 0;
+  const extraStoreCount = orderChannel === 'catalog' ? Math.max(0, cartDistinctStoreCount - 1) : 0;
   const deliveryFeeEstimate = singleDeliveryFee + extraStoreCount * 5;
   const effectiveSubtotal = orderChannel === 'catalog' ? cartSubtotal : 150;
 
@@ -4318,7 +4331,7 @@ export const CustomerMobilePreview: React.FC<Props> = ({ lang, onNotify, onRefre
                       onClick={handleSubmitRx}
                       className="px-5 py-3 bg-teal-600 hover:bg-teal-700 disabled:bg-slate-300 disabled:text-slate-600 disabled:cursor-not-allowed text-white rounded-xl text-sm font-semibold min-h-[44px]"
                     >
-                      {selectedPharmacyClosed ? 'الصيدلية مغلقة حاليًا' : 'إرسال الروشتة للصيدلي للمراجعة'}
+                      {selectedPharmacyClosed ? 'الصيدلية مغلقة حاليًا' : 'أضف الروشتة للسلة'}
                     </button>
                   </>
                 )}
@@ -4917,20 +4930,21 @@ export const CustomerMobilePreview: React.FC<Props> = ({ lang, onNotify, onRefre
                       <h3 className="text-sm font-bold text-slate-900">
                         {isAr ? `المنتجات في السلة (${cartTotalQty})` : `Items in Cart (${cartTotalQty})`}
                       </h3>
-                      {cartGroups.length > 1 && (
+                      {cartDistinctStoreCount > 1 && (
                         <p className="text-[11px] text-teal-700 font-semibold mt-0.5">
                           {isAr
-                            ? `طلب واحد مقسم على ${cartGroups.length} متاجر — طيار واحد وتوصيل موحد`
-                            : `Single order across ${cartGroups.length} stores`}
+                            ? `طلب واحد مقسم على ${cartDistinctStoreCount} متاجر — طيار واحد وتوصيل موحد`
+                            : `Single order across ${cartDistinctStoreCount} stores`}
                         </p>
                       )}
                     </div>
-                    {cartItems.length > 0 && (
+                    {(cartItems.length > 0 || cartPrescription) && (
                       <button
                         type="button"
                         onClick={() => {
                           setCart({});
                           setCartAddonsByKey({});
+                          setCartPrescription(null);
                         }}
                         className="text-xs font-semibold text-rose-600 hover:underline"
                       >
@@ -4938,7 +4952,25 @@ export const CustomerMobilePreview: React.FC<Props> = ({ lang, onNotify, onRefre
                       </button>
                     )}
                   </div>
-                  {cartItems.length === 0 ? (
+                  {cartPrescription && (
+                    <div className="border border-teal-200 bg-teal-50 rounded-xl p-3.5 flex items-start justify-between gap-3">
+                      <div>
+                        <p className="text-xs font-bold text-slate-900">روشتة — {cartPrescription.merchant_name}</p>
+                        <p className="text-[11px] text-slate-600 mt-1">{cartPrescription.free_order_text}</p>
+                        <p className="text-[11px] text-teal-700 font-semibold mt-1">
+                          السعر تحدده الصيدلية وتوافق عليه قبل التجهيز. تقدر تضيف حاجة من محل تاني في نفس الطلب.
+                        </p>
+                      </div>
+                      <button
+                        type="button"
+                        onClick={() => setCartPrescription(null)}
+                        className="text-xs font-semibold text-rose-600 hover:underline shrink-0"
+                      >
+                        حذف
+                      </button>
+                    </div>
+                  )}
+                  {cartItems.length === 0 && !cartPrescription ? (
                     <div className="py-8 text-center space-y-3">
                       <p className="text-xs text-slate-500">
                         {isAr ? 'سلة المشتريات فارغة حاليًا — يمكنك إضافة منتجات من أي قسم أو متجر.' : 'Your cart is empty.'}

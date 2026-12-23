@@ -141,6 +141,7 @@ class _CustomerShellState extends State<CustomerShell> with WidgetsBindingObserv
   final Map<String, int> _quickCart = {};
   final Map<String, Map<String, dynamic>> _cartProductsCache = {};
   String _quickMerchantId = '';
+  Map<String, dynamic>? _prescriptionCart;
   String _selectedZoneId = 'zn_city_center';
   String _orderChannel = 'catalog';
   String _couponCode = '';
@@ -766,6 +767,7 @@ class _CustomerShellState extends State<CustomerShell> with WidgetsBindingObserv
             'cart': _quickCart,
             'cache': _cartProductsCache,
             'merchant_id': _quickMerchantId,
+            'prescription': _prescriptionCart,
           }),
         );
       } catch (_) {}
@@ -801,6 +803,10 @@ class _CustomerShellState extends State<CustomerShell> with WidgetsBindingObserv
               });
               final mid = (decoded['merchant_id'] ?? '').toString();
               if (mid.isNotEmpty) _quickMerchantId = mid;
+              final rx = decoded['prescription'];
+              if (rx is Map && (rx['merchant_id'] ?? '').toString().isNotEmpty) {
+                _prescriptionCart = Map<String, dynamic>.from(rx);
+              }
             });
           }
         }
@@ -2328,6 +2334,7 @@ class _CustomerShellState extends State<CustomerShell> with WidgetsBindingObserv
       _bootstrap = {};
       _quickCart.clear();
       _cartProductsCache.clear();
+      _prescriptionCart = null;
       _index = 0;
     });
   }
@@ -2620,6 +2627,7 @@ class _CustomerShellState extends State<CustomerShell> with WidgetsBindingObserv
                                     _bootstrap = {};
                                     _quickCart.clear();
                                     _cartProductsCache.clear();
+                                    _prescriptionCart = null;
                                     _index = 0;
                                   });
                                   final fallbackMsg = 'تم حذف حسابك وبياناتك نهائيًا';
@@ -3156,7 +3164,7 @@ class _CustomerShellState extends State<CustomerShell> with WidgetsBindingObserv
         ((_bootstrap['trips'] as List?) ?? [])
             .where((t) => t['status'] != 'completed' && t['status'] != 'cancelled')
             .length;
-    final cartTotalQty = _quickCart.values.fold<int>(0, (sum, q) => sum + q);
+    final cartTotalQty = _quickCart.values.fold<int>(0, (sum, q) => sum + q) + (_prescriptionCart != null ? 1 : 0);
     final cartTotalAmount = _computeCartTotalAmount();
 
     final screens = [
@@ -3259,6 +3267,14 @@ class _CustomerShellState extends State<CustomerShell> with WidgetsBindingObserv
         onLocationUpdated: _onCustomerLocationUpdated,
         onOpenTripChat: _openTripChat,
         onOpenStore: _openStorePage,
+        onAddPrescriptionToCart: (rx) {
+          setState(() {
+            _prescriptionCart = rx;
+            _orderChannel = 'catalog';
+          });
+          _persistCart();
+          _switchTab(3);
+        },
       ),
       CartScreen(
         api: api,
@@ -3284,10 +3300,16 @@ class _CustomerShellState extends State<CustomerShell> with WidgetsBindingObserv
           _couponCode = code;
           _appliedDiscount = disc;
         }),
+        prescriptionCart: _prescriptionCart,
+        onClearPrescription: () {
+          setState(() => _prescriptionCart = null);
+          _persistCart();
+        },
         onClearCart: () {
           setState(() {
             _quickCart.clear();
             _cartProductsCache.clear();
+            _prescriptionCart = null;
           });
           _persistCart();
         },
