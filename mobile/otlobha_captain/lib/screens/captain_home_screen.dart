@@ -13,6 +13,7 @@ import '../core/captain_theme.dart';
 import '../core/ws_backoff.dart';
 import '../widgets/captain_order_details_block.dart';
 import '../widgets/captain_order_offer_actions.dart';
+import '../widgets/cargo_driver_order_card.dart';
 import 'captain_order_chat_screen.dart';
 import 'captain_trip_chat_screen.dart';
 
@@ -1644,140 +1645,31 @@ class _CaptainHomeScreenState extends State<CaptainHomeScreen> {
             ),
           ],
 
-          // 7) ASSIGNED CARGO MOVING JOBS ("انقل أشيائك")
+          // 7) ASSIGNED CARGO MOVING JOBS ("انقل أشيائك") — approved driver
+          // design (2026-12-23), no map on this screen per أنس.
           if (activeCargo.isNotEmpty) ...[
             const SizedBox(height: 14),
-            _buildSectionHeader(
-              title: 'مهام «انقل أشيائك» (نقل أغراض)',
-              count: activeCargo.length,
-              accentColor: CaptainBrand.goldDark,
-            ),
-            const SizedBox(height: 8),
             ...activeCargo.map((m) {
               final mid = m['id'].toString();
-              final st = (m['status'] ?? '').toString();
-              final offered = m['offered_captain_id'] != null && m['captain_id'] == null;
-              final otpCtrl = _otpCtrls.putIfAbsent('cargo_$mid', () => TextEditingController());
-              final photos = (m['photos'] as List?) ?? [];
-              final workers = ((m['workers'] as List?) ?? const []).whereType<Map>()
-                  .map((e) => Map<String, dynamic>.from(e)).where((w) => w['status'] != 'declined').toList();
-              final needed = (m['workers_count'] as num?)?.toInt() ?? 0;
-              final accepted = (m['workers_accepted_count'] as num?)?.toInt() ?? 0;
-              final arrived = (m['workers_arrived_count'] as num?)?.toInt() ?? 0;
-              final workersReady = needed == 0 || accepted >= needed;
-              final statusAr = switch (st) {
-                'pending' => offered ? 'أوردر نقل جديد' : 'في انتظار القبول',
-                'captain_assigned' => 'تم قبول الأوردر',
-                'driver_on_the_way' => 'في الطريق للتحميل',
-                'loading' => 'جاري التحميل',
-                'in_transit' => 'في الطريق للوصول',
-                _ => st,
-              };
-              Future<void> act(Future<void> Function() fn) async {
-                try { await fn(); await _loadRideState(); }
-                catch (e) { if (mounted) ScaffoldMessenger.of(context).showSnackBar(SnackBar(content: Text('$e'))); }
-              }
-              return Container(
-                margin: const EdgeInsets.only(bottom: 12),
-                decoration: BoxDecoration(color: Colors.white, borderRadius: BorderRadius.circular(20),
-                  border: Border.all(color: CaptainBrand.gold)),
-                child: Column(crossAxisAlignment: CrossAxisAlignment.start, children: [
-                  Container(width: double.infinity, padding: const EdgeInsets.all(14),
-                    decoration: const BoxDecoration(borderRadius: BorderRadius.vertical(top: Radius.circular(20)),
-                      gradient: LinearGradient(colors: [CaptainBrand.crimsonDark, CaptainBrand.crimson])),
-                    child: Row(children: [
-                      const CircleAvatar(backgroundColor: Colors.white, child: Icon(Icons.local_shipping_rounded, color: CaptainBrand.crimson)),
-                      const SizedBox(width: 10),
-                      Expanded(child: Column(crossAxisAlignment: CrossAxisAlignment.start, children: [
-                        Text(statusAr, style: const TextStyle(color: Colors.white, fontWeight: FontWeight.w900, fontSize: 16)),
-                        Text('${m['request_number']} · ${m['vehicle_label_ar']} · ${m['distance_km']} كم',
-                          style: const TextStyle(color: Colors.white70, fontSize: 11.5)),
-                      ])),
-                      Text('${m['final_total'] ?? m['estimated_total']} ج', style: const TextStyle(color: Colors.white, fontWeight: FontWeight.w900, fontSize: 18)),
-                    ])),
-                  Padding(padding: const EdgeInsets.all(14), child: Column(crossAxisAlignment: CrossAxisAlignment.start, children: [
-                    ListTile(contentPadding: EdgeInsets.zero,
-                      leading: const CircleAvatar(backgroundColor: CaptainBrand.goldSoft, child: Icon(Icons.person, color: CaptainBrand.goldDark)),
-                      title: Text(m['customer_name'].toString(), style: const TextStyle(fontWeight: FontWeight.w900)),
-                      subtitle: const Text('العميل'),
-                      trailing: (m['customer_phone']?.toString() ?? '').isEmpty ? null : IconButton(
-                        icon: const Icon(Icons.call, color: CaptainBrand.crimson),
-                        onPressed: () => launchUrl(Uri(scheme: 'tel', path: m['customer_phone'].toString())))),
-                    ListTile(contentPadding: EdgeInsets.zero,
-                      leading: const CircleAvatar(backgroundColor: CaptainBrand.onlineGreen, child: Icon(Icons.trip_origin, color: Colors.white)),
-                      title: const Text('نقطة التحميل', style: TextStyle(fontWeight: FontWeight.bold)),
-                      subtitle: Text(m['pickup_address'].toString()),
-                      trailing: TextButton(onPressed: () => _openGoogleMapsCoords(m['pickup_lat'], m['pickup_lng'], pointName: 'نقطة التحميل'), child: const Text('الاتجاهات'))),
-                    ListTile(contentPadding: EdgeInsets.zero,
-                      leading: const CircleAvatar(backgroundColor: CaptainBrand.crimson, child: Icon(Icons.location_on, color: Colors.white)),
-                      title: const Text('نقطة الوصول', style: TextStyle(fontWeight: FontWeight.bold)),
-                      subtitle: Text(m['dropoff_address'].toString()),
-                      trailing: TextButton(onPressed: () => _openGoogleMapsCoords(m['dropoff_lat'], m['dropoff_lng'], pointName: 'نقطة الوصول'), child: const Text('الاتجاهات'))),
-                    const Divider(),
-                    Row(crossAxisAlignment: CrossAxisAlignment.start, children: [
-                      Expanded(child: Column(crossAxisAlignment: CrossAxisAlignment.start, children: [
-                        Text('العمال ($accepted/$needed)', style: const TextStyle(fontWeight: FontWeight.w900)),
-                        if (needed == 0) const Text('بدون عمال', style: TextStyle(color: CaptainBrand.muted)),
-                        ...workers.map((w) => Card(child: ListTile(dense: true,
-                          leading: const CircleAvatar(child: Icon(Icons.person)),
-                          title: Text(w['name'].toString(), style: const TextStyle(fontWeight: FontWeight.bold, fontSize: 12.5)),
-                          subtitle: Text(w['status'] == 'arrived' ? 'وصل' : w['status'] == 'accepted' ? 'قبل المهمة' : 'مستني قبوله', style: const TextStyle(fontSize: 11)),
-                          trailing: (w['phone']?.toString() ?? '').isEmpty ? null : IconButton(
-                            icon: const Icon(Icons.call, size: 19),
-                            onPressed: () => launchUrl(Uri(scheme: 'tel', path: w['phone'].toString())))))),
-                      ])),
-                      const SizedBox(width: 10),
-                      Expanded(child: Column(crossAxisAlignment: CrossAxisAlignment.start, children: [
-                        const Text('الأغراض', style: TextStyle(fontWeight: FontWeight.w900)),
-                        Text(m['items_description']?.toString() ?? '', style: const TextStyle(fontSize: 12)),
-                        if (photos.isNotEmpty) Text('${photos.length} صور مرفقة', style: const TextStyle(fontSize: 11.5, color: CaptainBrand.muted)),
-                        if ((m['floor_notes']?.toString() ?? '').isNotEmpty)
-                          Text(m['floor_notes'].toString(), style: const TextStyle(fontSize: 11.5)),
-                      ])),
-                    ]),
-                    const SizedBox(height: 10),
-                    if (offered) Row(children: [
-                      Expanded(child: OutlinedButton(onPressed: () => act(() => widget.api.respondCargoOffer(mid, false)),
-                        style: OutlinedButton.styleFrom(minimumSize: const Size.fromHeight(50), foregroundColor: CaptainBrand.crimson),
-                        child: const Text('رفض', style: TextStyle(fontWeight: FontWeight.w900)))),
-                      const SizedBox(width: 10),
-                      Expanded(flex: 2, child: ElevatedButton(onPressed: () => act(() => widget.api.respondCargoOffer(mid, true)),
-                        style: ElevatedButton.styleFrom(backgroundColor: CaptainBrand.onlineGreen, foregroundColor: Colors.white, minimumSize: const Size.fromHeight(50)),
-                        child: const Text('قبول الأوردر', style: TextStyle(fontWeight: FontWeight.w900)))),
-                    ]),
-                    if (st == 'captain_assigned') ...[
-                      if (!workersReady) Padding(padding: const EdgeInsets.only(bottom: 8),
-                        child: Text('مش هتتحرك إلا بوجود العمال: قبل $accepted من $needed',
-                          style: const TextStyle(fontWeight: FontWeight.bold, color: CaptainBrand.crimson))),
-                      ElevatedButton(onPressed: workersReady ? () => act(() => widget.api.updateCargoMoveStatus(mid, 'driver_on_the_way', lat: _driverPoint.latitude, lng: _driverPoint.longitude)) : null,
-                        style: ElevatedButton.styleFrom(backgroundColor: CaptainBrand.crimson, foregroundColor: Colors.white, minimumSize: const Size.fromHeight(52)),
-                        child: const Text('في الطريق للتحميل', style: TextStyle(fontWeight: FontWeight.w900, fontSize: 16))),
-                    ],
-                    if (st == 'driver_on_the_way') ...[
-                      if (needed > 0 && arrived < needed) Padding(padding: const EdgeInsets.only(bottom: 8),
-                        child: Text('التحميل يستنى وصول العمال: وصل $arrived من $needed',
-                          style: const TextStyle(fontWeight: FontWeight.bold, color: CaptainBrand.crimson))),
-                      ElevatedButton(onPressed: (needed == 0 || arrived >= needed) ? () => act(() => widget.api.updateCargoMoveStatus(mid, 'loading', lat: _driverPoint.latitude, lng: _driverPoint.longitude)) : null,
-                        style: ElevatedButton.styleFrom(backgroundColor: CaptainBrand.goldDark, foregroundColor: Colors.white, minimumSize: const Size.fromHeight(52)),
-                        child: const Text('بدء التحميل')),
-                    ],
-                    if (st == 'loading') ElevatedButton(
-                      onPressed: () => act(() => widget.api.updateCargoMoveStatus(mid, 'in_transit', lat: _driverPoint.latitude, lng: _driverPoint.longitude)),
-                      style: ElevatedButton.styleFrom(backgroundColor: CaptainBrand.crimson, foregroundColor: Colors.white, minimumSize: const Size.fromHeight(52)),
-                      child: const Text('انطلقت لمكان الوصول')),
-                    if (st == 'in_transit') Row(children: [
-                      Expanded(child: TextField(controller: otpCtrl, keyboardType: TextInputType.number,
-                        decoration: const InputDecoration(isDense: true, hintText: 'رمز OTP من العميل'))),
-                      const SizedBox(width: 8),
-                      ElevatedButton(onPressed: () => act(() async {
-                          await widget.api.updateCargoMoveStatus(mid, 'delivered', deliveryOtp: otpCtrl.text.trim(), lat: _driverPoint.latitude, lng: _driverPoint.longitude);
-                          await widget.onRefresh();
-                        }),
-                        style: ElevatedButton.styleFrom(backgroundColor: CaptainBrand.onlineGreen, foregroundColor: Colors.white),
-                        child: const Text('تأكيد التسليم')),
-                    ]),
-                  ])),
-                ]),
+              return Padding(
+                padding: const EdgeInsets.only(bottom: 14),
+                child: CargoDriverOrderCard(
+                  move: m,
+                  onDirections: (lat, lng, name) =>
+                      _openGoogleMapsCoords(lat, lng, pointName: name),
+                  onRespondOffer: (accept) async {
+                    await widget.api.respondCargoOffer(mid, accept);
+                    await _loadRideState();
+                  },
+                  onAdvance: (status, {otp}) async {
+                    await widget.api.updateCargoMoveStatus(mid, status,
+                        deliveryOtp: otp,
+                        lat: _driverPoint.latitude,
+                        lng: _driverPoint.longitude);
+                    await _loadRideState();
+                    if (status == 'delivered') await widget.onRefresh();
+                  },
+                ),
               );
             }),
           ],
@@ -1836,7 +1728,9 @@ class _CaptainHomeScreenState extends State<CaptainHomeScreen> {
             }),
           ],
 
-          // 9) COLLAPSIBLE LIVE OPENSTREETMAP (Auto-shown on active ride, toggleable anytime)
+          // 9) COLLAPSIBLE LIVE OPENSTREETMAP — hidden while a cargo order
+          // is showing; أنس asked for no map on the cargo driver screen.
+          if (activeCargo.isEmpty) ...[
           const SizedBox(height: 14),
           Container(
             decoration: CaptainBrand.elevatedCard(radius: 20),
@@ -1922,6 +1816,7 @@ class _CaptainHomeScreenState extends State<CaptainHomeScreen> {
               ],
             ),
           ),
+          ],
         ],
       ),
     );
