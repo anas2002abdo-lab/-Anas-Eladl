@@ -345,7 +345,7 @@ class _StaffAndGovernanceScreenState extends State<StaffAndGovernanceScreen>
                     GlowingActionPillButton(
                       label: existing == null ? 'إنشاء الحساب وتوكيل الأعمال' : 'حفظ التعديلات والصلاحيات',
                       icon: Icons.check_circle_rounded,
-                      gradient: const [Color(0xFF9333EA), Color(0xFF6D28D9)],
+                      gradient: const [Color(0xFFB91C1C), Color(0xFF991B1B)],
                       onTap: () => Navigator.pop(ctx, true),
                     ),
                   ],

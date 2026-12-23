@@ -517,7 +517,7 @@ class _CaptainsFleetScreenState extends State<CaptainsFleetScreen> {
                             title: 'إجمالي الكباتن',
                             value: '$total',
                             icon: Icons.groups_rounded,
-                            gradient: const [Color(0xFF7C3AED), Color(0xFF4C1D95)],
+                            gradient: const [Color(0xFFD92323), Color(0xFF7F1D1D)],
                             onTap: () => setState(() => _statusFilter = 'all'),
                           ),
                           MockupKpiTile(
@@ -774,7 +774,7 @@ class _CaptainsFleetScreenState extends State<CaptainsFleetScreen> {
                   compact: true,
                   label: 'عرض الموقع',
                   icon: Icons.location_on_rounded,
-                  gradient: const [Color(0xFF2563EB), Color(0xFF1D4ED8)],
+                  gradient: const [Color(0xFFD97706), Color(0xFFB45309)],
                   onTap: () {
                     setState(() => _selectedCaptain = c);
                     _openFleetMapSheet();
@@ -787,7 +787,7 @@ class _CaptainsFleetScreenState extends State<CaptainsFleetScreen> {
                   compact: true,
                   label: 'تواصل',
                   icon: Icons.phone_rounded,
-                  gradient: const [Color(0xFF9333EA), Color(0xFF6D28D9)],
+                  gradient: const [Color(0xFFB91C1C), Color(0xFF991B1B)],
                   onTap: () {
                     if (phone.isEmpty) {
                       showAdminSnack(context, 'لا يوجد رقم مسجل للكابتن', isError: true);

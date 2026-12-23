@@ -495,7 +495,7 @@ class _NotificationsCampaignsScreenState extends State<NotificationsCampaignsScr
                   label: _sending ? 'جارٍ الإرسال...' : 'إرسال الإشعار الآن',
                   subtitle: 'يصل فوراً عبر إشعارات الخلفية FCM + التطبيق',
                   icon: Icons.send_rounded,
-                  gradient: const [Color(0xFF9333EA), Color(0xFFF97316)],
+                  gradient: const [Color(0xFFB91C1C), Color(0xFFF97316)],
                   onTap: _sending ? null : _sendBroadcast,
                 ),
               ],

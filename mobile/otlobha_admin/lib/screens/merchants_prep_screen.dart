@@ -454,7 +454,7 @@ class _MerchantsPrepScreenState extends State<MerchantsPrepScreen> {
                             title: 'إجمالي المتاجر',
                             value: '$total',
                             icon: Icons.store_mall_directory_rounded,
-                            gradient: const [Color(0xFF7C3AED), Color(0xFF4C1D95)],
+                            gradient: const [Color(0xFFD92323), Color(0xFF7F1D1D)],
                             onTap: () => setState(() => _statusFilter = 'all'),
                           ),
                           MockupKpiTile(
@@ -762,7 +762,7 @@ class _MerchantsPrepScreenState extends State<MerchantsPrepScreen> {
                           ? const [Color(0xFFF97316), Color(0xFFC2410C)]
                           : (isOpen
                               ? const [Color(0xFF16A34A), Color(0xFF047857)]
-                              : const [Color(0xFF9333EA), Color(0xFF6D28D9)])),
+                              : const [Color(0xFFB91C1C), Color(0xFF991B1B)])),
                   onTap: () => !approved ? _approveMerchant(m) : _toggleMerchantOpen(m),
                 ),
                 const SizedBox(width: 6),

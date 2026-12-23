@@ -19,6 +19,7 @@ class _AlertsCenterScreenState extends State<AlertsCenterScreen>
   late TabController _tabCtrl;
   String _statusFilter = 'active';
   String _severityFilter = 'all';
+  String _categoryFilter = 'all';
   bool _loading = true;
   bool _busy = false;
   List<Map<String, dynamic>> _alerts = [];
@@ -52,7 +53,7 @@ class _AlertsCenterScreenState extends State<AlertsCenterScreen>
       if (!mounted) return;
       setState(() {
         _alerts = list;
-        _inbox = inboxList;
+        _inbox = dedupeAdminNotifications(inboxList);
       });
     } catch (e) {
       if (mounted) showAdminSnack(context, e.toString(), isError: true);
@@ -466,8 +467,41 @@ class _AlertsCenterScreenState extends State<AlertsCenterScreen>
   }
 
   Widget _buildPushInboxTab(AdminPalette p) {
+    final visibleInbox = _categoryFilter == 'all'
+        ? _inbox
+        : _inbox.where((n) => adminNotificationCategory(n) == _categoryFilter).toList();
     return Column(
       children: [
+        SizedBox(
+          height: 44,
+          child: ListView(
+            scrollDirection: Axis.horizontal,
+            padding: const EdgeInsets.fromLTRB(14, 8, 14, 0),
+            children: [
+              for (final cat in const [
+                ('all', 'الكل'),
+                ('urgent', 'عاجل'),
+                ('operations', 'تشغيل'),
+                ('finance', 'مالية'),
+                ('system', 'نظام'),
+              ])
+                Padding(
+                  padding: const EdgeInsets.only(left: 8),
+                  child: ChoiceChip(
+                    label: Text(cat.$2),
+                    selected: _categoryFilter == cat.$1,
+                    selectedColor: AdminPalette.brandRed,
+                    labelStyle: TextStyle(
+                      color: _categoryFilter == cat.$1 ? Colors.white : p.ink,
+                      fontWeight: FontWeight.w800,
+                      fontSize: 12,
+                    ),
+                    onSelected: (_) => setState(() => _categoryFilter = cat.$1),
+                  ),
+                ),
+            ],
+          ),
+        ),
         if (_inbox.isNotEmpty)
           Padding(
             padding: const EdgeInsets.fromLTRB(14, 8, 14, 2),
@@ -554,10 +588,10 @@ class _AlertsCenterScreenState extends State<AlertsCenterScreen>
                       onRefresh: _load,
                       child: ListView.separated(
                         padding: const EdgeInsets.all(14),
-                        itemCount: _inbox.length,
+                        itemCount: visibleInbox.length,
                         separatorBuilder: (_, __) => const SizedBox(height: 10),
                         itemBuilder: (_, idx) {
-                          final item = _inbox[idx];
+                          final item = visibleInbox[idx];
                           final isRead = item['is_read'] == true || item['is_read'] == 1;
                           final itemId = '${item['id'] ?? ''}';
                           return AdminSurfaceCard(
@@ -642,6 +676,11 @@ class _AlertsCenterScreenState extends State<AlertsCenterScreen>
                                         ],
                                       ),
                                       const SizedBox(height: 4),
+                                      StatusPill(
+                                        text: adminNotificationCategoryLabel(adminNotificationCategory(item)),
+                                        color: adminNotificationCategoryColor(adminNotificationCategory(item)),
+                                      ),
+                                      const SizedBox(height: 4),
                                       Text(
                                         (item['body_ar'] ?? '').toString(),
                                         style: TextStyle(color: p.muted, fontSize: 12.5, height: 1.4),
@@ -664,4 +703,57 @@ class _AlertsCenterScreenState extends State<AlertsCenterScreen>
       ],
     );
   }
+}
+
+/// تصنيف إشعارات الإدارة لأربعة أنواع بس: عاجل / تشغيل / مالية / نظام.
+String adminNotificationCategory(Map<String, dynamic> item) {
+  final raw = '${item['category'] ?? item['type'] ?? item['kind'] ?? ''}'.toLowerCase();
+  if (raw.contains('urgent') || raw.contains('critical')) return 'urgent';
+  if (raw.contains('financ') || raw.contains('wallet') || raw.contains('settlement')) return 'finance';
+  if (raw.contains('system') || raw.contains('database') || raw.contains('backup')) return 'system';
+  final text = '${item['title_ar'] ?? ''} ${item['body_ar'] ?? ''}';
+  if (RegExp(r'عاجل|طوارئ|شكوى|إلغاء|متأخر|بدون كابتن|لا يوجد كابتن').hasMatch(text)) return 'urgent';
+  if (RegExp(r'محفظة|تسوية|عمولة|رصيد|شحن|مالي|دفتر|إيراد').hasMatch(text)) return 'finance';
+  if (RegExp(r'قاعدة البيانات|مزامنة|نسخ احتياطي|النظام|صيانة').hasMatch(text)) return 'system';
+  return 'operations';
+}
+
+String adminNotificationCategoryLabel(String category) {
+  switch (category) {
+    case 'urgent':
+      return 'عاجل';
+    case 'finance':
+      return 'مالية';
+    case 'system':
+      return 'نظام';
+    default:
+      return 'تشغيل';
+  }
+}
+
+Color adminNotificationCategoryColor(String category) {
+  switch (category) {
+    case 'urgent':
+      return AdminPalette.danger;
+    case 'finance':
+      return AdminPalette.emerald;
+    case 'system':
+      return AdminPalette.brandAmber;
+    default:
+      return AdminPalette.brandRed;
+  }
+}
+
+/// منع تكرار نفس الإشعار في صندوق الإدارة.
+List<Map<String, dynamic>> dedupeAdminNotifications(List<Map<String, dynamic>> items) {
+  final seen = <String>{};
+  final out = <Map<String, dynamic>>[];
+  for (final item in items) {
+    final id = '${item['id'] ?? ''}'.trim();
+    final key = id.isNotEmpty
+        ? 'id:$id'
+        : '${item['title_ar'] ?? ''}|${item['body_ar'] ?? ''}|${item['created_at'] ?? ''}';
+    if (seen.add(key)) out.add(item);
+  }
+  return out;
 }

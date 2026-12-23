@@ -1022,7 +1022,7 @@ class _AdminShellState extends State<AdminShell> with WidgetsBindingObserver {
                     width: 40,
                     height: 40,
                     decoration: BoxDecoration(
-                      color: p.isDark ? const Color(0xFF23255B) : p.surfaceAlt,
+                      color: p.isDark ? const Color(0xFF332214) : p.surfaceAlt,
                       borderRadius: BorderRadius.circular(12),
                       border: Border.all(color: p.border),
                     ),
@@ -1144,7 +1144,9 @@ class _AdminShellState extends State<AdminShell> with WidgetsBindingObserver {
           ),
           drawer: _buildSideDrawer(p, navItems, activeItem.keyId),
           // Lazily build only visited screens while preserving state when navigating back!
-          body: IndexedStack(
+          body: PageEntrance(
+            key: ValueKey('page-${activeItem.keyId}'),
+            child: IndexedStack(
             index: currentIndex,
             children: navItems.map((item) {
               if (_visitedKeys.contains(item.keyId)) {
@@ -1152,6 +1154,7 @@ class _AdminShellState extends State<AdminShell> with WidgetsBindingObserver {
               }
               return const SizedBox.shrink();
             }).toList(),
+            ),
           ),
           bottomNavigationBar: _buildBottomBar(p, bottomItems, activeItem.keyId),
         ),
@@ -1343,7 +1346,7 @@ class _AdminShellState extends State<AdminShell> with WidgetsBindingObserver {
           decoration: BoxDecoration(
             gradient: selected
                 ? const LinearGradient(
-                    colors: [Color(0xFF9333EA), Color(0xFF5B21B6)],
+                    colors: [Color(0xFFB91C1C), Color(0xFF7F1D1D)],
                     begin: Alignment.centerRight,
                     end: Alignment.centerLeft,
                   )

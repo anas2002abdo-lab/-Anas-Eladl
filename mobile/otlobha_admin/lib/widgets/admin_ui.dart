@@ -4,12 +4,12 @@ import '../core/admin_theme.dart';
 
 class AdminColors {
   static const Color primary = AdminPalette.purple;
-  static const Color primaryDark = Color(0xFF5B21B6);
+  static const Color primaryDark = Color(0xFF7F1D1D);
   static const Color accent = AdminPalette.orange;
   static const Color ink = Color(0xFF0F172A);
   static const Color muted = Color(0xFF94A3B8);
   static const Color canvas = AdminPalette.navyDeep;
-  static const Color border = Color(0xFF2A356E);
+  static const Color border = Color(0xFF4A3421);
   static const Color success = AdminPalette.emerald;
   static const Color warning = AdminPalette.warning;
   static const Color danger = AdminPalette.danger;
@@ -276,7 +276,17 @@ class OtlobhaBrandMark extends StatelessWidget {
                   ),
                 ],
               ),
-              child: Icon(Icons.location_on_rounded, color: Colors.white, size: size * 0.66),
+              child: ClipRRect(
+                borderRadius: BorderRadius.circular(size * 0.32),
+                child: Image.asset(
+                  'assets/images/otlobha_logo.jpg',
+                  width: size,
+                  height: size,
+                  fit: BoxFit.cover,
+                  errorBuilder: (_, __, ___) =>
+                      Icon(Icons.location_on_rounded, color: Colors.white, size: size * 0.66),
+                ),
+              ),
             ),
           ],
         ),
@@ -1195,7 +1205,7 @@ class SkylineSectionBanner extends StatelessWidget {
       decoration: BoxDecoration(
         borderRadius: BorderRadius.circular(18),
         gradient: const LinearGradient(
-          colors: [Color(0xFF1A1446), Color(0xFF3B1D6A), Color(0xFF1E2B6B)],
+          colors: [Color(0xFF1A1446), Color(0xFF450A0A), Color(0xFF1E2B6B)],
           begin: Alignment.topRight,
           end: Alignment.bottomLeft,
         ),
@@ -1537,7 +1547,7 @@ class LiveGeoMapPreviewCard extends StatelessWidget {
     return Container(
       height: height,
       decoration: BoxDecoration(
-        color: p.isDark ? const Color(0xFF141E3E) : const Color(0xFFE6ECF9),
+        color: p.isDark ? const Color(0xFF141E3E) : const Color(0xFFFFEBC2),
         borderRadius: BorderRadius.circular(18),
         border: Border.all(color: p.border),
       ),
@@ -1562,7 +1572,7 @@ class LiveGeoMapPreviewCard extends StatelessWidget {
                 child: Container(
                   padding: const EdgeInsets.symmetric(horizontal: 10, vertical: 5),
                   decoration: BoxDecoration(
-                    color: const Color(0xFF0E1430).withValues(alpha: 0.88),
+                    color: const Color(0xFF20150C).withValues(alpha: 0.88),
                     borderRadius: BorderRadius.circular(20),
                     border: Border.all(color: AdminPalette.purpleGlow.withValues(alpha: 0.55)),
                   ),
@@ -1591,7 +1601,7 @@ class LiveGeoMapPreviewCard extends StatelessWidget {
                   constraints: const BoxConstraints(maxWidth: 185),
                   padding: const EdgeInsets.symmetric(horizontal: 10, vertical: 7),
                   decoration: BoxDecoration(
-                    color: const Color(0xFF0E1430).withValues(alpha: 0.90),
+                    color: const Color(0xFF20150C).withValues(alpha: 0.90),
                     borderRadius: BorderRadius.circular(12),
                     border: Border.all(color: calloutColor.withValues(alpha: 0.5)),
                   ),
@@ -1731,10 +1741,10 @@ class _StylizedMapGridPainter extends CustomPainter {
   @override
   void paint(Canvas canvas, Size size) {
     final roadMinor = Paint()
-      ..color = (isDark ? const Color(0xFF283563) : const Color(0xFFCBD5E1)).withValues(alpha: 0.55)
+      ..color = (isDark ? const Color(0xFF3D2917) : const Color(0xFFCBD5E1)).withValues(alpha: 0.55)
       ..strokeWidth = 1.1;
     final roadMajor = Paint()
-      ..color = (isDark ? const Color(0xFF3E4B80) : const Color(0xFF94A3B8)).withValues(alpha: 0.65)
+      ..color = (isDark ? const Color(0xFF6B4A2A) : const Color(0xFF94A3B8)).withValues(alpha: 0.65)
       ..strokeWidth = 2.6;
     final highway = Paint()
       ..color = AdminPalette.orange.withValues(alpha: isDark ? 0.42 : 0.32)
@@ -2054,3 +2064,49 @@ class GlowingActionPillButton extends StatelessWidget {
   }
 }
 
+
+/// حركة فتح الصفحة المعتمدة: العناصر تظهر واحدة واحدة من تحت لفوق بهدوء.
+class StaggeredEntrance extends StatelessWidget {
+  final int index;
+  final Widget child;
+  const StaggeredEntrance({super.key, required this.index, required this.child});
+
+  @override
+  Widget build(BuildContext context) {
+    final delay = Duration(milliseconds: 70 * index.clamp(0, 8));
+    return TweenAnimationBuilder<double>(
+      tween: Tween(begin: 0, end: 1),
+      duration: const Duration(milliseconds: 520) + delay,
+      curve: Curves.easeOutCubic,
+      builder: (context, t, child) {
+        final local = ((t * (520 + delay.inMilliseconds) - delay.inMilliseconds) / 520)
+            .clamp(0.0, 1.0);
+        return Opacity(
+          opacity: local,
+          child: Transform.translate(offset: Offset(0, 26 * (1 - local)), child: child),
+        );
+      },
+      child: child,
+    );
+  }
+}
+
+/// دخول ناعم للصفحة كلها عند التنقل بين أقسام الإدارة.
+class PageEntrance extends StatelessWidget {
+  final Widget child;
+  const PageEntrance({super.key, required this.child});
+
+  @override
+  Widget build(BuildContext context) {
+    return TweenAnimationBuilder<double>(
+      tween: Tween(begin: 0, end: 1),
+      duration: const Duration(milliseconds: 380),
+      curve: Curves.easeOutCubic,
+      builder: (context, t, child) => Opacity(
+        opacity: t,
+        child: Transform.translate(offset: Offset(0, 18 * (1 - t)), child: child),
+      ),
+      child: child,
+    );
+  }
+}

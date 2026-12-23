@@ -1095,7 +1095,7 @@ class _SystemAndPricingServicesScreenState extends State<SystemAndPricingService
                 GlowingActionPillButton(
                   label: _saving ? 'جارٍ التحديث...' : 'تأكيد وتحديث نقطة المزامنة السحابية',
                   icon: Icons.sync_rounded,
-                  gradient: const [Color(0xFF2563EB), Color(0xFF7C3AED)],
+                  gradient: const [Color(0xFFD97706), Color(0xFFD92323)],
                   onTap: _saving
                       ? null
                       : () async {

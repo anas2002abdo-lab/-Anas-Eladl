@@ -1531,7 +1531,7 @@ class _OrderDetailScreenState extends State<OrderDetailScreen> {
                                       label: 'إسناد تلقائي',
                                       subtitle: 'أقرب كابتن متاح',
                                       icon: Icons.bolt_rounded,
-                                      gradient: const [Color(0xFF9333EA), Color(0xFF6D28D9)],
+                                      gradient: const [Color(0xFFB91C1C), Color(0xFF991B1B)],
                                       onTap: (_submitting || !widget.user.canAssignOrders || isTerminal)
                                           ? null
                                           : () => _performAssign(
@@ -1562,7 +1562,7 @@ class _OrderDetailScreenState extends State<OrderDetailScreen> {
                                       label: 'التواصل مع العميل',
                                       subtitle: 'محادثة (${_chatMessages.length})',
                                       icon: Icons.chat_rounded,
-                                      gradient: const [Color(0xFF2563EB), Color(0xFF1E40AF)],
+                                      gradient: const [Color(0xFFD97706), Color(0xFF92400E)],
                                       onTap: _openOrderChatSheet,
                                     ),
                                   ),

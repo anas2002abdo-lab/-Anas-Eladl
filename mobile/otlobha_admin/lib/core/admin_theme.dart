@@ -52,16 +52,21 @@ class AdminPalette {
   final Color chipBg;
   final Color navBg;
 
-  static const Color navyDeep = Color(0xFF090D22);
-  static const Color navyCard = Color(0xFF131938);
-  static const Color navyAlt = Color(0xFF1B234A);
-  static const Color purple = Color(0xFF7C3AED);
-  static const Color purpleBright = Color(0xFF9333EA);
-  static const Color purpleGlow = Color(0xFFA855F7);
+  // هوية «اطلبها» الرسمية: أحمر وأصفر المنصة فقط.
+  static const Color brandRed = Color(0xFFD92323);
+  static const Color brandRedDeep = Color(0xFF991B1B);
+  static const Color brandYellow = Color(0xFFFFC400);
+  static const Color brandAmber = Color(0xFFD97706);
+  static const Color navyDeep = Color(0xFF1A120B);
+  static const Color navyCard = Color(0xFF261A10);
+  static const Color navyAlt = Color(0xFF332214);
+  static const Color purple = Color(0xFFD92323);
+  static const Color purpleBright = Color(0xFFB91C1C);
+  static const Color purpleGlow = Color(0xFFFFC400);
   static const Color orange = Color(0xFFF97316);
   static const Color orangeDeep = Color(0xFFEA580C);
-  static const Color blue = Color(0xFF2563EB);
-  static const Color blueSky = Color(0xFF38BDF8);
+  static const Color blue = Color(0xFFD97706);
+  static const Color blueSky = Color(0xFFFFC400);
   static const Color emerald = Color(0xFF10B981);
   static const Color emeraldDeep = Color(0xFF059669);
   static const Color danger = Color(0xFFEF4444);
@@ -82,27 +87,27 @@ class AdminPalette {
 
   static const AdminPalette dark = AdminPalette(
     isDark: true,
-    bg: Color(0xFF090D22),
-    surface: Color(0xFF131938),
-    surfaceAlt: Color(0xFF1A224B),
-    surfaceElevated: Color(0xFF202A5A),
-    border: Color(0xFF2A356E),
+    bg: Color(0xFF1A120B),
+    surface: Color(0xFF261A10),
+    surfaceAlt: Color(0xFF332214),
+    surfaceElevated: Color(0xFF3D2917),
+    border: Color(0xFF4A3421),
     ink: Color(0xFFF8FAFC),
-    muted: Color(0xFF94A3B8),
-    chipBg: Color(0xFF1C2552),
-    navBg: Color(0xFF0D122C),
+    muted: Color(0xFFC9B299),
+    chipBg: Color(0xFF332214),
+    navBg: Color(0xFF20150C),
   );
 
   static const AdminPalette light = AdminPalette(
     isDark: false,
-    bg: Color(0xFFF3F5FC),
+    bg: Color(0xFFFFF8EC),
     surface: Color(0xFFFFFFFF),
-    surfaceAlt: Color(0xFFEEF2FF),
-    surfaceElevated: Color(0xFFF8FAFF),
-    border: Color(0xFFDCE3F2),
-    ink: Color(0xFF0F172A),
-    muted: Color(0xFF64748B),
-    chipBg: Color(0xFFE8EDFA),
+    surfaceAlt: Color(0xFFFFF3D6),
+    surfaceElevated: Color(0xFFFFFBF2),
+    border: Color(0xFFF3D9A4),
+    ink: Color(0xFF2A1608),
+    muted: Color(0xFF8A6D4F),
+    chipBg: Color(0xFFFFEBC2),
     navBg: Color(0xFFFFFFFF),
   );
 
@@ -118,7 +123,7 @@ ThemeData buildAdminDarkTheme() {
     onPrimary: Colors.white,
     secondary: AdminPalette.orange,
     onSecondary: Colors.white,
-    surface: Color(0xFF131938),
+    surface: Color(0xFF261A10),
     onSurface: Color(0xFFF8FAFC),
     error: AdminPalette.danger,
     onError: Colors.white,
@@ -186,7 +191,7 @@ ThemeData buildAdminLightTheme() {
     secondary: AdminPalette.orange,
     onSecondary: Colors.white,
     surface: Color(0xFFFFFFFF),
-    onSurface: Color(0xFF0F172A),
+    onSurface: Color(0xFF2A1608),
     error: AdminPalette.danger,
     onError: Colors.white,
   );
