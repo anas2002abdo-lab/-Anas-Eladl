@@ -91,6 +91,55 @@ class RoleDashboardScreen extends StatelessWidget {
             const SizedBox(height: 14),
           ],
 
+          // حالة الكباتن والمتاجر دلوقتي
+          if (user.canViewFleet || user.isSuperAdmin) ...[
+            StaggeredEntrance(index: 3, child: AdminSurfaceCard(
+              padding: const EdgeInsets.all(14),
+              child: Column(
+                crossAxisAlignment: CrossAxisAlignment.stretch,
+                children: [
+                  Row(
+                    children: [
+                      const Icon(Icons.two_wheeler_rounded, color: AdminPalette.brandRed, size: 20),
+                      const SizedBox(width: 6),
+                      Text(
+                        'حالة الكباتن دلوقتي',
+                        style: TextStyle(color: p.ink, fontSize: 15, fontWeight: FontWeight.w800),
+                      ),
+                      const Spacer(),
+                      InkWell(
+                        onTap: () => onNavigateTo('captains'),
+                        borderRadius: BorderRadius.circular(20),
+                        child: Container(
+                          padding: const EdgeInsets.symmetric(horizontal: 10, vertical: 5),
+                          decoration: BoxDecoration(
+                            color: p.surfaceAlt,
+                            borderRadius: BorderRadius.circular(20),
+                            border: Border.all(color: p.border),
+                          ),
+                          child: Text(
+                            'كل الكباتن',
+                            style: TextStyle(color: p.ink, fontSize: 11.5, fontWeight: FontWeight.w700),
+                          ),
+                        ),
+                      ),
+                    ],
+                  ),
+                  const SizedBox(height: 12),
+                  Row(
+                    children: [
+                      _captainStat(p, 'متاح', _intVal(ops, 'captains_available'), AdminPalette.emerald),
+                      _captainStat(p, 'مشغول', _intVal(ops, 'captains_busy'), AdminPalette.orange),
+                      _captainStat(p, 'بانتظار التوثيق', _intVal(ops, 'captains_pending'), AdminPalette.warning),
+                      _captainStat(p, 'الإجمالي', _intVal(ops, 'captains_total'), AdminPalette.brandRed),
+                    ],
+                  ),
+                ],
+              ),
+            )),
+            const SizedBox(height: 14),
+          ],
+
           // 4. Quick Management Sections (4 Vibrant Gradient Tiles)
           StaggeredEntrance(index: 3, child: AdminSurfaceCard(
             padding: const EdgeInsets.all(14),
@@ -347,15 +396,32 @@ class RoleDashboardScreen extends StatelessWidget {
       ];
     }
 
-    // Super Admin & Operations Manager — exact 4-card visual layout matching reference mockup
+    // «رئيسية القيادة»: طلبات وأرباح وكباتن متاحين بأرقام حية من الباك إند
     final growth = _intVal(ops, 'growth_pct');
     return [
       GradientKpiCard(
         title: 'إجمالي الطلبات',
         value: '${_intVal(ops, 'orders_total')}',
+        badgeText: 'النهاردة: ${_intVal(ops, 'orders_today')}',
         icon: Icons.shopping_cart_rounded,
         gradient: const [Color(0xFFD97706), Color(0xFFB45309)],
         onTap: () => onNavigateTo('orders'),
+      ),
+      GradientKpiCard(
+        title: 'أرباح المنصة',
+        value: formatMoney(fin?['platform_revenue'] ?? fin?['revenue_today']),
+        badgeText: 'مبيعات النهاردة: ${formatMoney(fin?['revenue_today'])}',
+        icon: Icons.payments_rounded,
+        gradient: const [Color(0xFF10B981), Color(0xFF059669)],
+        onTap: () => onNavigateTo('finance'),
+      ),
+      GradientKpiCard(
+        title: 'الكباتن المتاحين',
+        value: '${_intVal(ops, 'captains_available')}',
+        badgeText: 'مشغولين: ${_intVal(ops, 'captains_busy')} من ${_intVal(ops, 'captains_total')}',
+        icon: Icons.two_wheeler_rounded,
+        gradient: const [Color(0xFFD92323), Color(0xFF991B1B)],
+        onTap: () => onNavigateTo('captains'),
       ),
       GradientKpiCard(
         title: 'قيد التنفيذ',
@@ -366,21 +432,52 @@ class RoleDashboardScreen extends StatelessWidget {
         onTap: () => onNavigateTo('orders_unassigned'),
       ),
       GradientKpiCard(
-        title: 'مكتمل',
-        value: '${_intVal(ops, 'orders_completed')}',
-        icon: Icons.check_circle_rounded,
-        gradient: const [Color(0xFF10B981), Color(0xFF059669)],
-        onTap: () => onNavigateTo('orders'),
+        title: 'متاجر مفتوحة',
+        value: '${_intVal(ops, 'merchants_open')}',
+        badgeText: 'بانتظار الاعتماد: ${_intVal(ops, 'merchants_pending')}',
+        icon: Icons.storefront_rounded,
+        gradient: const [Color(0xFFB45309), Color(0xFF92400E)],
+        onTap: () => onNavigateTo('merchants'),
       ),
       GradientKpiCard(
         title: 'نمو الأداء',
         value: '${growth >= 0 ? '+' : ''}$growth%',
         badgeText: 'مهام مفتوحة: ${_intVal(tasks, user.isSuperAdmin ? 'total_open' : 'my_open_count')}',
         icon: Icons.bar_chart_rounded,
-        gradient: const [Color(0xFFD92323), Color(0xFF991B1B)],
+        gradient: const [Color(0xFF991B1B), Color(0xFF7F1D1D)],
         onTap: () => onNavigateTo('tasks'),
       ),
     ];
+  }
+
+  Widget _captainStat(AdminPalette p, String label, int value, Color color) {
+    return Expanded(
+      child: Container(
+        margin: const EdgeInsets.symmetric(horizontal: 3),
+        padding: const EdgeInsets.symmetric(vertical: 11, horizontal: 4),
+        decoration: BoxDecoration(
+          color: color.withValues(alpha: 0.10),
+          borderRadius: BorderRadius.circular(13),
+          border: Border.all(color: color.withValues(alpha: 0.35)),
+        ),
+        child: Column(
+          children: [
+            Text(
+              '$value',
+              style: TextStyle(color: p.ink, fontSize: 17, fontWeight: FontWeight.w900),
+            ),
+            const SizedBox(height: 2),
+            Text(
+              label,
+              textAlign: TextAlign.center,
+              maxLines: 1,
+              overflow: TextOverflow.ellipsis,
+              style: TextStyle(color: p.muted, fontSize: 10.5, fontWeight: FontWeight.w700),
+            ),
+          ],
+        ),
+      ),
+    );
   }
 
   List<Widget> _buildQuickTiles() {
@@ -435,6 +532,30 @@ class RoleDashboardScreen extends StatelessWidget {
         ),
       );
     }
+    tiles.add(
+      QuickActionGradientTile(
+        label: 'الوردية والتسوية',
+        icon: Icons.schedule_rounded,
+        gradient: const [Color(0xFFB45309), Color(0xFF92400E)],
+        onTap: () => onNavigateTo('daily_shift'),
+      ),
+    );
+    tiles.add(
+      QuickActionGradientTile(
+        label: 'مكافآت افتحها',
+        icon: Icons.card_giftcard_rounded,
+        gradient: const [Color(0xFFD92323), Color(0xFF991B1B)],
+        onTap: () => onNavigateTo('rewards'),
+      ),
+    );
+    tiles.add(
+      QuickActionGradientTile(
+        label: 'إشعارات واتساب',
+        icon: Icons.chat_rounded,
+        gradient: const [Color(0xFF059669), Color(0xFF047857)],
+        onTap: () => onNavigateTo('whatsapp'),
+      ),
+    );
     if (tiles.length < 4) {
       tiles.add(
         QuickActionGradientTile(
@@ -445,7 +566,7 @@ class RoleDashboardScreen extends StatelessWidget {
         ),
       );
     }
-    return tiles.take(4).toList();
+    return tiles.take(6).toList();
   }
 }
 

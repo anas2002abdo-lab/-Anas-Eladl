@@ -135,7 +135,14 @@ class AdminSessionUser {
       case 'customers':
       case 'store_reviews':
       case 'auto_chat_messages':
+      case 'whatsapp':
+      case 'craftsman_support':
         return isOperations || isSupport;
+      case 'rewards':
+      case 'storefront':
+        return isOperations || isFinance;
+      case 'daily_shift':
+        return isFinance || hasAnyPermission(['ledger.view', 'settlements.approve']);
       case 'pricing_finance':
       case 'invoice_design':
         return isFinance || isOperations;
@@ -1542,4 +1549,174 @@ class OtlobhaAdminApi {
     );
     return res is Map ? Map<String, dynamic>.from(res) : {};
   }
+
+  // ---- الصفحات اللي كانت في الويب بس: وردية / افتحها / واتساب / واجهة / دعم صنايعية ----
+
+  Map<String, dynamic> _asMap(dynamic res) =>
+      res is Map ? Map<String, dynamic>.from(res) : <String, dynamic>{};
+
+  Future<Map<String, dynamic>> fetchDailyShift({DateTime? from, DateTime? to}) async {
+    final qs = <String>[];
+    if (from != null) qs.add('from=${Uri.encodeQueryComponent(from.toUtc().toIso8601String())}');
+    if (to != null) qs.add('to=${Uri.encodeQueryComponent(to.toUtc().toIso8601String())}');
+    final suffix = qs.isEmpty ? '' : '?${qs.join('&')}';
+    return _asMap(await _request('GET', '/api/admin/daily-shift$suffix'));
+  }
+
+  Future<Map<String, dynamic>> settleDailyShift({
+    required String partyType,
+    required String partyId,
+    DateTime? from,
+    DateTime? to,
+  }) async {
+    return _asMap(await _request(
+      'POST',
+      '/api/admin/daily-shift/settle',
+      body: {
+        'party_type': partyType,
+        'party_id': partyId,
+        'confirm': true,
+        if (from != null) 'from': from.toUtc().toIso8601String(),
+        if (to != null) 'to': to.toUtc().toIso8601String(),
+      },
+    ));
+  }
+
+  Future<Map<String, dynamic>> fetchRewardsOverview() async =>
+      _asMap(await _request('GET', '/api/admin/rewards/overview'));
+
+  Future<Map<String, dynamic>> updateRewardsSettings(Map<String, dynamic> payload) async =>
+      _asMap(await _request('PUT', '/api/admin/rewards/settings', body: payload));
+
+  Future<Map<String, dynamic>> updateRewardBox(String id, Map<String, dynamic> payload) async =>
+      _asMap(await _request('PUT', '/api/admin/rewards/boxes/${Uri.encodeComponent(id)}', body: payload));
+
+  Future<Map<String, dynamic>> updateRewardPrize(String id, Map<String, dynamic> payload) async =>
+      _asMap(await _request('PUT', '/api/admin/rewards/prizes/${Uri.encodeComponent(id)}', body: payload));
+
+  Future<Map<String, dynamic>> updateRewardCampaign(String id, Map<String, dynamic> payload) async =>
+      _asMap(await _request('PUT', '/api/admin/rewards/campaigns/${Uri.encodeComponent(id)}', body: payload));
+
+  Future<Map<String, dynamic>> grantRewardKeys({
+    required String customerId,
+    required int keys,
+    String? note,
+  }) async =>
+      _asMap(await _request('POST', '/api/admin/rewards/grant', body: {
+        'customer_id': customerId,
+        'keys': keys,
+        'mode': 'add',
+        if (note != null && note.trim().isNotEmpty) 'note_ar': note.trim(),
+      }));
+
+  Future<List<Map<String, dynamic>>> searchRewardCustomers(String q) async {
+    final res = _asMap(await _request(
+      'GET',
+      '/api/admin/rewards/customers${q.trim().isEmpty ? '' : '?q=${Uri.encodeQueryComponent(q.trim())}'}',
+    ));
+    final list = res['customers'];
+    return list is List
+        ? list.whereType<Map>().map((e) => Map<String, dynamic>.from(e)).toList()
+        : <Map<String, dynamic>>[];
+  }
+
+  Future<Map<String, dynamic>> fetchRadar() async =>
+      _asMap(await _request('GET', '/api/admin/radar'));
+
+  Future<Map<String, dynamic>> updateRadarSettings(Map<String, dynamic> payload) async =>
+      _asMap(await _request('PUT', '/api/admin/radar/settings', body: payload));
+
+  Future<Map<String, dynamic>> fetchAbandonedCart() async =>
+      _asMap(await _request('GET', '/api/admin/abandoned-cart'));
+
+  Future<Map<String, dynamic>> updateAbandonedCartSettings(Map<String, dynamic> payload) async =>
+      _asMap(await _request('PUT', '/api/admin/abandoned-cart/settings', body: payload));
+
+  Future<Map<String, dynamic>> fetchScratchCouponsAdmin() async =>
+      _asMap(await _request('GET', '/api/admin/scratch-coupons'));
+
+  Future<Map<String, dynamic>> updateScratchCouponSettings(Map<String, dynamic> payload) async =>
+      _asMap(await _request('PUT', '/api/admin/scratch-coupons/settings', body: payload));
+
+  Future<Map<String, dynamic>> fetchWhatsappStatus() async =>
+      _asMap(await _request('GET', '/api/admin/whatsapp/status?limit=50'));
+
+  Future<Map<String, dynamic>> updateWhatsappSettings(Map<String, dynamic> payload) async =>
+      _asMap(await _request('PUT', '/api/admin/whatsapp/settings', body: payload));
+
+  Future<Map<String, dynamic>> connectWhatsapp() async =>
+      _asMap(await _request('POST', '/api/admin/whatsapp/connect', body: const {}));
+
+  Future<Map<String, dynamic>> disconnectWhatsapp() async =>
+      _asMap(await _request('POST', '/api/admin/whatsapp/disconnect', body: const {}));
+
+  Future<Map<String, dynamic>> testWhatsapp(String phone, String message) async =>
+      _asMap(await _request('POST', '/api/admin/whatsapp/test', body: {
+        'phone': phone.trim(),
+        'message': message.trim(),
+      }));
+
+  Future<Map<String, dynamic>> retryWhatsappLog(String id) async =>
+      _asMap(await _request('POST', '/api/admin/whatsapp/retry/${Uri.encodeComponent(id)}', body: const {}));
+
+  Future<Map<String, dynamic>> clearWhatsappLogs() async =>
+      _asMap(await _request('DELETE', '/api/admin/whatsapp/logs'));
+
+  Future<List<Map<String, dynamic>>> fetchStorefrontBanners() async {
+    final res = await _request('GET', '/api/admin/storefront-banners');
+    if (res is List) {
+      return res.whereType<Map>().map((e) => Map<String, dynamic>.from(e)).toList();
+    }
+    final list = _asMap(res)['banners'];
+    return list is List
+        ? list.whereType<Map>().map((e) => Map<String, dynamic>.from(e)).toList()
+        : <Map<String, dynamic>>[];
+  }
+
+  Future<Map<String, dynamic>> createStorefrontBanner(Map<String, dynamic> payload) async =>
+      _asMap(await _request('POST', '/api/admin/storefront-banners', body: payload));
+
+  Future<Map<String, dynamic>> updateStorefrontBanner(String id, Map<String, dynamic> payload) async =>
+      _asMap(await _request('PATCH', '/api/admin/storefront-banners/${Uri.encodeComponent(id)}', body: payload));
+
+  Future<Map<String, dynamic>> deleteStorefrontBanner(String id) async =>
+      _asMap(await _request('DELETE', '/api/admin/storefront-banners/${Uri.encodeComponent(id)}'));
+
+  Future<List<Map<String, dynamic>>> fetchMainCategories() async {
+    final res = await _request('GET', '/api/main-categories');
+    if (res is List) {
+      return res.whereType<Map>().map((e) => Map<String, dynamic>.from(e)).toList();
+    }
+    final map = _asMap(res);
+    final list = map['categories'] ?? map['main_categories'] ?? map['items'];
+    return list is List
+        ? list.whereType<Map>().map((e) => Map<String, dynamic>.from(e)).toList()
+        : <Map<String, dynamic>>[];
+  }
+
+  Future<List<Map<String, dynamic>>> fetchProviderSupportThreads() async {
+    final res = _asMap(await _request('GET', '/api/admin/home-services/provider-support/threads'));
+    final list = res['threads'];
+    return list is List
+        ? list.whereType<Map>().map((e) => Map<String, dynamic>.from(e)).toList()
+        : <Map<String, dynamic>>[];
+  }
+
+  Future<List<Map<String, dynamic>>> fetchProviderSupportMessages(String providerId) async {
+    final res = _asMap(await _request(
+      'GET',
+      '/api/admin/home-services/provider-support/${Uri.encodeComponent(providerId)}/messages',
+    ));
+    final list = res['messages'];
+    return list is List
+        ? list.whereType<Map>().map((e) => Map<String, dynamic>.from(e)).toList()
+        : <Map<String, dynamic>>[];
+  }
+
+  Future<Map<String, dynamic>> sendProviderSupportMessage(String providerId, String body) async =>
+      _asMap(await _request(
+        'POST',
+        '/api/admin/home-services/provider-support/${Uri.encodeComponent(providerId)}/messages',
+        body: {'body': body.trim()},
+      ));
 }

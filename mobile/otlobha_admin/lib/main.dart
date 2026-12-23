@@ -17,17 +17,20 @@ import 'screens/captains_fleet_screen.dart';
 import 'screens/catalog_and_stores_services_screen.dart';
 import 'screens/finance_hub_screen.dart';
 import 'screens/merchants_prep_screen.dart';
+import 'screens/missing_admin_pages.dart';
 import 'screens/notifications_campaigns_screen.dart';
 import 'screens/operations_services_screen.dart';
 import 'screens/order_detail_screen.dart';
 import 'screens/orders_monitor_screen.dart';
 import 'screens/rapid_pricing_screen.dart';
+import 'screens/rewards_admin_screen.dart';
 import 'screens/role_dashboard_screen.dart';
 import 'screens/staff_and_governance_screen.dart';
 import 'screens/support_center_screen.dart';
 import 'screens/system_and_pricing_services_screen.dart';
 import 'screens/tasks_screen.dart';
 import 'screens/unified_search_screen.dart';
+import 'widgets/admin_page_kit.dart';
 import 'widgets/admin_ui.dart';
 
 Future<void> main() async {
@@ -351,27 +354,17 @@ class _AdminShellState extends State<AdminShell> with WidgetsBindingObserver {
         return;
       }
     }
-    if (alertId.isNotEmpty || deepLink == 'alerts' || deepLink == 'notifications') {
+    if (alertId.isNotEmpty) {
       _notificationsInitialTab = 1;
       _navigateToKey('alerts');
       return;
     }
-    if (deepLink == 'tasks') {
-      _navigateToKey('tasks');
-    } else if (deepLink == 'orders' && widget.user.canViewOrders) {
-      _navigateToKey('orders');
-    } else if (deepLink == 'support' && widget.user.canViewSupport) {
-      _navigateToKey('support');
-    } else if (deepLink == 'finance' && widget.user.canViewFinance) {
-      _navigateToKey('finance');
-    } else if (deepLink == 'fleet' && widget.user.canViewFleet) {
-      _navigateToKey('captains');
-    } else if (deepLink == 'merchants' && widget.user.canViewMerchants) {
-      _navigateToKey('merchants');
-    } else {
+    // كل إشعار يفتح صفحته بالظبط (وردية، افتحها، واتساب، دعم صنايعية…)
+    final target = adminDeepLinkTarget(deepLink);
+    if (target == 'alerts') {
       _notificationsInitialTab = 1;
-      _navigateToKey('alerts');
     }
+    _navigateToKey(target);
   }
 
   void _openOrderDetail(String orderId) {
@@ -685,6 +678,23 @@ class _AdminShellState extends State<AdminShell> with WidgetsBindingObserver {
           ),
         ),
 
+      if (u.canAccessService('storefront'))
+        _NavItem(
+          keyId: 'storefront',
+          groupId: 'core_stores',
+          label: 'واجهة العميل والبنرات',
+          icon: Icons.view_carousel_rounded,
+          builder: (_) => StorefrontAdminScreen(api: widget.api, user: u),
+        ),
+      if (u.canAccessService('rewards'))
+        _NavItem(
+          keyId: 'rewards',
+          groupId: 'core_stores',
+          label: 'مكافآت افتحها والرادار',
+          icon: Icons.card_giftcard_rounded,
+          builder: (_) => RewardsAdminScreen(api: widget.api, user: u),
+        ),
+
       // ============================================================
       // Group 2: التشغيل والعملاء
       // ============================================================
@@ -833,6 +843,23 @@ class _AdminShellState extends State<AdminShell> with WidgetsBindingObserver {
         ),
       ),
 
+      if (u.canAccessService('craftsman_support'))
+        _NavItem(
+          keyId: 'craftsman_support',
+          groupId: 'ops_customers',
+          label: 'دعم الصنايعية',
+          icon: Icons.handyman_rounded,
+          builder: (_) => CraftsmanSupportScreen(api: widget.api, user: u),
+        ),
+      if (u.canAccessService('whatsapp'))
+        _NavItem(
+          keyId: 'whatsapp',
+          groupId: 'ops_customers',
+          label: 'إشعارات واتساب',
+          icon: Icons.chat_rounded,
+          builder: (_) => WhatsappAdminScreen(api: widget.api, user: u),
+        ),
+
       // ============================================================
       // Group 3: المالية والنظام
       // ============================================================
@@ -879,6 +906,14 @@ class _AdminShellState extends State<AdminShell> with WidgetsBindingObserver {
             user: u,
             serviceKey: 'cloud_database',
           ),
+        ),
+      if (u.canAccessService('daily_shift'))
+        _NavItem(
+          keyId: 'daily_shift',
+          groupId: 'finance_system',
+          label: 'الوردية اليومية والتسوية',
+          icon: Icons.schedule_rounded,
+          builder: (_) => DailyShiftScreen(api: widget.api, user: u),
         ),
       _NavItem(
         keyId: 'governance',
@@ -932,6 +967,13 @@ class _AdminShellState extends State<AdminShell> with WidgetsBindingObserver {
       case 'activity':
       case 'governance':
         _navigateToKey('governance');
+        break;
+      case 'daily_shift':
+      case 'rewards':
+      case 'whatsapp':
+      case 'storefront':
+      case 'craftsman_support':
+        _navigateToKey(dest);
         break;
       default:
         _navigateToKey('dashboard');
@@ -1166,7 +1208,7 @@ class _AdminShellState extends State<AdminShell> with WidgetsBindingObserver {
     final isDark = AdminThemeController.instance.isDark;
     final topItems = navItems.where((n) => n.groupId == 'top').toList();
     final groupDefs = const [
-      ('core_stores', 'رئيسية وربط المتاجر', Icons.store_mall_directory_rounded, AdminPalette.purpleGlow),
+      ('core_stores', 'الكتالوج والمتجر', Icons.store_mall_directory_rounded, AdminPalette.purpleGlow),
       ('ops_customers', 'التشغيل والعملاء', Icons.rocket_launch_rounded, AdminPalette.orange),
       ('finance_system', 'المالية والنظام', Icons.account_balance_rounded, AdminPalette.emerald),
     ];
