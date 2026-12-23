@@ -52,6 +52,7 @@ const m1=move(); assert.equal(dispatchCargoWorkers(m1,deps),2);
 let workers=JSON.parse((db.prepare('SELECT workers_json FROM cargo_move_requests WHERE id=?').get(m1) as any).workers_json);
 assert.equal(workers.filter((w:any)=>w.status==='invited').length,2);
 assert.equal(pushes.filter(p=>p.targetApp==='merchant'&&p.extraData?.cargo_move_id===m1).length,2,'exactly requested workers notified');
+assert.ok(pushes.filter(p=>p.targetApp==='merchant'&&p.extraData?.cargo_move_id===m1).every(p=>p.urgentOrder===true&&p.extraData?.urgent_order==='1'),'worker invite is urgent: floating window reaches the worker');
 assert.ok(pushes.filter(p=>p.targetApp==='merchant'&&p.extraData?.cargo_move_id===m1).every(p=>p.deepLink==='cargo_worker'),'worker push deepLink opens the task, not generic notifications');
 assert.equal(respondCargoWorker(m1,'worker_0001','decline',deps).ok,true);
 workers=JSON.parse((db.prepare('SELECT workers_json FROM cargo_move_requests WHERE id=?').get(m1) as any).workers_json);
@@ -60,9 +61,11 @@ assert.ok(workers.some((w:any)=>w.provider_id==='worker_0003'&&w.status==='invit
 
 // Driver offer: first rejects -> offered to second, never back to first; second accepts.
 const offer=autoAssignCargoMove(m1,deps); assert.equal(offer.offered,true); assert.equal(offer.captain_id,'driver_0001');
+assert.ok(pushes.some(p=>p.targetApp==='captain'&&p.recipientId==='driver_0001'&&p.urgentOrder===true&&p.extraData?.urgent_order==='1'&&p.deepLink==='cargo_move'),'driver offer is urgent: floating window reaches the driver');
 const rej=respondCargoCaptainOffer(m1,'driver_0001',false,deps); assert.equal(rej.ok,true);
 assert.equal((rej as any).next_offer.captain_id,'driver_0002');
 assert.equal(respondCargoCaptainOffer(m1,'driver_0002',true,deps).ok,true);
+assert.ok(pushes.some(p=>p.targetApp==='captain'&&p.recipientId==='driver_0002'&&String(p.titleAr).includes('تعهدك')&&String(p.bodyAr).includes('تحافظ على أغراض العميل سليمة')),'pledge notice reaches the driver on accept');
 assert.equal((db.prepare('SELECT status FROM cargo_move_requests WHERE id=?').get(m1) as any).status,'captain_assigned');
 
 // Movement gate through the real status route.
@@ -88,5 +91,14 @@ db.prepare('UPDATE cargo_move_requests SET workers_dispatch_at=? WHERE id=?').ru
 sweepPendingCargoMoves(deps);
 workers=JSON.parse((db.prepare('SELECT workers_json FROM cargo_move_requests WHERE id=?').get(m2) as any).workers_json);
 assert.equal(workers.filter((w:any)=>w.status==='invited').length,2,'sweep invites workers at T-60');
+
+// Dashboard worker wage: one global control overrides per-vehicle fees.
+saveCargoSettings({worker_service_id:'hsvc_cargo_loading_unloading',worker_fee:120,vehicles:base.vehicles});
+est=estimateCargoMovePricing({vehicle_choice:'tricycle',needs_workers:true,workers_count:2});
+assert.equal(est.worker_fee,120); assert.equal(est.selected?.worker_unit_fee,120);
+assert.equal(est.selected?.workers_fare,240,'global worker wage drives the customer total');
+saveCargoSettings({worker_service_id:'hsvc_cargo_loading_unloading',worker_fee:null,vehicles:base.vehicles});
+est=estimateCargoMovePricing({vehicle_choice:'tricycle',needs_workers:true,workers_count:2});
+assert.equal(est.selected?.worker_unit_fee,75,'clearing the global wage falls back to the vehicle fee');
 
 console.log('cargo-redesign-workers: ALL PASS');

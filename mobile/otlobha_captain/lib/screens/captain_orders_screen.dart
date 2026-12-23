@@ -1,8 +1,10 @@
 import 'package:flutter/material.dart';
+import 'package:url_launcher/url_launcher.dart';
 import '../core/api_client.dart';
 import '../core/captain_theme.dart';
 import '../widgets/captain_order_details_block.dart';
 import '../widgets/captain_order_offer_actions.dart';
+import '../widgets/cargo_driver_order_card.dart';
 import 'captain_order_chat_screen.dart';
 
 class CaptainOrdersScreen extends StatefulWidget {
@@ -27,6 +29,25 @@ class CaptainOrdersScreen extends StatefulWidget {
 
 class _CaptainOrdersScreenState extends State<CaptainOrdersScreen> {
   late String _filter = widget.initialFilter;
+  // أنس 2026-12-23: cargo orders belong in the orders section too.
+  List<Map<String, dynamic>> _cargoMoves = [];
+
+  @override
+  void initState() {
+    super.initState();
+    _loadCargo();
+  }
+
+  Future<void> _loadCargo() async {
+    try {
+      final cargo = await widget.api.getAssignedCargoMoves();
+      if (mounted) setState(() => _cargoMoves = cargo);
+    } catch (_) {}
+  }
+
+  Future<void> _refreshAll() async {
+    await Future.wait([widget.onRefresh(), _loadCargo()]);
+  }
 
   @override
   void didUpdateWidget(covariant CaptainOrdersScreen oldWidget) {
@@ -85,6 +106,13 @@ class _CaptainOrdersScreenState extends State<CaptainOrdersScreen> {
     final serverTodayOrders = (widget.captain['today_orders_count'] as num?)?.toInt() ?? completedToday.length;
     final serverTodayEarnings = (widget.captain['today_earnings'] as num?)?.toDouble() ?? 0.0;
 
+    final activeCargo = _cargoMoves
+        .where((m) => m['status'] != 'delivered' && m['status'] != 'cancelled')
+        .toList();
+    final shownCargo = (_filter == 'all' || _filter == 'open')
+        ? activeCargo
+        : const <Map<String, dynamic>>[];
+
     final shownOrders = _filter == 'open'
         ? openOrders
         : _filter == 'completed'
@@ -95,7 +123,7 @@ class _CaptainOrdersScreenState extends State<CaptainOrdersScreen> {
 
     return RefreshIndicator(
       color: CaptainBrand.crimson,
-      onRefresh: widget.onRefresh,
+      onRefresh: _refreshAll,
       child: ListView(
         padding: const EdgeInsets.fromLTRB(16, 12, 16, 28),
         children: [
@@ -109,7 +137,7 @@ class _CaptainOrdersScreenState extends State<CaptainOrdersScreen> {
                   icon: Icons.assignment_rounded,
                   iconColor: CaptainBrand.crimson,
                   label: 'الأوردرات المفتوحة',
-                  value: '${openOrders.length}',
+                  value: '${openOrders.length + activeCargo.length}',
                   valueColor: CaptainBrand.crimson,
                 ),
                 const _HairlineV(),
@@ -139,13 +167,13 @@ class _CaptainOrdersScreenState extends State<CaptainOrdersScreen> {
             child: Row(
               children: [
                 _FilterTabBtn(
-                  label: 'الكل (${openOrders.length + completedToday.length})',
+                  label: 'الكل (${openOrders.length + activeCargo.length + completedToday.length})',
                   active: _filter == 'all',
                   onTap: () => setState(() => _filter = 'all'),
                 ),
                 const SizedBox(width: 8),
                 _FilterTabBtn(
-                  label: 'المفتوحة (${openOrders.length})',
+                  label: 'المفتوحة (${openOrders.length + activeCargo.length})',
                   active: _filter == 'open',
                   onTap: () => setState(() => _filter = 'open'),
                 ),
@@ -166,7 +194,7 @@ class _CaptainOrdersScreenState extends State<CaptainOrdersScreen> {
           ),
           const SizedBox(height: 14),
 
-          if (shownOrders.isEmpty)
+          if (shownOrders.isEmpty && shownCargo.isEmpty)
             Container(
               padding: const EdgeInsets.symmetric(vertical: 34, horizontal: 20),
               decoration: CaptainBrand.elevatedCard(radius: 22),
@@ -181,7 +209,35 @@ class _CaptainOrdersScreenState extends State<CaptainOrdersScreen> {
                 ],
               ),
             )
-          else
+          else ...[
+            ...shownCargo.map((m) {
+              final mid = m['id'].toString();
+              return Padding(
+                padding: const EdgeInsets.only(bottom: 12),
+                child: CargoDriverOrderCard(
+                  move: m,
+                  onDirections: (lat, lng, name) {
+                    final la = (lat as num?)?.toDouble();
+                    final ln = (lng as num?)?.toDouble();
+                    if (la != null && ln != null) {
+                      launchUrl(
+                        Uri.parse('https://www.google.com/maps/search/?api=1&query=$la,$ln'),
+                        mode: LaunchMode.externalApplication,
+                      );
+                    }
+                  },
+                  onRespondOffer: (accept) async {
+                    await widget.api.respondCargoOffer(mid, accept);
+                    await _refreshAll();
+                  },
+                  onAdvance: (status, {otp}) async {
+                    await widget.api.updateCargoMoveStatus(mid, status,
+                        deliveryOtp: otp);
+                    await _refreshAll();
+                  },
+                ),
+              );
+            }),
             ...shownOrders.map((raw) {
               final o = Map<String, dynamic>.from(raw as Map);
               final hasProof = o['delivery_proof_image_url'] != null && o['delivery_proof_image_url'].toString().isNotEmpty;
@@ -353,6 +409,7 @@ class _CaptainOrdersScreenState extends State<CaptainOrdersScreen> {
                 ),
               );
             }),
+          ],
         ],
       ),
     );

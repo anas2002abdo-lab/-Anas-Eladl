@@ -41,6 +41,7 @@ export interface CargoMovingDeps {
     bodyAr: string;
     category?: 'alert' | 'compliance' | 'operational' | 'promo';
     deepLink?: string;
+    urgentOrder?: boolean;
     extraData?: Record<string, string>;
   }) => void;
   checkRateLimit?: (key: string, max: number, windowMs: number) => { allowed: boolean; retryAfterSec: number };
@@ -66,9 +67,12 @@ export interface CargoVehicleSetting {
   captain_vehicle_type: string; base_fare: number; per_km: number;
   min_fare: number; worker_fee: number; is_active: boolean; sort_order: number;
 }
-export interface CargoSettings { vehicles: CargoVehicleSetting[]; worker_service_id: string; }
+export interface CargoSettings { vehicles: CargoVehicleSetting[]; worker_service_id: string; worker_fee: number | null; }
 const DEFAULT_CARGO_SETTINGS: CargoSettings = {
   worker_service_id: CARGO_WORKERS_SERVICE_ID,
+  // أنس 2026-12-23: one dashboard control for the loading/unloading
+  // worker wage. null = fall back to each vehicle's worker_fee.
+  worker_fee: null,
   vehicles: [
     { id:'tricycle', name_ar:'تروسيكل', subtitle_ar:'مناسب للأغراض المتوسطة والكراتين والأجهزة الصغيرة', capacity_ar:'حتى ~450 كجم · كراتين / غسالة / بوتاجاز / مكتب صغير', captain_vehicle_type:'tricycle', base_fare:55, per_km:10, min_fare:70, worker_fee:75, is_active:true, sort_order:1 },
     { id:'quarter_truck', name_ar:'ربع نقل', subtitle_ar:'مناسب للأثاث الكامل والأجهزة الكبيرة والحمولات الثقيلة', capacity_ar:'حتى ~1500 كجم · غرف نوم / أنتريه / ثلاجة كبيرة / نقل عفش', captain_vehicle_type:'quarter_truck', base_fare:140, per_km:18, min_fare:170, worker_fee:90, is_active:true, sort_order:2 },
@@ -96,7 +100,11 @@ function normalizeCargoSettings(raw: unknown): CargoSettings {
       worker_fee:num(r.worker_fee,0), is_active:r.is_active!==false && r.is_active!==0,
       sort_order:Number.isFinite(Number(r.sort_order))?Number(r.sort_order):vehicles.length+1 });
   }
+  const rawWorkerFee = obj.worker_fee === null || obj.worker_fee === undefined || obj.worker_fee === ''
+    ? null : Number(obj.worker_fee);
   return { vehicles: vehicles.length?vehicles.sort((a,b)=>a.sort_order-b.sort_order):structuredClone(DEFAULT_CARGO_SETTINGS.vehicles),
+    worker_fee: rawWorkerFee !== null && Number.isFinite(rawWorkerFee) && rawWorkerFee >= 0
+      ? Math.round(rawWorkerFee * 100) / 100 : null,
     worker_service_id:String(obj.worker_service_id||CARGO_WORKERS_SERVICE_ID).trim()||CARGO_WORKERS_SERVICE_ID };
 }
 export function getCargoSettings(): CargoSettings {
@@ -263,10 +271,11 @@ export function calculateVehicleBreakdown(
   const safeWorkers = needsWorkers ? Math.min(10, Math.max(1, Math.round(workersCount || 1))) : 0;
   const distanceFare = Math.round(distanceKm * cfg.per_km);
   const tripSubtotal = Math.max(cfg.min_fare, cfg.base_fare + distanceFare);
-  const workersFare = safeWorkers * cfg.worker_fee;
+  const unitWorkerFee = getCargoSettings().worker_fee ?? cfg.worker_fee;
+  const workersFare = safeWorkers * unitWorkerFee;
   return { vehicle_type:cfg.id, name_ar:cfg.name_ar, subtitle_ar:cfg.subtitle_ar, capacity_ar:cfg.capacity_ar,
     distance_km:distanceKm, base_fare:cfg.base_fare, distance_fare:Math.max(0,tripSubtotal-cfg.base_fare),
-    workers_count:safeWorkers, worker_unit_fee:cfg.worker_fee, workers_fare:workersFare,
+    workers_count:safeWorkers, worker_unit_fee:unitWorkerFee, workers_fare:workersFare,
     total_fare:tripSubtotal+workersFare };
 }
 export function estimateCargoMovePricing(input: {
@@ -293,7 +302,7 @@ export function estimateCargoMovePricing(input: {
     estimated_total:selected?selected.total_fare:(totals[0]||0),
     estimated_min_total:totals.length?Math.min(...totals):0,
     estimated_max_total:totals.length?Math.max(...totals):0,
-    options, vehicles:active, worker_service_id:settings.worker_service_id };
+    options, vehicles:active, worker_service_id:settings.worker_service_id, worker_fee:settings.worker_fee };
 }
 
 function validateAndPersistCargoPhotos(rawPhotos: unknown): string[] {
@@ -653,7 +662,7 @@ export function dispatchCargoWorkers(moveId:string,deps:CargoMovingDeps={},force
     const w:CargoWorkerAssignment={provider_id:String(c.id),name:String(c.display_name_ar||c.full_name||'عامل تحميل وتنزيل'),phone:String(c.phone||''),avatar_url:String(c.avatar_url||''),rating_avg:Number(c.rating_avg||0),rating_count:Number(c.rating_count||0),status:'invited',invited_at:new Date().toISOString(),responded_at:null,arrived_at:null};
     workers.push(w);invited++;
     deps.broadcastToRooms?.([`merchant:${w.provider_id}`,`service_provider:${w.provider_id}`],{type:'cargo:worker_invited',cargo_move:serializeCargoMoveRow({...row,workers_json:JSON.stringify(workers)})});
-    deps.enqueueSystemPushNotification?.({targetApp:'merchant',recipientId:w.provider_id,titleAr:`مهمة تحميل وتنزيل ${row.request_number}`,bodyAr:`${row.pickup_address} ← ${row.dropoff_address} — اضغط للقبول أو الرفض`,category:'operational',deepLink:'cargo_worker',extraData:{deep_link:'cargo_worker',cargo_move_id:moveId}});
+    deps.enqueueSystemPushNotification?.({targetApp:'merchant',recipientId:w.provider_id,titleAr:`مهمة تحميل وتنزيل ${row.request_number}`,bodyAr:`${row.pickup_address} ← ${row.dropoff_address} — اضغط للقبول أو الرفض`,category:'operational',deepLink:'cargo_worker',urgentOrder:true,extraData:{deep_link:'cargo_worker',cargo_move_id:moveId,urgent_order:'1',order_number:String(row.request_number||''),zone_name:String(row.pickup_address||''),items_count:String(needed),payment_method_ar:'عامل تحميل وتنزيل'}});
   }
   if(invited)saveWorkers(moveId,workers,true);
   if(active.length+invited<needed){
@@ -734,7 +743,7 @@ export function autoAssignCargoMove(
   if(!updated)return{assigned:false,offered:false,captain_id:null,captain_name:null,reason_ar:'الطلب اتغير قبل عرض الأوردر',excluded};
   try{recordAuditLog({actor_name:'الإسناد التلقائي',actor_role:'system',action:'CARGO_OFFER',entity_type:'cargo_move_requests',entity_id:moveId,details:`اتعرض طلب النقل ${updated.request_number} على السواق ${cap.full_name} لمدة ${CARGO_OFFER_TIMEOUT_SEC} ثانية`});}catch{}
   deps.broadcastToRooms?.([`captain:${cap.id}`],{type:'cargo:offered',cargo_move:serializeCargoMoveRow(updated)});
-  deps.enqueueSystemPushNotification?.({targetApp:'captain',recipientId:cap.id,titleAr:`أوردر نقل أغراض جديد (${updated.request_number})`,bodyAr:`من ${updated.pickup_address} إلى ${updated.dropoff_address} — الإجمالي ${calc.total_fare} ج.م — اقبل أو ارفض خلال دقيقة ونص`,category:'operational',extraData:{deep_link:'parcels',cargo_move_id:moveId,urgent:'1'}});
+  deps.enqueueSystemPushNotification?.({targetApp:'captain',recipientId:cap.id,titleAr:`أوردر نقل أغراض جديد (${updated.request_number})`,bodyAr:`من ${updated.pickup_address} إلى ${updated.dropoff_address} — الإجمالي ${calc.total_fare} ج.م — اقبل أو ارفض خلال دقيقة ونص`,category:'operational',deepLink:'cargo_move',urgentOrder:true,extraData:{deep_link:'cargo_move',cargo_move_id:moveId,urgent_order:'1',order_number:String(updated.request_number||''),zone_name:String(updated.pickup_address||''),items_count:String(updated.workers_count||0),payment_method_ar:`الإجمالي ${calc.total_fare} ج.م`}});
   notifyCaptainTaskWhatsApp({captainId:cap.id,eventType:'cargo_assigned_captain',referenceType:'cargo_move',referenceId:moveId,referenceNumber:String(updated.request_number),serviceNameAr:'أوردر نقل أغراض معروض عليك',pickupAddress:String(updated.pickup_address||''),dropoffAddress:String(updated.dropoff_address||''),totalAmount:calc.total_fare,detailsAr:String(updated.items_description||''),allowBusy:true});
   notifyCargoAdmin(deps,updated,`اتعرض طلب نقل أغراض ${updated.request_number} على سواق`,`السواق ${cap.full_name} (${vehicle.name_ar}) قدامه دقيقة ونص يقبل أو يرفض — من ${updated.pickup_address} إلى ${updated.dropoff_address}`);
   return{assigned:false,offered:true,captain_id:cap.id,captain_name:cap.full_name,reason_ar:`اتعرض الأوردر على السواق ${cap.full_name} ومستني قبوله`,excluded};
@@ -766,6 +775,8 @@ export function respondCargoCaptainOffer(moveId:string,captainId:string,accept:b
   const rooms=['admin:all',`captain:${cap.id}`];if(updated.customer_id)rooms.push(`customer:${updated.customer_id}`);
   deps.broadcastToRooms?.(rooms,{type:'cargo:updated',cargo_move:serializeCargoMoveRow(updated)});
   if(updated.customer_id)deps.enqueueSystemPushNotification?.({targetApp:'customer',recipientId:String(updated.customer_id),titleAr:`السواق قبل طلب النقل ${updated.request_number}`,bodyAr:`${cap.full_name} قبل الأوردر وهيتحرك بعد اكتمال العمال المطلوبين`,category:'operational',extraData:{deep_link:'cargo_move',cargo_move_id:moveId}});
+  // أنس 2026-12-23: pledge notice to the driver the moment he accepts.
+  deps.enqueueSystemPushNotification?.({targetApp:'captain',recipientId:cap.id,titleAr:`تعهدك في أوردر النقل ${updated.request_number}`,bodyAr:'بقبولك الأوردر أنت متعهد تحافظ على أغراض العميل سليمة من التحميل لحد التسليم، وتوصلها في معادها، وتؤدي المشوار على أجمل وجه — العميل واثق فيك وفي اطلبها، فخليك قد الثقة دي.',category:'operational',deepLink:'cargo_move',extraData:{deep_link:'cargo_move',cargo_move_id:moveId,pledge:'1'}});
   notifyCargoAdmin(deps,updated,`السواق قبل أوردر النقل ${updated.request_number}`,`${cap.full_name} قبل الأوردر`);
   return{ok:true,accepted:true,cargo_move:serialized};
 }
@@ -1431,7 +1442,11 @@ export function registerCargoMovingRoutes(app: Express, deps: CargoMovingDeps = 
         titleAr: manualOffer ? `أوردر نقل معروض عليك (${updated.request_number})` : `مهمة نقل أغراض جديدة (${updated.request_number})`,
         bodyAr: `من ${updated.pickup_address} إلى ${updated.dropoff_address} — الإجمالي ${nextFinalTotal} ج.م`,
         category: 'operational',
-        extraData: { deep_link: 'parcels', cargo_move_id: id },
+        deepLink: 'cargo_move',
+        urgentOrder: true,
+        extraData: { deep_link: 'cargo_move', cargo_move_id: id, urgent_order: '1',
+          order_number: String(updated.request_number || ''), zone_name: String(updated.pickup_address || ''),
+          items_count: String(updated.workers_count || 0), payment_method_ar: `الإجمالي ${nextFinalTotal} ج.م` },
       });
       notifyCaptainTaskWhatsApp({
         captainId: notifyCaptainId,
