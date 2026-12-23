@@ -16,6 +16,9 @@ type PartyRow = {
   commission_amount: number;
   cash_amount: number;
   network_amount: number;
+  net_amount?: number;
+  service_jobs_count?: number;
+  cargo_jobs_count?: number;
 };
 
 const money = (n: number) => `${Number(n || 0).toLocaleString('ar-EG', { maximumFractionDigits: 2 })} ج.م`;
@@ -109,6 +112,8 @@ export const DailyShiftSection: React.FC<{
 
   const captainMessage = (row: PartyRow) =>
     `أهلًا ${row.name}، معاك إدارة اطلبها. من فضلك توجّه إلى مقر إدارة اطلبها لتسوية الوردية اليومية. الكاش اللي معاك من الوردية ${money(row.cash_amount)} من ${row.orders_count} أوردر. شكرًا ليك.`;
+  const providerMessage = (row: PartyRow) =>
+    `أهلًا ${row.name}، معاك إدارة اطلبها. حساب ورديتك: اشتغلت ${row.orders_count} شغلانة بإجمالي ${money(row.gross_amount)}، عمولة المنصة ${money(row.commission_amount)}، وصافيك ${money(row.net_amount ?? row.gross_amount - row.commission_amount)}. من فضلك توجّه إلى مقر إدارة اطلبها لتسوية الوردية. شكرًا ليك.`;
   const merchantMessage = (row: PartyRow) => {
     const due = Number((row.cash_amount + row.network_amount).toFixed(2));
     return `أهلًا ${row.name}، معاك إدارة اطلبها. ليك عند إدارة اطلبها ${money(due)} عن وردية النهاردة (${row.orders_count} طلب، بعد خصم عمولة المنصة ${money(row.commission_amount)}). هيتم إرسالهم ليك عبر الشبكة (فودافون كاش / إنستاباي) أو كاش مع أحد مندوبينا. شكرًا لشراكتك مع اطلبها.`;
@@ -116,7 +121,7 @@ export const DailyShiftSection: React.FC<{
 
   const phoneButtons = (type: 'captain' | 'merchant' | 'service_provider', row: PartyRow) => {
     const wa = whatsappNumber(row.phone);
-    const message = type === 'captain' ? captainMessage(row) : merchantMessage(row);
+    const message = type === 'captain' ? captainMessage(row) : type === 'service_provider' ? providerMessage(row) : merchantMessage(row);
     return (
       <div className="grid min-w-[150px] grid-cols-1 gap-2">
         <a
@@ -153,11 +158,15 @@ export const DailyShiftSection: React.FC<{
               <thead>
                 <tr>
                   <th className={thClass}>{type === 'captain' ? 'المندوب' : type === 'service_provider' ? 'الصنايعي' : 'التاجر'}</th>
-                  <th className={thClass}>إجمالي المبيعات</th>
+                  <th className={thClass}>{type === 'service_provider' ? 'إجمالي الشغل' : 'إجمالي المبيعات'}</th>
                   <th className={thClass}>عمولة المنصة</th>
                   <th className={thClass}>{type === 'captain' ? 'النقد بحوزته' : type === 'service_provider' ? 'العمولة المستحقة' : 'النقد المستحق'}</th>
-                  <th className={thClass}>التحويلات</th>
-                  <th className={thClass}>عدد الطلبات</th>
+                  {type === 'service_provider' ? (
+                    <th className={thClass}>صافي الصنايعي</th>
+                  ) : (
+                    <th className={thClass}>التحويلات</th>
+                  )}
+                  <th className={thClass}>{type === 'service_provider' ? 'عدد الشغلانات' : 'عدد الطلبات'}</th>
                   <th className={thClass}>التسوية</th>
                   <th className={thClass}>{type === 'captain' ? 'رقم المندوب' : type === 'service_provider' ? 'رقم الصنايعي' : 'رقم التاجر'}</th>
                 </tr>
@@ -169,7 +178,7 @@ export const DailyShiftSection: React.FC<{
                     <td className={`${tdClass} font-bold text-slate-800`}>{money(row.gross_amount)}</td>
                     <td className={`${tdClass} font-black text-teal-700`}>{money(row.commission_amount)}</td>
                     <td className={`${tdClass} font-black text-slate-900`}>{money(row.cash_amount)}</td>
-                    <td className={`${tdClass} font-bold text-slate-800`}>{money(row.network_amount)}</td>
+                    <td className={`${tdClass} font-bold text-slate-800`}>{money(type === 'service_provider' ? (row.net_amount ?? row.gross_amount - row.commission_amount) : row.network_amount)}</td>
                     <td className={`${tdClass} text-sm font-black text-slate-900`}>{row.orders_count}</td>
                     <td className={tdClass}>
                       <button
@@ -208,7 +217,7 @@ export const DailyShiftSection: React.FC<{
       <section className={sectionClass}>
         <h3 className="text-lg font-black text-slate-900">الوردية اليومية</h3>
         <p className="mt-1 text-[13px] leading-6 text-slate-500">
-          حدّد فترة الوردية (24 ساعة) لعرض مبيعات المندوبين والتجار وعمولة المنصة والنقد والتحويلات، وتسوية كل حساب.
+          حدّد فترة الوردية (24 ساعة) لعرض مبيعات المندوبين والتجار وحساب الصنايعية (اشتغل بكام وعمولة المنصة منه كام وصافيه كام) والنقد والتحويلات، وتسوية كل حساب.
         </p>
         <div className="mt-4 grid gap-3 sm:grid-cols-[1fr_1fr_auto] sm:items-end">
           <label className="block text-[13px] font-black text-slate-700">
@@ -263,7 +272,7 @@ export const DailyShiftSection: React.FC<{
                     <th className={thClass}>الاسم</th>
                     <th className={thClass}>النوع</th>
                     <th className={thClass}>الطلبات</th>
-                    <th className={thClass}>إجمالي المبيعات</th>
+                    <th className={thClass}>إجمالي الشغل</th>
                     <th className={thClass}>عمولة المنصة</th>
                     <th className={thClass}>النقد</th>
                     <th className={thClass}>التحويلات</th>
@@ -276,7 +285,7 @@ export const DailyShiftSection: React.FC<{
                   {operations.map((op) => (
                     <tr key={op.id} className="bg-white even:bg-slate-50 hover:bg-amber-50">
                       <td className={`${tdClass} text-start font-black text-slate-900`}>{op.party_name}</td>
-                      <td className={`${tdClass} font-bold`}>{op.party_type === 'captain' ? 'مندوب' : 'تاجر'}</td>
+                      <td className={`${tdClass} font-bold`}>{op.party_type === 'captain' ? 'مندوب' : op.party_type === 'service_provider' ? 'صنايعي' : 'تاجر'}</td>
                       <td className={`${tdClass} font-black`}>{op.orders_count}</td>
                       <td className={`${tdClass} font-bold`}>{money(op.gross_amount)}</td>
                       <td className={`${tdClass} font-black text-teal-700`}>{money(op.commission_amount)}</td>

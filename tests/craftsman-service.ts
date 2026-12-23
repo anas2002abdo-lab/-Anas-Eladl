@@ -8,6 +8,7 @@ import { db, initDatabase } from '../src/server/db.ts';
 import { ensureCommissionSchema } from '../src/server/commissionSystem.ts';
 import { initHomeServicesTables } from '../src/server/homeServicesSystem.ts';
 import { buildDailyShiftReport, settleDailyShiftParty } from '../src/server/dailyShift.ts';
+import { initCargoMovingSchema } from '../src/server/cargoMoving.ts';
 
 function assert(cond: boolean, msg: string) {
   if (!cond) throw new Error(msg);
@@ -16,6 +17,7 @@ function assert(cond: boolean, msg: string) {
 initDatabase();
 ensureCommissionSchema();
 initHomeServicesTables();
+initCargoMovingSchema();
 db.prepare(
   "UPDATE commission_settings SET home_services_commission_pct = 10 WHERE id = 'default'"
 ).run();
@@ -34,13 +36,30 @@ db.prepare(
       '["/api/public/service-media/sp_bbbbbbbbbbbbbbbb"]', 'وسط المنزلة', 50, 500, 500, 'completed', '1234', datetime('now'))`
 ).run();
 
-// Daily shift: craftsman row with gross 500, commission 50 (10%), net 450.
+// A delivered cargo job where he worked as loading worker: wage 150 for
+// 2 workers = 75 his, platform share 10% deducted from the wage itself.
+db.prepare(
+  `INSERT INTO cargo_move_requests
+     (id, request_number, customer_name, customer_phone, vehicle_choice, pickup_address,
+      dropoff_address, needs_workers, workers_count, workers_fare, workers_json,
+      status, delivery_otp, delivered_at)
+   VALUES ('cmv_shift_1', 'MOV-SHIFT-1', 'عميل', '0100', 'tricycle', 'المنزلة',
+      'العزيزة', 1, 2, 150, ?, 'delivered', '1234', datetime('now'))`
+).run(JSON.stringify([
+  { provider_id: 'spv_test_1', name: 'صنايعي اختبار', phone: '01000000033', status: 'arrived' },
+  { provider_id: 'spv_other', name: 'عامل تاني', phone: '0100', status: 'declined' },
+]));
+
+// Daily shift: service 500 + cargo wage 75 = gross 575, commission 57.5
+// (10%), net 517.5, and the shift totals carry his work and our share.
 const report = buildDailyShiftReport();
 const row = report.service_providers.find((r: any) => r.id === 'spv_test_1');
 assert(!!row, 'craftsman appears in daily shift');
-assert(row.orders_count === 1 && row.gross_amount === 500, 'craftsman gross');
-assert(row.commission_amount === 50 && row.cash_amount === 50, 'craftsman commission owed');
-assert(row.net_amount === 450, 'craftsman net');
+assert(row.orders_count === 2 && row.gross_amount === 575, 'craftsman gross service+cargo');
+assert(row.service_jobs_count === 1 && row.cargo_jobs_count === 1 && row.cargo_gross_amount === 75, 'craftsman job split');
+assert(row.commission_amount === 57.5 && row.cash_amount === 57.5, 'craftsman commission owed');
+assert(row.net_amount === 517.5, 'craftsman net');
+assert(report.totals.orders_count === 2 && report.totals.gross_amount === 575 && report.totals.commission_amount === 57.5, 'shift totals include craftsmen');
 
 // Settle: operation logged, row drops out.
 const op: any = settleDailyShiftParty({
@@ -49,7 +68,7 @@ const op: any = settleDailyShiftParty({
   settledBy: 'اختبار',
   settledByRole: 'admin',
 });
-assert(op.party_type === 'service_provider' && op.orders_count === 1, 'settlement logged');
+assert(op.party_type === 'service_provider' && op.orders_count === 2, 'settlement logged');
 const after = buildDailyShiftReport();
 assert(!after.service_providers.some((r: any) => r.id === 'spv_test_1'), 'settled craftsman zeroed');
 
