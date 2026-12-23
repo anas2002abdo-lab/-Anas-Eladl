@@ -52,6 +52,7 @@ const m1=move(); assert.equal(dispatchCargoWorkers(m1,deps),2);
 let workers=JSON.parse((db.prepare('SELECT workers_json FROM cargo_move_requests WHERE id=?').get(m1) as any).workers_json);
 assert.equal(workers.filter((w:any)=>w.status==='invited').length,2);
 assert.equal(pushes.filter(p=>p.targetApp==='merchant'&&p.extraData?.cargo_move_id===m1).length,2,'exactly requested workers notified');
+assert.ok(pushes.filter(p=>p.targetApp==='merchant'&&p.extraData?.cargo_move_id===m1).every(p=>p.deepLink==='cargo_worker'),'worker push deepLink opens the task, not generic notifications');
 assert.equal(respondCargoWorker(m1,'worker_0001','decline',deps).ok,true);
 workers=JSON.parse((db.prepare('SELECT workers_json FROM cargo_move_requests WHERE id=?').get(m1) as any).workers_json);
 assert.equal(workers.filter((w:any)=>w.status==='invited').length,2,'decline invites next worker');

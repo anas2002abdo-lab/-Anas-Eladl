@@ -4,6 +4,7 @@ import 'package:image_picker/image_picker.dart';
 import '../core/api_client.dart';
 import '../core/config.dart';
 import 'package:url_launcher/url_launcher.dart';
+import '../core/push_notification_service.dart';
 import '../core/safe_camera_picker.dart';
 import '../widgets/service_catalog_picker.dart';
 import '../widgets/voice_message_player.dart';
@@ -28,7 +29,7 @@ class ServiceProviderHomeScreen extends StatefulWidget {
   State<ServiceProviderHomeScreen> createState() => _ServiceProviderHomeScreenState();
 }
 
-class _ServiceProviderHomeScreenState extends State<ServiceProviderHomeScreen> with SingleTickerProviderStateMixin {
+class _ServiceProviderHomeScreenState extends State<ServiceProviderHomeScreen> with SingleTickerProviderStateMixin, WidgetsBindingObserver {
   late TabController _tabs;
   late Map<String, dynamic> _profile;
   List<Map<String, dynamic>> _requests = [];
@@ -64,7 +65,30 @@ class _ServiceProviderHomeScreenState extends State<ServiceProviderHomeScreen> w
     _tabs = TabController(length: 2, vsync: this);
     _profile = Map<String, dynamic>.from(widget.provider);
     _initControllers();
+    WidgetsBinding.instance.addObserver(this);
+    // أحمد عامل التحميل 2026-12-23: وصلته مهمة وإشعارها، ولما فتح
+    // ما لقاهاش لأن الشاشة دي ما كانتش بتسمع الإشعارات ولا بتتحدث
+    // غير عند الفتح الأول. أي إشعار (وصول أو ضغط) يحدّث الطلبات
+    // ويرجع لتبويب الطلبات، فالمهمة تظهر قدامه على طول.
+    MerchantPushNotificationService.instance.init(
+      onTap: (_) {
+        if (!mounted) return;
+        _tabs.animateTo(0);
+        _loadAll();
+      },
+      onForeground: (_, __, ___) {
+        if (!mounted) return;
+        _loadAll();
+      },
+    );
     _loadAll();
+  }
+
+  @override
+  void didChangeAppLifecycleState(AppLifecycleState state) {
+    // الرجوع للتطبيق من إشعار بره: حدّث عشان المهمة الجديدة تبان
+    // بدل الشاشة القديمة اللي اتفتحت قبل وصولها.
+    if (state == AppLifecycleState.resumed && mounted) _loadAll();
   }
 
   void _initControllers() {
@@ -106,6 +130,7 @@ class _ServiceProviderHomeScreenState extends State<ServiceProviderHomeScreen> w
 
   @override
   void dispose() {
+    WidgetsBinding.instance.removeObserver(this);
     _tabs.dispose();
     _displayNameCtrl.dispose();
     _zoneCtrl.dispose();

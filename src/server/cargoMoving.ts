@@ -40,6 +40,7 @@ export interface CargoMovingDeps {
     titleAr: string;
     bodyAr: string;
     category?: 'alert' | 'compliance' | 'operational' | 'promo';
+    deepLink?: string;
     extraData?: Record<string, string>;
   }) => void;
   checkRateLimit?: (key: string, max: number, windowMs: number) => { allowed: boolean; retryAfterSec: number };
@@ -652,7 +653,7 @@ export function dispatchCargoWorkers(moveId:string,deps:CargoMovingDeps={},force
     const w:CargoWorkerAssignment={provider_id:String(c.id),name:String(c.display_name_ar||c.full_name||'عامل تحميل وتنزيل'),phone:String(c.phone||''),avatar_url:String(c.avatar_url||''),rating_avg:Number(c.rating_avg||0),rating_count:Number(c.rating_count||0),status:'invited',invited_at:new Date().toISOString(),responded_at:null,arrived_at:null};
     workers.push(w);invited++;
     deps.broadcastToRooms?.([`merchant:${w.provider_id}`,`service_provider:${w.provider_id}`],{type:'cargo:worker_invited',cargo_move:serializeCargoMoveRow({...row,workers_json:JSON.stringify(workers)})});
-    deps.enqueueSystemPushNotification?.({targetApp:'merchant',recipientId:w.provider_id,titleAr:`مهمة تحميل وتنزيل ${row.request_number}`,bodyAr:`${row.pickup_address} ← ${row.dropoff_address} — اضغط للقبول أو الرفض`,category:'operational',extraData:{deep_link:'cargo_worker',cargo_move_id:moveId}});
+    deps.enqueueSystemPushNotification?.({targetApp:'merchant',recipientId:w.provider_id,titleAr:`مهمة تحميل وتنزيل ${row.request_number}`,bodyAr:`${row.pickup_address} ← ${row.dropoff_address} — اضغط للقبول أو الرفض`,category:'operational',deepLink:'cargo_worker',extraData:{deep_link:'cargo_worker',cargo_move_id:moveId}});
   }
   if(invited)saveWorkers(moveId,workers,true);
   if(active.length+invited<needed){
