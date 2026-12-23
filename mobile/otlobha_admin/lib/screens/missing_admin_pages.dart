@@ -166,6 +166,126 @@ class _DailyShiftScreenState extends State<DailyShiftScreen> {
     return 'أهلًا $name، معاك إدارة اطلبها. ليك عند إدارة اطلبها ${formatMoney(due)} عن وردية النهاردة (${intVal(row['orders_count'])} طلب، بعد خصم عمولة المنصة ${formatMoney(row['commission_amount'])}). هيتم إرسالهم ليك عبر الشبكة (فودافون كاش / إنستاباي) أو كاش مع أحد مندوبينا. شكرًا لشراكتك مع اطلبها.';
   }
 
+  String _partyTypeLabel(String partyType) => switch (partyType) {
+        'captain' => 'كابتن',
+        'merchant' => 'تاجر',
+        'service_provider' => 'صنايعي',
+        _ => partyType,
+      };
+
+  /// كل معلومة في خانة لوحدها بتسمية تقول ليا كام وعليه كام،
+  /// بدل سطر الأرقام الداخل في بعضه (طلب أنس).
+  List<AdminInfoTile> _shiftTiles(String partyType, Map<String, dynamic> row) {
+    final count = intVal(row['orders_count']);
+    if (partyType == 'captain') {
+      return [
+        AdminInfoTile(
+          label: 'الأوردرات',
+          value: '$count أوردر',
+          icon: Icons.receipt_rounded,
+        ),
+        AdminInfoTile(
+          label: 'إجمالي الأوردرات',
+          value: formatMoney(row['gross_amount']),
+          icon: Icons.payments_rounded,
+          color: AdminPalette.orange,
+        ),
+        AdminInfoTile(
+          label: 'عمولة المنصة (ليا)',
+          value: formatMoney(row['commission_amount']),
+          icon: Icons.percent_rounded,
+          color: AdminPalette.emerald,
+        ),
+        AdminInfoTile(
+          label: 'كاش معاه يسلّمه',
+          value: formatMoney(row['cash_amount']),
+          icon: Icons.account_balance_wallet_rounded,
+          color: AdminPalette.danger,
+        ),
+        AdminInfoTile(
+          label: 'مدفوع شبكة',
+          value: formatMoney(row['network_amount']),
+          icon: Icons.credit_card_rounded,
+          color: AdminPalette.emeraldDeep,
+        ),
+      ];
+    }
+    if (partyType == 'service_provider') {
+      final net = row['net_amount'] ??
+          (numVal(row['gross_amount']) - numVal(row['commission_amount']));
+      return [
+        AdminInfoTile(
+          label: 'الشغلانات',
+          value: '$count شغلانة',
+          icon: Icons.handyman_rounded,
+        ),
+        AdminInfoTile(
+          label: 'إجمالي شغله',
+          value: formatMoney(row['gross_amount']),
+          icon: Icons.payments_rounded,
+          color: AdminPalette.orange,
+        ),
+        AdminInfoTile(
+          label: 'عمولة المنصة (عليه)',
+          value: formatMoney(row['commission_amount']),
+          icon: Icons.percent_rounded,
+          color: AdminPalette.danger,
+        ),
+        AdminInfoTile(
+          label: 'صافي ليه',
+          value: formatMoney(net),
+          icon: Icons.savings_rounded,
+          color: AdminPalette.emerald,
+        ),
+        if (numVal(row['cargo_gross_amount']) > 0)
+          AdminInfoTile(
+            label: 'منها أجرة نقل',
+            value: formatMoney(row['cargo_gross_amount']),
+            icon: Icons.local_shipping_rounded,
+            color: AdminPalette.emeraldDeep,
+          ),
+      ];
+    }
+    final due = numVal(row['cash_amount']) + numVal(row['network_amount']);
+    return [
+      AdminInfoTile(
+        label: 'الطلبات',
+        value: '$count طلب',
+        icon: Icons.receipt_rounded,
+      ),
+      AdminInfoTile(
+        label: 'إجمالي المبيعات',
+        value: formatMoney(row['gross_amount']),
+        icon: Icons.payments_rounded,
+        color: AdminPalette.orange,
+      ),
+      AdminInfoTile(
+        label: 'عمولة المنصة (ليا)',
+        value: formatMoney(row['commission_amount']),
+        icon: Icons.percent_rounded,
+        color: AdminPalette.emerald,
+      ),
+      AdminInfoTile(
+        label: 'ليه كاش',
+        value: formatMoney(row['cash_amount']),
+        icon: Icons.account_balance_wallet_rounded,
+        color: AdminPalette.danger,
+      ),
+      AdminInfoTile(
+        label: 'ليه شبكة',
+        value: formatMoney(row['network_amount']),
+        icon: Icons.credit_card_rounded,
+        color: AdminPalette.emeraldDeep,
+      ),
+      AdminInfoTile(
+        label: 'صافي ليه',
+        value: formatMoney(due),
+        icon: Icons.savings_rounded,
+        color: AdminPalette.brandRed,
+      ),
+    ];
+  }
+
   @override
   Widget build(BuildContext context) {
     final totals = asMap(_data?['totals']);
@@ -253,56 +373,92 @@ class _DailyShiftScreenState extends State<DailyShiftScreen> {
           else if (_tab == 'operations')
             ...rows.map((op) => AdminRowCard(
                   title: strVal(op['party_name'], 'عملية تسوية'),
-                  subtitle:
-                      '${strVal(op['party_type'])} · ${intVal(op['orders_count'])} أوردر · إجمالي ${formatMoney(op['gross_amount'])} · عمولة ${formatMoney(op['commission_amount'])}\n${formatShortTimestamp(op['created_at'])} · سوّاها ${strVal(op['settled_by'], 'الإدارة')}',
+                  subtitle: _partyTypeLabel(strVal(op['party_type'])),
                   icon: Icons.fact_check_rounded,
                   badge: 'اتسوت',
+                  tiles: [
+                    AdminInfoTile(
+                      label: 'الأوردرات',
+                      value: '${intVal(op['orders_count'])} أوردر',
+                      icon: Icons.receipt_rounded,
+                    ),
+                    AdminInfoTile(
+                      label: 'الإجمالي',
+                      value: formatMoney(op['gross_amount']),
+                      icon: Icons.payments_rounded,
+                      color: AdminPalette.orange,
+                    ),
+                    AdminInfoTile(
+                      label: 'عمولة المنصة',
+                      value: formatMoney(op['commission_amount']),
+                      icon: Icons.percent_rounded,
+                      color: AdminPalette.emerald,
+                    ),
+                    AdminInfoTile(
+                      label: 'الكاش',
+                      value: formatMoney(op['cash_amount']),
+                      icon: Icons.account_balance_wallet_rounded,
+                      color: AdminPalette.danger,
+                    ),
+                    AdminInfoTile(
+                      label: 'الشبكة',
+                      value: formatMoney(op['network_amount']),
+                      icon: Icons.credit_card_rounded,
+                      color: AdminPalette.emeraldDeep,
+                    ),
+                    AdminInfoTile(
+                      label: 'اتسوت إمتى',
+                      value: formatShortTimestamp(op['created_at']),
+                      icon: Icons.schedule_rounded,
+                      color: AdminPalette.brandRed,
+                    ),
+                  ],
                 ))
           else
             ...rows.map((row) {
               final phone = strVal(row['phone']);
-              final net = row['net_amount'] ??
-                  (numVal(row['gross_amount']) - numVal(row['commission_amount']));
+              final settling = _settlingId == strVal(row['id']);
               return AdminRowCard(
                 title: strVal(row['name'], '—'),
-                subtitle:
-                    '${intVal(row['orders_count'])} ${partyType == 'service_provider' ? 'شغلانة' : 'أوردر'} · إجمالي ${formatMoney(row['gross_amount'])} · عمولة ${formatMoney(row['commission_amount'])} · صافي ${formatMoney(net)}\nكاش ${formatMoney(row['cash_amount'])} · شبكة ${formatMoney(row['network_amount'])}${phone.isEmpty ? '' : ' · $phone'}',
+                subtitle: phone,
                 icon: partyType == 'captain'
                     ? Icons.two_wheeler_rounded
                     : partyType == 'service_provider'
                         ? Icons.handyman_rounded
                         : Icons.storefront_rounded,
-                trailing: Row(
-                  mainAxisSize: MainAxisSize.min,
+                tiles: _shiftTiles(partyType, row),
+                footer: Row(
                   children: [
                     if (phone.isNotEmpty) ...[
-                      IconButton(
+                      IconButton.outlined(
                         tooltip: 'اتصال',
-                        visualDensity: VisualDensity.compact,
-                        icon: const Icon(Icons.call_rounded, color: AdminPalette.emerald, size: 21),
+                        icon: const Icon(Icons.call_rounded, color: AdminPalette.emerald, size: 20),
                         onPressed: () => _call(phone),
                       ),
-                      IconButton(
+                      const SizedBox(width: 8),
+                      IconButton.outlined(
                         tooltip: 'واتساب بالحساب',
-                        visualDensity: VisualDensity.compact,
-                        icon: const Icon(Icons.chat_rounded, color: AdminPalette.emerald, size: 21),
+                        icon: const Icon(Icons.chat_rounded, color: AdminPalette.emerald, size: 20),
                         onPressed: () => _whatsapp(phone, _partyMessage(partyType, row)),
                       ),
+                      const SizedBox(width: 8),
                     ],
-                    FilledButton(
-                      onPressed: _settlingId == strVal(row['id'])
-                          ? null
-                          : () => _settle(partyType, row),
-                      style: FilledButton.styleFrom(
-                        backgroundColor: AdminPalette.brandRed,
-                        foregroundColor: Colors.white,
-                        visualDensity: VisualDensity.compact,
-                        padding: const EdgeInsets.symmetric(horizontal: 12, vertical: 8),
-                        shape: RoundedRectangleBorder(borderRadius: BorderRadius.circular(11)),
-                      ),
-                      child: Text(
-                        _settlingId == strVal(row['id']) ? 'بيسوي…' : 'تسوية',
-                        style: const TextStyle(fontWeight: FontWeight.w900, fontSize: 12.5),
+                    Expanded(
+                      child: FilledButton.icon(
+                        onPressed: settling ? null : () => _settle(partyType, row),
+                        style: FilledButton.styleFrom(
+                          backgroundColor: AdminPalette.brandRed,
+                          foregroundColor: Colors.white,
+                          padding: const EdgeInsets.symmetric(vertical: 11),
+                          shape: RoundedRectangleBorder(
+                            borderRadius: BorderRadius.circular(12),
+                          ),
+                        ),
+                        icon: const Icon(Icons.fact_check_rounded, size: 18),
+                        label: Text(
+                          settling ? 'بيسوي…' : 'تسوية الوردية',
+                          style: const TextStyle(fontWeight: FontWeight.w900, fontSize: 13),
+                        ),
                       ),
                     ),
                   ],
