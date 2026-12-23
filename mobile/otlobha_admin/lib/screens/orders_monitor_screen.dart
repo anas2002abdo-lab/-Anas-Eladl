@@ -162,7 +162,7 @@ class _OrdersMonitorScreenState extends State<OrdersMonitorScreen> {
       case 'pickup_store':
         return const [Color(0xFFF97316), Color(0xFFEA580C)];
       default:
-        return const [Color(0xFF8B5CF6), Color(0xFF6D28D9)];
+        return const [Color(0xFFD92323), Color(0xFF991B1B)];
     }
   }
 
@@ -249,7 +249,7 @@ class _OrdersMonitorScreenState extends State<OrdersMonitorScreen> {
                             title: 'طلبات جديدة',
                             value: '$newCount',
                             icon: Icons.add_circle_rounded,
-                            gradient: const [Color(0xFF2563EB), Color(0xFF1D4ED8)],
+                            gradient: const [Color(0xFFD97706), Color(0xFFB45309)],
                             cornerBadge: newCount,
                             onTap: () => setState(() => _filter = 'new'),
                           ),
@@ -271,7 +271,7 @@ class _OrdersMonitorScreenState extends State<OrdersMonitorScreen> {
                             title: 'مكتملة',
                             value: '$doneCount',
                             icon: Icons.check_circle_rounded,
-                            gradient: const [Color(0xFF9333EA), Color(0xFF5B21B6)],
+                            gradient: const [Color(0xFFB91C1C), Color(0xFF7F1D1D)],
                             onTap: () => setState(() => _filter = 'delivered'),
                           ),
                         ],
@@ -606,7 +606,7 @@ class _OrdersMonitorScreenState extends State<OrdersMonitorScreen> {
                     compact: true,
                     label: 'إسناد سريع',
                     icon: Icons.bolt_rounded,
-                    gradient: const [Color(0xFF0284C7), Color(0xFF1D4ED8)],
+                    gradient: const [Color(0xFF0284C7), Color(0xFFB45309)],
                     onTap: () => _quickAutoAssign(o),
                   ),
                 )

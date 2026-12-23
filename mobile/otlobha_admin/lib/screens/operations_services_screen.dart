@@ -1086,7 +1086,7 @@ class _OperationsServicesScreenState extends State<OperationsServicesScreen> {
                 GlowingActionPillButton(
                   label: _saving ? 'جارٍ الحفظ...' : 'حفظ رسائل الشات التلقائية',
                   icon: Icons.save_rounded,
-                  gradient: const [Color(0xFF9333EA), Color(0xFF6D28D9)],
+                  gradient: const [Color(0xFFB91C1C), Color(0xFF991B1B)],
                   onTap: _saving
                       ? null
                       : () async {

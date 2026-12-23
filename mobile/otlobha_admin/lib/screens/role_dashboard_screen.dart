@@ -59,16 +59,16 @@ class RoleDashboardScreen extends StatelessWidget {
         padding: const EdgeInsets.fromLTRB(14, 8, 14, 24),
         children: [
           // 1. Dusk Skyline Hero Welcome Card (matching reference mockup)
-          _HeroWelcomeBanner(
+          StaggeredEntrance(index: 0, child: _HeroWelcomeBanner(
             user: user,
             openAlerts: openAlerts,
             openTasks: user.isSuperAdmin ? totalOpenTasks : myOpenTasks,
             onTapTasks: () => onNavigateTo('tasks'),
-          ),
+          )),
           const SizedBox(height: 14),
 
           // 2. 4 Vibrant Gradient Wave KPI Cards
-          GridView.builder(
+          StaggeredEntrance(index: 1, child: GridView.builder(
             shrinkWrap: true,
             physics: const NeverScrollableScrollPhysics(),
             itemCount: kpis.length,
@@ -79,20 +79,20 @@ class RoleDashboardScreen extends StatelessWidget {
               childAspectRatio: 1.48,
             ),
             itemBuilder: (_, idx) => kpis[idx],
-          ),
+          )),
           const SizedBox(height: 14),
 
           // 3. Orders Performance Glowing Area Chart Card
           if (user.canViewOrders || user.isSuperAdmin) ...[
-            OrdersPerformanceChartCard(
+            StaggeredEntrance(index: 2, child: OrdersPerformanceChartCard(
               series: series,
               growthPct: growthPct,
-            ),
+            )),
             const SizedBox(height: 14),
           ],
 
           // 4. Quick Management Sections (4 Vibrant Gradient Tiles)
-          AdminSurfaceCard(
+          StaggeredEntrance(index: 3, child: AdminSurfaceCard(
             padding: const EdgeInsets.all(14),
             child: Column(
               crossAxisAlignment: CrossAxisAlignment.stretch,
@@ -122,12 +122,12 @@ class RoleDashboardScreen extends StatelessWidget {
                 ),
               ],
             ),
-          ),
+          )),
           const SizedBox(height: 14),
 
           // 5. Latest Orders Live Feed (matching reference mockup)
           if (user.canViewOrders || user.isSuperAdmin)
-            AdminSurfaceCard(
+            StaggeredEntrance(index: 4, child: AdminSurfaceCard(
               padding: const EdgeInsets.all(14),
               child: Column(
                 crossAxisAlignment: CrossAxisAlignment.stretch,
@@ -268,7 +268,7 @@ class RoleDashboardScreen extends StatelessWidget {
                     }),
                 ],
               ),
-            ),
+            )),
         ],
       ),
     );
@@ -287,7 +287,7 @@ class RoleDashboardScreen extends StatelessWidget {
           title: 'إجمالي المبيعات',
           value: formatMoney(fin?['gmv_total']),
           icon: Icons.account_balance_wallet_rounded,
-          gradient: const [Color(0xFF2563EB), Color(0xFF1D4ED8)],
+          gradient: const [Color(0xFFD97706), Color(0xFFB45309)],
           onTap: () => onNavigateTo('finance'),
         ),
         GradientKpiCard(
@@ -308,7 +308,7 @@ class RoleDashboardScreen extends StatelessWidget {
           title: 'التنبيهات النشطة',
           value: '${_intVal(alerts, 'open')}',
           icon: Icons.notifications_active_rounded,
-          gradient: const [Color(0xFF8B5CF6), Color(0xFF6D28D9)],
+          gradient: const [Color(0xFFD92323), Color(0xFF991B1B)],
           onTap: () => onNavigateTo('alerts'),
         ),
       ];
@@ -327,7 +327,7 @@ class RoleDashboardScreen extends StatelessWidget {
           title: 'تذاكر الدعم',
           value: '${_intVal(sup, 'open_tickets')}',
           icon: Icons.support_agent_rounded,
-          gradient: const [Color(0xFF2563EB), Color(0xFF1D4ED8)],
+          gradient: const [Color(0xFFD97706), Color(0xFFB45309)],
           onTap: () => onNavigateTo('support'),
         ),
         GradientKpiCard(
@@ -341,7 +341,7 @@ class RoleDashboardScreen extends StatelessWidget {
           title: 'تنبيهات عاجلة',
           value: '${_intVal(alerts, 'urgent')}',
           icon: Icons.priority_high_rounded,
-          gradient: const [Color(0xFF8B5CF6), Color(0xFF6D28D9)],
+          gradient: const [Color(0xFFD92323), Color(0xFF991B1B)],
           onTap: () => onNavigateTo('alerts'),
         ),
       ];
@@ -354,7 +354,7 @@ class RoleDashboardScreen extends StatelessWidget {
         title: 'إجمالي الطلبات',
         value: '${_intVal(ops, 'orders_total')}',
         icon: Icons.shopping_cart_rounded,
-        gradient: const [Color(0xFF2563EB), Color(0xFF1D4ED8)],
+        gradient: const [Color(0xFFD97706), Color(0xFFB45309)],
         onTap: () => onNavigateTo('orders'),
       ),
       GradientKpiCard(
@@ -377,7 +377,7 @@ class RoleDashboardScreen extends StatelessWidget {
         value: '${growth >= 0 ? '+' : ''}$growth%',
         badgeText: 'مهام مفتوحة: ${_intVal(tasks, user.isSuperAdmin ? 'total_open' : 'my_open_count')}',
         icon: Icons.bar_chart_rounded,
-        gradient: const [Color(0xFF8B5CF6), Color(0xFF6D28D9)],
+        gradient: const [Color(0xFFD92323), Color(0xFF991B1B)],
         onTap: () => onNavigateTo('tasks'),
       ),
     ];
@@ -400,7 +400,7 @@ class RoleDashboardScreen extends StatelessWidget {
         QuickActionGradientTile(
           label: 'الكباتن والأسطول',
           icon: Icons.delivery_dining_rounded,
-          gradient: const [Color(0xFF2563EB), Color(0xFF1E40AF)],
+          gradient: const [Color(0xFFD97706), Color(0xFF92400E)],
           onTap: () => onNavigateTo('fleet'),
         ),
       );
@@ -410,7 +410,7 @@ class RoleDashboardScreen extends StatelessWidget {
         QuickActionGradientTile(
           label: 'الطلبات ومتابعتها',
           icon: Icons.assignment_rounded,
-          gradient: const [Color(0xFF8B5CF6), Color(0xFF6D28D9)],
+          gradient: const [Color(0xFFD92323), Color(0xFF991B1B)],
           onTap: () => onNavigateTo('orders'),
         ),
       );
@@ -467,7 +467,7 @@ class _HeroWelcomeBanner extends StatelessWidget {
     return Container(
       decoration: BoxDecoration(
         gradient: const LinearGradient(
-          colors: [Color(0xFF2B2E83), Color(0xFF4C1D95), Color(0xFF1E1B4B)],
+          colors: [Color(0xFF991B1B), Color(0xFF7F1D1D), Color(0xFF450A0A)],
           begin: Alignment.topRight,
           end: Alignment.bottomLeft,
         ),
@@ -501,10 +501,18 @@ class _HeroWelcomeBanner extends StatelessWidget {
                       shape: BoxShape.circle,
                       border: Border.all(color: AdminPalette.orange, width: 2),
                     ),
-                    child: const Icon(
-                      Icons.person_rounded,
-                      color: AdminPalette.navyDeep,
-                      size: 32,
+                    child: ClipOval(
+                      child: Image.asset(
+                        'assets/images/otlobha_logo.jpg',
+                        width: 56,
+                        height: 56,
+                        fit: BoxFit.cover,
+                        errorBuilder: (_, __, ___) => const Icon(
+                          Icons.person_rounded,
+                          color: AdminPalette.navyDeep,
+                          size: 32,
+                        ),
+                      ),
                     ),
                   ),
                   const SizedBox(width: 14),
@@ -533,7 +541,7 @@ class _HeroWelcomeBanner extends StatelessWidget {
                         ),
                         const SizedBox(height: 3),
                         Text(
-                          'الإدارة بين يديك بكل سهولة',
+                          'المنزلة، الدقهلية · الإدارة بين يديك بكل سهولة',
                           style: TextStyle(
                             color: Colors.white.withValues(alpha: 0.85),
                             fontSize: 11.5,
@@ -585,13 +593,13 @@ class _SkylineBannerPainter extends CustomPainter {
         radius: 0.9,
         colors: [
           const Color(0xFFF97316).withValues(alpha: 0.42),
-          const Color(0xFF7C3AED).withValues(alpha: 0.12),
+          const Color(0xFFD92323).withValues(alpha: 0.12),
           Colors.transparent,
         ],
       ).createShader(Rect.fromLTWH(0, 0, size.width, size.height));
     canvas.drawRect(Rect.fromLTWH(0, 0, size.width, size.height), glow);
 
-    final bldg = Paint()..color = const Color(0xFF090D22).withValues(alpha: 0.42);
+    final bldg = Paint()..color = const Color(0xFF1A120B).withValues(alpha: 0.42);
     final heights = [0.35, 0.55, 0.42, 0.72, 0.48, 0.62, 0.30, 0.52, 0.38];
     const barW = 14.0;
     for (var i = 0; i < heights.length; i++) {
