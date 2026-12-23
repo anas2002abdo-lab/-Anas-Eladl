@@ -246,6 +246,10 @@ export function buildDailyShiftReport(fromRaw?: unknown, toRaw?: unknown): Daily
           cash_amount: 0,
           network_amount: 0,
           net_amount: 0,
+          service_jobs_count: 0,
+          service_gross_amount: 0,
+          cargo_jobs_count: 0,
+          cargo_gross_amount: 0,
           order_ids: [] as string[],
         });
       }
@@ -253,14 +257,94 @@ export function buildDailyShiftReport(fromRaw?: unknown, toRaw?: unknown): Daily
       const amount = round2(r.final_price ?? r.quoted_price ?? r.inspection_fee ?? 0);
       const commission = round2((amount * comm.home_services_commission_pct) / 100);
       row.orders_count += 1;
+      row.service_jobs_count += 1;
+      row.service_gross_amount = round2(row.service_gross_amount + amount);
       row.gross_amount = round2(row.gross_amount + amount);
       row.commission_amount = round2(row.commission_amount + commission);
       row.cash_amount = round2(row.cash_amount + commission);
       row.net_amount = round2(row.net_amount + (amount - commission));
       row.order_ids.push(String(r.id));
     }
+
   } catch (err) {
     console.error('[daily-shift] service providers failed', err);
+  }
+
+  try {
+    // Loading/unloading workers (عمال تحميل وتنزيل) are craftsmen too:
+    // their wage from each delivered cargo job belongs in the same
+    // account, with the platform share deducted from the wage itself,
+    // separately from the driver's fare (أنس). Unit wage = workers_fare
+    // split over the requested worker count.
+    const cargoRows = db
+      .prepare(
+        `SELECT id, workers_json, workers_count, workers_fare
+         FROM cargo_move_requests
+         WHERE status = 'delivered' AND needs_workers = 1
+           AND datetime(COALESCE(delivered_at, created_at)) >= datetime(?)
+           AND datetime(COALESCE(delivered_at, created_at)) <= datetime(?)
+         ORDER BY datetime(COALESCE(delivered_at, created_at)) ASC`
+      )
+      .all(period.from, period.to) as any[];
+    const providerStmt = db.prepare(
+      'SELECT display_name_ar, full_name, phone FROM service_providers WHERE id = ?'
+    );
+    for (const cargo of cargoRows) {
+      let workers: any[] = [];
+      try { workers = JSON.parse(cargo.workers_json || '[]'); } catch { workers = []; }
+      if (!Array.isArray(workers)) continue;
+      const present = workers.filter(
+        (w) => w && w.provider_id && (w.status === 'accepted' || w.status === 'arrived')
+      );
+      if (!present.length) continue;
+      const divisor = Math.max(1, Number(cargo.workers_count) || present.length);
+      const unitWage = round2(Number(cargo.workers_fare || 0) / divisor);
+      if (unitWage <= 0) continue;
+      for (const w of present) {
+        const key = String(w.provider_id);
+        if (settled.has(`service_provider:${key}:cargo:${cargo.id}`)) continue;
+        if (!providerMap.has(key)) {
+          const p = providerStmt.get(key) as any;
+          providerMap.set(key, {
+            id: key,
+            name: String(w.name || p?.display_name_ar || p?.full_name || 'صنايعي'),
+            phone: String(w.phone || p?.phone || ''),
+            orders_count: 0,
+            gross_amount: 0,
+            commission_amount: 0,
+            cash_amount: 0,
+            network_amount: 0,
+            net_amount: 0,
+            service_jobs_count: 0,
+            service_gross_amount: 0,
+            cargo_jobs_count: 0,
+            cargo_gross_amount: 0,
+            order_ids: [] as string[],
+          });
+        }
+        const row = providerMap.get(key);
+        const commission = round2((unitWage * comm.home_services_commission_pct) / 100);
+        row.orders_count += 1;
+        row.cargo_jobs_count += 1;
+        row.cargo_gross_amount = round2(row.cargo_gross_amount + unitWage);
+        row.gross_amount = round2(row.gross_amount + unitWage);
+        row.commission_amount = round2(row.commission_amount + commission);
+        row.cash_amount = round2(row.cash_amount + commission);
+        row.net_amount = round2(row.net_amount + (unitWage - commission));
+        row.order_ids.push(`cargo:${cargo.id}`);
+      }
+    }
+  } catch (err) {
+    console.error('[daily-shift] cargo workers failed', err);
+  }
+
+  // Craftsmen count in the shift totals too: how much they worked and
+  // how much of it is the platform share (أنس).
+  for (const row of providerMap.values()) {
+    totals.orders_count += row.orders_count;
+    totals.gross_amount = round2(totals.gross_amount + row.gross_amount);
+    totals.commission_amount = round2(totals.commission_amount + row.commission_amount);
+    totals.cash_amount = round2(totals.cash_amount + row.cash_amount);
   }
 
   const operations = db
