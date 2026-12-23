@@ -38,6 +38,9 @@ export function ParcelsCargoSection({ captains, adminEmail = '', notify }: Props
   const [loading, setLoading] = useState(false);
   const [busyId, setBusyId] = useState<string | null>(null);
   const [previewPhoto, setPreviewPhoto] = useState<string | null>(null);
+  const [cargoSettings, setCargoSettings] = useState<any>(null);
+  const [catalogServices, setCatalogServices] = useState<any[]>([]);
+  const [savingSettings, setSavingSettings] = useState(false);
 
   const canControlCaptainDispatch = adminEmail.trim().toLowerCase() === 'anas2002abdo@gmail.com';
   const approvedCaptains = captains.filter((c) => c.verification_status === 'approved');
@@ -45,12 +48,16 @@ export function ParcelsCargoSection({ captains, adminEmail = '', notify }: Props
   const loadAll = async () => {
     setLoading(true);
     try {
-      const [cargoRes, parcelsRes] = await Promise.all([
+      const [cargoRes, parcelsRes, settingsRes, servicesRes] = await Promise.all([
         api.getCargoMoves().catch(() => ({ items: [] })),
         api.getParcels().catch(() => []),
+        api.getCargoSettings().catch(() => null),
+        api.getAdminHomeServicesCatalogServices().catch(() => ({ services: [] })),
       ]);
       setCargoMoves(Array.isArray(cargoRes.items) ? cargoRes.items : []);
       setParcels(Array.isArray(parcelsRes) ? parcelsRes : []);
+      if (settingsRes?.settings) setCargoSettings(settingsRes.settings);
+      setCatalogServices(Array.isArray(servicesRes.services) ? servicesRes.services : []);
     } finally {
       setLoading(false);
     }
@@ -62,7 +69,7 @@ export function ParcelsCargoSection({ captains, adminEmail = '', notify }: Props
 
   const handleAssign = async (
     id: string,
-    patch: { captain_id?: string; final_vehicle?: 'tricycle' | 'quarter_truck' }
+    patch: { captain_id?: string; final_vehicle?: string }
   ) => {
     setBusyId(id);
     try {
@@ -134,6 +141,72 @@ export function ParcelsCargoSection({ captains, adminEmail = '', notify }: Props
           </button>
         </div>
       </div>
+
+      {subTab === 'cargo' && cargoSettings && (
+        <div className="rounded-2xl border border-amber-200 bg-amber-50 p-4 space-y-3">
+          <div className="flex flex-wrap items-center justify-between gap-2">
+            <h3 className="font-black text-slate-900">إعدادات عربيات النقل والعمال</h3>
+            <div className="flex gap-2">
+              <button type="button" className="rounded-xl bg-white border border-slate-300 px-3 py-2 text-xs font-bold"
+                onClick={() => setCargoSettings({ ...cargoSettings, vehicles: [...cargoSettings.vehicles, {
+                  id: `vehicle_${Date.now()}`, name_ar: 'عربية جديدة', subtitle_ar: '', capacity_ar: '',
+                  captain_vehicle_type: 'quarter_truck', base_fare: 100, per_km: 15, min_fare: 120,
+                  worker_fee: 80, is_active: true, sort_order: cargoSettings.vehicles.length + 1 }] })}>
+                + زيادة عربية</button>
+              <button type="button" disabled={savingSettings}
+                className="rounded-xl bg-red-700 px-3 py-2 text-xs font-bold text-white disabled:opacity-50"
+                onClick={async () => { setSavingSettings(true); try {
+                  const res = await api.saveCargoSettings(cargoSettings);
+                  setCargoSettings(res.settings); notify('اتحفظت إعدادات النقل');
+                } catch (err) { notify(err instanceof Error ? err.message : 'تعذر الحفظ'); }
+                finally { setSavingSettings(false); } }}>
+                {savingSettings ? 'جاري الحفظ...' : 'حفظ الإعدادات'}</button>
+            </div>
+          </div>
+          <label className="block text-xs font-bold text-slate-700">وظيفة العمال من قسم الخدمات
+            <select className="mt-1 w-full rounded-xl border border-slate-300 bg-white p-2"
+              value={cargoSettings.worker_service_id}
+              onChange={(e) => setCargoSettings({ ...cargoSettings, worker_service_id: e.target.value })}>
+              {catalogServices.map((svc: any) => (
+                <option key={svc.id} value={svc.id}>{svc.name_ar}</option>
+              ))}
+            </select>
+          </label>
+          <div className="space-y-2">
+            {cargoSettings.vehicles.map((v: any, i: number) => (
+              <div key={v.id} className="grid gap-2 rounded-xl bg-white p-3 text-xs md:grid-cols-4">
+                <label className="font-bold">الاسم
+                  <input className="mt-1 w-full rounded-lg border p-2" value={v.name_ar}
+                    onChange={(e) => { const vehicles=[...cargoSettings.vehicles]; vehicles[i]={...v,name_ar:e.target.value}; setCargoSettings({...cargoSettings,vehicles}); }} /></label>
+                <label className="font-bold">وصفها
+                  <input className="mt-1 w-full rounded-lg border p-2" value={v.subtitle_ar || ''}
+                    onChange={(e) => { const vehicles=[...cargoSettings.vehicles]; vehicles[i]={...v,subtitle_ar:e.target.value}; setCargoSettings({...cargoSettings,vehicles}); }} /></label>
+                <label className="font-bold">الحمولة
+                  <input className="mt-1 w-full rounded-lg border p-2" value={v.capacity_ar || ''}
+                    onChange={(e) => { const vehicles=[...cargoSettings.vehicles]; vehicles[i]={...v,capacity_ar:e.target.value}; setCargoSettings({...cargoSettings,vehicles}); }} /></label>
+                <label className="font-bold">نوع مركبة السواق
+                  <select className="mt-1 w-full rounded-lg border p-2" value={v.captain_vehicle_type}
+                    onChange={(e) => { const vehicles=[...cargoSettings.vehicles]; vehicles[i]={...v,captain_vehicle_type:e.target.value}; setCargoSettings({...cargoSettings,vehicles}); }}>
+                    <option value="tricycle">تروسيكل</option><option value="quarter_truck">ربع نقل</option>
+                    <option value="motorcycle">موتوسيكل</option><option value="car">عربية</option>
+                  </select></label>
+                {([['base_fare','أساسي'],['per_km','لكل كم'],['min_fare','الحد الأدنى'],['worker_fee','أجرة العامل']] as const).map(([key,label]) => (
+                  <label key={key} className="font-bold">{label}
+                    <input type="number" className="mt-1 w-full rounded-lg border p-2" value={v[key]}
+                      onChange={(e) => { const vehicles=[...cargoSettings.vehicles]; vehicles[i]={...v,[key]:Number(e.target.value)}; setCargoSettings({...cargoSettings,vehicles}); }} /></label>
+                ))}
+                <label className="flex items-center gap-2 font-bold">
+                  <input type="checkbox" checked={v.is_active !== false}
+                    onChange={(e) => { const vehicles=[...cargoSettings.vehicles]; vehicles[i]={...v,is_active:e.target.checked}; setCargoSettings({...cargoSettings,vehicles}); }} />
+                  ظاهرة للعميل</label>
+                <button type="button" className="rounded-lg bg-rose-100 px-3 py-2 font-bold text-rose-700"
+                  onClick={() => setCargoSettings({ ...cargoSettings, vehicles: cargoSettings.vehicles.filter((_: any, j: number) => j !== i) })}>
+                  نقصان / حذف العربية</button>
+              </div>
+            ))}
+          </div>
+        </div>
+      )}
 
       {subTab === 'cargo' ? (
         <div className="space-y-3">
@@ -224,6 +297,14 @@ export function ParcelsCargoSection({ captains, adminEmail = '', notify }: Props
                     </div>
                   </div>
 
+                  {(m.offered_captain_name || (Array.isArray(m.workers) && m.workers.length > 0)) && (
+                    <div className="rounded-xl bg-amber-50 p-3 text-xs space-y-1">
+                      {m.offered_captain_name && !m.captain_name && <div>الأوردر معروض على السواق: <strong>{m.offered_captain_name}</strong></div>}
+                      {Array.isArray(m.workers) && m.workers.filter((w: any) => w.status !== 'declined').map((w: any) => (
+                        <div key={w.provider_id}>عامل: <strong>{w.name}</strong> — {w.status === 'arrived' ? 'وصل' : w.status === 'accepted' ? 'قبل المهمة' : 'مستني قبوله'}{w.phone ? ` (${w.phone})` : ''}</div>
+                      ))}
+                    </div>
+                  )}
                   {photos.length > 0 && (
                     <div className="flex flex-wrap items-center gap-2">
                       <span className="inline-flex items-center gap-1 text-xs font-bold text-slate-600">

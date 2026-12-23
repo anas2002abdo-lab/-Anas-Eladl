@@ -109,6 +109,8 @@ class _ParcelsHubScreenState extends State<ParcelsHubScreen> {
   bool _submittingCargo = false;
 
   List<Map<String, dynamic>> _cargoMoves = [];
+  int _cargoStep = 0;
+  final Map<String, int> _cargoItemCounts = {};
   final Map<String, LatLng> _liveCaptainCoords = {};
 
   WebSocketChannel? _wsChannel;
@@ -673,7 +675,8 @@ class _ParcelsHubScreenState extends State<ParcelsHubScreen> {
           'dropoff_lng': _cargoDropoffPoint!.longitude,
         },
         'zone_id': widget.selectedZoneId,
-        'items_description': _cargoItemsCtrl.text.trim(),
+        'items_description': [_cargoItemCounts.entries.where((e) => e.value > 0).map((e) => '${e.key} × ${e.value}').join('، '), _cargoItemsCtrl.text.trim()].where((e) => e.isNotEmpty).join(' — '),
+        'items': _cargoItemCounts.entries.where((e) => e.value > 0).map((e) => {'name_ar': e.key, 'quantity': e.value}).toList(),
         'photos': _attachedPhotos.map((p) => p.dataUrl).toList(),
         'needs_workers': _needsWorkers,
         'workers_count': _needsWorkers ? _workersCount : 0,
@@ -692,6 +695,7 @@ class _ParcelsHubScreenState extends State<ParcelsHubScreen> {
         _cargoItemsCtrl.clear();
         _cargoFloorNotesCtrl.clear();
         _attachedPhotos.clear();
+        _cargoItemCounts.clear();
         _aiRecommendation = null;
         _recommendedVehicle = null;
         _aiErrorText = null;
@@ -747,84 +751,6 @@ class _ParcelsHubScreenState extends State<ParcelsHubScreen> {
     } finally {
       if (mounted) setState(() => _submittingParcel = false);
     }
-  }
-
-  void _openLiveDriverTrackingSheet(Map<String, dynamic> move) {
-    final pLat = (move['pickup_lat'] as num?)?.toDouble() ?? 31.1583;
-    final pLng = (move['pickup_lng'] as num?)?.toDouble() ?? 31.9369;
-    final dLat = (move['dropoff_lat'] as num?)?.toDouble();
-    final dLng = (move['dropoff_lng'] as num?)?.toDouble();
-
-    final center = LatLng(pLat, pLng);
-    final markers = <Marker>[
-      Marker(
-        point: LatLng(pLat, pLng),
-        width: 82,
-        height: 32,
-        child: _mapBadge('التحميل', const Color(0xFF059669)),
-      ),
-      if (dLat != null && dLng != null)
-        Marker(
-          point: LatLng(dLat, dLng),
-          width: 82,
-          height: 32,
-          child: _mapBadge('الوصول', _primaryRed),
-        ),
-    ];
-
-    showModalBottomSheet<void>(
-      context: context,
-      isScrollControlled: true,
-      shape: const RoundedRectangleBorder(borderRadius: BorderRadius.vertical(top: Radius.circular(22))),
-      builder: (ctx) => Padding(
-        padding: const EdgeInsets.all(16),
-        child: Column(
-          mainAxisSize: MainAxisSize.min,
-          crossAxisAlignment: CrossAxisAlignment.start,
-          children: [
-            Row(
-              mainAxisAlignment: MainAxisAlignment.spaceBetween,
-              children: [
-                Text('تتبع حالة النقل · ${move['request_number']}', style: const TextStyle(fontSize: 15, fontWeight: FontWeight.bold)),
-                IconButton(onPressed: () => Navigator.pop(ctx), icon: const Icon(Icons.close)),
-              ],
-            ),
-            Text(
-              move['captain_name'] != null
-                  ? 'السائق المعيّن: ${move['captain_name']} · الحالة: ${move['status'] ?? 'جاري التنفيذ'}'
-                  : 'جاري تنسيق السائق — يظهر مسار التحميل والوصول أدناه',
-              style: const TextStyle(fontSize: 12, color: Colors.black87, fontWeight: FontWeight.w600),
-            ),
-            const SizedBox(height: 4),
-            const Text(
-              'المواعيد المعروضة تقديرية لحماية خصوصية السائق وتقليل استهلاك البطارية.',
-              style: TextStyle(fontSize: 11, color: Colors.black54),
-            ),
-            const SizedBox(height: 10),
-            ClipRRect(
-              borderRadius: BorderRadius.circular(14),
-              child: SizedBox(
-                height: 260,
-                child: FlutterMap(
-                  options: MapOptions(initialCenter: center, initialZoom: 13.8),
-                  children: [
-                    TileLayer(urlTemplate: _tileUrl, userAgentPackageName: 'com.otlobha.customer'),
-                    if (dLat != null && dLng != null)
-                      PolylineLayer(
-                        polylines: [
-                          Polyline(points: [LatLng(pLat, pLng), LatLng(dLat, dLng)], color: _primaryRed, strokeWidth: 3.5),
-                        ],
-                      ),
-                    MarkerLayer(markers: markers),
-                  ],
-                ),
-              ),
-            ),
-            const SizedBox(height: 10),
-          ],
-        ),
-      ),
-    );
   }
 
   Widget _mapBadge(String label, Color bg, {Color borderColor = Colors.white}) {
@@ -1202,725 +1128,381 @@ class _ParcelsHubScreenState extends State<ParcelsHubScreen> {
   Widget _buildCargoMovingTab() {
     final activeMoves = _cargoMoves.where((m) => m['status'] != 'delivered' && m['status'] != 'cancelled').toList();
     final pastMoves = _cargoMoves.where((m) => m['status'] == 'delivered' || m['status'] == 'cancelled').toList();
-
-    final mapMarkers = <Marker>[
-      Marker(
-        point: _cargoPickupPoint,
-        width: 84,
-        height: 32,
-        child: _mapBadge('التحميل', const Color(0xFF059669)),
-      ),
-      if (_cargoDropoffPoint != null)
-        Marker(
-          point: _cargoDropoffPoint!,
-          width: 84,
-          height: 32,
-          child: _mapBadge('الوصول', _primaryRed),
-        ),
-    ];
-
     final est = _estimateData;
+    final vehicles = ((est?['vehicles'] as List?) ?? const [])
+        .whereType<Map>().map((e) => Map<String, dynamic>.from(e)).toList();
     final options = est?['options'] is Map ? Map<String, dynamic>.from(est!['options'] as Map) : null;
-    final tricycleOpt = options?['tricycle'] is Map ? Map<String, dynamic>.from(options!['tricycle'] as Map) : null;
-    final truckOpt = options?['quarter_truck'] is Map ? Map<String, dynamic>.from(options!['quarter_truck'] as Map) : null;
-    final selectedBreakdown = est?['selected'] is Map ? Map<String, dynamic>.from(est!['selected'] as Map) : null;
-
-    return Column(
-      crossAxisAlignment: CrossAxisAlignment.start,
-      children: [
-        // Active Cargo Moves Live Tracking Section (if any)
-        if (activeMoves.isNotEmpty) ...[
-          const Row(
-            children: [
-              Icon(Icons.track_changes_rounded, color: _primaryRed, size: 19),
-              SizedBox(width: 6),
-              Text('طلبات النقل النشطة الآن (تتبع مباشر)', style: TextStyle(fontWeight: FontWeight.w800, fontSize: 14.5)),
-            ],
-          ),
-          const SizedBox(height: 8),
-          ...activeMoves.map(_buildCargoTrackingCard),
-          const SizedBox(height: 14),
-        ],
-
-        // 1. Vehicle Selection (ربع نقل | تروسيكل | ساعدني أختار)
-        const Text('1. اختر نوع العربية', style: TextStyle(fontWeight: FontWeight.w800, fontSize: 14.5)),
+    const titles = ['العربية', 'المكانين', 'الأغراض', 'العمال', 'الموعد', 'السعر', 'تأكيد'];
+    const questions = ['عايز تنقل بإيه؟', 'منين .. لفين؟', 'هتنقل إيه؟', 'محتاج كام عامل؟', 'إمتى تحب تنقل؟', 'ملخص السعر', 'راجع طلبك وأكد'];
+    return Column(crossAxisAlignment: CrossAxisAlignment.start, children: [
+      if (activeMoves.isNotEmpty) ...[
+        const Text('متابعة طلب النقل', style: TextStyle(fontWeight: FontWeight.w900, fontSize: 16)),
         const SizedBox(height: 8),
-        Row(
-          children: [
-            Expanded(
-              child: _vehicleChoiceCard(
-                value: 'tricycle',
-                title: 'تروسيكل',
-                subtitle: 'أغراض متوسطة وكراتين',
-                priceHint: tricycleOpt != null ? '${tricycleOpt['total_fare']} ج.م' : 'من 70 ج.م',
-                icon: Icons.electric_rickshaw_rounded,
-                accentColor: _amber,
-              ),
-            ),
-            const SizedBox(width: 8),
-            Expanded(
-              child: _vehicleChoiceCard(
-                value: 'quarter_truck',
-                title: 'ربع نقل',
-                subtitle: 'أثاث كبير ونقل عفش',
-                priceHint: truckOpt != null ? '${truckOpt['total_fare']} ج.م' : 'من 170 ج.م',
-                icon: Icons.local_shipping_rounded,
-                accentColor: _primaryRed,
-              ),
-            ),
-          ],
-        ),
-        const SizedBox(height: 8),
-        // Highlighted "ساعدني أختار" card
-        InkWell(
-          borderRadius: BorderRadius.circular(14),
-          onTap: () {
-            setState(() => _vehicleChoice = 'help_me_choose');
-            _refreshEstimate();
-          },
-          child: Container(
-            width: double.infinity,
-            padding: const EdgeInsets.all(13),
-            decoration: BoxDecoration(
-              color: _vehicleChoice == 'help_me_choose' ? const Color(0xFFEEF2FF) : Colors.white,
-              borderRadius: BorderRadius.circular(14),
-              border: Border.all(
-                color: _vehicleChoice == 'help_me_choose' ? const Color(0xFF4F46E5) : Colors.grey.shade300,
-                width: _vehicleChoice == 'help_me_choose' ? 2 : 1,
-              ),
-            ),
-            child: Row(
-              children: [
-                Container(
-                  width: 42,
-                  height: 42,
-                  decoration: BoxDecoration(
-                    color: const Color(0xFF4F46E5),
-                    borderRadius: BorderRadius.circular(12),
-                  ),
-                  child: const Icon(Icons.auto_awesome_rounded, color: Colors.white, size: 22),
-                ),
-                const SizedBox(width: 10),
-                const Expanded(
-                  child: Column(
-                    crossAxisAlignment: CrossAxisAlignment.start,
-                    children: [
-                      Text(
-                        'ساعدني أختار (تروسيكل أم ربع نقل؟)',
-                        style: TextStyle(fontWeight: FontWeight.w800, fontSize: 13.5, color: Color(0xFF1E1B4B)),
-                      ),
-                      SizedBox(height: 2),
-                      Text(
-                        'مش متأكد أنهي عربية تناسب أغراضك؟ اكتب الأغراض وصوّرها وهنرشحلك الأنسب فورًا',
-                        style: TextStyle(fontSize: 11.5, color: Colors.black54),
-                      ),
-                    ],
-                  ),
-                ),
-                Radio<String>(
-                  value: 'help_me_choose',
-                  groupValue: _vehicleChoice,
-                  activeColor: const Color(0xFF4F46E5),
-                  onChanged: (v) {
-                    if (v != null) {
-                      setState(() => _vehicleChoice = v);
-                      _refreshEstimate();
-                    }
-                  },
-                ),
-              ],
-            ),
-          ),
-        ),
+        ...activeMoves.map(_buildCargoTrackingCard),
         const SizedBox(height: 14),
-
-        // 2. Pickup & Dropoff Locations + Map
-        const Text('2. حدد مكان التحميل ومكان الوصول', style: TextStyle(fontWeight: FontWeight.w800, fontSize: 14.5)),
-        const SizedBox(height: 8),
-        Card(
-          shape: RoundedRectangleBorder(borderRadius: BorderRadius.circular(16)),
-          child: Padding(
-            padding: const EdgeInsets.all(12),
-            child: Column(
-              crossAxisAlignment: CrossAxisAlignment.start,
-              children: [
-                Row(
-                  children: [
-                    Expanded(
-                      child: ChoiceChip(
-                        label: const Center(child: Text('تحديد مكان التحميل', style: TextStyle(fontSize: 11.5))),
-                        selected: _cargoMapPickTarget == 'pickup',
-                        onSelected: (_) => setState(() => _cargoMapPickTarget = 'pickup'),
-                      ),
-                    ),
-                    const SizedBox(width: 8),
-                    Expanded(
-                      child: ChoiceChip(
-                        label: const Center(child: Text('تحديد مكان الوصول', style: TextStyle(fontSize: 11.5))),
-                        selected: _cargoMapPickTarget == 'dropoff',
-                        onSelected: (_) => setState(() => _cargoMapPickTarget = 'dropoff'),
-                      ),
-                    ),
-                    IconButton(
-                      onPressed: _locatingGps ? null : () => _detectGps(),
-                      icon: Icon(Icons.my_location, color: _locatingGps ? Colors.grey : _teal),
-                      tooltip: 'موقعي الحالي',
-                    ),
-                  ],
-                ),
-                const SizedBox(height: 8),
-                ClipRRect(
-                  borderRadius: BorderRadius.circular(12),
-                  child: SizedBox(
-                    height: 185,
-                    child: Stack(
-                      children: [
-                        FlutterMap(
-                          mapController: _cargoMapController,
-                          options: MapOptions(
-                            initialCenter: _cargoPickupPoint,
-                            initialZoom: 13.5,
-                            onTap: (_, latLng) async {
-                              setState(() {
-                                if (_cargoMapPickTarget == 'pickup') {
-                                  _cargoPickupPoint = latLng;
-                                  _cargoPickupCtrl.text =
-                                      'التحميل (${latLng.latitude.toStringAsFixed(4)}, ${latLng.longitude.toStringAsFixed(4)})';
-                                } else {
-                                  _cargoDropoffPoint = latLng;
-                                  _cargoDropoffCtrl.text =
-                                      'الوصول (${latLng.latitude.toStringAsFixed(4)}, ${latLng.longitude.toStringAsFixed(4)})';
-                                }
-                              });
-                              try {
-                                final rev = await widget.api.reverseGeocodeRide(latLng.latitude, latLng.longitude);
-                                final addr = rev['display_name']?.toString() ?? rev['address']?.toString() ?? '';
-                                if (addr.isNotEmpty && mounted) {
-                                  setState(() {
-                                    if (_cargoMapPickTarget == 'pickup') {
-                                      _cargoPickupCtrl.text = addr;
-                                    } else {
-                                      _cargoDropoffCtrl.text = addr;
-                                    }
-                                  });
-                                }
-                              } catch (_) {}
-                              await _refreshEstimate();
-                            },
-                          ),
-                          children: [
-                            TileLayer(urlTemplate: _tileUrl, userAgentPackageName: 'com.otlobha.customer'),
-                            if (_cargoDropoffPoint != null)
-                              PolylineLayer(
-                                polylines: [
-                                  Polyline(
-                                    points: [_cargoPickupPoint, _cargoDropoffPoint!],
-                                    color: _primaryRed,
-                                    strokeWidth: 3.5,
-                                  ),
-                                ],
-                              ),
-                            MarkerLayer(markers: mapMarkers),
-                          ],
-                        ),
-                        Positioned(
-                          left: 6,
-                          bottom: 4,
-                          child: Container(
-                            padding: const EdgeInsets.symmetric(horizontal: 5, vertical: 2),
-                            decoration: BoxDecoration(
-                              color: Colors.white.withOpacity(0.85),
-                              borderRadius: BorderRadius.circular(5),
-                            ),
-                            child: Text(_attribution, style: const TextStyle(fontSize: 9)),
-                          ),
-                        ),
-                      ],
-                    ),
-                  ),
-                ),
-                const SizedBox(height: 10),
-                TextField(
-                  controller: _cargoPickupCtrl,
-                  onTap: () => setState(() => _cargoMapPickTarget = 'pickup'),
-                  onChanged: (v) => _onCargoPlaceSearch(v, 'pickup'),
-                  decoration: const InputDecoration(
-                    border: OutlineInputBorder(),
-                    isDense: true,
-                    labelText: 'مكان التحميل (من أين؟)',
-                    prefixIcon: Icon(Icons.trip_origin, color: Color(0xFF059669), size: 18),
-                  ),
-                ),
-                const SizedBox(height: 8),
-                TextField(
-                  controller: _cargoDropoffCtrl,
-                  onTap: () => setState(() => _cargoMapPickTarget = 'dropoff'),
-                  onChanged: (v) => _onCargoPlaceSearch(v, 'dropoff'),
-                  decoration: InputDecoration(
-                    border: const OutlineInputBorder(),
-                    isDense: true,
-                    labelText: 'مكان الوصول (إلى أين؟)',
-                    hintText: 'اكتب العنوان أو اضغط على الخريطة',
-                    prefixIcon: const Icon(Icons.location_on, color: _primaryRed, size: 18),
-                    suffixIcon: _searchingPlaces
-                        ? const Padding(
-                            padding: EdgeInsets.all(10),
-                            child: SizedBox(width: 14, height: 14, child: CircularProgressIndicator(strokeWidth: 2)),
-                          )
-                        : null,
-                  ),
-                ),
-                if (_placeSuggestions.isNotEmpty) ...[
-                  const SizedBox(height: 6),
-                  Container(
-                    decoration: BoxDecoration(
-                      border: Border.all(color: Colors.grey.shade300),
-                      borderRadius: BorderRadius.circular(10),
-                      color: Colors.white,
-                    ),
-                    child: Column(
-                      children: _placeSuggestions.take(5).map((s) {
-                        return ListTile(
-                          dense: true,
-                          leading: const Icon(Icons.place_outlined, size: 18, color: _primaryRed),
-                          title: Text(
-                            s['short_name']?.toString() ?? s['display_name']?.toString() ?? '',
-                            maxLines: 1,
-                            overflow: TextOverflow.ellipsis,
-                            style: const TextStyle(fontSize: 12.5, fontWeight: FontWeight.w700),
-                          ),
-                          onTap: () => _selectPlaceSuggestion(s),
-                        );
-                      }).toList(),
-                    ),
-                  ),
-                ],
-              ],
-            ),
-          ),
-        ),
-        const SizedBox(height: 14),
-
-        // 3. Items Description & Photos + AI "ساعدني أختار" Helper
-        const Text('3. وصف الأغراض وإرفاق صورها', style: TextStyle(fontWeight: FontWeight.w800, fontSize: 14.5)),
-        const SizedBox(height: 8),
-        Card(
-          shape: RoundedRectangleBorder(borderRadius: BorderRadius.circular(16)),
-          child: Padding(
-            padding: const EdgeInsets.all(14),
-            child: Column(
-              crossAxisAlignment: CrossAxisAlignment.start,
-              children: [
-                TextField(
-                  controller: _cargoItemsCtrl,
-                  maxLines: 3,
-                  decoration: const InputDecoration(
-                    border: OutlineInputBorder(),
-                    labelText: 'اوصف الأغراض اللي هتنقلها',
-                    hintText: 'مثال: ثلاجة 14 قدم، غسالة أوتوماتيك، 5 كراتين ملابس، ترابيزة سفرة...',
-                  ),
-                ),
-                const SizedBox(height: 10),
-                Row(
-                  children: [
-                    Expanded(
-                      child: OutlinedButton.icon(
-                        onPressed: () => _pickPhoto(ImageSource.gallery),
-                        icon: const Icon(Icons.photo_library_outlined, size: 18),
-                        label: const Text('إرفاق من الهاتف', style: TextStyle(fontSize: 12)),
-                      ),
-                    ),
-                    const SizedBox(width: 8),
-                    Expanded(
-                      child: OutlinedButton.icon(
-                        onPressed: () => _pickPhoto(ImageSource.camera),
-                        icon: const Icon(Icons.camera_alt_outlined, size: 18),
-                        label: const Text('تصوير بالكاميرا', style: TextStyle(fontSize: 12)),
-                      ),
-                    ),
-                  ],
-                ),
-                if (_attachedPhotos.isNotEmpty) ...[
-                  const SizedBox(height: 10),
-                  SizedBox(
-                    height: 84,
-                    child: ListView.separated(
-                      scrollDirection: Axis.horizontal,
-                      itemCount: _attachedPhotos.length,
-                      separatorBuilder: (_, __) => const SizedBox(width: 8),
-                      itemBuilder: (ctx, i) {
-                        final photo = _attachedPhotos[i];
-                        return Stack(
-                          children: [
-                            ClipRRect(
-                              borderRadius: BorderRadius.circular(10),
-                              child: Image.memory(photo.bytes, width: 84, height: 84, fit: BoxFit.cover),
-                            ),
-                            Positioned(
-                              top: 2,
-                              left: 2,
-                              child: InkWell(
-                                onTap: () => setState(() => _attachedPhotos.removeAt(i)),
-                                child: Container(
-                                  padding: const EdgeInsets.all(3),
-                                  decoration: const BoxDecoration(color: Colors.black87, shape: BoxShape.circle),
-                                  child: const Icon(Icons.close, color: Colors.white, size: 14),
-                                ),
-                              ),
-                            ),
-                          ],
-                        );
-                      },
-                    ),
-                  ),
-                ],
-                if (_vehicleChoice == 'help_me_choose') ...[
-                  const SizedBox(height: 12),
-                  ElevatedButton.icon(
-                    style: ElevatedButton.styleFrom(
-                      backgroundColor: const Color(0xFF4F46E5),
-                      foregroundColor: Colors.white,
-                      minimumSize: const Size.fromHeight(44),
-                      shape: RoundedRectangleBorder(borderRadius: BorderRadius.circular(12)),
-                    ),
-                    onPressed: _analyzingVehicle ? null : _runAiVehicleRecommendation,
-                    icon: _analyzingVehicle
-                        ? const SizedBox(
-                            width: 16,
-                            height: 16,
-                            child: CircularProgressIndicator(strokeWidth: 2, color: Colors.white),
-                          )
-                        : const Icon(Icons.auto_awesome_rounded, size: 18),
-                    label: Text(
-                      _analyzingVehicle ? 'جاري تحليل الأغراض والصور...' : 'اقترح العربية المناسبة لأغراضي الآن',
-                      style: const TextStyle(fontWeight: FontWeight.bold, fontSize: 13),
-                    ),
-                  ),
-                  if (_aiErrorText != null) ...[
-                    const SizedBox(height: 8),
-                    Container(
-                      padding: const EdgeInsets.all(10),
-                      decoration: BoxDecoration(
-                        color: const Color(0xFFFFF7ED),
-                        borderRadius: BorderRadius.circular(10),
-                        border: Border.all(color: const Color(0xFFFED7AA)),
-                      ),
-                      child: Text(_aiErrorText!, style: const TextStyle(fontSize: 11.5, color: Color(0xFF9A3412))),
-                    ),
-                  ],
-                  if (_aiRecommendation != null) ...[
-                    const SizedBox(height: 10),
-                    Container(
-                      width: double.infinity,
-                      padding: const EdgeInsets.all(12),
-                      decoration: BoxDecoration(
-                        color: const Color(0xFFECFDF5),
-                        borderRadius: BorderRadius.circular(12),
-                        border: Border.all(color: const Color(0xFF10B981)),
-                      ),
-                      child: Column(
-                        crossAxisAlignment: CrossAxisAlignment.start,
-                        children: [
-                          Row(
-                            children: [
-                              const Icon(Icons.verified_rounded, color: Color(0xFF059669), size: 20),
-                              const SizedBox(width: 6),
-                              Expanded(
-                                child: Text(
-                                  'الترشيح الأنسب لك: ${_aiRecommendation!['recommended_vehicle_ar'] ?? ''}',
-                                  style: const TextStyle(fontWeight: FontWeight.w800, fontSize: 14, color: Color(0xFF065F46)),
-                                ),
-                              ),
-                            ],
-                          ),
-                          const SizedBox(height: 4),
-                          Text(
-                            _aiRecommendation!['reason_ar']?.toString() ?? '',
-                            style: const TextStyle(fontSize: 12, color: Colors.black87),
-                          ),
-                          if ((_aiRecommendation!['tips_ar']?.toString() ?? '').isNotEmpty) ...[
-                            const SizedBox(height: 4),
-                            Text(
-                              'نصيحة: ${_aiRecommendation!['tips_ar']}',
-                              style: const TextStyle(fontSize: 11.5, color: Color(0xFF047857)),
-                            ),
-                          ],
-                          const SizedBox(height: 8),
-                          Wrap(
-                            spacing: 8,
-                            children: [
-                              ElevatedButton(
-                                style: ElevatedButton.styleFrom(
-                                  backgroundColor: const Color(0xFF059669),
-                                  foregroundColor: Colors.white,
-                                  padding: const EdgeInsets.symmetric(horizontal: 14, vertical: 8),
-                                ),
-                                onPressed: () {
-                                  final recVeh = _aiRecommendation!['recommended_vehicle']?.toString();
-                                  final recWorkers = _aiRecommendation!['suggested_needs_workers'] == true;
-                                  final recCount = (_aiRecommendation!['suggested_workers_count'] as num?)?.toInt() ?? 1;
-                                  setState(() {
-                                    if (recVeh == 'tricycle' || recVeh == 'quarter_truck') {
-                                      _vehicleChoice = recVeh!;
-                                    }
-                                    if (recWorkers) {
-                                      _needsWorkers = true;
-                                      _workersCount = recCount.clamp(1, 4);
-                                    }
-                                  });
-                                  _refreshEstimate();
-                                },
-                                child: Text('اعتماد ${_aiRecommendation!['recommended_vehicle_ar']}', style: const TextStyle(fontSize: 12, fontWeight: FontWeight.bold)),
-                              ),
-                            ],
-                          ),
-                        ],
-                      ),
-                    ),
-                  ],
-                ],
-              ],
-            ),
-          ),
-        ),
-        const SizedBox(height: 14),
-
-        // 4. Workers & Timing (عمال التحميل + موعد النقل فوري أو لاحق)
-        const Text('4. عمال التحميل وموعد النقل', style: TextStyle(fontWeight: FontWeight.w800, fontSize: 14.5)),
-        const SizedBox(height: 8),
-        Card(
-          shape: RoundedRectangleBorder(borderRadius: BorderRadius.circular(16)),
-          child: Padding(
-            padding: const EdgeInsets.all(14),
-            child: Column(
-              crossAxisAlignment: CrossAxisAlignment.start,
-              children: [
-                SwitchListTile(
-                  contentPadding: EdgeInsets.zero,
-                  activeColor: _primaryRed,
-                  title: const Text('هل تحتاج عمال تحميل وتنزيل؟', style: TextStyle(fontWeight: FontWeight.bold, fontSize: 13.5)),
-                  subtitle: Text(
-                    _needsWorkers ? 'سيتم توفير عمال للمساعدة في التحميل والتنزيل' : 'النقل فقط (بدون عمال تحميل وتنزيل)',
-                    style: const TextStyle(fontSize: 11.5),
-                  ),
-                  value: _needsWorkers,
-                  onChanged: (v) {
-                    setState(() => _needsWorkers = v);
-                    _refreshEstimate();
-                  },
-                ),
-                if (_needsWorkers) ...[
-                  Row(
-                    mainAxisAlignment: MainAxisAlignment.spaceBetween,
-                    children: [
-                      const Text('عدد العمال المطلوبين:', style: TextStyle(fontSize: 13, fontWeight: FontWeight.w600)),
-                      Row(
-                        children: [
-                          IconButton(
-                            onPressed: _workersCount > 1
-                                ? () {
-                                    setState(() => _workersCount--);
-                                    _refreshEstimate();
-                                  }
-                                : null,
-                            icon: const Icon(Icons.remove_circle_outline),
-                          ),
-                          Text('$_workersCount', style: const TextStyle(fontSize: 16, fontWeight: FontWeight.bold)),
-                          IconButton(
-                            onPressed: _workersCount < 4
-                                ? () {
-                                    setState(() => _workersCount++);
-                                    _refreshEstimate();
-                                  }
-                                : null,
-                            icon: const Icon(Icons.add_circle_outline),
-                          ),
-                        ],
-                      ),
-                    ],
-                  ),
-                  const SizedBox(height: 6),
-                  TextField(
-                    controller: _cargoFloorNotesCtrl,
-                    decoration: const InputDecoration(
-                      border: OutlineInputBorder(),
-                      isDense: true,
-                      labelText: 'ملاحظات الدور والسلالم (اختياري)',
-                      hintText: 'مثال: الدور الثالث بدون أسانسير إلى الدور الأول',
-                    ),
-                  ),
-                ],
-                const Divider(height: 22),
-                const Text('موعد النقل', style: TextStyle(fontWeight: FontWeight.bold, fontSize: 13.5)),
-                const SizedBox(height: 8),
-                Row(
-                  children: [
-                    Expanded(
-                      child: ChoiceChip(
-                        label: const Center(child: Text('فوري الآن', style: TextStyle(fontWeight: FontWeight.bold))),
-                        selected: _scheduleType == 'immediate',
-                        onSelected: (_) {
-                          setState(() => _scheduleType = 'immediate');
-                          _refreshEstimate();
-                        },
-                      ),
-                    ),
-                    const SizedBox(width: 10),
-                    Expanded(
-                      child: ChoiceChip(
-                        label: const Center(child: Text('موعد لاحق', style: TextStyle(fontWeight: FontWeight.bold))),
-                        selected: _scheduleType == 'scheduled',
-                        onSelected: (_) => _pickScheduledDateTime(),
-                      ),
-                    ),
-                  ],
-                ),
-                if (_scheduleType == 'scheduled') ...[
-                  const SizedBox(height: 8),
-                  OutlinedButton.icon(
-                    onPressed: _pickScheduledDateTime,
-                    icon: const Icon(Icons.calendar_month_rounded, size: 18),
-                    label: Text(
-                      _scheduledDateTime != null
-                          ? 'الموعد المختار: ${_formatDateTimeAr(_scheduledDateTime!)}'
-                          : 'اضغط لاختيار التاريخ والوقت',
-                    ),
-                  ),
-                ],
-              ],
-            ),
-          ),
-        ),
-        const SizedBox(height: 14),
-
-        // 5. Fare Breakdown Shown BEFORE Confirmation
-        const Text('5. التكلفة التقديرية قبل التأكيد', style: TextStyle(fontWeight: FontWeight.w800, fontSize: 14.5)),
-        const SizedBox(height: 8),
-        Container(
-          width: double.infinity,
-          padding: const EdgeInsets.all(14),
-          decoration: BoxDecoration(
-            color: const Color(0xFFFFFBEB),
-            borderRadius: BorderRadius.circular(16),
-            border: Border.all(color: const Color(0xFFF59E0B), width: 1.4),
-          ),
-          child: Column(
-            crossAxisAlignment: CrossAxisAlignment.start,
-            children: [
-              Row(
-                mainAxisAlignment: MainAxisAlignment.spaceBetween,
-                children: [
-                  const Text('حساب تكلفة الرحلة', style: TextStyle(fontWeight: FontWeight.w800, fontSize: 14)),
-                  if (_estimating)
-                    const SizedBox(width: 16, height: 16, child: CircularProgressIndicator(strokeWidth: 2))
-                  else
-                    Text(
-                      'المسافة ~${est?['distance_km'] ?? 3.5} كم',
-                      style: const TextStyle(fontSize: 12, color: Colors.black54, fontWeight: FontWeight.bold),
-                    ),
-                ],
-              ),
-              const SizedBox(height: 8),
-              if (selectedBreakdown != null) ...[
-                _priceRow('نوع العربية', '${selectedBreakdown['name_ar']}'),
-                _priceRow('الأجرة الأساسية', '${selectedBreakdown['base_fare']} ج.م'),
-                _priceRow('تكلفة المسافة', '${selectedBreakdown['distance_fare']} ج.م'),
-                if (_needsWorkers)
-                  _priceRow('عمال التحميل والتنزيل ($_workersCount عامل)', '${selectedBreakdown['workers_fare']} ج.م'),
-                const Divider(height: 14),
-                Row(
-                  mainAxisAlignment: MainAxisAlignment.spaceBetween,
-                  children: [
-                    const Text('الإجمالي قبل التأكيد', style: TextStyle(fontWeight: FontWeight.w800, fontSize: 14.5)),
-                    Text(
-                      '${selectedBreakdown['total_fare']} ج.م',
-                      style: const TextStyle(fontWeight: FontWeight.w900, fontSize: 18, color: _primaryRed),
-                    ),
-                  ],
-                ),
-              ] else if (tricycleOpt != null && truckOpt != null) ...[
-                const Text(
-                  'مقارنة التكلفة التقديرية لمسارك (تروسيكل مقابل ربع نقل):',
-                  style: TextStyle(fontSize: 12, color: Colors.black87),
-                ),
-                const SizedBox(height: 8),
-                Row(
-                  children: [
-                    Expanded(
-                      child: Container(
-                        padding: const EdgeInsets.all(10),
-                        decoration: BoxDecoration(color: Colors.white, borderRadius: BorderRadius.circular(10)),
-                        child: Column(
-                          children: [
-                            const Text('تروسيكل', style: TextStyle(fontWeight: FontWeight.bold, fontSize: 12.5)),
-                            const SizedBox(height: 2),
-                            Text('${tricycleOpt['total_fare']} ج.م', style: const TextStyle(fontWeight: FontWeight.w900, fontSize: 15, color: _amber)),
-                          ],
-                        ),
-                      ),
-                    ),
-                    const SizedBox(width: 8),
-                    Expanded(
-                      child: Container(
-                        padding: const EdgeInsets.all(10),
-                        decoration: BoxDecoration(color: Colors.white, borderRadius: BorderRadius.circular(10)),
-                        child: Column(
-                          children: [
-                            const Text('ربع نقل', style: TextStyle(fontWeight: FontWeight.bold, fontSize: 12.5)),
-                            const SizedBox(height: 2),
-                            Text('${truckOpt['total_fare']} ج.م', style: const TextStyle(fontWeight: FontWeight.w900, fontSize: 15, color: _primaryRed)),
-                          ],
-                        ),
-                      ),
-                    ),
-                  ],
-                ),
-              ],
-              const SizedBox(height: 12),
-              ElevatedButton.icon(
-                style: ElevatedButton.styleFrom(
-                  backgroundColor: _primaryRed,
-                  foregroundColor: Colors.white,
-                  minimumSize: const Size.fromHeight(48),
-                  shape: RoundedRectangleBorder(borderRadius: BorderRadius.circular(12)),
-                ),
-                onPressed: _submittingCargo ? null : _showCargoConfirmSheet,
-                icon: const Icon(Icons.local_shipping_rounded),
-                label: const Text('مراجعة التكلفة وتأكيد طلب النقل', style: TextStyle(fontWeight: FontWeight.bold, fontSize: 14)),
-              ),
-            ],
-          ),
-        ),
-
-        // Past completed / cancelled cargo moves
-        if (pastMoves.isNotEmpty) ...[
-          const SizedBox(height: 16),
-          const Text('سجل طلبات «انقل أشيائك» السابقة', style: TextStyle(fontWeight: FontWeight.bold, fontSize: 14)),
-          const SizedBox(height: 6),
-          ...pastMoves.take(6).map((m) {
-            return Card(
-              margin: const EdgeInsets.only(bottom: 8),
-              child: ListTile(
-                leading: CircleAvatar(
-                  backgroundColor: m['status'] == 'delivered' ? const Color(0xFFECFDF5) : const Color(0xFFFEF2F2),
-                  child: Icon(
-                    m['status'] == 'delivered' ? Icons.check_circle : Icons.cancel,
-                    color: m['status'] == 'delivered' ? const Color(0xFF059669) : Colors.red,
-                  ),
-                ),
-                title: Text('${m['request_number']} · ${m['vehicle_label_ar']}', style: const TextStyle(fontWeight: FontWeight.bold, fontSize: 13)),
-                subtitle: Text(
-                  '${m['pickup_address']} ← ${m['dropoff_address']}\n${_cargoStatusAr(m['status'].toString())} · ${m['final_total'] ?? m['estimated_total']} ج.م',
-                  style: const TextStyle(fontSize: 11.5),
-                ),
-                isThreeLine: true,
-              ),
-            );
-          }),
-        ],
-        const SizedBox(height: 24),
       ],
-    );
+      Container(
+        padding: const EdgeInsets.all(14),
+        decoration: BoxDecoration(color: Colors.white, borderRadius: BorderRadius.circular(18),
+          border: Border.all(color: const Color(0xFFF1D6A8))),
+        child: Column(crossAxisAlignment: CrossAxisAlignment.start, children: [
+          Row(children: [
+            Expanded(child: Text(titles[_cargoStep], style: const TextStyle(fontSize: 17, fontWeight: FontWeight.w900))),
+            Text('${_cargoStep + 1} من 7', style: const TextStyle(color: Colors.black54, fontWeight: FontWeight.bold)),
+          ]),
+          const SizedBox(height: 8),
+          Row(children: List.generate(7, (i) => Expanded(child: Container(
+            height: 6, margin: const EdgeInsets.symmetric(horizontal: 2),
+            decoration: BoxDecoration(borderRadius: BorderRadius.circular(4),
+              color: i <= _cargoStep ? _primaryRed : const Color(0xFFF5C542)))))),
+          const SizedBox(height: 14),
+          Text(questions[_cargoStep], style: const TextStyle(fontSize: 20, fontWeight: FontWeight.w900)),
+          const SizedBox(height: 12),
+          if (_cargoStep == 0) _cargoStepVehicle(vehicles, options),
+          if (_cargoStep == 1) _cargoStepPlaces(),
+          if (_cargoStep == 2) _cargoStepItems(),
+          if (_cargoStep == 3) _cargoStepWorkers(),
+          if (_cargoStep == 4) _cargoStepSchedule(),
+          if (_cargoStep == 5) _cargoStepPrice(est, options),
+          if (_cargoStep == 6) _cargoStepConfirm(est),
+          const SizedBox(height: 14),
+          Row(children: [
+            if (_cargoStep > 0) Expanded(child: OutlinedButton(
+              onPressed: () => setState(() => _cargoStep--),
+              style: OutlinedButton.styleFrom(minimumSize: const Size.fromHeight(48),
+                shape: RoundedRectangleBorder(borderRadius: BorderRadius.circular(12))),
+              child: const Text('السابق', style: TextStyle(fontWeight: FontWeight.bold)))),
+            if (_cargoStep > 0) const SizedBox(width: 10),
+            Expanded(flex: 2, child: ElevatedButton(
+              onPressed: _submittingCargo ? null : () async {
+                if (!_validateCargoStep()) return;
+                if (_cargoStep < 6) {
+                  if (_cargoStep == 4 || _cargoStep == 5) await _refreshEstimate();
+                  setState(() => _cargoStep++);
+                } else {
+                  await _submitCargoMove();
+                  if (mounted) setState(() => _cargoStep = 0);
+                }
+              },
+              style: ElevatedButton.styleFrom(backgroundColor: _primaryRed, foregroundColor: Colors.white,
+                minimumSize: const Size.fromHeight(48),
+                shape: RoundedRectangleBorder(borderRadius: BorderRadius.circular(12))),
+              child: Text(_cargoStep == 6 ? (_submittingCargo ? 'جاري إرسال الطلب...' : 'تأكيد الطلب ✓') : 'التالي',
+                style: const TextStyle(fontWeight: FontWeight.w900, fontSize: 15)))),
+          ]),
+        ]),
+      ),
+      if (pastMoves.isNotEmpty) ...[
+        const SizedBox(height: 16),
+        const Text('سجل طلبات النقل السابقة', style: TextStyle(fontWeight: FontWeight.bold, fontSize: 14)),
+        const SizedBox(height: 6),
+        ...pastMoves.take(6).map((m) => Card(child: ListTile(
+          leading: Icon(m['status'] == 'delivered' ? Icons.check_circle : Icons.cancel,
+            color: m['status'] == 'delivered' ? const Color(0xFF059669) : Colors.red),
+          title: Text('${m['request_number']} · ${m['vehicle_label_ar']}', style: const TextStyle(fontWeight: FontWeight.bold, fontSize: 13)),
+          subtitle: Text('${m['pickup_address']} ← ${m['dropoff_address']}\n${_cargoStatusAr(m['status'].toString())} · ${m['final_total'] ?? m['estimated_total']} ج.م'),
+          isThreeLine: true))),
+      ],
+      const SizedBox(height: 24),
+    ]);
+  }
+
+  bool _validateCargoStep() {
+    String? error;
+    if (_cargoStep == 1 && _cargoDropoffCtrl.text.trim().length < 3) error = 'حدد مكان الوصول بالبحث أو على الخريطة';
+    if (_cargoStep == 2 && _cargoItemsCtrl.text.trim().length < 3 && _attachedPhotos.isEmpty && _cargoItemCounts.values.every((v) => v == 0)) {
+      error = 'صوّر الأغراض أو اكتب هي إيه';
+    }
+    if (_cargoStep == 4 && _scheduleType == 'scheduled' && _scheduledDateTime == null) error = 'اختر تاريخ ووقت النقل';
+    if (error != null) {
+      ScaffoldMessenger.of(context).showSnackBar(SnackBar(content: Text(error)));
+      return false;
+    }
+    return true;
+  }
+
+  Widget _cargoStepVehicle(List<Map<String, dynamic>> vehicles, Map<String, dynamic>? options) {
+    final list = vehicles.isEmpty
+        ? [{'id': 'tricycle', 'name_ar': 'تروسيكل', 'subtitle_ar': 'أغراض متوسطة وكراتين', 'capacity_ar': ''},
+           {'id': 'quarter_truck', 'name_ar': 'ربع نقل', 'subtitle_ar': 'أثاث كبير ونقل عفش', 'capacity_ar': ''}]
+        : vehicles;
+    return Column(children: [
+      ...list.map((v) {
+        final id = v['id'].toString();
+        final opt = options?[id] is Map ? Map<String, dynamic>.from(options![id] as Map) : null;
+        final selected = _vehicleChoice == id;
+        return Padding(padding: const EdgeInsets.only(bottom: 10), child: InkWell(
+          borderRadius: BorderRadius.circular(16),
+          onTap: () { setState(() => _vehicleChoice = id); _refreshEstimate(); },
+          child: Container(padding: const EdgeInsets.all(14), decoration: BoxDecoration(
+            color: selected ? const Color(0xFFFFF1F1) : Colors.white, borderRadius: BorderRadius.circular(16),
+            border: Border.all(color: selected ? _primaryRed : Colors.grey.shade300, width: selected ? 2 : 1)),
+            child: Row(children: [
+              Icon(id.contains('tricycle') ? Icons.electric_rickshaw_rounded : Icons.local_shipping_rounded,
+                size: 44, color: _primaryRed),
+              const SizedBox(width: 12),
+              Expanded(child: Column(crossAxisAlignment: CrossAxisAlignment.start, children: [
+                Text(v['name_ar'].toString(), style: const TextStyle(fontSize: 16, fontWeight: FontWeight.w900)),
+                Text('${v['subtitle_ar'] ?? ''}\n${v['capacity_ar'] ?? ''}', style: const TextStyle(fontSize: 11.5, color: Colors.black54)),
+                if (opt != null) Text('${opt['total_fare']} ج.م', style: const TextStyle(fontWeight: FontWeight.w900, color: _primaryRed)),
+              ])),
+              Icon(selected ? Icons.check_circle : Icons.radio_button_unchecked, color: selected ? _primaryRed : Colors.grey),
+            ]))));
+      }),
+      InkWell(borderRadius: BorderRadius.circular(16), onTap: () { setState(() => _vehicleChoice = 'help_me_choose'); _refreshEstimate(); },
+        child: Container(padding: const EdgeInsets.all(14), decoration: BoxDecoration(
+          color: _vehicleChoice == 'help_me_choose' ? const Color(0xFFFFFBEB) : Colors.white,
+          borderRadius: BorderRadius.circular(16),
+          border: Border.all(color: _vehicleChoice == 'help_me_choose' ? _amber : Colors.grey.shade300, width: 2)),
+          child: const Row(children: [
+            Icon(Icons.help_outline_rounded, size: 34, color: _amber), SizedBox(width: 10),
+            Expanded(child: Column(crossAxisAlignment: CrossAxisAlignment.start, children: [
+              Text('مش عارف تختار؟', style: TextStyle(fontWeight: FontWeight.w900, fontSize: 15)),
+              Text('هنقترح لك الأنسب بعد ما تصوّر أغراضك وتكتبها', style: TextStyle(fontSize: 11.5, color: Colors.black54)),
+            ])),
+          ]))),
+    ]);
+  }
+
+  Widget _cargoStepPlaces() {
+    final markers = <Marker>[
+      Marker(point: _cargoPickupPoint, width: 84, height: 32, child: _mapBadge('التحميل', const Color(0xFF059669))),
+      if (_cargoDropoffPoint != null)
+        Marker(point: _cargoDropoffPoint!, width: 84, height: 32, child: _mapBadge('الوصول', _primaryRed)),
+    ];
+    return Column(children: [
+      TextField(controller: _cargoPickupCtrl, onTap: () => setState(() => _cargoMapPickTarget = 'pickup'),
+        onChanged: (v) => _onCargoPlaceSearch(v, 'pickup'),
+        decoration: InputDecoration(border: const OutlineInputBorder(), isDense: true,
+          labelText: 'مكان الاستلام (من)', prefixIcon: const Icon(Icons.trip_origin, color: Color(0xFF059669)),
+          suffixIcon: IconButton(icon: const Icon(Icons.my_location), onPressed: () => _detectGps(), tooltip: 'استخدم موقعي الحالي'))),
+      const SizedBox(height: 8),
+      TextField(controller: _cargoDropoffCtrl, onTap: () => setState(() => _cargoMapPickTarget = 'dropoff'),
+        onChanged: (v) => _onCargoPlaceSearch(v, 'dropoff'),
+        decoration: InputDecoration(border: const OutlineInputBorder(), isDense: true,
+          labelText: 'مكان التسليم (إلى)', hintText: 'ابحث بالاسم أو اضغط على الخريطة',
+          prefixIcon: const Icon(Icons.location_on, color: _primaryRed),
+          suffixIcon: _searchingPlaces ? const Padding(padding: EdgeInsets.all(10),
+            child: SizedBox(width: 14, height: 14, child: CircularProgressIndicator(strokeWidth: 2))) : null)),
+      if (_placeSuggestions.isNotEmpty) Container(
+        margin: const EdgeInsets.only(top: 6),
+        decoration: BoxDecoration(border: Border.all(color: Colors.grey.shade300), borderRadius: BorderRadius.circular(10)),
+        child: Column(children: _placeSuggestions.take(5).map((s) => ListTile(dense: true,
+          leading: const Icon(Icons.place_outlined, color: _primaryRed),
+          title: Text(s['short_name']?.toString() ?? s['display_name']?.toString() ?? '',
+            maxLines: 1, overflow: TextOverflow.ellipsis, style: const TextStyle(fontWeight: FontWeight.w700, fontSize: 12.5)),
+          subtitle: Text(s['display_name']?.toString() ?? '', maxLines: 1, overflow: TextOverflow.ellipsis, style: const TextStyle(fontSize: 10.5)),
+          onTap: () => _selectPlaceSuggestion(s))).toList())),
+      const SizedBox(height: 10),
+      Row(children: [
+        Expanded(child: ChoiceChip(label: const Center(child: Text('تحديد التحميل')), selected: _cargoMapPickTarget == 'pickup',
+          onSelected: (_) => setState(() => _cargoMapPickTarget = 'pickup'))),
+        const SizedBox(width: 8),
+        Expanded(child: ChoiceChip(label: const Center(child: Text('تحديد الوصول')), selected: _cargoMapPickTarget == 'dropoff',
+          onSelected: (_) => setState(() => _cargoMapPickTarget = 'dropoff'))),
+      ]),
+      const SizedBox(height: 8),
+      ClipRRect(borderRadius: BorderRadius.circular(14), child: SizedBox(height: 230, child: FlutterMap(
+        mapController: _cargoMapController,
+        options: MapOptions(initialCenter: _cargoPickupPoint, initialZoom: 13.5, onTap: (_, latLng) async {
+          setState(() {
+            if (_cargoMapPickTarget == 'pickup') { _cargoPickupPoint = latLng; _cargoPickupCtrl.text = 'مكان التحميل على الخريطة'; }
+            else { _cargoDropoffPoint = latLng; _cargoDropoffCtrl.text = 'مكان الوصول على الخريطة'; }
+          });
+          try {
+            final rev = await widget.api.reverseGeocodeRide(latLng.latitude, latLng.longitude);
+            final addr = rev['display_name']?.toString() ?? rev['address']?.toString() ?? '';
+            if (addr.isNotEmpty && mounted) setState(() {
+              if (_cargoMapPickTarget == 'pickup') _cargoPickupCtrl.text = addr; else _cargoDropoffCtrl.text = addr;
+            });
+          } catch (_) {}
+          await _refreshEstimate();
+        }),
+        children: [
+          TileLayer(urlTemplate: _tileUrl, userAgentPackageName: 'com.otlobha.customer'),
+          if (_cargoDropoffPoint != null) PolylineLayer(polylines: [
+            Polyline(points: [_cargoPickupPoint, _cargoDropoffPoint!], color: _primaryRed, strokeWidth: 3.5)]),
+          MarkerLayer(markers: markers),
+        ]))),
+    ]);
+  }
+
+  Widget _cargoStepItems() {
+    const items = [('كنبة', Icons.weekend_rounded), ('سرير', Icons.bed_rounded), ('دولاب', Icons.door_sliding_rounded),
+      ('سفرة', Icons.table_restaurant_rounded), ('ثلاجة', Icons.kitchen_rounded), ('غسالة', Icons.local_laundry_service_rounded),
+      ('مكتب', Icons.desk_rounded), ('كرتون', Icons.inventory_2_rounded), ('أجهزة', Icons.tv_rounded)];
+    return Column(crossAxisAlignment: CrossAxisAlignment.start, children: [
+      GridView.count(crossAxisCount: 3, shrinkWrap: true, physics: const NeverScrollableScrollPhysics(),
+        mainAxisSpacing: 8, crossAxisSpacing: 8, childAspectRatio: 0.92,
+        children: items.map((item) {
+          final count = _cargoItemCounts[item.$1] ?? 0;
+          return Container(decoration: BoxDecoration(color: count > 0 ? const Color(0xFFFFFBEB) : Colors.white,
+            borderRadius: BorderRadius.circular(14), border: Border.all(color: count > 0 ? _amber : Colors.grey.shade300)),
+            child: Column(mainAxisAlignment: MainAxisAlignment.center, children: [
+              Icon(item.$2, size: 30, color: _primaryRed),
+              Text(item.$1, style: const TextStyle(fontWeight: FontWeight.bold, fontSize: 12)),
+              Row(mainAxisAlignment: MainAxisAlignment.center, children: [
+                IconButton(visualDensity: VisualDensity.compact, onPressed: count > 0 ? () => setState(() => _cargoItemCounts[item.$1] = count - 1) : null, icon: const Icon(Icons.remove, size: 17)),
+                Text('$count', style: const TextStyle(fontWeight: FontWeight.w900)),
+                IconButton(visualDensity: VisualDensity.compact, onPressed: () => setState(() => _cargoItemCounts[item.$1] = count + 1), icon: const Icon(Icons.add, size: 17)),
+              ]),
+            ]));
+        }).toList()),
+      const SizedBox(height: 12),
+      TextField(controller: _cargoItemsCtrl, maxLines: 3, decoration: const InputDecoration(
+        border: OutlineInputBorder(), labelText: 'اكتب الأغراض هي إيه',
+        hintText: 'مثال: ثلاجة 14 قدم، غسالة، 5 كراتين ملابس...')),
+      const SizedBox(height: 10),
+      Row(children: [
+        Expanded(child: OutlinedButton.icon(onPressed: () => _pickPhoto(ImageSource.camera),
+          icon: const Icon(Icons.camera_alt_outlined), label: const Text('صوّر الأغراض'))),
+        const SizedBox(width: 8),
+        Expanded(child: OutlinedButton.icon(onPressed: () => _pickPhoto(ImageSource.gallery),
+          icon: const Icon(Icons.photo_library_outlined), label: const Text('من الهاتف'))),
+      ]),
+      if (_attachedPhotos.isNotEmpty) ...[
+        const SizedBox(height: 10),
+        SizedBox(height: 84, child: ListView.separated(scrollDirection: Axis.horizontal,
+          itemCount: _attachedPhotos.length, separatorBuilder: (_, __) => const SizedBox(width: 8),
+          itemBuilder: (ctx, i) => Stack(children: [
+            ClipRRect(borderRadius: BorderRadius.circular(10),
+              child: Image.memory(_attachedPhotos[i].bytes, width: 84, height: 84, fit: BoxFit.cover)),
+            Positioned(top: 2, left: 2, child: InkWell(onTap: () => setState(() => _attachedPhotos.removeAt(i)),
+              child: Container(padding: const EdgeInsets.all(3), decoration: const BoxDecoration(color: Colors.black87, shape: BoxShape.circle),
+                child: const Icon(Icons.close, color: Colors.white, size: 14)))),
+          ]))),
+      ],
+      if (_vehicleChoice == 'help_me_choose') ...[
+        const SizedBox(height: 12),
+        ElevatedButton.icon(onPressed: _analyzingVehicle ? null : _runAiVehicleRecommendation,
+          style: ElevatedButton.styleFrom(backgroundColor: _amber, foregroundColor: Colors.white, minimumSize: const Size.fromHeight(46)),
+          icon: _analyzingVehicle ? const SizedBox(width: 16, height: 16, child: CircularProgressIndicator(strokeWidth: 2, color: Colors.white)) : const Icon(Icons.auto_awesome_rounded),
+          label: Text(_analyzingVehicle ? 'جاري تحليل الأغراض...' : 'اقترح العربية المناسبة')),
+        if (_aiRecommendation != null) Padding(padding: const EdgeInsets.only(top: 8),
+          child: Text('الترشيح: ${_aiRecommendation!['recommended_vehicle_ar']} — ${_aiRecommendation!['reason_ar'] ?? ''}',
+            style: const TextStyle(fontWeight: FontWeight.bold, color: Color(0xFF065F46)))),
+        if (_aiErrorText != null) Padding(padding: const EdgeInsets.only(top: 8), child: Text(_aiErrorText!, style: const TextStyle(fontSize: 11.5))),
+      ],
+    ]);
+  }
+
+  Widget _cargoStepWorkers() {
+    return Column(crossAxisAlignment: CrossAxisAlignment.start, children: [
+      Container(height: 110, width: double.infinity, decoration: BoxDecoration(
+        color: const Color(0xFFFFF1F1), borderRadius: BorderRadius.circular(16)),
+        child: const Column(mainAxisAlignment: MainAxisAlignment.center, children: [
+          Icon(Icons.groups_rounded, size: 48, color: _primaryRed),
+          Text('عمال تحميل وتنزيل', style: TextStyle(fontWeight: FontWeight.w900, fontSize: 16)),
+          Text('هيوصل إشعار لعدد العمال اللي تختاره', style: TextStyle(fontSize: 11.5, color: Colors.black54)),
+        ])),
+      const SizedBox(height: 14),
+      const Text('عدد العمال', style: TextStyle(fontWeight: FontWeight.bold)),
+      const SizedBox(height: 8),
+      Row(children: [0, 1, 2, 3, 4].map((n) {
+        final selected = (_needsWorkers ? _workersCount : 0) == n;
+        return Expanded(child: Padding(padding: const EdgeInsets.symmetric(horizontal: 3), child: InkWell(
+          onTap: () { setState(() { _needsWorkers = n > 0; if (n > 0) _workersCount = n; }); _refreshEstimate(); },
+          child: Container(padding: const EdgeInsets.symmetric(vertical: 12), decoration: BoxDecoration(
+            color: selected ? _primaryRed : Colors.white, borderRadius: BorderRadius.circular(12),
+            border: Border.all(color: selected ? _primaryRed : Colors.grey.shade300)),
+            child: Column(children: [
+              Text('$n', style: TextStyle(fontSize: 18, fontWeight: FontWeight.w900, color: selected ? Colors.white : Colors.black)),
+              Text(n == 0 ? 'بدون' : 'عامل', style: TextStyle(fontSize: 10.5, color: selected ? Colors.white : Colors.black54)),
+            ])))));
+      }).toList()),
+      if (_needsWorkers) ...[
+        const SizedBox(height: 10),
+        Row(mainAxisAlignment: MainAxisAlignment.center, children: [
+          IconButton(onPressed: _workersCount > 1 ? () { setState(() => _workersCount--); _refreshEstimate(); } : null, icon: const Icon(Icons.remove_circle_outline)),
+          Text('$_workersCount عامل', style: const TextStyle(fontWeight: FontWeight.w900, fontSize: 16)),
+          IconButton(onPressed: _workersCount < 10 ? () { setState(() => _workersCount++); _refreshEstimate(); } : null, icon: const Icon(Icons.add_circle_outline)),
+        ]),
+      ],
+      const SizedBox(height: 10),
+      TextField(controller: _cargoFloorNotesCtrl, decoration: const InputDecoration(
+        border: OutlineInputBorder(), isDense: true, labelText: 'الدور والأسانسير وملاحظات',
+        hintText: 'مثال: الدور الثالث بدون أسانسير')),
+    ]);
+  }
+
+  Widget _cargoStepSchedule() {
+    return Column(children: [
+      Row(children: [
+        Expanded(child: InkWell(onTap: () { setState(() => _scheduleType = 'immediate'); _refreshEstimate(); },
+          child: Container(padding: const EdgeInsets.all(16), decoration: BoxDecoration(
+            color: _scheduleType == 'immediate' ? _primaryRed : Colors.white, borderRadius: BorderRadius.circular(14),
+            border: Border.all(color: _primaryRed)),
+            child: Column(children: [
+              Icon(Icons.bolt_rounded, size: 34, color: _scheduleType == 'immediate' ? Colors.white : _primaryRed),
+              Text('فوري', style: TextStyle(fontWeight: FontWeight.w900, fontSize: 17, color: _scheduleType == 'immediate' ? Colors.white : Colors.black)),
+              Text('دلوقتي', style: TextStyle(color: _scheduleType == 'immediate' ? Colors.white70 : Colors.black54)),
+            ])))),
+        const SizedBox(width: 10),
+        Expanded(child: InkWell(onTap: _pickScheduledDateTime,
+          child: Container(padding: const EdgeInsets.all(16), decoration: BoxDecoration(
+            color: _scheduleType == 'scheduled' ? _primaryRed : Colors.white, borderRadius: BorderRadius.circular(14),
+            border: Border.all(color: _primaryRed)),
+            child: Column(children: [
+              Icon(Icons.calendar_month_rounded, size: 34, color: _scheduleType == 'scheduled' ? Colors.white : _primaryRed),
+              Text('بوقت', style: TextStyle(fontWeight: FontWeight.w900, fontSize: 17, color: _scheduleType == 'scheduled' ? Colors.white : Colors.black)),
+              Text(_scheduledDateTime != null ? _formatDateTimeAr(_scheduledDateTime!) : 'اختر اليوم والساعة',
+                textAlign: TextAlign.center, style: TextStyle(fontSize: 11, color: _scheduleType == 'scheduled' ? Colors.white70 : Colors.black54)),
+            ])))),
+      ]),
+      if (_scheduleType == 'scheduled') const Padding(padding: EdgeInsets.only(top: 12),
+        child: Text('السواق هيجيله الأوردر في الحال، والعمال هيتبلغوا قبل الموعد بساعة إن لسه على المهمة ساعة.',
+          textAlign: TextAlign.center, style: TextStyle(fontWeight: FontWeight.bold, color: _primaryRed))),
+    ]);
+  }
+
+  Widget _cargoStepPrice(Map<String, dynamic>? est, Map<String, dynamic>? options) {
+    final selected = est?['selected'] is Map ? Map<String, dynamic>.from(est!['selected'] as Map) : null;
+    return Column(crossAxisAlignment: CrossAxisAlignment.start, children: [
+      const Text('سعر واضح من غير مفاجآت', style: TextStyle(color: Colors.black54)),
+      const SizedBox(height: 12),
+      if (selected != null) ...[
+        _priceRow('نوع العربية', '${selected['name_ar']}'),
+        _priceRow('المسافة (${selected['distance_km']} كم)', '${selected['distance_fare']} جنيه'),
+        _priceRow('الأجرة الأساسية', '${selected['base_fare']} جنيه'),
+        if (_needsWorkers) _priceRow('$_workersCount عمال تحميل وتنزيل', '${selected['workers_fare']} جنيه'),
+        const Divider(height: 24),
+        Row(mainAxisAlignment: MainAxisAlignment.spaceBetween, children: [
+          const Text('الإجمالي', style: TextStyle(fontSize: 18, fontWeight: FontWeight.w900)),
+          Text('${selected['total_fare']} جنيه', style: const TextStyle(fontSize: 24, fontWeight: FontWeight.w900, color: _primaryRed)),
+        ]),
+      ] else if (options != null) ...options.entries.map((e) {
+        final o = Map<String, dynamic>.from(e.value as Map);
+        return _priceRow('${o['name_ar']}', '${o['total_fare']} جنيه');
+      }),
+      const SizedBox(height: 12),
+      const Row(children: [
+        Icon(Icons.payments_outlined, color: _primaryRed), SizedBox(width: 8),
+        Text('الدفع كاش عند الاستلام', style: TextStyle(fontWeight: FontWeight.bold)),
+      ]),
+    ]);
+  }
+
+  Widget _cargoStepConfirm(Map<String, dynamic>? est) {
+    final selected = est?['selected'] is Map ? Map<String, dynamic>.from(est!['selected'] as Map) : null;
+    final items = _cargoItemCounts.entries.where((e) => e.value > 0).map((e) => '${e.key} × ${e.value}').join('، ');
+    return Column(children: [
+      const Icon(Icons.check_circle_rounded, size: 54, color: _primaryRed),
+      const Text('راجع بياناتك وأكد الحجز', style: TextStyle(fontWeight: FontWeight.w900, fontSize: 16)),
+      const SizedBox(height: 14),
+      _summaryRow('العربية', selected?['name_ar']?.toString() ?? 'ساعدني أختار'),
+      _summaryRow('من', _cargoPickupCtrl.text.trim()),
+      _summaryRow('إلى', _cargoDropoffCtrl.text.trim()),
+      _summaryRow('الأغراض', [items, _cargoItemsCtrl.text.trim()].where((e) => e.isNotEmpty).join(' — ')),
+      _summaryRow('الصور', '${_attachedPhotos.length} صورة'),
+      _summaryRow('العمال', _needsWorkers ? '$_workersCount عامل تحميل وتنزيل' : 'بدون عمال'),
+      _summaryRow('الموعد', _scheduleType == 'scheduled' && _scheduledDateTime != null ? _formatDateTimeAr(_scheduledDateTime!) : 'فوري دلوقتي'),
+      const Divider(height: 22),
+      Row(mainAxisAlignment: MainAxisAlignment.spaceBetween, children: [
+        const Text('الإجمالي المستحق', style: TextStyle(fontWeight: FontWeight.w900, fontSize: 16)),
+        Text(selected != null ? '${selected['total_fare']} جنيه' : '${est?['estimated_min_total']} - ${est?['estimated_max_total']} جنيه',
+          style: const TextStyle(fontWeight: FontWeight.w900, fontSize: 20, color: _primaryRed)),
+      ]),
+    ]);
   }
 
   Widget _vehicleChoiceCard({
@@ -1979,165 +1561,150 @@ class _ParcelsHubScreenState extends State<ParcelsHubScreen> {
     final id = move['id'].toString();
     final status = (move['status'] ?? 'pending').toString();
     final step = _cargoStepIndex(status);
-    final capName = move['captain_name']?.toString();
+    final capName = move['captain_name']?.toString() ?? '';
     final capPhone = move['captain_phone']?.toString() ?? '';
     final otp = move['delivery_otp']?.toString() ?? '';
     final total = move['final_total'] ?? move['estimated_total'];
-
-    const steps = ['طلب جديد', 'تعيين سائق', 'في الطريق', 'تحميل', 'نقل', 'تسليم'];
-
-    return Card(
-      margin: const EdgeInsets.only(bottom: 10),
-      color: const Color(0xFFFFFBEB),
-      shape: RoundedRectangleBorder(
-        borderRadius: BorderRadius.circular(16),
-        side: const BorderSide(color: _primaryRed, width: 1.4),
-      ),
-      child: Padding(
-        padding: const EdgeInsets.all(14),
-        child: Column(
-          crossAxisAlignment: CrossAxisAlignment.start,
-          children: [
-            Row(
-              mainAxisAlignment: MainAxisAlignment.spaceBetween,
-              children: [
-                Text('${move['request_number']} · ${move['vehicle_label_ar']}', style: const TextStyle(fontWeight: FontWeight.w800, fontSize: 13.5)),
-                Text('$total ج.م', style: const TextStyle(fontWeight: FontWeight.w900, fontSize: 15, color: _primaryRed)),
-              ],
-            ),
-            const SizedBox(height: 4),
-            Text(_cargoStatusAr(status), style: const TextStyle(fontWeight: FontWeight.bold, fontSize: 12.5, color: _teal)),
-            const SizedBox(height: 8),
-            // Progress steps bar
-            Row(
-              children: List.generate(steps.length, (i) {
-                final done = i <= step;
-                return Expanded(
-                  child: Column(
-                    children: [
-                      Container(
-                        height: 5,
-                        margin: const EdgeInsets.symmetric(horizontal: 2),
-                        decoration: BoxDecoration(
-                          color: done ? _primaryRed : Colors.grey.shade300,
-                          borderRadius: BorderRadius.circular(4),
-                        ),
-                      ),
-                      const SizedBox(height: 3),
-                      Text(
-                        steps[i],
-                        style: TextStyle(fontSize: 9, fontWeight: done ? FontWeight.bold : FontWeight.normal),
-                        maxLines: 1,
-                        overflow: TextOverflow.ellipsis,
-                      ),
-                    ],
-                  ),
-                );
-              }),
-            ),
-            const SizedBox(height: 8),
-            Text('من: ${move['pickup_address']}', style: const TextStyle(fontSize: 12)),
-            Text('إلى: ${move['dropoff_address']}', style: const TextStyle(fontSize: 12)),
-            if (move['needs_workers'] == true)
-              Text('عمال تحميل وتنزيل: ${move['workers_count']} عامل', style: const TextStyle(fontSize: 11.5, color: Colors.black87)),
-            if (capName != null && capName.isNotEmpty) ...[
-              const SizedBox(height: 8),
-              Container(
-                padding: const EdgeInsets.all(10),
-                decoration: BoxDecoration(color: Colors.white, borderRadius: BorderRadius.circular(10)),
-                child: Row(
-                  children: [
-                    const CircleAvatar(backgroundColor: _darkSlate, child: Icon(Icons.person, color: Colors.white, size: 18)),
-                    const SizedBox(width: 8),
-                    Expanded(
-                      child: Column(
-                        crossAxisAlignment: CrossAxisAlignment.start,
-                        children: [
-                          Text('السائق: $capName', style: const TextStyle(fontWeight: FontWeight.bold, fontSize: 13)),
-                          if ((move['captain_vehicle_plate']?.toString() ?? '').isNotEmpty)
-                            Text('لوحة العربية: ${move['captain_vehicle_plate']}', style: const TextStyle(fontSize: 11.5, color: Colors.black54)),
-                        ],
-                      ),
-                    ),
-                    if (capPhone.isNotEmpty)
-                      IconButton(
-                        onPressed: () async {
-                          final uri = Uri(scheme: 'tel', path: capPhone);
-                          if (await canLaunchUrl(uri)) await launchUrl(uri);
-                        },
-                        icon: const Icon(Icons.call, color: Color(0xFF059669)),
-                        tooltip: 'اتصال بالسائق',
-                      ),
-                  ],
-                ),
-              ),
-            ],
-            if (otp.isNotEmpty) ...[
-              const SizedBox(height: 8),
-              Container(
-                width: double.infinity,
-                padding: const EdgeInsets.symmetric(horizontal: 12, vertical: 8),
-                decoration: BoxDecoration(color: _darkSlate, borderRadius: BorderRadius.circular(10)),
-                child: Row(
-                  mainAxisAlignment: MainAxisAlignment.spaceBetween,
-                  children: [
-                    const Text('رمز تأكيد التسليم (أعطه للسائق عند الاستلام):', style: TextStyle(color: Colors.white70, fontSize: 11)),
-                    Text(otp, style: const TextStyle(color: Color(0xFFF5A623), fontSize: 18, fontWeight: FontWeight.w900, letterSpacing: 4)),
-                  ],
-                ),
-              ),
-            ],
-            const SizedBox(height: 10),
-            Wrap(
-              spacing: 8,
-              runSpacing: 6,
-              children: [
-                OutlinedButton.icon(
-                  onPressed: () => _openLiveDriverTrackingSheet(move),
-                  icon: const Icon(Icons.map_outlined, size: 16),
-                  label: const Text('تتبع السائق على الخريطة', style: TextStyle(fontSize: 12)),
-                ),
-                if (status == 'in_transit' || status == 'loading' || status == 'driver_on_the_way' || status == 'captain_assigned')
-                  ElevatedButton.icon(
-                    style: ElevatedButton.styleFrom(backgroundColor: const Color(0xFF059669), foregroundColor: Colors.white),
-                    onPressed: () async {
-                      try {
-                        await widget.api.confirmCargoMoveDelivery(id);
-                        await _loadCargoMoves(silent: true);
-                        if (mounted) {
-                          ScaffoldMessenger.of(context).showSnackBar(
-                            const SnackBar(content: Text('تم تأكيد استلام الأغراض بنجاح!')),
-                          );
-                        }
-                      } catch (e) {
-                        if (mounted) ScaffoldMessenger.of(context).showSnackBar(SnackBar(content: Text('$e')));
-                      }
-                    },
-                    icon: const Icon(Icons.check_circle, size: 16),
-                    label: const Text('تأكيد استلام الأغراض', style: TextStyle(fontSize: 12, fontWeight: FontWeight.bold)),
-                  ),
-                if (status == 'pending' || status == 'captain_assigned')
-                  OutlinedButton.icon(
-                    style: OutlinedButton.styleFrom(foregroundColor: Colors.red),
-                    onPressed: () async {
-                      try {
-                        await widget.api.cancelCargoMove(id);
-                        await _loadCargoMoves(silent: true);
-                        if (mounted) {
-                          ScaffoldMessenger.of(context).showSnackBar(const SnackBar(content: Text('تم إلغاء طلب النقل')));
-                        }
-                      } catch (e) {
-                        if (mounted) ScaffoldMessenger.of(context).showSnackBar(SnackBar(content: Text('$e')));
-                      }
-                    },
-                    icon: const Icon(Icons.close, size: 15),
-                    label: const Text('إلغاء الطلب', style: TextStyle(fontSize: 12)),
-                  ),
-              ],
-            ),
+    final workers = ((move['workers'] as List?) ?? const []).whereType<Map>()
+        .map((e) => Map<String, dynamic>.from(e)).where((w) => w['status'] != 'declined').toList();
+    const timeline = [
+      ('تم استلام الطلب', 'تم تأكيد طلبك بنجاح'),
+      ('تم تعيين السواق والعمال', 'فريق النقل جاهز للتحرك'),
+      ('السواق في الطريق إليك', 'الطاقم في طريقه إلى عنوانك الحالي'),
+      ('تحميل الأغراض', 'رفع وتحميل العفش والأغراض'),
+      ('في الطريق إلى الوجهة', 'التوجه إلى مكان الوصول'),
+      ('اكتمال النقل', 'تسليم الأغراض في العنوان الجديد'),
+    ];
+    Future<void> call(String phone) async {
+      final uri = Uri(scheme: 'tel', path: phone);
+      if (await canLaunchUrl(uri)) await launchUrl(uri);
+    }
+    return Container(
+      margin: const EdgeInsets.only(bottom: 12),
+      decoration: BoxDecoration(color: Colors.white, borderRadius: BorderRadius.circular(20),
+        border: Border.all(color: const Color(0xFFF1D6A8)),
+        boxShadow: [BoxShadow(color: Colors.black.withOpacity(0.06), blurRadius: 10, offset: const Offset(0, 3))]),
+      child: Column(crossAxisAlignment: CrossAxisAlignment.start, children: [
+        Container(width: double.infinity, padding: const EdgeInsets.all(16),
+          decoration: const BoxDecoration(borderRadius: BorderRadius.vertical(top: Radius.circular(20)),
+            gradient: LinearGradient(colors: [Color(0xFFB91C1C), Color(0xFF7F1D1D)])),
+          child: Row(children: [
+            Container(width: 54, height: 54, decoration: BoxDecoration(color: Colors.white, shape: BoxShape.circle,
+              border: Border.all(color: const Color(0xFFF5C542), width: 4)),
+              child: const Icon(Icons.local_shipping_rounded, color: _primaryRed, size: 28)),
+            const SizedBox(width: 12),
+            Expanded(child: Column(crossAxisAlignment: CrossAxisAlignment.start, children: [
+              Text(_cargoStatusAr(status), style: const TextStyle(color: Colors.white, fontSize: 18, fontWeight: FontWeight.w900)),
+              Text('طلب رقم ${move['request_number']} · ${move['vehicle_label_ar']}',
+                style: const TextStyle(color: Colors.white70, fontSize: 11.5)),
+              Container(margin: const EdgeInsets.only(top: 5), padding: const EdgeInsets.symmetric(horizontal: 9, vertical: 3),
+                decoration: BoxDecoration(color: Colors.white, borderRadius: BorderRadius.circular(20)),
+                child: const Text('● قيد التنفيذ', style: TextStyle(fontSize: 10.5, fontWeight: FontWeight.bold))),
+            ])),
+            Column(children: [
+              const Text('الإجمالي', style: TextStyle(color: Colors.white70, fontSize: 10.5)),
+              Text('$total', style: const TextStyle(color: Colors.white, fontSize: 28, fontWeight: FontWeight.w900)),
+              const Text('جنيه', style: TextStyle(color: Color(0xFFF5C542), fontWeight: FontWeight.bold)),
+            ]),
+          ])),
+        Padding(padding: const EdgeInsets.all(16), child: Column(crossAxisAlignment: CrossAxisAlignment.start, children: [
+          Row(mainAxisAlignment: MainAxisAlignment.spaceBetween, children: [
+            const Text('حالة الطلب', style: TextStyle(fontSize: 17, fontWeight: FontWeight.w900)),
+            Chip(label: Text(move['vehicle_label_ar'].toString()), backgroundColor: const Color(0xFFFFF1F1)),
+          ]),
+          ...List.generate(timeline.length, (i) {
+            final done = i < step || status == 'delivered';
+            final current = i == step && status != 'delivered';
+            return Container(
+              margin: const EdgeInsets.only(bottom: 4),
+              padding: current ? const EdgeInsets.all(10) : const EdgeInsets.symmetric(horizontal: 10, vertical: 5),
+              decoration: current ? BoxDecoration(color: const Color(0xFFFFFBEB), borderRadius: BorderRadius.circular(14),
+                border: Border.all(color: const Color(0xFFF5C542))) : null,
+              child: Row(children: [
+                CircleAvatar(radius: current ? 22 : 16,
+                  backgroundColor: done || current ? _primaryRed : Colors.grey.shade200,
+                  child: Icon(done ? Icons.check : [Icons.receipt_long, Icons.groups, Icons.local_shipping, Icons.inventory_2, Icons.location_on, Icons.flag][i],
+                    color: done || current ? Colors.white : Colors.grey, size: current ? 22 : 16)),
+                const SizedBox(width: 10),
+                Expanded(child: Column(crossAxisAlignment: CrossAxisAlignment.start, children: [
+                  Text(timeline[i].$1, style: TextStyle(fontWeight: FontWeight.w900, color: current ? _primaryRed : Colors.black)),
+                  Text(timeline[i].$2, style: const TextStyle(fontSize: 11, color: Colors.black54)),
+                ])),
+                if (current) Chip(label: const Text('الآن'), backgroundColor: _primaryRed,
+                  labelStyle: const TextStyle(color: Colors.white, fontWeight: FontWeight.bold)),
+              ]));
+          }),
+          const Divider(height: 26),
+          Row(mainAxisAlignment: MainAxisAlignment.spaceBetween, children: [
+            const Text('السواق والعمال', style: TextStyle(fontSize: 17, fontWeight: FontWeight.w900)),
+            Chip(label: Text('فريق من ${1 + workers.length} أشخاص')),
+          ]),
+          if (capName.isNotEmpty) ListTile(contentPadding: EdgeInsets.zero,
+            leading: const CircleAvatar(radius: 27, backgroundColor: _primaryRed, child: Icon(Icons.person, color: Colors.white, size: 28)),
+            title: Text(capName, style: const TextStyle(fontWeight: FontWeight.w900, fontSize: 16)),
+            subtitle: Text('السواق${(move['captain_vehicle_plate']?.toString() ?? '').isNotEmpty ? ' · ${move['captain_vehicle_plate']}' : ''}'),
+            trailing: capPhone.isEmpty ? null : CircleAvatar(backgroundColor: _primaryRed,
+              child: IconButton(onPressed: () => call(capPhone), icon: const Icon(Icons.call, color: Colors.white))))
+          else const ListTile(contentPadding: EdgeInsets.zero,
+            leading: CircleAvatar(child: Icon(Icons.hourglass_top_rounded)),
+            title: Text('جاري عرض الأوردر على سواق', style: TextStyle(fontWeight: FontWeight.bold))),
+          if (workers.isNotEmpty) ...[
+            const Text('العمال المساعدون', style: TextStyle(fontWeight: FontWeight.w900)),
+            ...workers.map((w) => ListTile(contentPadding: EdgeInsets.zero,
+              leading: CircleAvatar(backgroundColor: const Color(0xFFFFFBEB), child: const Icon(Icons.person, color: _amber)),
+              title: Text(w['name'].toString(), style: const TextStyle(fontWeight: FontWeight.bold)),
+              subtitle: Text(w['status'] == 'arrived' ? 'وصل مكان التحميل' : w['status'] == 'accepted' ? 'قبل المهمة' : 'مستني قبوله'),
+              trailing: (w['phone']?.toString() ?? '').isEmpty ? null : IconButton(
+                onPressed: () => call(w['phone'].toString()), icon: const Icon(Icons.call_outlined)))),
+          ] else if (move['needs_workers'] == true)
+            Text('مطلوب ${move['workers_count']} عمال تحميل وتنزيل — هيتبلغوا ${move['schedule_type'] == 'scheduled' ? 'قبل الموعد بساعة' : 'دلوقتي'}',
+              style: const TextStyle(fontWeight: FontWeight.bold, color: _amber)),
+          const Divider(height: 26),
+          const Text('تفاصيل الوصول والمكان', style: TextStyle(fontSize: 17, fontWeight: FontWeight.w900)),
+          ListTile(contentPadding: EdgeInsets.zero,
+            leading: const CircleAvatar(backgroundColor: _primaryRed, child: Icon(Icons.home, color: Colors.white)),
+            title: const Text('الاستلام من', style: TextStyle(fontWeight: FontWeight.bold)),
+            subtitle: Text(move['pickup_address'].toString())),
+          ListTile(contentPadding: EdgeInsets.zero,
+            leading: const CircleAvatar(backgroundColor: Color(0xFFF5C542), child: Icon(Icons.location_on, color: Colors.black)),
+            title: const Text('التوصيل إلى', style: TextStyle(fontWeight: FontWeight.bold)),
+            subtitle: Text(move['dropoff_address'].toString())),
+          if ((move['items_description']?.toString() ?? '').isNotEmpty) ...[
+            const Text('ملخص الأغراض', style: TextStyle(fontSize: 16, fontWeight: FontWeight.w900)),
+            const SizedBox(height: 6),
+            Container(width: double.infinity, padding: const EdgeInsets.all(12),
+              decoration: BoxDecoration(color: const Color(0xFFFFFBEB), borderRadius: BorderRadius.circular(12)),
+              child: Text(move['items_description'].toString())),
           ],
-        ),
-      ),
+          if (otp.isNotEmpty) Container(width: double.infinity, margin: const EdgeInsets.only(top: 12),
+            padding: const EdgeInsets.all(12), decoration: BoxDecoration(color: _darkSlate, borderRadius: BorderRadius.circular(12)),
+            child: Row(mainAxisAlignment: MainAxisAlignment.spaceBetween, children: [
+              const Text('رمز تأكيد التسليم:', style: TextStyle(color: Colors.white70)),
+              Text(otp, style: const TextStyle(color: Color(0xFFF5C542), fontSize: 20, fontWeight: FontWeight.w900, letterSpacing: 4)),
+            ])),
+          const SizedBox(height: 14),
+          Row(children: [
+            if (capPhone.isNotEmpty) Expanded(child: ElevatedButton.icon(onPressed: () => call(capPhone),
+              style: ElevatedButton.styleFrom(backgroundColor: _primaryRed, foregroundColor: Colors.white, minimumSize: const Size.fromHeight(48)),
+              icon: const Icon(Icons.call), label: const Text('اتصال بالسواق', style: TextStyle(fontWeight: FontWeight.bold)))),
+            if (capPhone.isNotEmpty) const SizedBox(width: 10),
+            if (status == 'pending' || status == 'captain_assigned') Expanded(child: OutlinedButton.icon(
+              onPressed: () async {
+                try { await widget.api.cancelCargoMove(id); await _loadCargoMoves(silent: true); }
+                catch (e) { if (mounted) ScaffoldMessenger.of(context).showSnackBar(SnackBar(content: Text('$e'))); }
+              },
+              style: OutlinedButton.styleFrom(foregroundColor: _primaryRed, minimumSize: const Size.fromHeight(48)),
+              icon: const Icon(Icons.close), label: const Text('إلغاء الطلب', style: TextStyle(fontWeight: FontWeight.bold)))),
+          ]),
+          if (status == 'in_transit') Padding(padding: const EdgeInsets.only(top: 10), child: ElevatedButton.icon(
+            onPressed: () async {
+              try { await widget.api.confirmCargoMoveDelivery(id); await _loadCargoMoves(silent: true); }
+              catch (e) { if (mounted) ScaffoldMessenger.of(context).showSnackBar(SnackBar(content: Text('$e'))); }
+            },
+            style: ElevatedButton.styleFrom(backgroundColor: const Color(0xFF059669), foregroundColor: Colors.white, minimumSize: const Size.fromHeight(48)),
+            icon: const Icon(Icons.check_circle), label: const Text('تأكيد استلام الأغراض'))),
+        ])),
+      ]),
     );
   }
 }

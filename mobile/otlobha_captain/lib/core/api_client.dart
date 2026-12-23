@@ -416,6 +416,18 @@ class OtlobhaCaptainApi {
     return items.whereType<Map>().map((e) => Map<String, dynamic>.from(e)).toList();
   }
 
+  Future<void> respondCargoOffer(String moveId, bool accept) async {
+    final res = await _sendWithAuth(
+      (h) => http.post(
+        _apiUri('/api/cargo-moves/${Uri.encodeComponent(moveId)}/offer/respond'),
+        headers: h,
+        body: jsonEncode({'accept': accept}),
+      ),
+      json: true,
+    );
+    _decode(res, endpointHint: '/api/cargo-moves/$moveId/offer/respond');
+  }
+
   Future<Map<String, dynamic>> updateCargoMoveStatus(
     String moveId,
     String status, {

@@ -7,6 +7,7 @@ import {
   autoAssignCargoMove,
   initCargoMovingSchema,
   sweepPendingCargoMoves,
+  respondCargoCaptainOffer,
 } from '../src/server/cargoMoving.ts';
 
 initDatabase();
@@ -85,12 +86,16 @@ const deps = {
 const busyMove = move({ status: 'loading', captain_id: 'cap_busy', captain_name: 'مشغول' });
 const m1 = move();
 const r1 = autoAssignCargoMove(m1, deps);
-assert.equal(r1.assigned, true, r1.reason_ar);
+assert.equal(r1.offered, true, r1.reason_ar);
 assert.equal(r1.captain_id, 'cap_near');
-const row1 = db.prepare('SELECT status, captain_id FROM cargo_move_requests WHERE id = ?').get(m1) as any;
+let row1 = db.prepare('SELECT status, captain_id, offered_captain_id FROM cargo_move_requests WHERE id = ?').get(m1) as any;
+assert.equal(row1.status, 'pending');
+assert.equal(row1.offered_captain_id, 'cap_near');
+assert.equal(respondCargoCaptainOffer(m1,'cap_near',true,deps).ok,true);
+row1 = db.prepare('SELECT status, captain_id FROM cargo_move_requests WHERE id = ?').get(m1) as any;
 assert.equal(row1.status, 'captain_assigned');
 assert.equal(row1.captain_id, 'cap_near');
-assert.ok(pushes.some((p) => p.targetApp === 'admin' && p.titleAr.includes('اتسند')), 'admin told who got it');
+assert.ok(pushes.some((p) => p.targetApp === 'admin' && (p.titleAr.includes('اتعرض')||p.titleAr.includes('قبل'))), 'admin told who got it');
 assert.ok(pushes.some((p) => p.targetApp === 'captain' && p.recipientId === 'cap_near'), 'captain notified');
 assert.ok(pushes.some((p) => p.targetApp === 'customer' && p.recipientId === 'cust_1'), 'customer notified');
 assert.ok(!pushes.some((p) => p.recipientId === 'cap_quarter' || p.recipientId === 'cap_stores'), 'wrong service/vehicle not notified');
@@ -99,14 +104,14 @@ assert.ok(r1.excluded.some((e) => e.captain_id === 'cap_busy' && e.code === 'bus
 // 2) Quarter-truck move -> the quarter-truck captain, not a tricycle.
 const m2 = move({ vehicle_choice: 'quarter_truck', final_vehicle: 'quarter_truck' });
 const r2 = autoAssignCargoMove(m2, deps);
-assert.equal(r2.assigned, true, r2.reason_ar);
+assert.equal(r2.offered, true, r2.reason_ar);
 assert.equal(r2.captain_id, 'cap_quarter');
 
 // 3) Help-me-choose with a recommendation -> final vehicle set + assigned.
 db.prepare("UPDATE cargo_move_requests SET status = 'delivered' WHERE id = ?").run(m2);
 const m3 = move({ vehicle_choice: 'help_me_choose', final_vehicle: null, recommended_vehicle: 'quarter_truck' });
 const r3 = autoAssignCargoMove(m3, deps);
-assert.equal(r3.assigned, true, r3.reason_ar);
+assert.equal(r3.offered, true, r3.reason_ar);
 assert.equal((db.prepare('SELECT final_vehicle FROM cargo_move_requests WHERE id = ?').get(m3) as any).final_vehicle, 'quarter_truck');
 
 // 4) Help-me-choose without a recommendation -> stays pending, admin alerted.
@@ -122,11 +127,10 @@ const m5 = move({
   schedule_type: 'scheduled',
   scheduled_at: new Date(Date.now() + 24 * 3600 * 1000).toISOString(),
 });
-assert.equal(autoAssignCargoMove(m5, deps).assigned, false);
-db.prepare('UPDATE cargo_move_requests SET scheduled_at = ? WHERE id = ?')
-  .run(new Date(Date.now() + 30 * 60 * 1000).toISOString(), m5);
 db.prepare("UPDATE cargo_move_requests SET status = 'delivered' WHERE id IN (?, ?)").run(m1, m3);
-assert.ok(sweepPendingCargoMoves(deps) >= 1, 'sweep assigns due scheduled move');
+const r5 = autoAssignCargoMove(m5, deps);
+assert.equal(r5.offered, true, 'scheduled driver offered immediately per أنس');
+assert.equal(respondCargoCaptainOffer(m5, r5.captain_id!, true, deps).ok, true);
 assert.equal((db.prepare('SELECT status FROM cargo_move_requests WHERE id = ?').get(m5) as any).status, 'captain_assigned');
 
 // 6) Admin unassign marker: sweep must not undo the admin.
@@ -140,7 +144,7 @@ db.prepare("UPDATE captains SET availability_status = 'offline'").run();
 const m7 = move();
 const r7 = autoAssignCargoMove(m7, deps);
 assert.equal(r7.assigned, false);
-assert.ok(r7.reason_ar.includes('مفيش كابتن نقل متاح'));
+assert.ok(r7.reason_ar.includes('مفيش سواق نقل متاح'));
 assert.ok(pushes.some((p) => p.targetApp === 'admin' && p.category === 'alert'), 'admin alert on no captain');
 
 console.log('cargo-auto-assign: ALL PASS');
