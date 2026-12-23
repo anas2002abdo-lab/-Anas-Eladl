@@ -163,6 +163,13 @@ export function ParcelsCargoSection({ captains, adminEmail = '', notify }: Props
                 {savingSettings ? 'جاري الحفظ...' : 'حفظ الإعدادات'}</button>
             </div>
           </div>
+          <label className="block text-xs font-bold text-slate-700">أجرة عامل التحميل والتنزيل (جنيه للعامل الواحد)
+            <input type="number" min="0" className="mt-1 w-full rounded-xl border border-slate-300 bg-white p-2"
+              value={cargoSettings.worker_fee ?? ''}
+              placeholder="سيبها فاضية لو عايز أجرة مختلفة لكل عربية تحت"
+              onChange={(e) => setCargoSettings({ ...cargoSettings, worker_fee: e.target.value === '' ? null : Number(e.target.value) })} />
+            <span className="mt-1 block font-normal text-slate-500">لو كتبت رقم هنا هيتطبق على كل العربيات، وإجمالي العميل هيزيد بعدد العمال × الأجرة دي.</span>
+          </label>
           <label className="block text-xs font-bold text-slate-700">وظيفة العمال من قسم الخدمات
             <select className="mt-1 w-full rounded-xl border border-slate-300 bg-white p-2"
               value={cargoSettings.worker_service_id}

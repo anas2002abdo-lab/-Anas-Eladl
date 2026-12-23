@@ -1269,15 +1269,24 @@ export async function createAndSendNotification(params: {
   // are unchanged; only the push presentation changes.
   const urgentOrder =
     params.urgentOrder ??
-    ((appTarget === 'merchant' || appTarget === 'captain') &&
-      Boolean(params.orderId) &&
+    // Cargo driver offers / loading-worker invites carry no product
+    // orderId; they are marked urgent explicitly (أنس 2026-12-23: the
+    // floating window must reach both) or by their deep link + title.
+    (String(params.extraData?.urgent_order || '') === '1' ||
+      ((appTarget === 'merchant' || appTarget === 'captain') &&
+        (deepLink === 'cargo_worker' || deepLink === 'cargo_move') &&
+        (titleClean.includes('مهمة تحميل وتنزيل') ||
+          titleClean.includes('أوردر نقل') ||
+          titleClean.includes('مهمة نقل أغراض'))) ||
+      ((appTarget === 'merchant' || appTarget === 'captain') &&
+        Boolean(params.orderId) &&
       !deepLink.toLowerCase().includes('chat') &&
       (titleClean.includes('طلب جديد') ||
         titleClean.includes('مسند إليك') ||
         titleClean.includes('إسناد طلب') ||
         titleClean.includes('جاهز للاستلام') ||
         titleClean.includes('طلب مخصص') ||
-        titleClean.includes('طلب مقسم')));
+        titleClean.includes('طلب مقسم'))));
   const resolvedChannel = urgentOrder
     ? 'otlobha_urgent_orders_channel'
     : params.channelId || resolveChannelId(category, deepLink, appTarget);

@@ -700,6 +700,28 @@ class _ServiceProviderHomeScreenState extends State<ServiceProviderHomeScreen> w
         Text(m['schedule_type'] == 'scheduled' ? 'الموعد: ${m['scheduled_at']}' : 'الموعد: فوري دلوقتي',
           style: const TextStyle(fontWeight: FontWeight.bold)),
         Text('مطلوب ${m['workers_count']} عمال · قبل ${m['workers_accepted_count']} · وصل ${m['workers_arrived_count']}'),
+        // أنس 2026-12-23: the worker needs the driver's number to
+        // coordinate the loading with him.
+        if ((m['captain_phone'] ?? '').toString().trim().isNotEmpty) ...[
+          const SizedBox(height: 8),
+          Row(children: [
+            const Icon(Icons.local_shipping_rounded, color: Color(0xFFB91C1C), size: 20),
+            const SizedBox(width: 6),
+            Expanded(child: Text(
+              'السواق: ${(m['captain_name'] ?? '').toString().trim().isEmpty ? 'سواق النقل' : m['captain_name']} · ${m['captain_phone']}',
+              style: const TextStyle(fontWeight: FontWeight.w800))),
+            ElevatedButton.icon(
+              onPressed: () => launchUrl(Uri.parse('tel:${m['captain_phone']}'),
+                  mode: LaunchMode.externalApplication),
+              style: ElevatedButton.styleFrom(backgroundColor: const Color(0xFF059669), foregroundColor: Colors.white),
+              icon: const Icon(Icons.call_rounded, size: 18),
+              label: const Text('اتصال بالسواق', style: TextStyle(fontWeight: FontWeight.w900)),
+            ),
+          ]),
+        ] else
+          const Padding(padding: EdgeInsets.only(top: 8),
+            child: Text('السواق لسه ما قبلش الأوردر — رقمه هيظهر هنا أول ما يقبل',
+                style: TextStyle(color: Colors.black54, fontSize: 12.5))),
         const SizedBox(height: 10),
         if (myStatus == 'invited') Row(children: [
           Expanded(child: OutlinedButton(onPressed: () => act('decline'), child: const Text('مش هقدر'))),

@@ -1280,7 +1280,7 @@ class _CaptainHomeScreenState extends State<CaptainHomeScreen> {
                           ),
                           child: Center(
                             child: Text(
-                              '${openOrders.length}',
+                              '${openOrders.length + activeCargo.length}',
                               style: const TextStyle(
                                 color: Colors.white,
                                 fontSize: 13,
@@ -1317,7 +1317,7 @@ class _CaptainHomeScreenState extends State<CaptainHomeScreen> {
                 ),
                 const SizedBox(height: 12),
 
-                if (openOrders.isEmpty)
+                if (openOrders.isEmpty && activeCargo.isEmpty)
                   Container(
                     padding: const EdgeInsets.symmetric(horizontal: 14, vertical: 20),
                     decoration: BoxDecoration(
@@ -1585,6 +1585,31 @@ class _CaptainHomeScreenState extends State<CaptainHomeScreen> {
                       ),
                     );
                   }),
+                // أنس 2026-12-23: a cargo order is an order — it lives
+                // inside the open-orders section, not below it.
+                ...activeCargo.map((m) {
+                  final mid = m['id'].toString();
+                  return Padding(
+                    padding: const EdgeInsets.only(top: 4, bottom: 10),
+                    child: CargoDriverOrderCard(
+                      move: m,
+                      onDirections: (lat, lng, name) =>
+                          _openGoogleMapsCoords(lat, lng, pointName: name),
+                      onRespondOffer: (accept) async {
+                        await widget.api.respondCargoOffer(mid, accept);
+                        await _loadRideState();
+                      },
+                      onAdvance: (status, {otp}) async {
+                        await widget.api.updateCargoMoveStatus(mid, status,
+                            deliveryOtp: otp,
+                            lat: _driverPoint.latitude,
+                            lng: _driverPoint.longitude);
+                        await _loadRideState();
+                        if (status == 'delivered') await widget.onRefresh();
+                      },
+                    ),
+                  );
+                }),
               ],
             ),
           ),
@@ -1643,35 +1668,6 @@ class _CaptainHomeScreenState extends State<CaptainHomeScreen> {
                 ),
               ),
             ),
-          ],
-
-          // 7) ASSIGNED CARGO MOVING JOBS ("انقل أشيائك") — approved driver
-          // design (2026-12-23), no map on this screen per أنس.
-          if (activeCargo.isNotEmpty) ...[
-            const SizedBox(height: 14),
-            ...activeCargo.map((m) {
-              final mid = m['id'].toString();
-              return Padding(
-                padding: const EdgeInsets.only(bottom: 14),
-                child: CargoDriverOrderCard(
-                  move: m,
-                  onDirections: (lat, lng, name) =>
-                      _openGoogleMapsCoords(lat, lng, pointName: name),
-                  onRespondOffer: (accept) async {
-                    await widget.api.respondCargoOffer(mid, accept);
-                    await _loadRideState();
-                  },
-                  onAdvance: (status, {otp}) async {
-                    await widget.api.updateCargoMoveStatus(mid, status,
-                        deliveryOtp: otp,
-                        lat: _driverPoint.latitude,
-                        lng: _driverPoint.longitude);
-                    await _loadRideState();
-                    if (status == 'delivered') await widget.onRefresh();
-                  },
-                ),
-              );
-            }),
           ],
 
           // 8) ACTIVE PARCELS (OTP)

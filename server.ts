@@ -817,6 +817,10 @@ setNotificationCreatedListener((ev) => {
       parcel_id: ev.parcelId || '',
       status: ev.status || '',
       email: ev.extraData?.email || '',
+      // Carry urgent-overlay fields (urgent_order, order_number, zone…)
+      // so the floating window can fire from the live socket too, not
+      // only from push (cargo offers/worker invites, 2026-12-23).
+      ...(ev.extraData || {}),
       is_read: false,
       created_at: ev.createdAt,
     },

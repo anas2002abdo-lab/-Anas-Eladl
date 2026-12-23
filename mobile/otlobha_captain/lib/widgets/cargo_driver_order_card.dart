@@ -1,6 +1,9 @@
+import 'dart:convert';
+
 import 'package:flutter/material.dart';
 import 'package:url_launcher/url_launcher.dart';
 
+import '../core/api_client.dart';
 import '../core/captain_theme.dart';
 
 /// Cargo ("انقل أشيائك") driver order card.
@@ -66,6 +69,55 @@ class _CargoDriverOrderCardState extends State<CargoDriverOrderCard> {
 
   List<String> get _photos =>
       ((m['photos'] as List?) ?? const []).map((e) => e.toString()).toList();
+
+  // أنس 2026-12-23: item photos never showed for the driver because the
+  // server stores them as relative /api/public/cargo-media/… paths and
+  // the card only rendered absolute http URLs.
+  String _resolvePhoto(String raw) {
+    final v = raw.trim();
+    if (v.startsWith('http') || v.startsWith('data:')) return v;
+    if (v.startsWith('/')) return '${OtlobhaCaptainApi.baseUrl}$v';
+    return v;
+  }
+
+  Widget _photoImage(String raw, {double size = 52}) {
+    final v = _resolvePhoto(raw);
+    if (v.startsWith('data:')) {
+      try {
+        return Image.memory(base64Decode(v.split(',').last),
+            width: size, height: size, fit: BoxFit.cover,
+            errorBuilder: (_, __, ___) => _photoPlaceholder());
+      } catch (_) {
+        return _photoPlaceholder();
+      }
+    }
+    if (v.startsWith('http')) {
+      return Image.network(v,
+          width: size, height: size, fit: BoxFit.cover,
+          errorBuilder: (_, __, ___) => _photoPlaceholder());
+    }
+    return _photoPlaceholder();
+  }
+
+  void _openPhoto(String raw) {
+    showDialog<void>(
+      context: context,
+      builder: (ctx) => Dialog(
+        backgroundColor: Colors.black,
+        insetPadding: const EdgeInsets.all(12),
+        child: Stack(children: [
+          Center(child: InteractiveViewer(child: _photoImage(raw, size: 600))),
+          Positioned(
+            top: 4, left: 4,
+            child: IconButton(
+              onPressed: () => Navigator.pop(ctx),
+              icon: const Icon(Icons.close_rounded, color: Colors.white),
+            ),
+          ),
+        ]),
+      ),
+    );
+  }
 
   int get _needed => (m['workers_count'] as num?)?.toInt() ?? 0;
   int get _accepted =>
@@ -660,28 +712,26 @@ class _CargoDriverOrderCardState extends State<CargoDriverOrderCard> {
                 );
               }).toList(),
             )
-          else if (desc.isNotEmpty)
-            Text(desc,
-                style: const TextStyle(fontSize: 12.5, height: 1.45))
-          else
+          else if (desc.isEmpty)
             const Text('مفيش وصف مكتوب للأغراض',
                 style: TextStyle(color: CaptainBrand.muted, fontSize: 12.5)),
+          if (desc.isNotEmpty) ...[
+            const SizedBox(height: 8),
+            Text(desc, style: const TextStyle(fontSize: 12.5, height: 1.45)),
+          ],
           if (_photos.isNotEmpty) ...[
             const SizedBox(height: 10),
             Wrap(
               spacing: 8,
               runSpacing: 8,
               children: _photos.take(6).map((p) {
-                final isUrl = p.startsWith('http');
-                return ClipRRect(
+                return InkWell(
+                  onTap: () => _openPhoto(p),
                   borderRadius: BorderRadius.circular(10),
-                  child: isUrl
-                      ? Image.network(p,
-                          width: 52,
-                          height: 52,
-                          fit: BoxFit.cover,
-                          errorBuilder: (_, __, ___) => _photoPlaceholder())
-                      : _photoPlaceholder(),
+                  child: ClipRRect(
+                    borderRadius: BorderRadius.circular(10),
+                    child: _photoImage(p),
+                  ),
                 );
               }).toList(),
             ),
