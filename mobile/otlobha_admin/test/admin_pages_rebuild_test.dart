@@ -76,4 +76,68 @@ void main() {
       expect(find.text('اطلبها · المنزلة، الدقهلية'), findsOneWidget);
     }
   });
+
+  testWidgets('shift card shows every number in its own tile', (tester) async {
+    await tester.pumpWidget(
+      MaterialApp(
+        theme: buildAdminLightTheme(),
+        home: const Directionality(
+          textDirection: TextDirection.rtl,
+          child: Scaffold(
+            body: AdminRowCard(
+              title: 'as',
+              subtitle: '01000000000',
+              icon: Icons.two_wheeler_rounded,
+              tiles: [
+                AdminInfoTile(
+                  label: 'الأوردرات',
+                  value: '1 أوردر',
+                  icon: Icons.receipt_rounded,
+                ),
+                AdminInfoTile(
+                  label: 'إجمالي الأوردرات',
+                  value: '357 ج.م',
+                  icon: Icons.payments_rounded,
+                ),
+                AdminInfoTile(
+                  label: 'عمولة المنصة (ليا)',
+                  value: '4.50 ج.م',
+                  icon: Icons.percent_rounded,
+                ),
+                AdminInfoTile(
+                  label: 'كاش معاه يسلّمه',
+                  value: '342 ج.م',
+                  icon: Icons.account_balance_wallet_rounded,
+                ),
+                AdminInfoTile(
+                  label: 'مدفوع شبكة',
+                  value: '0 ج.م',
+                  icon: Icons.credit_card_rounded,
+                ),
+              ],
+            ),
+          ),
+        ),
+      ),
+    );
+    await tester.pump();
+    // كل معلومة لوحدها: العنوان في خانة والقيمة في خانة،
+    // ومفيش سطر أرقام داخل في بعضه.
+    for (final text in [
+      'الأوردرات',
+      '1 أوردر',
+      'إجمالي الأوردرات',
+      '357 ج.م',
+      'عمولة المنصة (ليا)',
+      '4.50 ج.م',
+      'كاش معاه يسلّمه',
+      '342 ج.م',
+      'مدفوع شبكة',
+      '0 ج.م',
+    ]) {
+      expect(find.text(text), findsOneWidget, reason: text);
+    }
+    expect(find.textContaining('· إجمالي'), findsNothing);
+    expect(tester.takeException(), isNull);
+  });
 }

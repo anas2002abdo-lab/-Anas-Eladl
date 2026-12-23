@@ -378,7 +378,94 @@ class AdminFilterChips extends StatelessWidget {
   }
 }
 
+/// معلومة واحدة في خانة لوحدها جوه الكارت: عنوان صغير وقيمة واضحة،
+/// عشان الأرقام ما تدخلش في بعضها في سطر واحد (طلب أنس في الوردية).
+class AdminInfoTile {
+  final String label;
+  final String value;
+  final IconData icon;
+  final Color color;
+
+  const AdminInfoTile({
+    required this.label,
+    required this.value,
+    required this.icon,
+    this.color = AdminPalette.brandAmber,
+  });
+}
+
+/// شبكة خانات المعلومات: كل معلومة في دايرة/خانة منفصلة.
+class AdminInfoTiles extends StatelessWidget {
+  final List<AdminInfoTile> tiles;
+  const AdminInfoTiles({super.key, required this.tiles});
+
+  @override
+  Widget build(BuildContext context) {
+    final p = AdminPalette.of(context);
+    return LayoutBuilder(
+      builder: (context, constraints) {
+        final columns = constraints.maxWidth >= 330 ? 3 : 2;
+        final tileWidth = (constraints.maxWidth - (columns - 1) * 8) / columns;
+        return Wrap(
+          spacing: 8,
+          runSpacing: 8,
+          children: [
+            for (final tile in tiles)
+              SizedBox(
+                width: tileWidth,
+                child: Container(
+                  padding: const EdgeInsets.symmetric(horizontal: 9, vertical: 9),
+                  decoration: BoxDecoration(
+                    color: tile.color.withValues(alpha: 0.10),
+                    borderRadius: BorderRadius.circular(14),
+                    border: Border.all(color: tile.color.withValues(alpha: 0.28)),
+                  ),
+                  child: Column(
+                    crossAxisAlignment: CrossAxisAlignment.start,
+                    children: [
+                      Row(
+                        children: [
+                          Icon(tile.icon, color: tile.color, size: 15),
+                          const SizedBox(width: 4),
+                          Expanded(
+                            child: Text(
+                              tile.label,
+                              maxLines: 1,
+                              overflow: TextOverflow.ellipsis,
+                              style: TextStyle(
+                                color: p.muted,
+                                fontSize: 10.5,
+                                fontWeight: FontWeight.w800,
+                              ),
+                            ),
+                          ),
+                        ],
+                      ),
+                      const SizedBox(height: 4),
+                      Text(
+                        tile.value,
+                        maxLines: 1,
+                        overflow: TextOverflow.ellipsis,
+                        style: TextStyle(
+                          color: p.ink,
+                          fontSize: 14.5,
+                          fontWeight: FontWeight.w900,
+                        ),
+                      ),
+                    ],
+                  ),
+                ),
+              ),
+          ],
+        );
+      },
+    );
+  }
+}
+
 /// كارت صف: عنوان ووصف وشارة حالة وإجراءات — الضغط يفتح التعديل.
+/// لو فيه [tiles] كل معلومة بتظهر في خانة لوحدها تحت العنوان،
+/// والإجراءات بتروح في [footer] تحت الخانات عشان ما تزحمش الاسم.
 class AdminRowCard extends StatelessWidget {
   final String title;
   final String subtitle;
@@ -386,6 +473,8 @@ class AdminRowCard extends StatelessWidget {
   final Color badgeColor;
   final IconData icon;
   final Widget? trailing;
+  final List<AdminInfoTile> tiles;
+  final Widget? footer;
   final VoidCallback? onTap;
 
   const AdminRowCard({
@@ -396,6 +485,8 @@ class AdminRowCard extends StatelessWidget {
     this.badge,
     this.badgeColor = AdminPalette.emerald,
     this.trailing,
+    this.tiles = const [],
+    this.footer,
     this.onTap,
   });
 
@@ -414,45 +505,58 @@ class AdminRowCard extends StatelessWidget {
             borderRadius: BorderRadius.circular(16),
             border: Border.all(color: p.border),
           ),
-          child: Row(
+          child: Column(
+            crossAxisAlignment: CrossAxisAlignment.stretch,
             children: [
-              Container(
-                width: 44,
-                height: 44,
-                decoration: BoxDecoration(
-                  color: AdminPalette.brandYellow.withValues(alpha: 0.18),
-                  borderRadius: BorderRadius.circular(13),
-                ),
-                child: Icon(icon, color: AdminPalette.brandAmber, size: 23),
-              ),
-              const SizedBox(width: 11),
-              Expanded(
-                child: Column(
-                  crossAxisAlignment: CrossAxisAlignment.start,
-                  children: [
-                    Text(
-                      title,
-                      maxLines: 1,
-                      overflow: TextOverflow.ellipsis,
-                      style: TextStyle(color: p.ink, fontSize: 14, fontWeight: FontWeight.w900),
+              Row(
+                children: [
+                  Container(
+                    width: 44,
+                    height: 44,
+                    decoration: BoxDecoration(
+                      color: AdminPalette.brandYellow.withValues(alpha: 0.18),
+                      borderRadius: BorderRadius.circular(13),
                     ),
-                    if (subtitle.isNotEmpty) ...[
-                      const SizedBox(height: 3),
-                      Text(
-                        subtitle,
-                        maxLines: 2,
-                        overflow: TextOverflow.ellipsis,
-                        style: TextStyle(color: p.muted, fontSize: 12, height: 1.35),
-                      ),
-                    ],
+                    child: Icon(icon, color: AdminPalette.brandAmber, size: 23),
+                  ),
+                  const SizedBox(width: 11),
+                  Expanded(
+                    child: Column(
+                      crossAxisAlignment: CrossAxisAlignment.start,
+                      children: [
+                        Text(
+                          title,
+                          maxLines: 1,
+                          overflow: TextOverflow.ellipsis,
+                          style: TextStyle(color: p.ink, fontSize: 14, fontWeight: FontWeight.w900),
+                        ),
+                        if (subtitle.isNotEmpty) ...[
+                          const SizedBox(height: 3),
+                          Text(
+                            subtitle,
+                            maxLines: 2,
+                            overflow: TextOverflow.ellipsis,
+                            style: TextStyle(color: p.muted, fontSize: 12, height: 1.35),
+                          ),
+                        ],
+                      ],
+                    ),
+                  ),
+                  if (badge != null) ...[
+                    const SizedBox(width: 8),
+                    StatusPill(text: badge!, color: badgeColor, solid: true),
                   ],
-                ),
+                  if (trailing != null) ...[const SizedBox(width: 4), trailing!],
+                ],
               ),
-              if (badge != null) ...[
-                const SizedBox(width: 8),
-                StatusPill(text: badge!, color: badgeColor, solid: true),
+              if (tiles.isNotEmpty) ...[
+                const SizedBox(height: 11),
+                AdminInfoTiles(tiles: tiles),
               ],
-              if (trailing != null) ...[const SizedBox(width: 4), trailing!],
+              if (footer != null) ...[
+                const SizedBox(height: 11),
+                footer!,
+              ],
             ],
           ),
         ),
