@@ -18,6 +18,18 @@ initHomeServicesTables();
 const total = (db.prepare('SELECT COUNT(*) c FROM home_services_catalog').get() as any).c;
 assert(total === 135, `catalog has 135 services incl cargo workers (got ${total})`);
 assert(!!db.prepare("SELECT id FROM home_services_catalog WHERE id='hsvc_cargo_loading_unloading' AND name_ar='عمال تحميل وتنزيل'").get(), 'cargo workers service seeded');
+// Regression (2026-12-23): Cloud SQL hydration replaces local tables with
+// the older cloud copy AFTER the boot seed, wiping newly added catalog
+// rows («عمال تحميل وتنزيل» never appeared live). The post-hydration
+// re-seed in server.ts must restore them and report the change so it syncs.
+db.prepare("DELETE FROM home_services_catalog WHERE id='hsvc_cargo_loading_unloading'").run();
+db.prepare("DELETE FROM home_service_categories WHERE id='hsec_cargo_workers'").run();
+const reseed = initHomeServicesTables();
+assert(reseed.changed && reseed.seededSections === 1 && reseed.seededServices === 1,
+  `post-hydration re-seed restores cargo workers (${JSON.stringify(reseed)})`);
+assert(!!db.prepare("SELECT id FROM home_services_catalog WHERE id='hsvc_cargo_loading_unloading' AND is_active=1").get(),
+  'cargo workers visible after re-seed');
+assert(initHomeServicesTables().changed === false, 're-seed is idempotent');
 const cars = db.prepare("SELECT name_ar, is_active FROM home_service_categories WHERE slug='cars_motorcycles'").get() as any;
 assert(Number(cars.is_active) === 1, 'cars section visible as أنس edited it');
 assert(cars.name_ar === 'صيانة السيارات', 'cars section named صيانة السيارات per أنس');

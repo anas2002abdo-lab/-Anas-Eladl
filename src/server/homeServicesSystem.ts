@@ -169,7 +169,10 @@ export function haversineKm(lat1: number, lng1: number, lat2: number, lng2: numb
   return Number((R * 2 * Math.atan2(Math.sqrt(a), Math.sqrt(1 - a))).toFixed(2));
 }
 
-export function initHomeServicesTables() {
+export function initHomeServicesTables(): { changed: boolean; seededSections: number; seededServices: number } {
+  let seededSections = 0;
+  let seededServices = 0;
+  let seedChanged = false;
   db.exec(`
     CREATE TABLE IF NOT EXISTS home_service_categories (
       id TEXT PRIMARY KEY,
@@ -359,11 +362,12 @@ export function initHomeServicesTables() {
     VALUES (?, ?, ?, ?, ?, ?)
   `);
   for (const section of HOME_SERVICES_CATALOG_135) {
-    seedSection.run(section.id, section.slug, section.name_ar, section.icon_key, section.is_active, section.sort_order);
+    seededSections += seedSection.run(section.id, section.slug, section.name_ar, section.icon_key, section.is_active, section.sort_order).changes;
     for (const svc of section.services) {
-      seedService.run(svc.id, section.id, svc.name_ar, svc.icon_key, section.is_active, svc.sort_order);
+      seededServices += seedService.run(svc.id, section.id, svc.name_ar, svc.icon_key, section.is_active, svc.sort_order).changes;
     }
   }
+  seedChanged = seededSections > 0 || seededServices > 0;
   // One-time icon upgrade: every service gets its own drawing (like the
   // «شغلانة» squares أنس sent) instead of one generic section icon.
   const iconsRow = db.prepare("SELECT value FROM home_services_settings WHERE key = 'services_icons_v2'").get() as { value: string } | undefined;
@@ -518,8 +522,9 @@ export function initHomeServicesTables() {
     VALUES (?, ?, ?, ?, ?, ?, 1, ?)
   `);
   for (const cat of DEFAULT_HOME_SERVICE_CATEGORIES) {
-    seedCat.run(cat.id, cat.slug, cat.name_ar, cat.name_en, cat.icon_key, cat.description_ar, cat.sort_order);
+    if (seedCat.run(cat.id, cat.slug, cat.name_ar, cat.name_en, cat.icon_key, cat.description_ar, cat.sort_order).changes > 0) seedChanged = true;
   }
+  return { changed: seedChanged, seededSections, seededServices };
 }
 
 function safeJsonArray<T = string>(raw: unknown): T[] {
