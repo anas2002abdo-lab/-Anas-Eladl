@@ -1,7 +1,5 @@
-import 'dart:io';
 import 'dart:typed_data';
 import 'package:flutter/material.dart';
-import 'package:geolocator/geolocator.dart';
 import 'package:image_picker/image_picker.dart';
 import '../core/api_client.dart';
 import '../core/safe_camera_picker.dart';
@@ -15,6 +13,7 @@ class PharmacyScreen extends StatefulWidget {
   final double? customerLng;
   final void Function(double lat, double lng)? onLocationUpdated;
   final Future<void> Function() onRefresh;
+  final void Function(Map<String, dynamic> prescription) onAddPrescriptionToCart;
 
   const PharmacyScreen({
     super.key,
@@ -26,6 +25,7 @@ class PharmacyScreen extends StatefulWidget {
     this.customerLng,
     this.onLocationUpdated,
     required this.onRefresh,
+    required this.onAddPrescriptionToCart,
   });
 
   @override
@@ -191,7 +191,7 @@ class _PharmacyScreenState extends State<PharmacyScreen> {
                 const SizedBox(width: 12),
                 const Expanded(
                   child: Text(
-                    'تم إرفاق صورة الروشتة بنجاح وجاهزة للإرسال للصيدلي',
+                    'تم إرفاق صورة الروشتة بنجاح وجاهزة للإضافة للسلة',
                     style: TextStyle(color: Color(0xFF0F766E), fontSize: 12, fontWeight: FontWeight.bold),
                   ),
                 ),
@@ -226,8 +226,8 @@ class _PharmacyScreenState extends State<PharmacyScreen> {
           icon: Icon(isSelectedClosed ? Icons.lock_clock_rounded : Icons.local_pharmacy),
           label: Text(
             _sending
-                ? 'جاري إرسال الروشتة...'
-                : (isSelectedClosed ? 'الصيدلية مغلقة حاليًا' : 'إرسال الروشتة للصيدلي للمراجعة'),
+                ? 'جاري إضافة الروشتة...'
+                : (isSelectedClosed ? 'الصيدلية مغلقة حاليًا' : 'أضف الروشتة للسلة'),
           ),
         ),
       ],
@@ -255,67 +255,26 @@ class _PharmacyScreenState extends State<PharmacyScreen> {
       final note = _rxCtrl.text.trim().isNotEmpty
           ? (_rxImageDataUrl != null ? '${_rxCtrl.text.trim()} (مرفق صورة روشتة)' : _rxCtrl.text.trim())
           : 'روشتة طبية مرفقة بالصورة';
-      final zones = (widget.bootstrap['zones'] as List?) ?? [];
-      final zoneObj = zones.cast<Map<String, dynamic>?>().firstWhere(
-            (z) => z?['id']?.toString() == widget.selectedZoneId,
-            orElse: () => zones.isNotEmpty && zones.first is Map ? Map<String, dynamic>.from(zones.first as Map) : null,
+      final pharmacies = ((widget.bootstrap['merchants'] as List?) ?? [])
+          .where((m) => m['merchant_type'] == 'pharmacy')
+          .toList();
+      final pharmacy = pharmacies.cast<Map?>().firstWhere(
+            (m) => m?['id'] == _selectedPharmacyId,
+            orElse: () => null,
           );
-      final resolvedZoneId = zoneObj?['id']?.toString() ?? widget.selectedZoneId;
-      final resolvedZoneName = zoneObj?['name_ar']?.toString() ?? 'وسط مدينة المنزلة';
-      double? resolvedLat = widget.customerLat;
-      double? resolvedLng = widget.customerLng;
-      if ((resolvedLat == null || resolvedLng == null) && !Platform.environment.containsKey('FLUTTER_TEST')) {
-        try {
-          final enabled = await Geolocator.isLocationServiceEnabled();
-          if (enabled) {
-            var perm = await Geolocator.checkPermission();
-            if (perm == LocationPermission.denied) {
-              perm = await Geolocator.requestPermission();
-            }
-            if (perm == LocationPermission.whileInUse || perm == LocationPermission.always) {
-              Position? pos;
-              try {
-                pos = await Geolocator.getCurrentPosition(
-                  locationSettings: const LocationSettings(accuracy: LocationAccuracy.high, timeLimit: Duration(seconds: 6)),
-                );
-              } catch (_) {
-                pos = await Geolocator.getLastKnownPosition();
-              }
-              if (pos != null) {
-                resolvedLat = pos.latitude;
-                resolvedLng = pos.longitude;
-                widget.onLocationUpdated?.call(pos.latitude, pos.longitude);
-              }
-            }
-          }
-        } catch (_) {}
-      }
-      final res = await widget.api.createOrder({
+      // الروشتة تروح للسلة مش للصيدلية على طول، عشان العميل يقدر
+      // يضيف حاجة من محل تاني في نفس الطلب قبل الإرسال.
+      widget.onAddPrescriptionToCart({
         'merchant_id': _selectedPharmacyId,
-        'zone_id': resolvedZoneId,
-        'zone_name': resolvedZoneName,
-        'address_landmark': widget.addressLandmark,
-        if (resolvedLat != null) 'customer_lat': resolvedLat,
-        if (resolvedLng != null) 'customer_lng': resolvedLng,
-        if (resolvedLat != null && resolvedLng != null) 'gps_source': 'explicit',
-        'order_channel': 'prescription',
+        'merchant_name': (pharmacy?['business_name_ar'] ?? 'الصيدلية').toString(),
         'free_order_text': note,
         'prescription_image_url': _rxImageDataUrl,
-        'is_express': true,
-        'subtotal': 0,
-        'payment_method': 'cash',
       });
       _rxCtrl.clear();
       setState(() {
         _rxPhotoBytes = null;
         _rxImageDataUrl = null;
       });
-      await widget.onRefresh();
-      if (mounted) {
-        ScaffoldMessenger.of(context).showSnackBar(
-          SnackBar(content: Text('تم إرسال الروشتة #${res['order_number']} للصيدلي')),
-        );
-      }
     } catch (e) {
       if (mounted) ScaffoldMessenger.of(context).showSnackBar(SnackBar(content: Text(e.toString())));
     } finally {

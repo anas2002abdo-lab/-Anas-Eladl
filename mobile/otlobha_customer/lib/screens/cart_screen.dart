@@ -39,6 +39,8 @@ class CartScreen extends StatefulWidget {
   final String selectedRewardId;
   final void Function(String rewardId)? onSelectRewardId;
   final VoidCallback? onOpenRewards;
+  final Map<String, dynamic>? prescriptionCart;
+  final VoidCallback? onClearPrescription;
 
   const CartScreen({
     super.key,
@@ -71,6 +73,8 @@ class CartScreen extends StatefulWidget {
     this.selectedRewardId = '',
     this.onSelectRewardId,
     this.onOpenRewards,
+    this.prescriptionCart,
+    this.onClearPrescription,
   });
 
   @override
@@ -804,9 +808,11 @@ class _CartScreenState extends State<CartScreen> {
   @override
   Widget build(BuildContext context) {
     final allProducts = (widget.bootstrap['products'] as List?) ?? [];
-    final merchants = ((widget.bootstrap['merchants'] as List?) ?? [])
-        .where((m) => m['merchant_type'] != 'pharmacy')
-        .toList();
+    final allMerchants = ((widget.bootstrap['merchants'] as List?) ?? []).toList();
+    final merchants = allMerchants.where((m) => m['merchant_type'] != 'pharmacy').toList();
+    final prescriptionCart = widget.prescriptionCart;
+    final hasPrescription = prescriptionCart != null &&
+        (prescriptionCart['merchant_id'] ?? '').toString().isNotEmpty;
     final zones = (widget.bootstrap['zones'] as List?) ?? [];
 
     final effectiveMerchantId = merchants.any((m) => m['id'] == widget.selectedMerchantId)
@@ -882,7 +888,10 @@ class _CartScreenState extends State<CartScreen> {
 
     final remoteFee = ((selectedZone['remote_area_fee'] ?? 0) as num).toDouble();
     final singleDelivery = 15 + remoteFee + (_isExpress ? 10 : 0);
-    final extraStoreCount = widget.orderChannel == 'catalog' && merchantGroups.length > 1 ? merchantGroups.length - 1 : 0;
+    final distinctStoreCount = merchantGroups.length +
+        (hasPrescription && !merchantGroups.containsKey('${prescriptionCart!['merchant_id']}') ? 1 : 0);
+    final extraStoreCount =
+        widget.orderChannel == 'catalog' && distinctStoreCount > 1 ? distinctStoreCount - 1 : 0;
     final deliveryEstimate = singleDelivery + extraStoreCount * 5.0;
     final effectiveSubtotal = widget.orderChannel == 'catalog' ? subtotal : 150.0;
     final evalMerchantIds = widget.orderChannel == 'catalog'
@@ -917,7 +926,7 @@ class _CartScreenState extends State<CartScreen> {
     final totalEstimate = (effectiveSubtotal + deliveryEstimate - widget.appliedDiscount - rewardDiscount)
         .clamp(0.0, 999999.0)
         .toDouble();
-    final showCheckoutBar = widget.orderChannel != 'catalog' || cartItems.isNotEmpty;
+    final showCheckoutBar = widget.orderChannel != 'catalog' || cartItems.isNotEmpty || hasPrescription;
     final closedCatalogMerchants = merchantGroups.values
         .where((grp) => !_isMerchantOpen(
               '${grp['merchant_id']}',
@@ -928,7 +937,11 @@ class _CartScreenState extends State<CartScreen> {
     final freeTextStoreClosed = widget.orderChannel != 'catalog' &&
         effectiveMerchantId.isNotEmpty &&
         !_isMerchantOpen(effectiveMerchantId, merchants);
-    final hasClosedStore = (widget.orderChannel == 'catalog' && closedCatalogMerchants.isNotEmpty) || freeTextStoreClosed;
+    final prescriptionClosed = hasPrescription &&
+        !_isMerchantOpen('${prescriptionCart!['merchant_id']}', allMerchants);
+    final hasClosedStore = (widget.orderChannel == 'catalog' &&
+            (closedCatalogMerchants.isNotEmpty || prescriptionClosed)) ||
+        freeTextStoreClosed;
 
     return Column(
       children: [
@@ -1087,7 +1100,32 @@ class _CartScreenState extends State<CartScreen> {
           ),
         const SizedBox(height: 12),
         if (widget.orderChannel == 'catalog') ...[
-          if (cartItems.isEmpty)
+          if (hasPrescription) ...[
+            Card(
+              child: ListTile(
+                leading: const CircleAvatar(
+                  backgroundColor: Color(0xFFF0FDFA),
+                  child: Icon(Icons.local_pharmacy_rounded, color: Color(0xFF0D9488)),
+                ),
+                title: Text(
+                  'روشتة — ${prescriptionCart!['merchant_name'] ?? 'الصيدلية'}',
+                  style: const TextStyle(fontWeight: FontWeight.bold, fontSize: 13),
+                ),
+                subtitle: Text(
+                  '${prescriptionCart['free_order_text'] ?? ''}\nالسعر تحدده الصيدلية وتوافق عليه قبل التجهيز. تقدر تضيف حاجة من محل تاني في نفس الطلب.',
+                  style: const TextStyle(fontSize: 11.5),
+                ),
+                isThreeLine: true,
+                trailing: IconButton(
+                  onPressed: widget.onClearPrescription,
+                  icon: const Icon(Icons.delete_outline, color: Colors.red),
+                  tooltip: 'حذف الروشتة من السلة',
+                ),
+              ),
+            ),
+            const SizedBox(height: 10),
+          ],
+          if (cartItems.isEmpty && !hasPrescription)
             Card(
               child: Padding(
                 padding: const EdgeInsets.all(20),
@@ -1106,7 +1144,7 @@ class _CartScreenState extends State<CartScreen> {
                 ),
               ),
             )
-          else
+          else if (cartItems.isNotEmpty)
             Card(
               child: Column(
                 children: [
@@ -1119,9 +1157,9 @@ class _CartScreenState extends State<CartScreen> {
                           crossAxisAlignment: CrossAxisAlignment.start,
                           children: [
                             Text('محتويات السلة (${cartItems.length})', style: const TextStyle(fontWeight: FontWeight.bold)),
-                            if (merchantGroups.length > 1)
+                            if (distinctStoreCount > 1)
                               Text(
-                                'تضم ${merchantGroups.length} متاجر / أقسام مختلفة',
+                                'تضم $distinctStoreCount متاجر / أقسام مختلفة',
                                 style: const TextStyle(fontSize: 11, color: Color(0xFF0D9488), fontWeight: FontWeight.w600),
                               ),
                           ],
@@ -1870,7 +1908,7 @@ class _CartScreenState extends State<CartScreen> {
                                 );
                                 return;
                               }
-                              if (widget.orderChannel == 'catalog' && cartItems.isEmpty) {
+                              if (widget.orderChannel == 'catalog' && cartItems.isEmpty && !hasPrescription) {
                                 ScaffoldMessenger.of(context).showSnackBar(const SnackBar(content: Text('أضف منتجًا واحدًا على الأقل للسلة')));
                                 return;
                               }
@@ -1912,6 +1950,16 @@ class _CartScreenState extends State<CartScreen> {
                         if (widget.orderChannel == 'catalog') {
                           final extraNote = _orderNotesCtrl.text.trim();
                           final storesPayload = <Map<String, dynamic>>[];
+                          if (hasPrescription) {
+                            storesPayload.add({
+                              'merchant_id': prescriptionCart!['merchant_id'],
+                              'order_channel': 'prescription',
+                              'free_order_text': prescriptionCart['free_order_text'],
+                              'prescription_image_url': prescriptionCart['prescription_image_url'],
+                              'subtotal': 0,
+                              'items': <Map<String, dynamic>>[],
+                            });
+                          }
                           for (final grp in merchantGroups.values) {
                             final grpItems = grp['items'] as List<Map<String, dynamic>>;
                             final grpSub = (grp['subtotal'] as num).toDouble();

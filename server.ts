@@ -5441,7 +5441,18 @@ function handleBundleOrder(req: express.Request, res: express.Response) {
       is_express: Boolean(is_express),
       basket_or_item_amount: storeSubtotal,
     });
-    const deliveryFee = sIdx === 0 ? sim.delivery_or_fare_fee : 5;
+    if (resolvedChannel === 'prescription') {
+      if (String(merchant.merchant_type) !== 'pharmacy') {
+        return res.status(400).json({ error: 'الروشتة لازم تروح لصيدلية معتمدة' });
+      }
+      if (!String(st.free_order_text || '').trim() && !String(st.prescription_image_url || '').trim()) {
+        return res.status(400).json({ error: 'اكتب تفاصيل الدواء أو أرفق صورة للروشتة أولًا' });
+      }
+    }
+    // قاعدة معروفة: +5 جنيه على كل محل زيادة فوق توصيل أول محل.
+    const isExtraStore = preparedStores.some((p) => String(p.merchant.id) !== String(merchant.id));
+    const alreadyCounted = preparedStores.some((p) => String(p.merchant.id) === String(merchant.id));
+    const deliveryFee = alreadyCounted ? 0 : isExtraStore ? 5 : sim.delivery_or_fare_fee;
     const initialStatus =
       resolvedChannel === 'free_text' || resolvedChannel === 'prescription' ? 'awaiting_quote' : 'pending_merchant';
 

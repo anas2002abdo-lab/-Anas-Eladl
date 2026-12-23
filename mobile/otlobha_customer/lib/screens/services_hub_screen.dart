@@ -28,6 +28,7 @@ class ServicesHubScreen extends StatelessWidget {
   final void Function(double lat, double lng)? onLocationUpdated;
   final void Function(String tripId) onOpenTripChat;
   final void Function(String merchantId, String merchantName)? onOpenStore;
+  final void Function(Map<String, dynamic> prescription) onAddPrescriptionToCart;
 
   const ServicesHubScreen({
     super.key,
@@ -50,6 +51,7 @@ class ServicesHubScreen extends StatelessWidget {
     this.onLocationUpdated,
     required this.onOpenTripChat,
     this.onOpenStore,
+    required this.onAddPrescriptionToCart,
   });
 
   static const String _defaultPausedMsgAr =
@@ -201,6 +203,7 @@ class ServicesHubScreen extends StatelessWidget {
             customerLng: customerLng,
             onLocationUpdated: onLocationUpdated,
             onRefresh: onRefresh,
+            onAddPrescriptionToCart: onAddPrescriptionToCart,
           );
           break;
         case 'rides':
