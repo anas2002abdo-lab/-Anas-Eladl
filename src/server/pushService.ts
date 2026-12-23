@@ -1241,7 +1241,11 @@ export async function createAndSendNotification(params: {
   const appTarget = String(params.targetApp || 'customer');
   const zoneTarget = String(params.targetZone || 'all');
   const category = params.category || 'operational';
-  const rawDeepLink = params.deepLink || 'notifications';
+  // Callers that only carry the destination in extraData (cargo worker /
+  // cargo move / captain offer) must still store it as the inbox
+  // deep_link, or tapping the notification lands on the generic list
+  // and the task looks missing (أحمد عامل التحميل 2026-12-23).
+  const rawDeepLink = params.deepLink || params.extraData?.deep_link || 'notifications';
   // Customer notifications must land on the exact page they announce, both
   // from the push and later from the in-app inbox (which only stores
   // deep_link). Encode the target id into deep_link for customer order /
