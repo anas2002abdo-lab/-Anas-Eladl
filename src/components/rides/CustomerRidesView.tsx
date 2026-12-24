@@ -104,13 +104,14 @@ export function CustomerRidesView({ customerName, customerPhone, selectedZoneId,
     address: 'موقعي الحالي (GPS)',
   });
   const [dropoff, setDropoff] = useState<{ lat: number | null; lng: number | null; address: string; isManual?: boolean } | null>(null);
-  const [showWaypoint, setShowWaypoint] = useState(false);
-  const [waypoint, setWaypoint] = useState<{ lat: number; lng: number; address: string } | null>(null);
-  const [pickMode, setPickMode] = useState<'pickup' | 'dropoff' | 'waypoint' | null>('dropoff');
+  // محطات وسيطة متعددة بترتيبها + تثبيت نقطة الانطلاق (أنس 2026-12-24)
+  const [stops, setStops] = useState<Array<{ lat: number; lng: number; address: string }>>([]);
+  const [pickupLocked, setPickupLocked] = useState(false);
+  const [pickMode, setPickMode] = useState<string>('dropoff'); // pickup | dropoff | stop:<index>
 
   // Search box (Nominatim)
   const [searchQuery, setSearchQuery] = useState('');
-  const [searchTarget, setSearchTarget] = useState<'pickup' | 'dropoff' | 'waypoint'>('dropoff');
+  const [searchTarget, setSearchTarget] = useState<string>('dropoff');
   const [suggestions, setSuggestions] = useState<any[]>([]);
   const [searchingPlaces, setSearchingPlaces] = useState(false);
   const [locatingGps, setLocatingGps] = useState(false);
@@ -250,6 +251,7 @@ export function CustomerRidesView({ customerName, customerPhone, selectedZoneId,
       const marker = L.marker([lm.lat, lm.lng], { icon, keyboard: false });
       marker.on('click', () => {
         if (pickModeRef.current === 'pickup') { setPickup({ lat: lm.lat, lng: lm.lng, address: lm.name }); setPickMode('dropoff'); }
+        else if (pickModeRef.current.startsWith('stop:')) { const i = Number(pickModeRef.current.slice(5)); setStops((prev) => prev.map((st, j) => j === i ? { lat: lm.lat, lng: lm.lng, address: lm.name } : st)); }
         else setDropoff({ lat: lm.lat, lng: lm.lng, address: lm.name });
         map.panTo([lm.lat, lm.lng]);
       });
@@ -320,9 +322,9 @@ export function CustomerRidesView({ customerName, customerPhone, selectedZoneId,
       if (pickMode === 'pickup') {
         setPickup({ lat, lng, address: label });
         setPickMode('dropoff');
-      } else if (pickMode === 'waypoint') {
-        setWaypoint({ lat, lng, address: label });
-        setPickMode('dropoff');
+      } else if (pickMode.startsWith('stop:')) {
+        const i = Number(pickMode.slice(5));
+        setStops((prev) => prev.map((st, j) => j === i ? { lat, lng, address: label } : st));
       } else {
         setDropoff({ lat, lng, address: label });
       }
@@ -330,12 +332,14 @@ export function CustomerRidesView({ customerName, customerPhone, selectedZoneId,
     // الدبوس ثابت في النص: تحريك الخريطة يحدّث النقطة واسم المكان لحظيًا
     let dragTimer: any = null;
     const onDragEnd = () => {
-      if (activeTrip || pickMode === 'waypoint') return;
+      if (activeTrip) return;
+      if (pickMode === 'pickup' && pickupLocked) return; // الانطلاق مثبّت
       const c = map.getCenter();
       const lat = Number(c.lat.toFixed(6));
       const lng = Number(c.lng.toFixed(6));
       const fallback = 'جاري تحديد اسم المكان…';
       if (pickMode === 'pickup') setPickup({ lat, lng, address: fallback });
+      else if (pickMode.startsWith('stop:')) { const i = Number(pickMode.slice(5)); setStops((prev) => prev.map((st, j) => j === i ? { lat, lng, address: fallback } : st)); }
       else setDropoff({ lat, lng, address: fallback });
       clearTimeout(dragTimer);
       dragTimer = setTimeout(async () => {
@@ -344,6 +348,7 @@ export function CustomerRidesView({ customerName, customerPhone, selectedZoneId,
           const label = rev?.short_name || rev?.display_name;
           if (!label) return;
           if (pickMode === 'pickup') setPickup((p) => (p.lat === lat && p.lng === lng ? { ...p, address: label } : p));
+          else if (pickMode.startsWith('stop:')) { const i = Number(pickMode.slice(5)); setStops((prev) => prev.map((st, j) => j === i && st.lat === lat && st.lng === lng ? { ...st, address: label } : st)); }
           else setDropoff((d) => (d && d.lat === lat && d.lng === lng ? { ...d, address: label } : d));
         } catch { /* يبقى الاسم الاحتياطي */ }
       }, 250);
@@ -353,7 +358,7 @@ export function CustomerRidesView({ customerName, customerPhone, selectedZoneId,
       clearTimeout(dragTimer);
       map.off('dragend', onDragEnd);
     };
-  }, [pickMode, activeTrip]);
+  }, [pickMode, activeTrip, pickupLocked]);
 
   // Redraw pins, OSRM road route polyline, and moving driver pin
   useEffect(() => {
@@ -380,15 +385,16 @@ export function CustomerRidesView({ customerName, customerPhone, selectedZoneId,
       L.marker([pLat, pLng], { icon: pin, interactive: false, keyboard: false }).addTo(layer);
     }
 
-    if (!activeTrip && waypoint) {
-      bounds.push([waypoint.lat, waypoint.lng]);
+    const shownStops = activeTrip ? (Array.isArray(activeTrip.stops) ? activeTrip.stops : []) : stops;
+    shownStops.forEach((st: any, i: number) => {
+      bounds.push([st.lat, st.lng]);
       const pin = L.divIcon({
         className: 'otlobha-wp-pin',
-        html: '<div style="transform:translate(-50%,-100%);background:#2563EB;color:#fff;padding:3px 9px;border-radius:999px;font-size:11px;font-weight:800;border:2px solid #fff;white-space:nowrap;">توقف وسيط</div>',
+        html: `<div style="transform:translate(-50%,-100%);background:#2563EB;color:#fff;padding:3px 9px;border-radius:999px;font-size:11px;font-weight:800;border:2px solid #fff;white-space:nowrap;">محطة ${i + 1}</div>`,
         iconSize: [0, 0],
       });
-      L.marker([waypoint.lat, waypoint.lng], { icon: pin, interactive: false, keyboard: false }).addTo(layer);
-    }
+      L.marker([st.lat, st.lng], { icon: pin, interactive: false, keyboard: false }).addTo(layer);
+    });
 
     if (Number.isFinite(dLat) && Number.isFinite(dLng)) {
       bounds.push([dLat, dLng]);
@@ -418,7 +424,7 @@ export function CustomerRidesView({ customerName, customerPhone, selectedZoneId,
     }
 
     // لا نعيد ضبط حدود الخريطة مع كل تحريك حتى لا تحارب إصبع العميل
-  }, [pickup, dropoff, waypoint, selectedOption, activeTrip, liveDriverPos]);
+  }, [pickup, dropoff, stops, selectedOption, activeTrip, liveDriverPos]);
 
   // 4. Auto-estimate real OSRM road route & fares (or manual typed address min-fare) whenever pickup/dropoff/waypoint changes
   useEffect(() => {
@@ -433,8 +439,7 @@ export function CustomerRidesView({ customerName, customerPhone, selectedZoneId,
         dropoff_lat: dropoff.lat,
         dropoff_lng: dropoff.lng,
         dropoff_address: dropoff.address,
-        waypoint_lat: waypoint?.lat ?? null,
-        waypoint_lng: waypoint?.lng ?? null,
+        stops: stops.map((st) => ({ address: st.address, lat: st.lat, lng: st.lng })),
         zone_id: selectedZoneId,
       })
       .then((res) => {
@@ -454,7 +459,7 @@ export function CustomerRidesView({ customerName, customerPhone, selectedZoneId,
     return () => {
       cancelled = true;
     };
-  }, [pickup.lat, pickup.lng, dropoff?.lat, dropoff?.lng, dropoff?.address, waypoint?.lat, waypoint?.lng, selectedZoneId, activeTrip?.id]);
+  }, [pickup.lat, pickup.lng, dropoff?.lat, dropoff?.lng, dropoff?.address, JSON.stringify(stops), selectedZoneId, activeTrip?.id]);
 
   // 5. Nominatim place search (debounced)
   useEffect(() => {
@@ -521,7 +526,7 @@ export function CustomerRidesView({ customerName, customerPhone, selectedZoneId,
   const handleSelectSuggestion = (place: any) => {
     const point = { lat: Number(place.lat), lng: Number(place.lng), address: place.short_name || place.display_name, isManual: false };
     if (searchTarget === 'pickup') setPickup({ lat: point.lat, lng: point.lng, address: point.address });
-    else if (searchTarget === 'waypoint') setWaypoint({ lat: point.lat, lng: point.lng, address: point.address });
+    else if (searchTarget.startsWith('stop:')) { const i = Number(searchTarget.slice(5)); setStops((prev) => prev.map((st, j) => j === i ? { lat: point.lat, lng: point.lng, address: point.address } : st)); }
     else setDropoff(point);
     setSuggestions([]);
     setSearchQuery('');
@@ -554,9 +559,7 @@ export function CustomerRidesView({ customerName, customerPhone, selectedZoneId,
         pickup_lng: pickup.lng,
         dropoff_lat: dropoff.lat,
         dropoff_lng: dropoff.lng,
-        waypoint_address: waypoint?.address || null,
-        waypoint_lat: waypoint?.lat ?? null,
-        waypoint_lng: waypoint?.lng ?? null,
+        stops: stops.map((st) => ({ address: st.address, lat: st.lat, lng: st.lng })),
         payment_method: paymentMethod,
         customer_name: customerName,
         customer_phone: customerPhone,
@@ -573,6 +576,7 @@ export function CustomerRidesView({ customerName, customerPhone, selectedZoneId,
 
   const handleCancelActiveRide = async () => {
     if (!activeTrip) return;
+    if (!window.confirm('متأكد إنك عايز تلغي المشوار؟')) return;
     try {
       await api.cancelRideV2(activeTrip.id, 'إلغاء بواسطة العميل');
       notify('تم إلغاء الرحلة');
@@ -623,7 +627,7 @@ export function CustomerRidesView({ customerName, customerPhone, selectedZoneId,
         <div ref={mapContainerRef} className="w-full h-[calc(100dvh-120px)] min-h-[520px] z-0 [&_.leaflet-container]:touch-none" style={{ touchAction: 'none' }} />
         {/* Floating GPS & Pick Target Controls */}
         {!activeTrip && (
-          <div className="absolute top-3 right-3 z-[400] flex flex-col gap-1.5">
+          <div className="absolute bottom-40 right-3 z-[402] flex flex-col gap-1.5">
             <button
               type="button"
               onClick={handleLocateMe}
@@ -666,6 +670,33 @@ export function CustomerRidesView({ customerName, customerPhone, selectedZoneId,
                 placeholder="رايح فين؟"
                 className="w-full px-3 py-2.5 text-sm rounded-xl border-2 border-[#F5A623] font-black"
               />
+              {stops.map((st, i) => (
+                <div key={i} className="flex items-center gap-2">
+                  <span className="w-2.5 h-2.5 rounded-full bg-blue-600 shrink-0" />
+                  <input
+                    value={searchTarget === `stop:${i}` && searchQuery ? searchQuery : st.address}
+                    onFocus={() => { setSearchTarget(`stop:${i}`); setPickMode(`stop:${i}`); }}
+                    onChange={(e) => { setSearchTarget(`stop:${i}`); setSearchQuery(e.target.value); }}
+                    placeholder={`محطة ${i + 1}: ابحث أو حرّك الخريطة`}
+                    className="flex-1 px-3 py-2 text-xs rounded-xl border border-blue-300 font-black"
+                  />
+                  <button type="button" aria-label={`حذف محطة ${i + 1}`}
+                    onClick={() => { setStops((prev) => prev.filter((_, j) => j !== i)); setPickMode('dropoff'); }}
+                    className="px-2 py-2 rounded-xl bg-rose-100 text-rose-700 text-xs font-black cursor-pointer">حذف</button>
+                </div>
+              ))}
+              <div className="flex gap-2">
+                <button type="button" disabled={stops.length >= 5}
+                  onClick={() => { const c = mapRef.current?.getCenter(); const i = stops.length; setStops((prev) => [...prev, { lat: c?.lat ?? pickup.lat, lng: c?.lng ?? pickup.lng, address: '' }]); setPickMode(`stop:${i}`); setSearchTarget(`stop:${i}`); }}
+                  className="flex-1 py-2 rounded-xl bg-blue-600 disabled:bg-slate-300 text-white text-xs font-black cursor-pointer">
+                  + ضيف محطة في الطريق
+                </button>
+                <button type="button"
+                  onClick={() => { setPickupLocked((v) => !v); if (!pickupLocked) setPickMode('dropoff'); notify(pickupLocked ? 'فكيت تثبيت نقطة الانطلاق' : 'ثبّت نقطة الانطلاق، تحريك الخريطة مش هيغيّرها'); }}
+                  className={`flex-1 py-2 rounded-xl text-xs font-black cursor-pointer ${pickupLocked ? 'bg-emerald-600 text-white' : 'bg-slate-100 text-slate-800'}`}>
+                  {pickupLocked ? '🔒 الانطلاق مثبّت' : 'ثبّت نقطة الانطلاق'}
+                </button>
+              </div>
               <p className="text-[11px] text-slate-600 font-bold">مش لاقي المكان؟ اكتب اسم الشارع أو القرية، أو حرّك الخريطة وحط الدبوس على المكان وكمّل.</p>
             </div>
             {(locationCard === 'unknown' || locationCard === 'denied') && (
@@ -684,7 +715,7 @@ export function CustomerRidesView({ customerName, customerPhone, selectedZoneId,
         {!activeTrip && (
           <div className="absolute left-1/2 top-1/2 z-[400] -translate-x-1/2 -translate-y-full pointer-events-none flex flex-col items-center">
             <div className={`px-3 py-1 rounded-full text-[11px] font-black text-white shadow-lg border-2 border-white ${pickMode === 'pickup' ? 'bg-emerald-600' : 'bg-[#A92224]'}`}>
-              {pickMode === 'pickup' ? 'مكان الانطلاق' : 'الوجهة'}
+              {pickMode === 'pickup' ? 'مكان الانطلاق' : pickMode.startsWith('stop:') ? `محطة ${Number(pickMode.slice(5)) + 1}` : 'الوجهة'}
             </div>
             <div className={`w-1 h-7 ${pickMode === 'pickup' ? 'bg-emerald-600' : 'bg-[#A92224]'}`} />
             <div className="w-3 h-3 rounded-full bg-[#F5A623] border-2 border-white shadow" />
@@ -796,6 +827,9 @@ export function CustomerRidesView({ customerName, customerPhone, selectedZoneId,
           {/* Route Summary */}
           <div className="text-xs space-y-1 bg-slate-50 p-3 rounded-xl">
             <div className="flex items-center gap-2"><span className="w-2 h-2 rounded-full bg-emerald-600" /> <strong>الانطلاق:</strong> {activeTrip.pickup_address}</div>
+            {(Array.isArray(activeTrip.stops) ? activeTrip.stops : []).map((st: any, i: number) => (
+              <div key={i} className="flex items-center gap-2"><span className="w-2 h-2 rounded-full bg-blue-600" /> <strong>محطة {i + 1}:</strong> {st.address} <span className="text-slate-500">{activeTrip.status === 'in_progress' ? 'في الطريق لها/بعدها' : 'لسه'}</span></div>
+            ))}
             <div className="flex items-center gap-2"><span className="w-2 h-2 rounded-full bg-[#A92224]" /> <strong>الوجهة:</strong> {activeTrip.dropoff_address}</div>
             <div className="flex items-center justify-between pt-1.5 border-t border-slate-200 font-bold">
               <span>المسافة: {activeTrip.distance_km} كم · المدة: {activeTrip.duration_min} د</span>
@@ -855,6 +889,7 @@ export function CustomerRidesView({ customerName, customerPhone, selectedZoneId,
           </div>
           <div className="text-xs bg-slate-50 rounded-xl p-3 space-y-1">
             <div><strong>من:</strong> {pickup.address}</div>
+            {stops.map((st, i) => <div key={i}><strong>محطة {i + 1}:</strong> {st.address}</div>)}
             <div><strong>إلى:</strong> {dropoff?.address}</div>
           </div>
           {/* 3 Vehicle Cards (Server OSRM Road Route + Fare) */}
@@ -946,7 +981,7 @@ export function CustomerRidesView({ customerName, customerPhone, selectedZoneId,
           </div>
           <div className="text-xs space-y-1.5 bg-slate-50 p-3 rounded-xl">
             <div><strong>الانطلاق:</strong> {pickup.address}</div>
-            {waypoint && <div><strong>نقطة توقف وسيطة:</strong> {waypoint.address}</div>}
+            {stops.map((st, i) => <div key={i}><strong>محطة {i + 1}:</strong> {st.address}</div>)}
             <div><strong>الوجهة:</strong> {dropoff.address}</div>
             <div><strong>المركبة:</strong> {selectedOption.name_ar} (حتى {selectedOption.max_passengers} ركاب)</div>
             <div>

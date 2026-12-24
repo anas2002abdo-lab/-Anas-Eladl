@@ -2127,8 +2127,7 @@ class OtlobhaCustomerApi {
     double? dropoffLat,
     double? dropoffLng,
     String? dropoffAddress,
-    double? waypointLat,
-    double? waypointLng,
+    List<Map<String, dynamic>>? stops,
     String? zoneId,
   }) async {
     final res = await _sendWithAuth(
@@ -2141,8 +2140,7 @@ class OtlobhaCustomerApi {
           if (dropoffLat != null) 'dropoff_lat': dropoffLat,
           if (dropoffLng != null) 'dropoff_lng': dropoffLng,
           if (dropoffAddress != null && dropoffAddress.trim().isNotEmpty) 'dropoff_address': dropoffAddress.trim(),
-          if (waypointLat != null) 'waypoint_lat': waypointLat,
-          if (waypointLng != null) 'waypoint_lng': waypointLng,
+          if (stops != null && stops.isNotEmpty) 'stops': stops,
           if (zoneId != null && zoneId.isNotEmpty) 'zone_id': zoneId,
         }),
       ),

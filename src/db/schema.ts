@@ -667,6 +667,7 @@ export const trips = pgTable('trips', {
   waypoint_address: text('waypoint_address'),
   waypoint_lat: doublePrecision('waypoint_lat'),
   waypoint_lng: doublePrecision('waypoint_lng'),
+  stops_json: text('stops_json'),
   duration_min: doublePrecision('duration_min').notNull().default(0),
   route_polyline_json: text('route_polyline_json'),
   routing_source: text('routing_source').notNull().default('osrm_live'),

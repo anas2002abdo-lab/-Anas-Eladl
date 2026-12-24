@@ -1171,6 +1171,7 @@ class _CaptainHomeScreenState extends State<CaptainHomeScreen> {
                     ),
                     const SizedBox(height: 6),
                     Text('من: ${offer['pickup_address']}', style: const TextStyle(fontSize: 12.5, color: CaptainBrand.ink)),
+                    ..._rideStopsWidgets(offer),
                     Text('إلى: ${offer['dropoff_address']}', style: const TextStyle(fontSize: 12.5, color: CaptainBrand.ink)),
                     const SizedBox(height: 4),
                     Text(
@@ -1913,6 +1914,22 @@ class _CaptainHomeScreenState extends State<CaptainHomeScreen> {
     );
   }
 
+
+  // محطات المشوار بترتيبها للكابتن (أنس 2026-12-24)
+  List<Widget> _rideStopsWidgets(Map<String, dynamic> src) {
+    final raw = src['stops'];
+    final stops = raw is List ? raw.whereType<Map>().toList() : const [];
+    if (stops.isEmpty) {
+      final wp = '${src['waypoint_address'] ?? ''}'.trim();
+      return wp.isEmpty ? const [] : [Text('محطة وسيطة: $wp', style: const TextStyle(fontSize: 12.5, fontWeight: FontWeight.w800))];
+    }
+    return [
+      for (var i = 0; i < stops.length; i++)
+        Text('محطة ${i + 1}: ${stops[i]['address'] ?? 'محطة وسيطة'}',
+            style: const TextStyle(fontSize: 12.5, fontWeight: FontWeight.w800)),
+    ];
+  }
+
   Widget _buildActiveRideStepper(Map<String, dynamic> trip) {
     final st = (trip['status'] ?? '').toString();
     final tid = trip['id'].toString();
@@ -1940,6 +1957,7 @@ class _CaptainHomeScreenState extends State<CaptainHomeScreen> {
           Text('العميل: ${trip['customer_name']} ${phone.isNotEmpty ? '($phone)' : ''}',
               style: const TextStyle(fontSize: 12.5, fontWeight: FontWeight.w700, color: CaptainBrand.ink)),
           Text('الانطلاق: ${trip['pickup_address']}', style: const TextStyle(fontSize: 12)),
+          ..._rideStopsWidgets(trip),
           Text('الوجهة: ${trip['dropoff_address']}', style: const TextStyle(fontSize: 12)),
           const SizedBox(height: 8),
           _buildRideMapsCoordButtons(trip),
