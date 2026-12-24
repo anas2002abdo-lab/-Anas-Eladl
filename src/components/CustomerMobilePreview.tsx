@@ -2814,6 +2814,18 @@ export const CustomerMobilePreview: React.FC<Props> = ({ lang, onNotify, onRefre
     <div className="flex flex-col min-h-[calc(100vh-140px)]">
       <OtlobhaSplashScreen />
       {webPushBanner}
+      {/* كارت مشوارك الحالي: يرجّع للمتابعة من الرئيسية وطلباتي وأي مكان */}
+      {activeTrips.length > 0 && serviceView !== 'rides_parcels' && (
+        <button type="button"
+          onClick={() => { setRidesFocus('rides'); openServiceView('rides_parcels'); }}
+          className="mx-1 mb-3 w-[calc(100%-8px)] text-right bg-[#A92224] text-white rounded-2xl p-3.5 shadow-lg flex items-center justify-between gap-3 cursor-pointer">
+          <span className="min-w-0">
+            <span className="block text-sm font-black">مشوارك الحالي #{activeTrips[0].trip_number}</span>
+            <span className="block text-[11px] font-bold text-white/85 truncate">إلى {activeTrips[0].dropoff_address} — اضغط للمتابعة</span>
+          </span>
+          <span className="shrink-0 bg-[#F5A623] text-slate-900 text-[11px] font-black px-3 py-1.5 rounded-full">تابع مشوارك</span>
+        </button>
+      )}
       {/* Main Scrollable Content Area */}
       <div className="flex-1 space-y-5 pb-32">
         {customerSession && customerSession.is_email_verified === false && (
