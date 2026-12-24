@@ -30,7 +30,6 @@ dependencies:
   audioplayers: ^6.8.1
   path_provider: ^2.1.7
   nfc_manager: ^4.4.0
-  nfc_manager_ndef: ^1.1.0
   qr_flutter: ^4.1.0
   share_plus: ^13.3.1
 
