@@ -55,7 +55,10 @@ class _RidesParcelsScreenState extends State<RidesParcelsScreen> {
   bool _estimating = false;
   bool _requestingRide = false;
 
-  String _selectedVehicle = 'car';
+  String _selectedVehicle = 'tuktuk';
+  bool _locationDenied = false;
+  bool _sheetExpanded = false;
+  Timer? _centerDebounce;
   String _paymentMethod = 'cash';
   List<Map<String, dynamic>> _vehicleEstimates = [];
   List<LatLng> _routePoints = [];
@@ -91,6 +94,7 @@ class _RidesParcelsScreenState extends State<RidesParcelsScreen> {
   void dispose() {
     _disposed = true;
     _searchDebounce?.cancel();
+    _centerDebounce?.cancel();
     _wsBackoff.dispose();
     _pollTimer?.cancel();
     _wsSub?.cancel();
@@ -212,11 +216,14 @@ class _RidesParcelsScreenState extends State<RidesParcelsScreen> {
         permission = await Geolocator.requestPermission();
       }
       if (permission == LocationPermission.denied || permission == LocationPermission.deniedForever) {
-        if (!silent && mounted) {
+        if (mounted) {
           setState(() {
             _locatingGps = false;
+            _locationDenied = true;
             _mapPickTarget = 'pickup';
           });
+        }
+        if (!silent && mounted) {
           ScaffoldMessenger.of(context).showSnackBar(
             const SnackBar(content: Text('اضغط على الخريطة لتحديد نقطة الانطلاق يدوياً')),
           );
@@ -231,6 +238,7 @@ class _RidesParcelsScreenState extends State<RidesParcelsScreen> {
       setState(() {
         _pickupPoint = pt;
         _locatingGps = false;
+        _locationDenied = false;
       });
       try {
         _mapController.move(pt, 14.5);
@@ -344,9 +352,11 @@ class _RidesParcelsScreenState extends State<RidesParcelsScreen> {
         waypointLng: _showWaypoint && _waypointPoint != null ? _waypointPoint!.longitude : null,
         zoneId: widget.selectedZoneId,
       );
+      // أنس 2026-12-24: توك توك وموتوسيكل فقط، لا سيارة
       final vehicles = ((res['options'] as List?) ?? (res['vehicles'] as List?) ?? [])
           .whereType<Map>()
           .map((e) => Map<String, dynamic>.from(e))
+          .where((v) => v['code'].toString() != 'car')
           .toList();
       if (!mounted) return;
       setState(() {
@@ -887,14 +897,47 @@ class _RidesParcelsScreenState extends State<RidesParcelsScreen> {
         ClipRRect(
           borderRadius: BorderRadius.circular(16),
           child: SizedBox(
-            height: 260,
+            height: MediaQuery.of(context).size.height * 0.58,
             child: Stack(
               children: [
                 FlutterMap(
                   mapController: _mapController,
                   options: MapOptions(
                     initialCenter: _pickupPoint,
-                    initialZoom: 13.8,
+                    initialZoom: 14.5,
+                    // الدبوس ثابت في النص: تحريك الخريطة يحدّث النقطة واسم المكان
+                    onPositionChanged: (camera, hasGesture) {
+                      if (!hasGesture || _activeTrip != null || _mapPickTarget == 'waypoint') return;
+                      final center = camera.center;
+                      _centerDebounce?.cancel();
+                      _centerDebounce = Timer(const Duration(milliseconds: 350), () async {
+                        if (!mounted) return;
+                        setState(() {
+                          if (_mapPickTarget == 'pickup') {
+                            _pickupPoint = center;
+                            _pickupCtrl.text = 'مكان الانطلاق (${center.latitude.toStringAsFixed(4)}, ${center.longitude.toStringAsFixed(4)})';
+                          } else {
+                            _dropoffPoint = center;
+                            _usingManualDropoff = false;
+                            _dropoffCtrl.text = 'الوجهة (${center.latitude.toStringAsFixed(4)}, ${center.longitude.toStringAsFixed(4)})';
+                          }
+                        });
+                        try {
+                          final rev = await widget.api.reverseGeocodeRide(center.latitude, center.longitude);
+                          final addr = rev['short_name']?.toString() ?? rev['display_name']?.toString() ?? '';
+                          if (addr.isNotEmpty && mounted) {
+                            setState(() {
+                              if (_mapPickTarget == 'pickup') {
+                                _pickupCtrl.text = addr;
+                              } else {
+                                _dropoffCtrl.text = addr;
+                              }
+                            });
+                          }
+                        } catch (_) {}
+                        if (_dropoffPoint != null) await _estimateRide();
+                      });
+                    },
                     onTap: (_, latLng) async {
                       setState(() {
                         if (_mapPickTarget == 'pickup') {
@@ -948,9 +991,79 @@ class _RidesParcelsScreenState extends State<RidesParcelsScreen> {
                     MarkerLayer(markers: mapMarkers),
                   ],
                 ),
+                if (_activeTrip == null) ...[
+                  Positioned(
+                    top: 10, left: 10, right: 10,
+                    child: Container(
+                      padding: const EdgeInsets.all(10),
+                      decoration: BoxDecoration(color: Colors.white.withOpacity(0.96), borderRadius: BorderRadius.circular(16)),
+                      child: Column(crossAxisAlignment: CrossAxisAlignment.start, children: [
+                        InkWell(
+                          onTap: () => setState(() => _mapPickTarget = 'pickup'),
+                          child: Text('مكان الانطلاق: ${_pickupCtrl.text}', maxLines: 1, overflow: TextOverflow.ellipsis,
+                              style: const TextStyle(fontWeight: FontWeight.w900, fontSize: 12.5, color: _primaryRed)),
+                        ),
+                        const SizedBox(height: 6),
+                        TextField(
+                          controller: _dropoffCtrl,
+                          onTap: () => setState(() => _mapPickTarget = 'dropoff'),
+                          onChanged: (v) { _mapPickTarget = 'dropoff'; _usingManualDropoff = false; _onSearchQueryChanged(v); },
+                          onSubmitted: (_) => _useTypedDropoffAddress(),
+                          decoration: InputDecoration(
+                            hintText: 'رايح فين؟', isDense: true,
+                            border: OutlineInputBorder(borderRadius: BorderRadius.circular(12)),
+                            focusedBorder: OutlineInputBorder(borderRadius: BorderRadius.circular(12), borderSide: const BorderSide(color: _gold, width: 2)),
+                          ),
+                        ),
+                        const SizedBox(height: 4),
+                        const Text('مش لاقي المكان؟ اكتب اسم الشارع أو القرية، أو حرّك الخريطة وحط الدبوس على المكان وكمّل.',
+                            style: TextStyle(fontSize: 10.5, color: Colors.black54, fontWeight: FontWeight.w700)),
+                        if (_locationDenied) ...[
+                          const SizedBox(height: 8),
+                          const Text('محتاجين إذن الموقع عشان نحط نقطة الانطلاق لوحدها على مكانك.',
+                              style: TextStyle(fontSize: 11, fontWeight: FontWeight.w800)),
+                          const SizedBox(height: 6),
+                          Row(children: [
+                            Expanded(child: ElevatedButton(
+                              style: ElevatedButton.styleFrom(backgroundColor: _primaryRed, foregroundColor: Colors.white),
+                              onPressed: () => _detectGps(), child: const Text('اسمح بالموقع'))),
+                            const SizedBox(width: 8),
+                            Expanded(child: OutlinedButton(
+                              onPressed: () => setState(() { _locationDenied = false; _mapPickTarget = 'pickup'; }),
+                              child: const Text('اكتب الشارع'))),
+                          ]),
+                        ],
+                      ]),
+                    ),
+                  ),
+                  // الدبوس الثابت في النص
+                  Center(child: IgnorePointer(child: Column(mainAxisSize: MainAxisSize.min, children: [
+                    Container(
+                      padding: const EdgeInsets.symmetric(horizontal: 12, vertical: 4),
+                      decoration: BoxDecoration(
+                        color: _mapPickTarget == 'pickup' ? const Color(0xFF059669) : _primaryRed,
+                        borderRadius: BorderRadius.circular(999),
+                        border: Border.all(color: Colors.white, width: 2),
+                      ),
+                      child: Text(_mapPickTarget == 'pickup' ? 'مكان الانطلاق' : 'الوجهة',
+                          style: const TextStyle(color: Colors.white, fontSize: 11, fontWeight: FontWeight.w900)),
+                    ),
+                    Container(width: 4, height: 28, color: _mapPickTarget == 'pickup' ? const Color(0xFF059669) : _primaryRed),
+                    Container(width: 14, height: 14, decoration: BoxDecoration(color: _gold, shape: BoxShape.circle, border: Border.all(color: Colors.white, width: 2))),
+                    const SizedBox(height: 42),
+                  ]))),
+                  Positioned(
+                    left: 0, right: 0, bottom: 0,
+                    child: Container(
+                      color: const Color(0xE60F172A), padding: const EdgeInsets.symmetric(vertical: 8),
+                      child: const Text('حرّك الخريطة لو نقطة الانطلاق مش مكانك', textAlign: TextAlign.center,
+                          style: TextStyle(color: Colors.white, fontSize: 11, fontWeight: FontWeight.w900)),
+                    ),
+                  ),
+                ],
                 Positioned(
                   left: 8,
-                  bottom: 6,
+                  bottom: 38,
                   child: Container(
                     padding: const EdgeInsets.symmetric(horizontal: 6, vertical: 2),
                     decoration: BoxDecoration(
@@ -1209,7 +1322,7 @@ class _RidesParcelsScreenState extends State<RidesParcelsScreen> {
                 child: Center(child: CircularProgressIndicator(color: _primaryRed)),
               )
             else if (_vehicleEstimates.isNotEmpty) ...[
-              const Text('اختر نوع المركبة (التسعير حسب مسافة الطريق الفعلية)', style: TextStyle(fontWeight: FontWeight.bold, fontSize: 13)),
+              const Text('اختر الوسيلة اللي هتوصلك', style: TextStyle(fontWeight: FontWeight.bold, fontSize: 13)),
               const SizedBox(height: 8),
               ..._vehicleEstimates.map((v) {
                 final code = v['code'].toString();
@@ -1235,9 +1348,7 @@ class _RidesParcelsScreenState extends State<RidesParcelsScreen> {
                     child: Row(
                       children: [
                         Icon(
-                          code == 'car'
-                              ? Icons.directions_car
-                              : code == 'moto'
+                          code == 'moto'
                                   ? Icons.two_wheeler
                                   : Icons.electric_rickshaw,
                           color: selected ? _primaryRed : Colors.black87,
@@ -1299,8 +1410,9 @@ class _RidesParcelsScreenState extends State<RidesParcelsScreen> {
     final otp = (trip['start_otp'] ?? trip['start_otp_display'])?.toString();
     final capPhone = trip['captain_phone']?.toString() ?? '';
     final shareToken = trip['share_token']?.toString() ?? '';
+    final stepIndex = st == 'in_progress' ? 4 : st == 'arrived' ? 3 : st == 'accepted' ? 2 : st == 'offered' ? 1 : 0;
     return Card(
-      color: const Color(0xFFFFFBEB),
+      color: Colors.white,
       shape: RoundedRectangleBorder(
         borderRadius: BorderRadius.circular(16),
         side: const BorderSide(color: _primaryRed, width: 1.5),
@@ -1310,6 +1422,30 @@ class _RidesParcelsScreenState extends State<RidesParcelsScreen> {
         child: Column(
           crossAxisAlignment: CrossAxisAlignment.start,
           children: [
+            // نافذة متابعة طالعة من تحت الخريطة المرفوعة
+            GestureDetector(
+              onTap: () => setState(() => _sheetExpanded = !_sheetExpanded),
+              onVerticalDragEnd: (d) => setState(() => _sheetExpanded = (d.primaryVelocity ?? 0) < 0),
+              child: Column(children: [
+                Center(child: Container(width: 48, height: 5, decoration: BoxDecoration(color: Colors.grey.shade300, borderRadius: BorderRadius.circular(99)))),
+                const SizedBox(height: 6),
+                const Center(child: Text('مشوارك الحالي — اسحب لفوق للتفاصيل', style: TextStyle(fontSize: 11, fontWeight: FontWeight.w900, color: _primaryRed))),
+                const SizedBox(height: 10),
+                Row(children: [
+                  for (var i = 0; i < 6; i++)
+                    Expanded(child: Column(children: [
+                      Container(width: 12, height: 12, decoration: BoxDecoration(
+                        color: i <= stepIndex ? _primaryRed : Colors.white, shape: BoxShape.circle,
+                        border: Border.all(color: i <= stepIndex ? _gold : Colors.grey.shade300, width: 2))),
+                      const SizedBox(height: 3),
+                      Text(const ['بندور على كابتن','قبل','في الطريق ليك','وصل','المشوار بدأ','وصلت'][i],
+                          textAlign: TextAlign.center,
+                          style: TextStyle(fontSize: 9, fontWeight: FontWeight.w800, color: i <= stepIndex ? _primaryRed : Colors.black38)),
+                    ])),
+                ]),
+                const SizedBox(height: 10),
+              ]),
+            ),
             Row(
               mainAxisAlignment: MainAxisAlignment.spaceBetween,
               children: [

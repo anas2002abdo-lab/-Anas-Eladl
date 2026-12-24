@@ -1320,6 +1320,8 @@ export function registerRidesRoutes(app: Express, deps: RidesSystemDeps) {
       const options: Array<Record<string, any>> = [];
 
       for (const vt of vehicleTypes) {
+        // أنس 2026-12-24: لا سيارة في مشاوير العميل — توك توك وموتوسيكل فقط
+        if (String(vt.code) === 'car') continue;
         // Enforce Admin vehicle-service compatibility: only vehicles enabled for 'rides' appear in rides estimates
         const rideCompat = isVehicleCompatibleWithService(String(vt.code), 'rides');
         if (!rideCompat.compatible) {

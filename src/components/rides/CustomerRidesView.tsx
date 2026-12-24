@@ -86,7 +86,10 @@ export function CustomerRidesView({ customerName, customerPhone, selectedZoneId,
   // Estimate & vehicles
   const [estimating, setEstimating] = useState(false);
   const [estimateOptions, setEstimateOptions] = useState<any[]>([]);
-  const [selectedVehicle, setSelectedVehicle] = useState<string>('car');
+  const [selectedVehicle, setSelectedVehicle] = useState<string>('tuktuk');
+  const [locationCard, setLocationCard] = useState<'unknown'|'granted'|'denied'|'manual'>('unknown');
+  const [sheetExpanded, setSheetExpanded] = useState(false);
+  const sheetDragRef = useRef<number | null>(null);
   const [paymentMethod, setPaymentMethod] = useState<'cash' | 'online'>('cash');
   const [reviewOpen, setReviewOpen] = useState(false);
   const [submitting, setSubmitting] = useState(false);
@@ -113,6 +116,13 @@ export function CustomerRidesView({ customerName, customerPhone, selectedZoneId,
   useEffect(() => {
     void api.getRidesMapConfig().then((cfg) => setMapConfig(cfg)).catch(() => {});
     void loadMyRides();
+    // أول دخول: موقع العميل الحالي على الدبوس، أو كارت إذن الموقع
+    if (navigator.permissions?.query) {
+      navigator.permissions.query({ name: 'geolocation' as PermissionName }).then((st) => {
+        if (st.state === 'granted') { setLocationCard('granted'); handleLocateMe(); }
+        else setLocationCard(st.state === 'denied' ? 'denied' : 'unknown');
+      }).catch(() => setLocationCard('unknown'));
+    }
   }, []);
 
   const loadMyRides = async () => {
@@ -233,9 +243,33 @@ export function CustomerRidesView({ customerName, customerPhone, selectedZoneId,
         setDropoff({ lat, lng, address: label });
       }
     };
+    // الدبوس ثابت في النص: تحريك الخريطة يحدّث النقطة واسم المكان لحظيًا
+    let dragTimer: any = null;
+    const onDragEnd = () => {
+      if (activeTrip || pickMode === 'waypoint') return;
+      const c = map.getCenter();
+      const lat = Number(c.lat.toFixed(6));
+      const lng = Number(c.lng.toFixed(6));
+      const fallback = `موقع (${lat.toFixed(4)}, ${lng.toFixed(4)})`;
+      if (pickMode === 'pickup') setPickup({ lat, lng, address: fallback });
+      else setDropoff({ lat, lng, address: fallback });
+      clearTimeout(dragTimer);
+      dragTimer = setTimeout(async () => {
+        try {
+          const rev = await api.reverseGeocodeRide(lat, lng);
+          const label = rev?.short_name || rev?.display_name;
+          if (!label) return;
+          if (pickMode === 'pickup') setPickup((p) => (p.lat === lat && p.lng === lng ? { ...p, address: label } : p));
+          else setDropoff((d) => (d && d.lat === lat && d.lng === lng ? { ...d, address: label } : d));
+        } catch { /* يبقى الاسم الاحتياطي */ }
+      }, 250);
+    };
     map.on('click', onClick);
+    map.on('dragend', onDragEnd);
     return () => {
+      clearTimeout(dragTimer);
       map.off('click', onClick);
+      map.off('dragend', onDragEnd);
     };
   }, [pickMode, activeTrip]);
 
@@ -331,7 +365,7 @@ export function CustomerRidesView({ customerName, customerPhone, selectedZoneId,
       })
       .then((res) => {
         if (cancelled) return;
-        const opts = res.options || [];
+        const opts = (res.options || []).filter((o: any) => o.code !== 'car');
         setEstimateOptions(opts);
         if (opts.length > 0 && !opts.some((o: any) => o.code === selectedVehicle)) {
           setSelectedVehicle(opts[0].code);
@@ -386,11 +420,14 @@ export function CustomerRidesView({ customerName, customerPhone, selectedZoneId,
           // keep default
         }
         setPickup({ lat, lng, address: label });
+        setLocationCard('granted');
+        mapRef.current?.setView([lat, lng], 15);
         setLocatingGps(false);
         notify('تم تحديد موقعك الحالي بنجاح');
       },
       () => {
         setLocatingGps(false);
+        setLocationCard('denied');
         notify('يرجى السماح بصلاحية الموقع GPS');
       },
       { enableHighAccuracy: true, timeout: 8000 }
@@ -404,6 +441,7 @@ export function CustomerRidesView({ customerName, customerPhone, selectedZoneId,
     else setDropoff(point);
     setSuggestions([]);
     setSearchQuery('');
+    mapRef.current?.setView([point.lat, point.lng], 15);
   };
 
   const handleUseTypedDropoff = () => {
@@ -526,7 +564,7 @@ export function CustomerRidesView({ customerName, customerPhone, selectedZoneId,
       ) : <div className="space-y-3">
           {/* Interactive Full-Width OpenStreetMap */}
           <div className="relative rounded-2xl overflow-hidden border border-slate-200 shadow-sm bg-slate-100">
-        <div ref={mapContainerRef} className="w-full h-[300px] z-0" />
+        <div ref={mapContainerRef} className="w-full h-[calc(100dvh-190px)] min-h-[520px] z-0" />
         {/* Floating GPS & Pick Target Controls */}
         {!activeTrip && (
           <div className="absolute top-3 right-3 z-[400] flex flex-col gap-1.5">
@@ -556,14 +594,71 @@ export function CustomerRidesView({ customerName, customerPhone, selectedZoneId,
             </div>
           </div>
         )}
-        <div className="absolute bottom-2 left-2 z-[400] bg-white/90 px-2 py-0.5 rounded text-[10px] font-bold text-slate-600">
+        {/* فوق: مكان الانطلاق + رايح فين */}
+        {!activeTrip && (
+          <div className="absolute top-3 inset-x-3 z-[400] space-y-2">
+            <div className="bg-white/95 rounded-2xl shadow-md border border-slate-200 p-2.5 space-y-2">
+              <button type="button" onClick={() => setPickMode('pickup')} className="w-full text-right text-xs font-black text-slate-900 flex items-center gap-2 cursor-pointer">
+                <span className="w-2.5 h-2.5 rounded-full bg-emerald-600 shrink-0" />
+                مكان الانطلاق: <span className="text-[#A92224] truncate">{pickup.address}</span>
+              </button>
+              <input
+                value={searchTarget === 'dropoff' && searchQuery ? searchQuery : dropoff?.address || ''}
+                onFocus={() => { setSearchTarget('dropoff'); setPickMode('dropoff'); }}
+                onChange={(e) => { setSearchTarget('dropoff'); setSearchQuery(e.target.value); }}
+                onKeyDown={(e) => { if (e.key === 'Enter' && searchQuery.trim().length >= 2) { e.preventDefault(); handleUseTypedDropoff(); } }}
+                placeholder="رايح فين؟"
+                className="w-full px-3 py-2.5 text-sm rounded-xl border-2 border-[#F5A623] font-black"
+              />
+              <p className="text-[11px] text-slate-600 font-bold">مش لاقي المكان؟ اكتب اسم الشارع أو القرية، أو حرّك الخريطة وحط الدبوس على المكان وكمّل.</p>
+            </div>
+            {(locationCard === 'unknown' || locationCard === 'denied') && (
+              <div className="bg-white/95 rounded-2xl shadow-md border border-amber-300 p-3 space-y-2">
+                <div className="text-xs font-black text-slate-900">محتاجين إذن الموقع</div>
+                <p className="text-[11px] text-slate-600 font-bold">عشان نحط نقطة الانطلاق لوحدها على مكانك. أو اكتب الشارع وحرّك الخريطة بنفسك.</p>
+                <div className="flex gap-2">
+                  <button type="button" onClick={handleLocateMe} className="flex-1 py-2 rounded-xl bg-[#A92224] text-white text-xs font-black cursor-pointer">اسمح بالموقع</button>
+                  <button type="button" onClick={() => { setLocationCard('manual'); setPickMode('pickup'); }} className="flex-1 py-2 rounded-xl bg-slate-100 text-slate-800 text-xs font-black cursor-pointer">اكتب الشارع</button>
+                </div>
+              </div>
+            )}
+          </div>
+        )}
+        {/* الدبوس الثابت في النص */}
+        {!activeTrip && (
+          <div className="absolute left-1/2 top-1/2 z-[400] -translate-x-1/2 -translate-y-full pointer-events-none flex flex-col items-center">
+            <div className={`px-3 py-1 rounded-full text-[11px] font-black text-white shadow-lg border-2 border-white ${pickMode === 'pickup' ? 'bg-emerald-600' : 'bg-[#A92224]'}`}>
+              {pickMode === 'pickup' ? 'مكان الانطلاق' : 'الوجهة'}
+            </div>
+            <div className={`w-1 h-7 ${pickMode === 'pickup' ? 'bg-emerald-600' : 'bg-[#A92224]'}`} />
+            <div className="w-3 h-3 rounded-full bg-[#F5A623] border-2 border-white shadow" />
+          </div>
+        )}
+        <div className="absolute bottom-0 inset-x-0 z-[400] bg-slate-900/90 text-white text-center text-[11px] font-black py-2">
+          {activeTrip ? 'مشوارك الحالي — الكابتن ظاهر على الخريطة' : 'حرّك الخريطة لو نقطة الانطلاق مش مكانك'}
+        </div>
+        <div className="absolute bottom-9 left-2 z-[400] bg-white/90 px-2 py-0.5 rounded text-[10px] font-bold text-slate-600">
           © OpenStreetMap contributors
         </div>
       </div>
 
       {/* ACTIVE RIDE LIVE TRACKING CARD */}
       {activeTrip ? (
-        <div className="bg-white rounded-2xl border-2 border-[#A92224]/25 p-4 space-y-3 shadow-sm">
+        <div className={`bg-white rounded-t-3xl border-2 border-[#A92224]/25 p-4 space-y-3 shadow-xl -mt-6 relative z-[401] overflow-y-auto transition-all ${sheetExpanded ? 'max-h-[75dvh]' : 'max-h-[46dvh]'}`}>
+          <button type="button" aria-label="سحب نافذة المتابعة"
+            onClick={() => setSheetExpanded((v) => !v)}
+            onPointerDown={(e) => { sheetDragRef.current = e.clientY; }}
+            onPointerUp={(e) => { if (sheetDragRef.current !== null) setSheetExpanded(e.clientY < sheetDragRef.current); sheetDragRef.current = null; }}
+            className="w-full flex flex-col items-center gap-1 cursor-grab touch-none">
+            <span className="w-12 h-1.5 rounded-full bg-slate-300" />
+            <span className="text-[11px] font-black text-[#A92224]">مشوارك الحالي — اسحب لفوق للتفاصيل</span>
+          </button>
+          <div className="flex items-center justify-between text-[10px] font-black text-center">
+            {['بندور على كابتن','قبل','في الطريق ليك','وصل','المشوار بدأ','وصلت'].map((label, i) => {
+              const step = activeTrip.status === 'in_progress' ? 4 : activeTrip.status === 'arrived' ? 3 : activeTrip.status === 'accepted' ? 2 : activeTrip.status === 'offered' ? 1 : 0;
+              return <div key={label} className="flex-1"><div className={`mx-auto w-3 h-3 rounded-full border-2 ${i <= step ? 'bg-[#A92224] border-[#F5A623]' : 'bg-white border-slate-300'}`} /><div className={i <= step ? 'text-[#A92224]' : 'text-slate-400'}>{label}</div></div>;
+            })}
+          </div>
           <div className="flex items-center justify-between gap-2">
             <div>
               <div className="text-[11px] font-bold text-slate-500">رحلة #{activeTrip.trip_number}</div>
@@ -838,7 +933,7 @@ export function CustomerRidesView({ customerName, customerPhone, selectedZoneId,
           {!estimating && estimateOptions.length > 0 && (
             <div className="space-y-2">
               <div className="flex items-center justify-between text-xs">
-                <span className="font-black text-slate-800">اختر نوع المركبة</span>
+                <span className="font-black text-slate-800">اختر الوسيلة اللي هتوصلك</span>
                 {selectedOption && (
                   <span className="text-[11px] font-bold text-slate-500">
                     {selectedOption.unmapped_destination
