@@ -167,7 +167,32 @@ export async function syncWebPushSubscription(): Promise<WebPushState> {
   return state;
 }
 
-export async function enableWebPush(): Promise<WebPushState> {
+export const WEB_PUSH_ASKED_KEY = 'otlobha:web-push-asked';
+
+/**
+ * Auto-prompt on first entry (أنس: «اول ما يخش الموقع يجيله طلب الاذن»).
+ * Only when permission is still undecided, the browser can actually
+ * receive push, and we have never asked on this browser before — a
+ * refusal or dismissal is never re-asked on later entries; the menu
+ * button stays for manual enabling.
+ */
+export function shouldAutoPromptWebPush(input: {
+  permission: NotificationPermission | 'unsupported';
+  alreadyAsked: boolean;
+  supported: boolean;
+}): boolean {
+  return input.supported && !input.alreadyAsked && input.permission === 'default';
+}
+
+/**
+ * Ask permission and create the browser subscription. Works for guests
+ * too (the VAPID public key endpoint is public); linking the
+ * subscription to the account happens on sign-in via
+ * syncWebPushSubscription.
+ */
+export async function requestWebPushPermissionAndSubscribe(): Promise<
+  'granted' | 'denied' | 'default'
+> {
   const env = currentWebPushEnv();
   const support = diagnoseWebPushSupport(env);
   // No Notification API at all: there is no permission prompt to show.
@@ -194,24 +219,34 @@ export async function enableWebPush(): Promise<WebPushState> {
       'إذن الإشعارات اتوافق عليه، بس السيرفر ما ردش بمفتاح الإشعارات، جرّب تاني بعد شوية'
     );
   }
-  let subscription: PushSubscription;
   try {
     const registration = await pushRegistration();
     await waitForActiveWorker(registration);
-    subscription =
-      (await registration.pushManager.getSubscription()) ||
-      (await registration.pushManager.subscribe({
+    const existing = await registration.pushManager.getSubscription();
+    if (!existing) {
+      await registration.pushManager.subscribe({
         userVisibleOnly: true,
         applicationServerKey: urlBase64ToUint8Array(publicKey) as BufferSource,
-      }));
+      });
+    }
   } catch (err) {
+    if (err instanceof WebPushError) throw err;
     const detail = err instanceof Error && err.message ? ` (${err.message})` : '';
     throw new WebPushError(
       'subscribe-failed',
       `تعذر اشتراك المتصفح في الإشعارات${detail}، جرّب تاني أو افتح الموقع في Chrome`
     );
   }
+  return 'granted';
+}
+
+export async function enableWebPush(): Promise<WebPushState> {
+  const result = await requestWebPushPermissionAndSubscribe();
+  if (result !== 'granted') return result;
   try {
+    const registration = await pushRegistration();
+    const subscription = await registration.pushManager.getSubscription();
+    if (!subscription) throw new Error('no subscription');
     await api.subscribeWebPush(subscription.toJSON(), navigator.userAgent.slice(0, 120));
   } catch {
     throw new WebPushError(

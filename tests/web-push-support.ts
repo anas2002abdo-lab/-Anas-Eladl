@@ -1,7 +1,11 @@
 // Web Push support diagnosis + permission-first enable flow
 // (أنس 2026-12-24: «مشتغلش ومطلبش حاجة»).
 // Run: npx tsx tests/web-push-support.ts
-import { diagnoseWebPushSupport, type WebPushEnv } from '../src/lib/webPush.ts';
+import {
+  diagnoseWebPushSupport,
+  shouldAutoPromptWebPush,
+  type WebPushEnv,
+} from '../src/lib/webPush.ts';
 
 function assert(cond: unknown, msg: string): void {
   if (!cond) throw new Error(msg);
@@ -78,6 +82,28 @@ assert(
 assert(
   (caught as Error).message.includes('Chrome'),
   'error message must guide the customer to Chrome'
+);
+
+// Auto-prompt on first entry: only undecided + supported + never asked.
+assert(
+  shouldAutoPromptWebPush({ permission: 'default', alreadyAsked: false, supported: true }),
+  'first entry with undecided permission must auto-prompt'
+);
+assert(
+  !shouldAutoPromptWebPush({ permission: 'default', alreadyAsked: true, supported: true }),
+  'must never re-ask after refusal/dismissal'
+);
+assert(
+  !shouldAutoPromptWebPush({ permission: 'denied', alreadyAsked: false, supported: true }),
+  'denied permission must not auto-prompt'
+);
+assert(
+  !shouldAutoPromptWebPush({ permission: 'granted', alreadyAsked: false, supported: true }),
+  'granted permission needs no prompt'
+);
+assert(
+  !shouldAutoPromptWebPush({ permission: 'default', alreadyAsked: false, supported: false }),
+  'unsupported browser must not auto-prompt'
 );
 
 console.log('web-push-support: ALL PASS');

@@ -11589,11 +11589,10 @@ app.post('/api/mobile/push/unregister', requireAuth, requireRole('customer', 'ca
 
 // Web Push for the customer website (أنس 2026-12-24): real VAPID push so
 // notifications arrive with the site closed, tied to the signed-in customer.
-app.get('/api/mobile/web-push/vapid-public-key', requireAuth, requireRole('customer'), (req, res) => {
-  const auth = req.auth!;
-  if (!auth.sessionId || !auth.sessionId.startsWith('ses_')) {
-    return res.status(401).json({ error: 'يجب تسجيل الدخول بحساب فعلي لتفعيل الإشعارات' });
-  }
+// The public key is public by design: guests are asked for permission on
+// first entry and subscribe in the browser; the subscription is linked to
+// their account on sign-in. Subscribing on the server still requires auth.
+app.get('/api/mobile/web-push/vapid-public-key', (req, res) => {
   const publicKey = getWebPushPublicKey();
   if (!publicKey) {
     return res.status(503).json({ error: 'إشعارات الموقع غير مهيأة على السيرفر بعد' });
