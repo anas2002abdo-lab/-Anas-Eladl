@@ -77,15 +77,16 @@ export const OtlobhaSplashScreen: React.FC<Props> = ({ onDone }) => {
       dir="rtl"
       role="status"
       aria-label="جاري فتح تطبيق اطلبها"
-      className={`fixed inset-0 z-[100] flex items-center justify-center bg-white transition-opacity duration-300 ease-in-out ${
+      className={`fixed inset-0 z-[100] flex items-center justify-center overflow-hidden bg-gradient-to-b from-[#7F1416] via-[#A92224] to-[#C8431D] transition-opacity duration-300 ease-in-out ${
         exiting ? 'opacity-0 pointer-events-none' : 'opacity-100'
       }`}
     >
-      {/* Subtle bottom brand warmth; center stays pure white so official JPG logo blends seamlessly */}
-      <div
-        aria-hidden="true"
-        className="pointer-events-none absolute inset-x-0 bottom-0 h-[28vh] bg-gradient-to-t from-[#A92224]/[0.05] via-[#F5A623]/[0.015] to-transparent"
-      />
+      <div aria-hidden="true" className="pointer-events-none absolute inset-0">
+        <span className="absolute w-40 h-40 rounded-full bg-white/10 -top-10 -left-10 animate-pulse" />
+        <span className="absolute w-24 h-24 rounded-full bg-[#F5A623]/25 top-1/4 right-6 animate-bounce" />
+        <span className="absolute w-56 h-56 rounded-full bg-white/10 -bottom-20 -right-16 animate-pulse" />
+        <span className="absolute w-14 h-14 rounded-full bg-white/15 bottom-1/4 left-10 animate-bounce" />
+      </div>
 
       <div className="relative flex flex-col items-center justify-center px-7 text-center select-none">
         <div
@@ -97,8 +98,9 @@ export const OtlobhaSplashScreen: React.FC<Props> = ({ onDone }) => {
             src="/brand-assets/otlobha_logo.jpg"
             alt="شعار اطلبها"
             referrerPolicy="no-referrer"
-            className="w-48 h-48 sm:w-56 sm:h-56 object-contain mx-auto"
+            className="w-40 h-40 sm:w-48 sm:h-48 object-contain mx-auto rounded-[2rem] bg-white p-2 shadow-2xl"
           />
+          <h1 className="mt-5 text-4xl font-black text-white">اطلبها</h1>
         </div>
 
         <div
@@ -109,12 +111,18 @@ export const OtlobhaSplashScreen: React.FC<Props> = ({ onDone }) => {
         />
 
         <p
-          className={`mt-3.5 text-lg sm:text-xl font-extrabold text-slate-800 tracking-tight transition-all duration-500 ease-out will-change-transform ${
+          className={`mt-3.5 text-lg sm:text-xl font-extrabold text-white tracking-tight transition-all duration-500 ease-out will-change-transform ${
             taglineShown ? 'opacity-100 translate-y-0' : 'opacity-0 translate-y-3'
           }`}
         >
-          كل حاجة أقرب ليك
+          طلبك من قلب المنزلة… يوصل لباب بيتك
         </p>
+        <p className={`mt-2 text-sm font-bold text-amber-100 transition-all duration-500 ${taglineShown ? 'opacity-100' : 'opacity-0'}`}>
+          كل اللي محتاجه.. في طلب واحد
+        </p>
+        <div className="mt-7 h-1.5 w-44 rounded-full bg-white/25 overflow-hidden" aria-hidden="true">
+          <div className={`h-full rounded-full bg-[#F5A623] transition-all duration-[1700ms] ease-out ${logoShown ? 'w-full' : 'w-0'}`} />
+        </div>
       </div>
     </div>
   );

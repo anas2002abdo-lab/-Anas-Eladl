@@ -67,7 +67,7 @@ const SERVICE_META: Record<
   recipes: { label: 'الوصفات الذكية', cta: 'افتح الوصفات الذكية', icon: ChefHat, showInBar: true },
   pharmacy: { label: 'الصيدليات', cta: 'افتح قسم الصيدليات', icon: Pill, showInBar: true },
   rides: { label: 'مشوار', cta: 'احجز مشوار الآن', icon: Car, showInBar: true },
-  parcels: { label: 'طرود أي حاجة', cta: 'أرسل طرد الآن', icon: Package, showInBar: true },
+  parcels: { label: 'اطلبها طرود', cta: 'أرسل طرد الآن', icon: Package, showInBar: true },
   cargo_move: { label: 'انقل أشيائك', cta: 'اطلب نقل أثاث وأغراض', icon: Truck, showInBar: true },
   home_services: { label: 'الصنايعية', cta: 'اطلب فني أو صنايعي', icon: Wrench, showInBar: true },
   travel: { label: 'حجز السفر', cta: 'تصفّح رحلات السفر', icon: Compass, showInBar: true },
@@ -81,8 +81,8 @@ const SERVICE_META: Record<
 const DEFAULT_QUICK_PROMPTS = [
   'إيه الجديد في المنصة النهاردة؟',
   'أرخص العروض والكوبونات',
-  'عايز صنايعي أو سباك',
-  'أسعار المشاوير والسفر ونقل العفش',
+  'عايز أطلب من أقرب متجر',
+  'رشحلي منتجات بأسعار حلوة',
 ];
 
 export const OtlobhaSmartAssistantModal: React.FC<Props> = ({
@@ -318,6 +318,7 @@ export const OtlobhaSmartAssistantModal: React.FC<Props> = ({
                         }}
                         className="text-right space-y-1 cursor-pointer"
                       >
+                        {p.image_url && <img src={p.image_url} alt={p.name_ar} className="w-full h-24 rounded-xl object-cover bg-slate-100" />}
                         <div className="text-[11px] font-black text-slate-900 line-clamp-2">{p.name_ar}</div>
                         <div className="text-[10px] text-slate-500 truncate">{p.merchant_name}</div>
                         <div className="text-xs font-black text-[#A92224] tabular-nums">{p.effective_price} ج.م</div>

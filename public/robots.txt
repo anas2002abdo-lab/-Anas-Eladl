@@ -1,0 +1,9 @@
+User-agent: *
+Allow: /
+Disallow: /api/
+Disallow: /ws/
+Disallow: /otlobha-ops-9482
+Disallow: /merchant
+Disallow: /captain
+
+Sitemap: https://otlobha.pages.dev/sitemap.xml

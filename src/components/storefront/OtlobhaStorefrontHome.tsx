@@ -88,7 +88,7 @@ interface Props {
   onOpenSearch: () => void;
   onOpenProduct: (productId: string) => void;
   onOpenNotifications: () => void;
-  onOpenService: (service: 'pharmacy' | 'rides' | 'parcels' | 'market' | 'free_order' | 'stores' | 'recipes' | 'hub') => void;
+  onOpenService: (service: 'pharmacy' | 'rides' | 'parcels' | 'market' | 'free_order' | 'stores' | 'recipes' | 'travel' | 'home_services' | 'hub') => void;
   onAddProduct: (product: StorefrontProductCard) => void;
   onDecrementProduct: (productId: string) => void;
   canAdminManageMainCategories?: boolean;
@@ -377,7 +377,7 @@ export const OtlobhaStorefrontHome: React.FC<Props> = ({
   const currentHero = heroSlides[activeSlideIdx % heroSlides.length] || heroSlides[0];
 
   const otlobhaServices: Array<{
-    id: 'free_order' | 'pharmacy' | 'rides' | 'parcels' | 'market' | 'stores' | 'recipes';
+    id: 'free_order' | 'pharmacy' | 'rides' | 'parcels' | 'market' | 'stores' | 'recipes' | 'travel' | 'home_services';
     label: string;
     subtitle: string;
     icon: React.ComponentType<{ className?: string }>;
@@ -417,12 +417,28 @@ export const OtlobhaStorefrontHome: React.FC<Props> = ({
       accentText: 'text-amber-700',
     },
     {
+      id: 'travel',
+      label: 'حجز للسفر',
+      subtitle: 'رحلات بين المحافظات',
+      icon: Car,
+      accentBg: 'bg-violet-50',
+      accentText: 'text-violet-700',
+    },
+    {
       id: 'parcels',
-      label: 'طرود أي حاجة',
-      subtitle: 'استلام وتسليم',
+      label: 'اطلبها طرود',
+      subtitle: 'طرود وانقل أشيائك',
       icon: Package,
       accentBg: 'bg-orange-50',
       accentText: 'text-orange-700',
+    },
+    {
+      id: 'home_services',
+      label: 'اطلبها خدمات',
+      subtitle: 'صنايعية وصيانة',
+      icon: Sparkles,
+      accentBg: 'bg-emerald-50',
+      accentText: 'text-emerald-700',
     },
     {
       id: 'market',

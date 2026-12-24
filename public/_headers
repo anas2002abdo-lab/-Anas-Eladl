@@ -1,0 +1,8 @@
+/index.html
+  Cache-Control: no-cache
+/sitemap.xml
+  Cache-Control: public, max-age=3600
+/robots.txt
+  Cache-Control: public, max-age=3600
+/assets/*
+  Cache-Control: public, max-age=86400

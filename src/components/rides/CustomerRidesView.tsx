@@ -32,6 +32,8 @@ interface Props {
   selectedZoneId: string;
   onOpenTripChat: (tripId: string) => void;
   notify: (msg: string) => void;
+  initialTab?: 'instant' | 'travel';
+  travelEnabled?: boolean;
 }
 
 const VEHICLE_ICONS: Record<string, any> = {
@@ -52,7 +54,7 @@ const STATUS_AR: Record<string, string> = {
   expired: 'انتهت مهلة الطلب',
 };
 
-export function CustomerRidesView({ customerName, customerPhone, selectedZoneId, onOpenTripChat, notify }: Props) {
+export function CustomerRidesView({ customerName, customerPhone, selectedZoneId, onOpenTripChat, notify, initialTab = 'instant', travelEnabled = true }: Props) {
   const mapContainerRef = useRef<HTMLDivElement | null>(null);
   const mapRef = useRef<L.Map | null>(null);
   const layerRef = useRef<L.LayerGroup | null>(null);
@@ -95,7 +97,8 @@ export function CustomerRidesView({ customerName, customerPhone, selectedZoneId,
   const [liveDriverPos, setLiveDriverPos] = useState<{ lat: number; lng: number; eta?: number; dist?: number } | null>(null);
 
   // Tab navigation between instant rides and intercity travel bookings
-  const [rideTab, setRideTab] = useState<'instant' | 'travel'>('instant');
+  const [rideTab, setRideTab] = useState<'instant' | 'travel'>(initialTab);
+  const [disputeCategory, setDisputeCategory] = useState('safety');
 
   // Rating & Dispute
   const [ratingTrip, setRatingTrip] = useState<any | null>(null);
@@ -476,7 +479,7 @@ export function CustomerRidesView({ customerName, customerPhone, selectedZoneId,
     const targetTrip = activeTrip || ratingTrip;
     if (!targetTrip || disputeText.trim().length < 4) return;
     try {
-      await api.reportRideDispute(targetTrip.id, 'safety', disputeText.trim());
+      await api.reportRideDispute(targetTrip.id, disputeCategory, disputeText.trim());
       setDisputeText('');
       setDisputeOpen(false);
       notify('تم إرسال البلاغ لفريق الإدارة فوراً للمتابعة');
@@ -506,7 +509,7 @@ export function CustomerRidesView({ customerName, customerPhone, selectedZoneId,
           <Car className="w-4 h-4" />
           حجز مشوار فوري (City Rides)
         </button>
-        <button
+        {travelEnabled && <button
           type="button"
           onClick={() => setRideTab('travel')}
           className={`flex-1 py-2.5 px-4 rounded-xl text-xs font-bold transition flex items-center justify-center gap-2 ${
@@ -515,10 +518,10 @@ export function CustomerRidesView({ customerName, customerPhone, selectedZoneId,
         >
           <Calendar className="w-4 h-4" />
           حجز للسفر (Intercity Travel)
-        </button>
+        </button>}
       </div>
 
-      {rideTab === 'travel' ? (
+      {rideTab === 'travel' && travelEnabled ? (
         <CustomerTravelBookingView notify={notify} />
       ) : <div className="space-y-3">
           {/* Interactive Full-Width OpenStreetMap */}
@@ -1016,6 +1019,13 @@ export function CustomerRidesView({ customerName, customerPhone, selectedZoneId,
             <span className="font-black text-xs text-rose-800">الإبلاغ عن مشكلة أو شكوى في الرحلة</span>
             <button type="button" onClick={() => setDisputeOpen(false)} className="cursor-pointer"><X className="w-4 h-4" /></button>
           </div>
+          <select value={disputeCategory} onChange={(e) => setDisputeCategory(e.target.value)} className="w-full p-2.5 text-xs rounded-xl border border-slate-300 bg-white font-bold">
+            <option value="fare">مشكلة في الأجرة</option>
+            <option value="safety">سلامة</option>
+            <option value="behavior">سلوك السائق</option>
+            <option value="route">المسار</option>
+            <option value="other">أخرى</option>
+          </select>
           <textarea
             value={disputeText}
             onChange={(e) => setDisputeText(e.target.value)}
@@ -1044,7 +1054,13 @@ export function CustomerRidesView({ customerName, customerPhone, selectedZoneId,
                 </div>
                 <div className="text-left shrink-0">
                   <div className="font-black text-[#A92224]">{t.final_fare ?? t.estimated_fare} ج.م</div>
-                  <div className="text-[10px] text-slate-500">{t.status}</div>
+                  <div className="text-[10px] text-slate-500">{STATUS_AR[t.status] || t.status}</div>
+                  {t.status === 'completed' && (
+                    <div className="flex gap-2 mt-1">
+                      <button type="button" onClick={() => { setRatingTrip(t); setRatingStars(5); }} className="text-[11px] font-black text-amber-700">قيّم</button>
+                      <button type="button" onClick={() => { setRatingTrip(t); setDisputeOpen(true); }} className="text-[11px] font-black text-rose-700">شكوى</button>
+                    </div>
+                  )}
                 </div>
               </div>
             ))}

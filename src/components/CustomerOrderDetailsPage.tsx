@@ -228,6 +228,8 @@ export const CustomerOrderDetailsPage: React.FC<CustomerOrderDetailsPageProps> =
   const [loading, setLoading] = useState<boolean>(!initialOrder);
   const [refreshing, setRefreshing] = useState<boolean>(false);
   const [errorMsg, setErrorMsg] = useState<string | null>(null);
+  const [quoteBusy, setQuoteBusy] = useState(false);
+  const [quoteMsg, setQuoteMsg] = useState('');
 
   const loadDetails = useCallback(
     async (silent = false) => {
@@ -447,6 +449,45 @@ export const CustomerOrderDetailsPage: React.FC<CustomerOrderDetailsPageProps> =
             <AlertCircle className="w-4 h-4 shrink-0" />
             <span>{errorMsg}</span>
           </div>
+        )}
+
+        {(String(order.status) === 'awaiting_quote_approval' ||
+          (Array.isArray(order.store_sections) && order.store_sections.some((s) => s.prep_status === 'awaiting_quote_approval'))) && (
+          <section className="bg-amber-50 border border-amber-300 rounded-[22px] p-4 space-y-3">
+            <h2 className="font-black text-amber-950">تسعيرة الصيدلية وصلت</h2>
+            <p className="text-sm text-amber-900 leading-6">
+              راجع أصناف الروشتة والإجمالي ({totalAmount} ج.م) وبعدين وافق عشان الصيدلية تبدأ التجهيز، أو ارفض التسعيرة.
+            </p>
+            {quoteMsg && <p className="text-xs font-bold text-rose-700">{quoteMsg}</p>}
+            <div className="grid grid-cols-2 gap-2">
+              <button
+                type="button"
+                disabled={quoteBusy}
+                onClick={async () => {
+                  setQuoteBusy(true); setQuoteMsg('');
+                  try { await api.decideOrderQuote(orderId, 'approve'); await loadDetails(true); }
+                  catch (e) { setQuoteMsg(e instanceof Error ? e.message : 'تعذر اعتماد التسعيرة'); }
+                  finally { setQuoteBusy(false); }
+                }}
+                className="rounded-xl bg-emerald-600 text-white py-3 font-black disabled:opacity-60"
+              >موافقة على التسعيرة</button>
+              <button
+                type="button"
+                disabled={quoteBusy}
+                onClick={async () => {
+                  if (!window.confirm('هترفض تسعيرة الصيدلية؟ قسم الروشتة هيتلغي من الطلب.')) return;
+                  setQuoteBusy(true); setQuoteMsg('');
+                  try { await api.decideOrderQuote(orderId, 'reject'); await loadDetails(true); }
+                  catch (e) { setQuoteMsg(e instanceof Error ? e.message : 'تعذر رفض التسعيرة'); }
+                  finally { setQuoteBusy(false); }
+                }}
+                className="rounded-xl bg-white border border-rose-300 text-rose-700 py-3 font-black disabled:opacity-60"
+              >رفض التسعيرة</button>
+            </div>
+            <button type="button" onClick={() => onOpenChat(orderId)} className="w-full rounded-xl border border-amber-300 bg-white py-2.5 font-bold text-amber-900">
+              شات الصيدلية
+            </button>
+          </section>
         )}
 
         {/* 2. Card 1 — Order Number, Status & 5-Step Progress Tracker */}
@@ -721,6 +762,13 @@ export const CustomerOrderDetailsPage: React.FC<CustomerOrderDetailsPageProps> =
                 {formatMoney(deliveryFee)} ج.م
               </span>
             </div>
+
+            {Number((order as any).service_fee || 0) > 0 && (
+              <div className="flex items-center justify-between text-slate-700">
+                <span className="font-bold">رسوم الخدمة</span>
+                <span className="font-extrabold text-slate-900 tabular-nums">{formatMoney(Number((order as any).service_fee))} ج.م</span>
+              </div>
+            )}
 
             {discountAmount > 0 && (
               <div className="flex items-center justify-between text-emerald-700">
