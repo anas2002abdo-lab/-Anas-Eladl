@@ -1,5 +1,6 @@
 package com.otlobha.otlobha_customer
 
+import android.content.Context
 import android.nfc.cardemulation.HostApduService
 import android.os.Bundle
 
@@ -35,13 +36,7 @@ class NfcHceService : HostApduService() {
         selectedFile = FILE_NONE
     }
 
-    private fun isBroadcastEnabled(): Boolean {
-        val prefs = getSharedPreferences("FlutterSharedPreferences", MODE_PRIVATE)
-        val enabled = prefs.getBoolean("flutter.nfc_hce_enabled", false)
-        if (!enabled) return false
-        val until = prefs.getString("flutter.nfc_hce_until", "0")?.toLongOrNull() ?: 0L
-        return System.currentTimeMillis() < until
-    }
+    private fun isBroadcastEnabled(): Boolean = isBroadcastEnabled(this)
 
     private fun handleSelect(apdu: ByteArray): ByteArray {
         val p1 = apdu[2].toInt() and 0xFF
@@ -73,12 +68,25 @@ class NfcHceService : HostApduService() {
     }
 
     private fun handleReadBinary(apdu: ByteArray): ByteArray {
+        // بعض القراء بيقرأوا بـShort File ID في P1 (بت 8 مضبوط) من غير SELECT ملف.
+        val p1 = apdu[2].toInt() and 0xFF
+        if (p1 and 0x80 != 0) {
+            selectedFile = when (p1 and 0x1F) {
+                0x03 -> FILE_CC
+                0x04 -> FILE_NDEF
+                else -> return SW_FILE_NOT_FOUND
+            }
+        }
         val file = when (selectedFile) {
             FILE_CC -> CC_FILE
             FILE_NDEF -> NDEF_FILE
             else -> return SW_FILE_NOT_FOUND
         }
-        val offset = ((apdu[2].toInt() and 0x7F) shl 8) or (apdu[3].toInt() and 0xFF)
+        val offset = if (p1 and 0x80 != 0) {
+            apdu[3].toInt() and 0xFF
+        } else {
+            ((apdu[2].toInt() and 0x7F) shl 8) or (apdu[3].toInt() and 0xFF)
+        }
         val le = if (apdu.size > 4) apdu[4].toInt() and 0xFF else 0
         if (offset >= file.size) return SW_WRONG_OFFSET
         val length = if (le == 0) file.size - offset else minOf(le, file.size - offset)
@@ -86,6 +94,28 @@ class NfcHceService : HostApduService() {
     }
 
     companion object {
+        const val NDEF_AID_HEX = "D2760000850101"
+
+        private const val PREFS_NAME = "FlutterSharedPreferences"
+        private const val KEY_ENABLED = "flutter.nfc_hce_enabled"
+        private const val KEY_UNTIL = "flutter.nfc_hce_until"
+
+        /** التفعيل من الكود الأصلي مباشرة وبـcommit فوري، مش انتظار كتابة Flutter. */
+        fun setBroadcastEnabled(context: Context, enabled: Boolean, untilMs: Long) {
+            context.getSharedPreferences(PREFS_NAME, Context.MODE_PRIVATE)
+                .edit()
+                .putBoolean(KEY_ENABLED, enabled)
+                .putString(KEY_UNTIL, untilMs.toString())
+                .commit()
+        }
+
+        fun isBroadcastEnabled(context: Context): Boolean {
+            val prefs = context.getSharedPreferences(PREFS_NAME, Context.MODE_PRIVATE)
+            if (!prefs.getBoolean(KEY_ENABLED, false)) return false
+            val until = prefs.getString(KEY_UNTIL, "0")?.toLongOrNull() ?: 0L
+            return System.currentTimeMillis() < until
+        }
+
         private const val FILE_NONE = 0
         private const val FILE_CC = 0xE103
         private const val FILE_NDEF = 0xE104

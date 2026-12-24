@@ -24,6 +24,8 @@ class NfcShareCard extends StatefulWidget {
 }
 
 class _NfcShareCardState extends State<NfcShareCard> {
+  static const _nfcChannel = MethodChannel('com.otlobha/nfc_hce');
+
   NfcBroadcastState _broadcast = NfcBroadcastState.idle;
   bool _copied = false;
   Timer? _broadcastTimer;
@@ -57,6 +59,8 @@ class _NfcShareCardState extends State<NfcShareCard> {
       setState(() => _broadcast = NfcBroadcastState.disabled);
       return;
     }
+    // أي جلسة قراءة شغالة بتزاحم البث؛ نقفلها الأول.
+    await NfcManager.instance.stopSession().catchError((_) {});
     final prefs = await SharedPreferences.getInstance();
     final until = DateTime.now().add(nfcBroadcastWindow);
     await prefs.setBool('nfc_hce_enabled', true);
@@ -64,11 +68,23 @@ class _NfcShareCardState extends State<NfcShareCard> {
       'nfc_hce_until',
       until.millisecondsSinceEpoch.toString(),
     );
+    // الأهم (إصلاح 2026-12-24): نطلب من أندرويد توجيه بث NDEF لخدمتنا
+    // طول ما التطبيق في الواجهة، عشان خدمة افتراضية تانية على الموبايل
+    // ما تاخدش البث. الكود الأصلي بيكتب علم التفعيل كمان بـcommit فوري.
+    try {
+      await _nfcChannel.invokeMethod('startBroadcast', {
+        'minutes': nfcBroadcastWindow.inMinutes,
+      });
+    } on MissingPluginException {
+      // نسخة أندرويد قديمة من غير القناة: علم التفعيل فوق هو الاحتياطي.
+    } on PlatformException {
+      // لو طلب الأولوية فشل، البث بيحاول بعلم التفعيل زي قبل كده.
+    }
     if (!mounted) return;
     setState(() => _broadcast = NfcBroadcastState.broadcasting);
     _broadcastTimer?.cancel();
     _broadcastTimer = Timer(nfcBroadcastWindow, () {
-      if (mounted) setState(() => _broadcast = NfcBroadcastState.idle);
+      _stopBroadcast();
     });
   }
 
@@ -77,6 +93,13 @@ class _NfcShareCardState extends State<NfcShareCard> {
     final prefs = await SharedPreferences.getInstance();
     await prefs.setBool('nfc_hce_enabled', false);
     await prefs.setString('nfc_hce_until', '0');
+    try {
+      await _nfcChannel.invokeMethod('stopBroadcast');
+    } on MissingPluginException {
+      // مفيش قناة أصلية؛ علم التفعيل اتقفل فوق.
+    } on PlatformException {
+      // علم التفعيل اتقفل فوق حتى لو فك الأولوية فشل.
+    }
     if (mounted) setState(() => _broadcast = NfcBroadcastState.idle);
   }
 
