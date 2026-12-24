@@ -242,6 +242,13 @@ import {
   verifyGoogleOrFirebaseToken,
   type PushUserRole,
 } from './src/server/pushService.ts';
+import {
+  getWebPushPublicKey,
+  getWebPushStatus,
+  normalizeWebPushSubscription,
+  registerWebPushSubscription,
+  unregisterWebPushSubscription,
+} from './src/server/webPush.ts';
 import { normalizeEmail } from './src/shared/email.ts';
 import type { FinancialModelInput } from './src/shared/types.ts';
 
@@ -11578,6 +11585,77 @@ app.post('/api/mobile/push/unregister', requireAuth, requireRole('customer', 'ca
     deviceId: typeof device_id === 'string' ? device_id : null,
   });
   res.json({ ok: true, ...result });
+});
+
+// Web Push for the customer website (أنس 2026-12-24): real VAPID push so
+// notifications arrive with the site closed, tied to the signed-in customer.
+app.get('/api/mobile/web-push/vapid-public-key', requireAuth, requireRole('customer'), (req, res) => {
+  const auth = req.auth!;
+  if (!auth.sessionId || !auth.sessionId.startsWith('ses_')) {
+    return res.status(401).json({ error: 'يجب تسجيل الدخول بحساب فعلي لتفعيل الإشعارات' });
+  }
+  const publicKey = getWebPushPublicKey();
+  if (!publicKey) {
+    return res.status(503).json({ error: 'إشعارات الموقع غير مهيأة على السيرفر بعد' });
+  }
+  res.json({ ok: true, public_key: publicKey });
+});
+
+app.post('/api/mobile/web-push/subscribe', requireAuth, requireRole('customer'), (req, res) => {
+  const auth = req.auth!;
+  if (!auth.sessionId || !auth.sessionId.startsWith('ses_')) {
+    return res.status(401).json({ error: 'يجب تسجيل الدخول بحساب فعلي لتفعيل الإشعارات' });
+  }
+  const subscription = normalizeWebPushSubscription(req.body?.subscription);
+  if (!subscription) {
+    return res.status(400).json({ error: 'اشتراك إشعارات المتصفح غير صالح' });
+  }
+  const result = registerWebPushSubscription({
+    userId: auth.id,
+    subscription,
+    deviceLabel: typeof req.body?.device_label === 'string' ? req.body.device_label.slice(0, 120) : null,
+  });
+  res.json({ ok: true, ...result });
+});
+
+app.post('/api/mobile/web-push/unsubscribe', requireAuth, requireRole('customer'), (req, res) => {
+  const auth = req.auth!;
+  if (!auth.sessionId || !auth.sessionId.startsWith('ses_')) {
+    return res.status(401).json({ error: 'يجب تسجيل الدخول بحساب فعلي لإيقاف الإشعارات' });
+  }
+  const endpoint = typeof req.body?.endpoint === 'string' ? req.body.endpoint.trim() : '';
+  if (!endpoint) {
+    return res.status(400).json({ error: 'عنوان اشتراك الإشعارات مطلوب' });
+  }
+  const result = unregisterWebPushSubscription({ userId: auth.id, endpoint });
+  res.json({ ok: true, ...result });
+});
+
+const webPushTestLastAt = new Map<string, number>();
+app.post('/api/mobile/web-push/test', requireAuth, requireRole('customer'), async (req, res) => {
+  const auth = req.auth!;
+  if (!auth.sessionId || !auth.sessionId.startsWith('ses_')) {
+    return res.status(401).json({ error: 'يجب تسجيل الدخول بحساب فعلي لتجربة الإشعارات' });
+  }
+  const now = Date.now();
+  if (now - (webPushTestLastAt.get(auth.id) || 0) < 30000) {
+    return res.status(429).json({ error: 'استنى شوية قبل إرسال إشعار تجريبي تاني' });
+  }
+  webPushTestLastAt.set(auth.id, now);
+  const result = await createAndSendNotification({
+    targetApp: 'customer',
+    recipientId: auth.id,
+    category: 'operational',
+    titleAr: 'إشعارات اطلبها شغالة 🎉',
+    bodyAr: 'ده إشعار تجريبي من موقع اطلبها، كده الإشعارات هتوصلك حتى والموقع مقفول.',
+    deepLink: 'notifications',
+    sentBy: 'النظام',
+  });
+  res.json({
+    ok: true,
+    web_push: result.web_push_delivery || null,
+    status: getWebPushStatus(),
+  });
 });
 
 app.get('/api/mobile/push/devices', requireAuth, requireRole('customer', 'captain', 'merchant', ...ALL_ADMIN_ROLES), (req, res) => {

@@ -821,6 +821,23 @@ export const api = {
     }),
   getMobileNotifications: (app: 'customer' | 'captain' | 'merchant' | 'admin', recipientId?: string) =>
     request<any[]>(`/api/mobile/notifications?app=${app}${recipientId ? `&recipient_id=${recipientId}` : ''}`),
+  getWebPushPublicKey: () =>
+    request<{ ok: boolean; public_key: string }>('/api/mobile/web-push/vapid-public-key'),
+  subscribeWebPush: (subscription: unknown, deviceLabel?: string) =>
+    request<{ ok: boolean; active_subscriptions: number }>('/api/mobile/web-push/subscribe', {
+      method: 'POST',
+      body: JSON.stringify({ subscription, device_label: deviceLabel }),
+    }),
+  unsubscribeWebPush: (endpoint: string) =>
+    request<{ ok: boolean; deactivated: number }>('/api/mobile/web-push/unsubscribe', {
+      method: 'POST',
+      body: JSON.stringify({ endpoint }),
+    }),
+  sendWebPushTest: () =>
+    request<{ ok: boolean; web_push: { sent_count: number; targeted_subscriptions: number } | null }>(
+      '/api/mobile/web-push/test',
+      { method: 'POST', body: JSON.stringify({}) }
+    ),
   markNotificationRead: (id: string) =>
     request('/api/mobile/notifications/' + id + '/read', { method: 'PATCH' }),
   markAllNotificationsRead: (opts?: { ids?: string[]; app?: 'customer' | 'captain' | 'merchant' | 'admin'; recipient_id?: string }) =>
