@@ -83,50 +83,32 @@ interface LocalLandmarkEntry {
   aliases: string[];
 }
 
-// Curated Al-Manzala & Dakahlia landmarks + surrounding villages/cities to guarantee instant Arabic search coverage
+// Curated Al-Manzala & Dakahlia landmarks, audited 2026-12-24 against published place coordinates and map sources.
+// Unconfirmed or duplicate hand-curated points were removed rather than shown in the wrong place.
 export const AL_MANZALA_LANDMARKS: LocalLandmarkEntry[] = [
   { id: 'lm_manzala_center', name: 'وسط مدينة المنزلة', address: 'المنزلة، الدقهلية', city: 'المنزلة', lat: 31.1583, lng: 31.9369, category: 'city', aliases: ['المنزلة', 'مدينة المنزلة', 'البلد', 'وسط البلد'] },
-  { id: 'lm_manzala_hospital', name: 'مستشفى المنزلة العام', address: 'شارع المستشفى، المنزلة، الدقهلية', city: 'المنزلة', lat: 31.1614, lng: 31.9332, category: 'hospital', aliases: ['المستشفى العام', 'مستشفي المنزله', 'مستشفى', 'طوارئ المنزلة'] },
-  { id: 'lm_manzala_fever_hosp', name: 'مستشفى حميات المنزلة', address: 'المنزلة، الدقهلية', city: 'المنزلة', lat: 31.1631, lng: 31.9308, category: 'hospital', aliases: ['الحميات', 'مستشفى الحميات'] },
-  { id: 'lm_manzala_bus_station', name: 'موقف المنزلة الرئيسي', address: 'طريق المنزلة - دكرنس، المنزلة، الدقهلية', city: 'المنزلة', lat: 31.1546, lng: 31.9398, category: 'station', aliases: ['الموقف', 'موقف السيارات', 'موقف المنصورة', 'موقف دمياط', 'موقف بورسعيد'] },
-  { id: 'lm_manzala_train', name: 'محطة قطار المنزلة', address: 'شارع المحطة، المنزلة، الدقهلية', city: 'المنزلة', lat: 31.1562, lng: 31.9415, category: 'station', aliases: ['المحطة', 'محطة القطر', 'السكه الحديد', 'ميدان المحطة'] },
-  { id: 'lm_manzala_saah', name: 'ميدان الساعة - المنزلة', address: 'وسط المنزلة، الدقهلية', city: 'المنزلة', lat: 31.1589, lng: 31.9364, category: 'square', aliases: ['الساعة', 'ميدان الساعه', 'الميدان'] },
-  { id: 'lm_manzala_gomhouria', name: 'شارع الجمهورية - المنزلة', address: 'شارع الجمهورية، المنزلة، الدقهلية', city: 'المنزلة', lat: 31.1594, lng: 31.9355, category: 'road', aliases: ['الجمهورية', 'شارع الجمهوريه'] },
-  { id: 'lm_manzala_portsaid_st', name: 'شارع بورسعيد - المنزلة', address: 'شارع بورسعيد، المنزلة، الدقهلية', city: 'المنزلة', lat: 31.1602, lng: 31.9384, category: 'road', aliases: ['شارع بورسعيد', 'طريق بورسعيد'] },
-  { id: 'lm_manzala_tahrir', name: 'شارع التحرير - المنزلة', address: 'شارع التحرير، المنزلة، الدقهلية', city: 'المنزلة', lat: 31.1574, lng: 31.9349, category: 'road', aliases: ['التحرير', 'شارع التحرير'] },
-  { id: 'lm_manzala_bahr', name: 'شارع البحر - المنزلة', address: 'شارع البحر، المنزلة، الدقهلية', city: 'المنزلة', lat: 31.1568, lng: 31.9389, category: 'road', aliases: ['البحر', 'الكورنيش', 'شارع البحر'] },
+  { id: 'lm_manzala_hospital', name: 'مستشفى المنزلة العام', address: 'طريق المنصورة الزراعي، المنزلة، الدقهلية', city: 'المنزلة', lat: 31.163067, lng: 31.946053, category: 'hospital', aliases: ['المستشفى العام', 'مستشفي المنزله', 'مستشفى', 'طوارئ المنزلة'] },
+  { id: 'lm_manzala_fever_hosp', name: 'مستشفى حميات المنزلة', address: 'المنزلة، الدقهلية', city: 'المنزلة', lat: 31.16452, lng: 31.941232, category: 'hospital', aliases: ['الحميات', 'مستشفى الحميات'] },
+  { id: 'lm_manzala_bus_station', name: 'موقف المنزلة الرئيسي', address: 'أمام مجلس مدينة المنزلة، المنزلة، الدقهلية', city: 'المنزلة', lat: 31.163715, lng: 31.930864, category: 'station', aliases: ['الموقف', 'موقف محطة المنزلة الجديد', 'الموقف الجديد', 'موقف السيارات', 'موقف المنصورة', 'موقف دمياط', 'موقف بورسعيد'] },
+  { id: 'lm_manzala_train', name: 'محطة قطار المنزلة', address: 'شارع المحطة، المنزلة، الدقهلية', city: 'المنزلة', lat: 31.149027, lng: 31.932717, category: 'station', aliases: ['المحطة', 'محطة القطر', 'السكه الحديد'] },
+  { id: 'lm_manzala_saah', name: 'ميدان الأنصاري - المنزلة', address: 'شارع بورسعيد، وسط المنزلة، الدقهلية', city: 'المنزلة', lat: 31.160366, lng: 31.935351, category: 'square', aliases: ['ميدان الأنصاري', 'الأنصاري', 'الميدان'] },
+  { id: 'lm_manzala_portsaid_st', name: 'شارع بورسعيد - المنزلة', address: 'شارع بورسعيد، المنزلة، الدقهلية', city: 'المنزلة', lat: 31.1602062, lng: 31.9348747, category: 'road', aliases: ['شارع بورسعيد', 'طريق بورسعيد'] },
   { id: 'lm_manzala_court', name: 'محكمة المنزلة', address: 'المنزلة، الدقهلية', city: 'المنزلة', lat: 31.1598, lng: 31.9341, category: 'government', aliases: ['المحكمة', 'محكمه المنزله', 'النيابة'] },
-  { id: 'lm_manzala_police', name: 'مركز شرطة المنزلة', address: 'المنزلة، الدقهلية', city: 'المنزلة', lat: 31.1591, lng: 31.9348, category: 'government', aliases: ['المركز', 'الشرطة', 'قسم الشرطة', 'مركز المنزلة'] },
-  { id: 'lm_manzala_council', name: 'مجلس مدينة المنزلة', address: 'المنزلة، الدقهلية', city: 'المنزلة', lat: 31.1585, lng: 31.9358, category: 'government', aliases: ['مجلس المدينة', 'رئاسة المركز', 'السجل المدني'] },
-  { id: 'lm_manzala_club', name: 'نادي المنزلة الرياضي', address: 'المنزلة، الدقهلية', city: 'المنزلة', lat: 31.1621, lng: 31.9375, category: 'landmark', aliases: ['النادي', 'نادي المنزله', 'مركز الشباب', 'الاستاد'] },
-  { id: 'lm_manzala_market', name: 'سوق المنزلة العمومي', address: 'المنزلة، الدقهلية', city: 'المنزلة', lat: 31.1577, lng: 31.9373, category: 'market', aliases: ['السوق', 'سوق الخضار', 'سوق السمك', 'السوق الكبير'] },
-  { id: 'lm_manzala_bridge', name: 'كوبري المنزلة', address: 'مدخل المنزلة، الدقهلية', city: 'المنزلة', lat: 31.1553, lng: 31.9379, category: 'landmark', aliases: ['الكوبري', 'كوبري البحر', 'الكوبري الجديد'] },
-  { id: 'lm_manzala_highschool', name: 'مدرسة المنزلة الثانوية', address: 'المنزلة، الدقهلية', city: 'المنزلة', lat: 31.1608, lng: 31.9352, category: 'school', aliases: ['الثانوية', 'الثانويه بنين', 'الثانويه بنات', 'المدارس', 'الصنايع', 'التجارة'] },
-  { id: 'lm_manzala_azhar', name: 'المعهد الديني الأزهري - المنزلة', address: 'المنزلة، الدقهلية', city: 'المنزلة', lat: 31.1605, lng: 31.9367, category: 'school', aliases: ['المعهد الديني', 'المعهد الازهري', 'الازهر'] },
-  { id: 'lm_manzala_mosque', name: 'المسجد الكبير - المنزلة', address: 'وسط المنزلة، الدقهلية', city: 'المنزلة', lat: 31.1581, lng: 31.9366, category: 'mosque', aliases: ['الجامع الكبير', 'المسجد الكبير', 'مسجد المحطة'] },
-  { id: 'lm_manzala_health_ins', name: 'التأمين الصحي - المنزلة', address: 'المنزلة، الدقهلية', city: 'المنزلة', lat: 31.1610, lng: 31.9339, category: 'hospital', aliases: ['التأمين الصحي', 'التامين', 'عيادة التأمين'] },
+  { id: 'lm_manzala_police', name: 'مركز شرطة المنزلة', address: 'شارع المنزلة الجديدة، المنزلة، الدقهلية', city: 'المنزلة', lat: 31.15927, lng: 31.949817, category: 'government', aliases: ['المركز', 'الشرطة', 'قسم الشرطة', 'مركز المنزلة', 'السجل المدني'] },
+  { id: 'lm_manzala_council', name: 'مجلس مدينة المنزلة', address: 'المنزلة، الدقهلية', city: 'المنزلة', lat: 31.162927, lng: 31.930635, category: 'government', aliases: ['مجلس المدينة', 'رئاسة المركز'] },
+  { id: 'lm_manzala_highschool', name: 'مدرسة المنزلة الثانوية بنين', address: 'المنزلة، الدقهلية', city: 'المنزلة', lat: 31.161729, lng: 31.933398, category: 'school', aliases: ['الثانوية بنين', 'الثانويه بنين', 'مدرسة الثانوية بنين'] },
+  { id: 'lm_manzala_azhar', name: 'المعهد الديني الأزهري - المنزلة', address: 'المنزلة، الدقهلية', city: 'المنزلة', lat: 31.164845, lng: 31.942048, category: 'school', aliases: ['المعهد الديني', 'المعهد الازهري', 'الازهر'] },
+  { id: 'lm_manzala_mosque', name: 'المسجد الكبير - المنزلة', address: 'وسط المنزلة، الدقهلية', city: 'المنزلة', lat: 31.1581, lng: 31.9366, category: 'mosque', aliases: ['الجامع الكبير', 'المسجد الكبير'] },
   // القرى التابعة لمركز المنزلة
-  { id: 'lm_aziza', name: 'العزيزة - مركز المنزلة', address: 'قرية العزيزة، المنزلة، الدقهلية', city: 'المنزلة', lat: 31.1778, lng: 31.9762, category: 'village', aliases: ['العزيزة', 'العزيزه', 'قريه العزيزه'] },
-  { id: 'lm_frousat', name: 'الفروسات - مركز المنزلة', address: 'قرية الفروسات، المنزلة، الدقهلية', city: 'المنزلة', lat: 31.1489, lng: 31.9614, category: 'village', aliases: ['الفروسات', 'قريه الفروسات'] },
-  { id: 'lm_shoboul', name: 'الشبول - مركز المنزلة', address: 'قرية الشبول، المنزلة، الدقهلية', city: 'المنزلة', lat: 31.1864, lng: 31.9185, category: 'village', aliases: ['الشبول', 'قريه الشبول'] },
-  { id: 'lm_basrat', name: 'البصراط - مركز المنزلة', address: 'قرية البصراط، المنزلة، الدقهلية', city: 'المنزلة', lat: 31.1965, lng: 31.9571, category: 'village', aliases: ['البصراط', 'قريه البصراط'] },
-  { id: 'lm_nasayma', name: 'النسايمة - مركز المنزلة', address: 'قرية النسايمة، المنزلة، الدقهلية', city: 'المنزلة', lat: 31.1682, lng: 31.9998, category: 'village', aliases: ['النسايمة', 'النسايمه', 'قريه النسايمه'] },
-  { id: 'lm_houta', name: 'الحوتة - مركز المنزلة', address: 'قرية الحوتة، المنزلة، الدقهلية', city: 'المنزلة', lat: 31.1326, lng: 31.9189, category: 'village', aliases: ['الحوتة', 'الحوته', 'قريه الحوته'] },
-  { id: 'lm_amra', name: 'العامرة - مركز المنزلة', address: 'قرية العامرة، المنزلة، الدقهلية', city: 'المنزلة', lat: 31.1441, lng: 31.9082, category: 'village', aliases: ['العامرة', 'العامره'] },
-  { id: 'lm_awlad_sabour', name: 'أولاد صبور - مركز المنزلة', address: 'أولاد صبور، المنزلة، الدقهلية', city: 'المنزلة', lat: 31.1462, lng: 31.9812, category: 'village', aliases: ['اولاد صبور', 'ولاد صبور'] },
-  { id: 'lm_mawagid', name: 'المواجد - مركز المنزلة', address: 'قرية المواجد، المنزلة، الدقهلية', city: 'المنزلة', lat: 31.1388, lng: 31.9467, category: 'village', aliases: ['المواجد', 'قريه المواجد'] },
-  { id: 'lm_khalayfa', name: 'الخلايفة - مركز المنزلة', address: 'قرية الخلايفة، المنزلة، الدقهلية', city: 'المنزلة', lat: 31.1745, lng: 31.9261, category: 'village', aliases: ['الخلايفة', 'الخلايفه'] },
-  { id: 'lm_awlad_nasser', name: 'أولاد ناصر - مركز المنزلة', address: 'أولاد ناصر، المنزلة، الدقهلية', city: 'المنزلة', lat: 31.1652, lng: 31.9541, category: 'village', aliases: ['اولاد ناصر', 'ولاد ناصر'] },
-  { id: 'lm_qibab', name: 'القباب الكبرى - المنزلة', address: 'القباب الكبرى، الدقهلية', city: 'المنزلة', lat: 31.1196, lng: 31.8948, category: 'village', aliases: ['القباب', 'القباب الكبري', 'القباب الصغري'] },
   // المدن المجاورة
   { id: 'lm_gamalia', name: 'الجمالية - الدقهلية', address: 'مدينة الجمالية، الدقهلية', city: 'الجمالية', lat: 31.1806, lng: 31.8647, category: 'city', aliases: ['الجمالية', 'الجماليه'] },
   { id: 'lm_mataria', name: 'المطرية - الدقهلية', address: 'مدينة المطرية، الدقهلية', city: 'المطرية', lat: 31.1829, lng: 32.0311, category: 'city', aliases: ['المطرية', 'المطريه', 'المطرية دقهلية'] },
-  { id: 'lm_mit_salsil', name: 'ميت سلسيل - الدقهلية', address: 'مدينة ميت سلسيل، الدقهلية', city: 'ميت سلسيل', lat: 31.1819, lng: 31.8056, category: 'city', aliases: ['ميت سلسيل', 'ميت سلسل'] },
-  { id: 'lm_kurdi', name: 'الكردي - الدقهلية', address: 'مدينة الكردي، الدقهلية', city: 'الكردي', lat: 31.1695, lng: 31.7782, category: 'city', aliases: ['الكردي', 'مدينة الكردي'] },
+  { id: 'lm_mit_salsil', name: 'ميت سلسيل - الدقهلية', address: 'مدينة ميت سلسيل، الدقهلية', city: 'ميت سلسيل', lat: 31.168576, lng: 31.800991, category: 'city', aliases: ['ميت سلسيل', 'ميت سلسل'] },
+  { id: 'lm_kurdi', name: 'الكردي - الدقهلية', address: 'مدينة الكردي، الدقهلية', city: 'الكردي', lat: 31.16844, lng: 31.7655, category: 'city', aliases: ['الكردي', 'مدينة الكردي'] },
   { id: 'lm_menyat_nasr', name: 'منية النصر - الدقهلية', address: 'مدينة منية النصر، الدقهلية', city: 'منية النصر', lat: 31.1258, lng: 31.6442, category: 'city', aliases: ['منية النصر', 'منيه النصر'] },
   { id: 'lm_dekernes', name: 'دكرنس - الدقهلية', address: 'مدينة دكرنس، الدقهلية', city: 'دكرنس', lat: 31.0889, lng: 31.5947, category: 'city', aliases: ['دكرنس'] },
   { id: 'lm_mansoura', name: 'المنصورة - الدقهلية', address: 'مدينة المنصورة، الدقهلية', city: 'المنصورة', lat: 31.0409, lng: 31.3785, category: 'city', aliases: ['المنصورة', 'المنصوره', 'جامعة المنصورة'] },
-  { id: 'lm_damietta', name: 'دمياط', address: 'مدينة دمياط، محافظة دمياط', city: 'دمياط', lat: 31.4175, lng: 31.8144, category: 'city', aliases: ['دمياط', 'دمياط الجديدة', 'راس البر'] },
+  { id: 'lm_damietta', name: 'دمياط', address: 'مدينة دمياط، محافظة دمياط', city: 'دمياط', lat: 31.416743, lng: 31.821366, category: 'city', aliases: ['دمياط'] },
   { id: 'lm_portsaid', name: 'بورسعيد', address: 'مدينة بورسعيد', city: 'بورسعيد', lat: 31.2653, lng: 32.3019, category: 'city', aliases: ['بورسعيد', 'بور سعيد'] },
 ];
 
@@ -797,7 +779,7 @@ export async function calculateRoadRoute(params: {
   };
 }
 
-// كل أماكن المنزلة المحفوظة (533) بأسمائها وإحداثياتها لعرضها على الخريطة
+// كل أماكن المنزلة المدققة بأسمائها وإحداثياتها لعرضها على الخريطة
 export function listManzalaLandmarks() {
   const seen = new Set<string>();
   const items = [];
@@ -805,7 +787,7 @@ export function listManzalaLandmarks() {
     const key = `${lm.name}|${lm.lat.toFixed(5)}|${lm.lng.toFixed(5)}`;
     if (seen.has(key)) continue;
     seen.add(key);
-    items.push({ id: lm.id, name: lm.name, address: lm.address, city: lm.city, lat: lm.lat, lng: lm.lng, category: lm.category });
+    items.push({ id: lm.id, name: lm.name, address: lm.address, city: lm.city, lat: lm.lat, lng: lm.lng, category: lm.category, aliases: lm.aliases || [] });
   }
   return items;
 }

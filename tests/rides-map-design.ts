@@ -40,9 +40,9 @@ assert(server.includes("app.get('/api/rides/geo/reverse', async") && server.incl
 assert(geo.includes('nearestLocalLandmark') && geo.includes('قرب ${near'), 'nearest real name');
 console.log('rides-smooth-pages: ALL PASS');
 
-// أسماء الـ533 على الخريطة + فصل الصفحات
-assert(web.includes('renderLandmarkLabels') && web.includes('rideLandmarks'), 'web landmark labels');
-assert(app.includes('_landmarkLabelMarkers') && app.includes('rideLandmarks'), 'app landmark labels');
+// أسماء الأماكن المدققة على الخريطة + فصل الصفحات
+assert(web.includes('renderLandmarkLabels') && web.includes("/landmarks.json?v=20261224-audit") && web.includes('searchAuditedLandmarks'), 'web audited landmark labels/search first');
+assert(app.includes('_landmarkLabelMarkers') && app.includes("rootBundle.loadString('assets/landmarks.json')") && app.includes('_searchAuditedLandmarks'), 'app audited landmark labels/search first');
 assert(server.includes("/api/rides/geo/landmarks"), 'guest landmarks endpoint');
 assert(preview.includes("ridesFocus === 'parcels'") && preview.includes("ridesFocus === 'cargo'") && preview.includes("ridesFocus === 'rides'"), 'separate service pages');
 console.log('rides-landmark-labels-pages: ALL PASS');
