@@ -1587,13 +1587,13 @@ export function registerRidesRoutes(app: Express, deps: RidesSystemDeps) {
         const existingActive = db
           .prepare(`
             SELECT id, trip_number, status FROM trips
-            WHERE customer_id = ? AND status IN ('searching', 'offered', 'accepted', 'captain_accepted', 'arrived', 'captain_arrived', 'in_progress')
+            WHERE customer_id = ? AND status IN ('searching', 'offered', 'no_driver', 'expired', 'accepted', 'captain_accepted', 'arrived', 'captain_arrived', 'in_progress')
             LIMIT 1
           `)
           .get(customerId) as { id: string; trip_number: string; status: string } | undefined;
         if (existingActive) {
           return res.status(409).json({
-            error: `لديك رحلة نشطة حالياً (#${existingActive.trip_number}) — يرجى إنهاؤها أو إلغاؤها أولاً`,
+            error: `عندك مشوار شغال دلوقتي (#${existingActive.trip_number}) — تابع مشوارك الحالي، وبعد ما يخلص أو يتلغي تقدر تطلب جديد`,
             active_trip_id: existingActive.id,
           });
         }
@@ -1855,7 +1855,7 @@ export function registerRidesRoutes(app: Express, deps: RidesSystemDeps) {
       .filter((t): t is Record<string, any> => Boolean(t));
 
     const activeTrip =
-      trips.find((t) => ['searching', 'offered', 'accepted', 'arrived', 'in_progress'].includes(String(t.status))) ||
+      trips.find((t) => ['searching', 'offered', 'no_driver', 'expired', 'accepted', 'captain_accepted', 'arrived', 'captain_arrived', 'in_progress'].includes(String(t.status))) ||
       null;
 
     res.json({ active_trip: activeTrip, trips });

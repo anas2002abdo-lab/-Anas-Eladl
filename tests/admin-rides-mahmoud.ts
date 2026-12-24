@@ -41,3 +41,21 @@ assert(tripChatWeb.includes("senderRole !== 'customer'"), 'web fee hidden from c
 assert(tripChatWeb.includes("no_driver: 'بندور لك على كابتن'"), 'no_driver arabic web');
 assert(tripChatWeb.includes('الأجرة ثابتة ومعلنة من الأول'), 'fixed fare web');
 console.log('customer-ride-privacy: ALL PASS');
+
+// متابعة المشوار تفضل في صفحة «اطلبها مشوار» لحد التوصيل (أنس 2026-12-24)
+const ridesServer = fs.readFileSync('src/server/ridesSystem.ts', 'utf8');
+const custRidesApp = fs.readFileSync('mobile/otlobha_customer/lib/screens/rides_parcels_screen.dart', 'utf8');
+for (const st of ['searching', 'offered', 'no_driver', 'expired', 'accepted', 'arrived', 'in_progress']) {
+  assert(ridesServer.includes(`'${st}'`) && ridesServer.includes('activeTrip'), `active includes ${st}`);
+}
+assert(ridesServer.includes("'no_driver', 'expired', 'accepted'"), 'no_driver keeps tracking server');
+assert(!custRidesApp.includes("st != 'no_driver'"), 'no_driver keeps tracking app');
+assert(custRidesApp.includes("st != 'completed' && st != 'cancelled'"), 'tracking removed only after completion/cancel app');
+console.log('ride-tracking-stays: ALL PASS');
+
+// عميل واحد = مشوار نشط واحد بس (أنس 2026-12-24)
+assert(ridesServer.includes("status IN ('searching', 'offered', 'no_driver', 'expired', 'accepted'"), 'server blocks second ride while active incl no_driver');
+assert(ridesServer.includes('عندك مشوار شغال دلوقتي'), 'arabic duplicate message');
+assert(ridesServer.includes('active_trip_id: existingActive.id'), 'returns current trip for tracking');
+assert(!ridesServer.includes("'completed', 'captain_accepted'"), 'completed not blocking');
+console.log('one-active-ride: ALL PASS');
