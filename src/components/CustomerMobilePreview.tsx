@@ -7160,16 +7160,16 @@ export const CustomerMobilePreview: React.FC<Props> = ({ lang, onNotify, onRefre
 
       {/* FLOATING 89% WIDTH BOTTOM NAVIGATION DOCK: الرئيسية | الأقسام | [المساعد الذكي المركزي] | السلة | حسابي */}
       {cartTotalQty > 0 && tab !== 'cart' && (
-        <div className="fixed bottom-28 inset-x-0 z-40 flex justify-center pointer-events-none px-4">
-          <button type="button" onClick={() => setTab('cart')} className="pointer-events-auto rounded-full bg-[#A92224] text-white px-5 py-2.5 font-black shadow-xl text-sm">
-            السلة: {cartSubtotal} ج.م · عرض السلة
+        <div className="fixed bottom-[104px] sm:bottom-28 inset-x-0 z-40 flex justify-start sm:justify-center pointer-events-none px-3.5 sm:px-4" dir="ltr">
+          <button type="button" onClick={() => setTab('cart')} className="pointer-events-auto inline-flex items-center gap-[5px] rounded-[20px] bg-[#A92224] text-white px-[11px] py-[7px] sm:px-5 sm:py-2.5 font-black border-[1.5px] border-white shadow-[0_4px_12px_rgba(15,23,42,0.25)] text-[12.5px] sm:text-sm leading-none">
+            <ShoppingCart className="w-[15px] h-[15px] sm:hidden" /><span className="sm:hidden">{cartSubtotal} ج</span><span className="hidden sm:inline">السلة: {cartSubtotal} ج.م · عرض السلة</span>
           </button>
         </div>
       )}
       <div className="fixed bottom-3 inset-x-0 z-40 flex justify-center pointer-events-none px-2">
         <nav
           aria-label={isAr ? 'شريط التنقل السفلي لتطبيق العميل' : 'Customer Bottom Navigation'}
-          className="pointer-events-auto w-[89%] max-w-[560px] h-[82px] sm:h-[96px] bg-white/92 backdrop-blur-xl border border-slate-200/85 rounded-[34px] shadow-[0_14px_40px_rgba(15,23,42,0.18)] px-2.5 sm:px-5 flex items-center"
+          className="pointer-events-auto w-[89%] max-w-[520px] sm:max-w-[560px] h-[76px] sm:h-[96px] bg-white/[0.92] backdrop-blur-xl border-[1.4px] border-white/90 rounded-[34px] shadow-[0_10px_28px_rgba(15,23,42,0.14)] px-1.5 sm:px-5 flex items-center"
         >
           <div className="w-full grid grid-cols-5 items-center gap-1">
             {bottomNavItems.map((item) => {
@@ -7181,23 +7181,24 @@ export const CustomerMobilePreview: React.FC<Props> = ({ lang, onNotify, onRefre
                     key={item.id}
                     type="button"
                     onClick={() => setAssistantModalOpen(true)}
-                    className="relative flex flex-col items-center justify-center gap-1 group cursor-pointer"
+                    className="relative flex flex-col items-center justify-center gap-0.5 group cursor-pointer"
                   >
                     <div
-                      className={`-mt-7 w-14 h-14 sm:w-16 sm:h-16 rounded-full flex items-center justify-center shadow-[0_10px_24px_rgba(169,34,36,0.34)] transition-transform duration-200 group-hover:scale-105 ring-4 ${
+                      className={`-mt-4 sm:-mt-7 w-14 h-14 sm:w-16 sm:h-16 rounded-full flex items-center justify-center shadow-[0_6px_16px_rgba(169,34,36,0.28)] transition-transform duration-200 group-hover:scale-105 ring-[3.5px] sm:ring-4 ${
                         assistantModalOpen
                           ? 'bg-gradient-to-br from-[#86191B] via-[#A92224] to-[#F5A623] text-white ring-[#F5A623]/40'
                           : 'bg-gradient-to-br from-[#A92224] via-[#C62F28] to-[#F5A623] text-white ring-white'
                       }`}
                     >
-                      <Icon className="w-6 h-6 sm:w-7 sm:h-7" />
+                      <Icon className="w-[26px] h-[26px] sm:w-7 sm:h-7" />
                     </div>
                     <span
                       className={`text-[10.5px] sm:text-xs whitespace-nowrap leading-none font-black ${
                         assistantModalOpen ? 'text-[#A92224]' : 'text-slate-800'
                       }`}
                     >
-                      {item.label}
+                      <span className="sm:hidden">{isAr ? 'المساعد' : 'Assistant'}</span>
+                      <span className="hidden sm:inline">{item.label}</span>
                     </span>
                   </button>
                 );
@@ -7208,19 +7209,19 @@ export const CustomerMobilePreview: React.FC<Props> = ({ lang, onNotify, onRefre
                   key={item.id}
                   type="button"
                   onClick={() => setTab(item.id as BottomTab)}
-                  className={`relative flex flex-col items-center justify-center gap-1 py-2 px-1 rounded-2xl min-h-[54px] transition-all duration-200 cursor-pointer ${
-                    active ? 'text-[#A92224] bg-[#FEF2F2]/90 font-black' : 'text-slate-500 hover:bg-slate-100/70 font-bold'
+                  className={`relative flex flex-col items-center justify-center gap-[3px] py-1.5 px-1 rounded-3xl transition-all duration-200 cursor-pointer ${
+                    active ? 'text-[#A92224] sm:bg-[#FEF2F2]/90 font-black' : 'text-slate-600 hover:bg-slate-100/70 font-semibold'
                   }`}
                 >
                   <div className="relative">
-                    <Icon className="w-5 h-5 sm:w-[22px] sm:h-[22px]" />
+                    <Icon className="w-6 h-6 sm:w-[22px] sm:h-[22px]" />
                     {typeof item.badge === 'number' && item.badge > 0 && (
-                      <span className="absolute -top-2 -end-2.5 min-w-[18px] h-[18px] px-1 bg-[#A92224] text-white rounded-full text-[10px] font-black flex items-center justify-center tabular-nums">
+                      <span className="absolute -top-1.5 -end-2.5 min-w-[18px] h-[18px] px-1 bg-[#A92224] text-white rounded-full text-[10px] font-extrabold flex items-center justify-center tabular-nums">
                         {item.badge}
                       </span>
                     )}
                   </div>
-                  <span className="text-[11px] sm:text-xs whitespace-nowrap leading-none">{item.label}</span>
+                  <span className="text-[10.5px] sm:text-xs whitespace-nowrap leading-none">{item.label}</span>
                 </button>
               );
             })}
