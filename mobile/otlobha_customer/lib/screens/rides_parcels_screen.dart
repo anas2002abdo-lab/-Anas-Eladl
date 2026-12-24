@@ -10,7 +10,6 @@ import 'package:web_socket_channel/io.dart';
 import 'package:web_socket_channel/web_socket_channel.dart';
 import '../core/api_client.dart';
 import '../core/ws_backoff.dart';
-import 'travel_booking_screen.dart';
 
 class RidesParcelsScreen extends StatefulWidget {
   final OtlobhaCustomerApi api;
@@ -41,7 +40,7 @@ class _RidesParcelsScreenState extends State<RidesParcelsScreen> {
   static const Color _darkRed = Color(0xFF86191B);
   static const Color _gold = Color(0xFFF5A623);
 
-  String _modeTab = 'instant'; // 'instant' | 'travel'
+  String _step = 'map'; // map | vehicle
   String _tileUrl = 'https://tile.openstreetmap.org/{z}/{x}/{y}.png';
   String _attribution = '© OpenStreetMap contributors';
   bool _onlinePaymentEnabled = false;
@@ -251,7 +250,7 @@ class _RidesParcelsScreenState extends State<RidesParcelsScreen> {
         }
       } catch (_) {
         if (mounted) {
-          _pickupCtrl.text = 'موقعي (${pt.latitude.toStringAsFixed(4)}, ${pt.longitude.toStringAsFixed(4)})';
+          _pickupCtrl.text = 'جاري تحديد اسم المكان…';
         }
       }
       if (_dropoffPoint != null) {
@@ -765,139 +764,16 @@ class _RidesParcelsScreenState extends State<RidesParcelsScreen> {
         ),
     ];
 
-    return ListView(
-      padding: const EdgeInsets.all(14),
-      children: [
-        // Header banner
-        Container(
-          padding: const EdgeInsets.all(14),
-          decoration: BoxDecoration(
-            gradient: const LinearGradient(colors: [_primaryRed, _darkRed]),
-            borderRadius: BorderRadius.circular(16),
-          ),
-          child: Row(
-            mainAxisAlignment: MainAxisAlignment.spaceBetween,
-            children: [
-              Expanded(
-                child: Column(
-                  crossAxisAlignment: CrossAxisAlignment.start,
-                  children: [
-                    Text(
-                      _modeTab == 'travel' ? 'حجز للسفر بين المحافظات' : 'مشاوير اطلبها',
-                      style: const TextStyle(color: Colors.white, fontSize: 17, fontWeight: FontWeight.bold),
-                    ),
-                    const SizedBox(height: 2),
-                    Text(
-                      _modeTab == 'travel'
-                          ? 'رحلات سفر عامة وخاصة مع سائقين معتمدين'
-                          : 'تسعير حقيقي بمسار الطريق + تتبع مباشر',
-                      style: const TextStyle(color: Colors.white70, fontSize: 11.5),
-                    ),
-                  ],
-                ),
-              ),
-              if (_modeTab == 'instant')
-                IconButton(
-                  onPressed: _locatingGps ? null : () => _detectGps(),
-                  icon: Icon(Icons.my_location, color: _locatingGps ? Colors.white38 : _gold),
-                  tooltip: 'تحديد موقعي الحالي',
-                ),
-            ],
-          ),
-        ),
-        const SizedBox(height: 10),
-
-        // Mode switcher: Instant Ride vs Travel Booking
-        Container(
-          padding: const EdgeInsets.all(4),
-          decoration: BoxDecoration(
-            color: const Color(0xFFF1F5F9),
-            borderRadius: BorderRadius.circular(14),
-            border: Border.all(color: const Color(0xFFE2E8F0)),
-          ),
-          child: Row(
-            children: [
-              Expanded(
-                child: InkWell(
-                  borderRadius: BorderRadius.circular(10),
-                  onTap: () => setState(() => _modeTab = 'instant'),
-                  child: Container(
-                    padding: const EdgeInsets.symmetric(vertical: 10),
-                    decoration: BoxDecoration(
-                      color: _modeTab == 'instant' ? _primaryRed : Colors.transparent,
-                      borderRadius: BorderRadius.circular(10),
-                    ),
-                    child: Row(
-                      mainAxisAlignment: MainAxisAlignment.center,
-                      children: [
-                        Icon(
-                          Icons.directions_car_rounded,
-                          size: 16,
-                          color: _modeTab == 'instant' ? Colors.white : const Color(0xFF475569),
-                        ),
-                        const SizedBox(width: 6),
-                        Text(
-                          'مشوار فوري',
-                          style: TextStyle(
-                            fontSize: 13,
-                            fontWeight: FontWeight.bold,
-                            color: _modeTab == 'instant' ? Colors.white : const Color(0xFF475569),
-                          ),
-                        ),
-                      ],
-                    ),
-                  ),
-                ),
-              ),
-              Expanded(
-                child: InkWell(
-                  borderRadius: BorderRadius.circular(10),
-                  onTap: () => setState(() => _modeTab = 'travel'),
-                  child: Container(
-                    padding: const EdgeInsets.symmetric(vertical: 10),
-                    decoration: BoxDecoration(
-                      color: _modeTab == 'travel' ? const Color(0xFF4F46E5) : Colors.transparent,
-                      borderRadius: BorderRadius.circular(10),
-                    ),
-                    child: Row(
-                      mainAxisAlignment: MainAxisAlignment.center,
-                      children: [
-                        Icon(
-                          Icons.commute_rounded,
-                          size: 16,
-                          color: _modeTab == 'travel' ? Colors.white : const Color(0xFF475569),
-                        ),
-                        const SizedBox(width: 6),
-                        Text(
-                          'حجز للسفر',
-                          style: TextStyle(
-                            fontSize: 13,
-                            fontWeight: FontWeight.bold,
-                            color: _modeTab == 'travel' ? Colors.white : const Color(0xFF475569),
-                          ),
-                        ),
-                      ],
-                    ),
-                  ),
-                ),
-              ),
-            ],
-          ),
-        ),
-        const SizedBox(height: 12),
-
-        if (_modeTab == 'travel')
-          TravelBookingScreen(
-            api: widget.api,
-            onRefresh: widget.onRefresh,
-            embedded: true,
-          )
-        else ...[
+    if (_activeTrip == null && _step == 'vehicle') {
+      return ListView(padding: const EdgeInsets.all(14), children: [_buildBookingCard()]);
+    }
+    return Padding(
+      padding: const EdgeInsets.all(10),
+      child: Column(children: [
         // Interactive OpenStreetMap
-        ClipRRect(
+        Expanded(child: ClipRRect(
           borderRadius: BorderRadius.circular(16),
-          child: SizedBox(
-            height: MediaQuery.of(context).size.height * 0.58,
+          child: SizedBox.expand(
             child: Stack(
               children: [
                 FlutterMap(
@@ -915,11 +791,11 @@ class _RidesParcelsScreenState extends State<RidesParcelsScreen> {
                         setState(() {
                           if (_mapPickTarget == 'pickup') {
                             _pickupPoint = center;
-                            _pickupCtrl.text = 'مكان الانطلاق (${center.latitude.toStringAsFixed(4)}, ${center.longitude.toStringAsFixed(4)})';
+                            _pickupCtrl.text = 'جاري تحديد اسم المكان…';
                           } else {
                             _dropoffPoint = center;
                             _usingManualDropoff = false;
-                            _dropoffCtrl.text = 'الوجهة (${center.latitude.toStringAsFixed(4)}, ${center.longitude.toStringAsFixed(4)})';
+                            _dropoffCtrl.text = 'جاري تحديد اسم المكان…';
                           }
                         });
                         try {
@@ -942,13 +818,13 @@ class _RidesParcelsScreenState extends State<RidesParcelsScreen> {
                       setState(() {
                         if (_mapPickTarget == 'pickup') {
                           _pickupPoint = latLng;
-                          _pickupCtrl.text = 'نقطة انطلاق (${latLng.latitude.toStringAsFixed(4)}, ${latLng.longitude.toStringAsFixed(4)})';
+                          _pickupCtrl.text = 'جاري تحديد اسم المكان…';
                         } else if (_mapPickTarget == 'waypoint') {
                           _waypointPoint = latLng;
-                          _waypointCtrl.text = 'توقف (${latLng.latitude.toStringAsFixed(4)}, ${latLng.longitude.toStringAsFixed(4)})';
+                          _waypointCtrl.text = 'جاري تحديد اسم المكان…';
                         } else {
                           _dropoffPoint = latLng;
-                          _dropoffCtrl.text = 'وجهة (${latLng.latitude.toStringAsFixed(4)}, ${latLng.longitude.toStringAsFixed(4)})';
+                          _dropoffCtrl.text = 'جاري تحديد اسم المكان…';
                         }
                       });
                       try {
@@ -1061,6 +937,28 @@ class _RidesParcelsScreenState extends State<RidesParcelsScreen> {
                     ),
                   ),
                 ],
+                if (_activeTrip == null && _searchSuggestions.isNotEmpty)
+                  Positioned(left: 10, right: 10, bottom: 96, child: Material(
+                    elevation: 8, borderRadius: BorderRadius.circular(14),
+                    child: ConstrainedBox(constraints: const BoxConstraints(maxHeight: 220),
+                      child: ListView(shrinkWrap: true, children: _searchSuggestions.take(7).map((sg) => ListTile(
+                        dense: true, leading: const Icon(Icons.place_outlined, size: 18, color: _primaryRed),
+                        title: Text(sg['short_name']?.toString() ?? '', maxLines: 1, overflow: TextOverflow.ellipsis,
+                            style: const TextStyle(fontSize: 12.5, fontWeight: FontWeight.w700)),
+                        subtitle: Text(sg['address_line']?.toString() ?? '', maxLines: 1, overflow: TextOverflow.ellipsis,
+                            style: const TextStyle(fontSize: 10.5, color: Colors.black54)),
+                        onTap: () => _selectSuggestion(sg),
+                      )).toList()),
+                    ),
+                  )),
+                if (_activeTrip == null)
+                  Positioned(left: 12, right: 12, bottom: 40, child: ElevatedButton(
+                    style: ElevatedButton.styleFrom(backgroundColor: _primaryRed, foregroundColor: Colors.white,
+                        minimumSize: const Size.fromHeight(50), shape: RoundedRectangleBorder(borderRadius: BorderRadius.circular(14))),
+                    onPressed: (_dropoffPoint == null && !_usingManualDropoff) || _estimating ? null : () => setState(() => _step = 'vehicle'),
+                    child: Text(_estimating ? 'جاري حساب الأجرة…' : (_dropoffPoint == null && !_usingManualDropoff) ? 'حدد رايح فين الأول' : 'كمّل: اختيار الوسيلة',
+                        style: const TextStyle(fontWeight: FontWeight.w900)),
+                  )),
                 Positioned(
                   left: 8,
                   bottom: 38,
@@ -1076,58 +974,12 @@ class _RidesParcelsScreenState extends State<RidesParcelsScreen> {
               ],
             ),
           ),
-        ),
-        const SizedBox(height: 10),
-
-        // Active Ride Card (if customer has ongoing ride)
-        if (_activeTrip != null) _buildActiveTripCard(_activeTrip!) else _buildBookingCard(),
-
-        // Completed / Recent Ride History
-        if (_rideHistory.any((t) => t['status'] == 'completed')) ...[
-          const SizedBox(height: 12),
-          Card(
-            child: Padding(
-              padding: const EdgeInsets.all(14),
-              child: Column(
-                crossAxisAlignment: CrossAxisAlignment.start,
-                children: [
-                  const Text('سجل رحلاتك الأخيرة', style: TextStyle(fontWeight: FontWeight.bold, fontSize: 14)),
-                  const SizedBox(height: 8),
-                  ..._rideHistory.where((t) => t['status'] == 'completed').take(5).map((t) {
-                    final rated = t['customer_rating'] != null;
-                    return ListTile(
-                      contentPadding: EdgeInsets.zero,
-                      title: Text('${t['trip_number']} · ${t['dropoff_address'] ?? ''}',
-                          maxLines: 1, overflow: TextOverflow.ellipsis, style: const TextStyle(fontSize: 12.5, fontWeight: FontWeight.bold)),
-                      subtitle: Text('الأجرة: ${t['final_fare'] ?? t['estimated_fare']} ج.م · ${t['captain_name'] ?? ''}',
-                          style: const TextStyle(fontSize: 11.5)),
-                      trailing: Wrap(
-                        spacing: 4,
-                        children: [
-                          if (!rated)
-                            ElevatedButton(
-                              style: ElevatedButton.styleFrom(backgroundColor: _gold, foregroundColor: Colors.black, padding: const EdgeInsets.symmetric(horizontal: 10)),
-                              onPressed: () => _showRatingDialog(t),
-                              child: const Text('قيّم', style: TextStyle(fontSize: 11, fontWeight: FontWeight.bold)),
-                            )
-                          else
-                            Text('${t['customer_rating']} ★', style: const TextStyle(color: _gold, fontWeight: FontWeight.bold)),
-                          IconButton(
-                            icon: const Icon(Icons.report_problem_outlined, size: 18, color: Colors.red),
-                            onPressed: () => _showDisputeDialog(t['id'].toString()),
-                            tooltip: 'شكوى',
-                          ),
-                        ],
-                      ),
-                    );
-                  }),
-                ],
-              ),
-            ),
-          ),
+        )),
+        if (_activeTrip != null) ...[
+          const SizedBox(height: 8),
+          Flexible(child: SingleChildScrollView(child: _buildActiveTripCard(_activeTrip!))),
         ],
-        ],
-      ],
+      ]),
     );
   }
 
@@ -1138,184 +990,13 @@ class _RidesParcelsScreenState extends State<RidesParcelsScreen> {
         child: Column(
           crossAxisAlignment: CrossAxisAlignment.start,
           children: [
-            Row(
-              children: [
-                Expanded(
-                  child: ChoiceChip(
-                    label: const Center(child: Text('تحديد الانطلاق', style: TextStyle(fontSize: 11))),
-                    selected: _mapPickTarget == 'pickup',
-                    onSelected: (_) => setState(() => _mapPickTarget = 'pickup'),
-                  ),
-                ),
-                const SizedBox(width: 6),
-                Expanded(
-                  child: ChoiceChip(
-                    label: const Center(child: Text('تحديد الوجهة', style: TextStyle(fontSize: 11))),
-                    selected: _mapPickTarget == 'dropoff',
-                    onSelected: (_) => setState(() => _mapPickTarget = 'dropoff'),
-                  ),
-                ),
-                const SizedBox(width: 6),
-                TextButton.icon(
-                  onPressed: () {
-                    setState(() {
-                      _showWaypoint = !_showWaypoint;
-                      if (_showWaypoint) {
-                        _mapPickTarget = 'waypoint';
-                      } else {
-                        _waypointPoint = null;
-                        _waypointCtrl.clear();
-                      }
-                    });
-                  },
-                  icon: Icon(_showWaypoint ? Icons.remove_circle_outline : Icons.add_location_alt_outlined, size: 16),
-                  label: Text(_showWaypoint ? 'حذف توقف' : 'وجهة وسيطة', style: const TextStyle(fontSize: 11)),
-                ),
-              ],
-            ),
-            const SizedBox(height: 8),
-            TextField(
-              controller: _pickupCtrl,
-              onTap: () => setState(() => _mapPickTarget = 'pickup'),
-              onChanged: (v) {
-                _mapPickTarget = 'pickup';
-                _onSearchQueryChanged(v);
-              },
-              decoration: const InputDecoration(
-                border: OutlineInputBorder(),
-                isDense: true,
-                labelText: 'موقع الانطلاق',
-                prefixIcon: Icon(Icons.trip_origin, color: Color(0xFF059669), size: 18),
-              ),
-            ),
-            if (_showWaypoint) ...[
-              const SizedBox(height: 8),
-              TextField(
-                controller: _waypointCtrl,
-                onTap: () => setState(() => _mapPickTarget = 'waypoint'),
-                onChanged: (v) {
-                  _mapPickTarget = 'waypoint';
-                  _onSearchQueryChanged(v);
-                },
-                decoration: const InputDecoration(
-                  border: OutlineInputBorder(),
-                  isDense: true,
-                  labelText: 'نقطة توقف وسيطة (اختياري)',
-                  prefixIcon: Icon(Icons.add_location, color: Color(0xFF4F46E5), size: 18),
-                ),
-              ),
-            ],
-            const SizedBox(height: 8),
-            Row(
-              children: [
-                Expanded(
-                  child: TextField(
-                    controller: _dropoffCtrl,
-                    onTap: () => setState(() => _mapPickTarget = 'dropoff'),
-                    onChanged: (v) {
-                      setState(() {
-                        _mapPickTarget = 'dropoff';
-                        _usingManualDropoff = false;
-                      });
-                      _onSearchQueryChanged(v);
-                    },
-                    onSubmitted: (_) => _useTypedDropoffAddress(),
-                    decoration: InputDecoration(
-                      border: const OutlineInputBorder(),
-                      isDense: true,
-                      labelText: 'اكتب اسم الوجهة (حتى لو غير موجودة على الخريطة)',
-                      prefixIcon: const Icon(Icons.location_on, color: _primaryRed, size: 18),
-                      suffixIcon: _searchingPlaces
-                          ? const Padding(
-                              padding: EdgeInsets.all(10),
-                              child: SizedBox(width: 14, height: 14, child: CircularProgressIndicator(strokeWidth: 2)),
-                            )
-                          : null,
-                    ),
-                  ),
-                ),
-                if (_dropoffCtrl.text.trim().length >= 2) ...[
-                  const SizedBox(width: 6),
-                  ElevatedButton(
-                    style: ElevatedButton.styleFrom(
-                      backgroundColor: _primaryRed,
-                      foregroundColor: Colors.white,
-                      padding: const EdgeInsets.symmetric(horizontal: 12, vertical: 13),
-                    ),
-                    onPressed: _useTypedDropoffAddress,
-                    child: const Text('اعتماد', style: TextStyle(fontSize: 12, fontWeight: FontWeight.bold)),
-                  ),
-                ],
-              ],
-            ),
-            if (_searchSuggestions.isNotEmpty || (_mapPickTarget == 'dropoff' && _dropoffCtrl.text.trim().length >= 2 && !_usingManualDropoff && _dropoffPoint == null)) ...[
-              const SizedBox(height: 6),
-              Container(
-                decoration: BoxDecoration(
-                  border: Border.all(color: Colors.grey.shade300),
-                  borderRadius: BorderRadius.circular(10),
-                  color: Colors.white,
-                ),
-                child: Column(
-                  children: [
-                    ..._searchSuggestions.take(7).map((s) {
-                      final src = s['source']?.toString() ?? '';
-                      return ListTile(
-                        dense: true,
-                        leading: const Icon(Icons.place_outlined, size: 18, color: _primaryRed),
-                        title: Text(
-                          s['short_name']?.toString() ?? s['display_name']?.toString() ?? '',
-                          maxLines: 1,
-                          overflow: TextOverflow.ellipsis,
-                          style: const TextStyle(fontSize: 12.5, fontWeight: FontWeight.w700),
-                        ),
-                        subtitle: Text(
-                          s['address_line']?.toString() ?? s['display_name']?.toString() ?? '',
-                          maxLines: 1,
-                          overflow: TextOverflow.ellipsis,
-                          style: const TextStyle(fontSize: 10.5, color: Colors.black54),
-                        ),
-                        trailing: src == 'local_landmark' || src == 'otlobha_place'
-                            ? Container(
-                                padding: const EdgeInsets.symmetric(horizontal: 6, vertical: 2),
-                                decoration: BoxDecoration(
-                                  color: src == 'local_landmark' ? const Color(0xFFECFDF5) : const Color(0xFFFFFBEB),
-                                  borderRadius: BorderRadius.circular(6),
-                                ),
-                                child: Text(
-                                  src == 'local_landmark' ? 'معلم محلي' : 'اطلبها',
-                                  style: TextStyle(
-                                    fontSize: 9.5,
-                                    fontWeight: FontWeight.bold,
-                                    color: src == 'local_landmark' ? const Color(0xFF047857) : const Color(0xFFB45309),
-                                  ),
-                                ),
-                              )
-                            : null,
-                        onTap: () => _selectSuggestion(s),
-                      );
-                    }),
-                    if (_mapPickTarget == 'dropoff' && _dropoffCtrl.text.trim().length >= 2)
-                      ListTile(
-                        dense: true,
-                        tileColor: const Color(0xFFFFFBEB),
-                        leading: const Icon(Icons.edit_location_alt, size: 18, color: _primaryRed),
-                        title: Text(
-                          'استخدام العنوان كما كُتب: «${_dropoffCtrl.text.trim()}»',
-                          style: const TextStyle(fontSize: 12, fontWeight: FontWeight.bold, color: _primaryRed),
-                        ),
-                        subtitle: const Text(
-                          'اطلب المشوار مباشرة حتى لو المكان غير موجود على الخريطة',
-                          style: TextStyle(fontSize: 10.5, color: Colors.black54),
-                        ),
-                        onTap: _useTypedDropoffAddress,
-                      ),
-                  ],
-                ),
-              ),
-            ],
+            Row(children: [
+              const Expanded(child: Text('اختيار الوسيلة والأجرة', style: TextStyle(fontWeight: FontWeight.w900, fontSize: 15))),
+              TextButton(onPressed: () => setState(() => _step = 'map'), child: const Text('رجوع للخريطة')),
+            ]),
+            Text('من: ${_pickupCtrl.text}', style: const TextStyle(fontSize: 12, fontWeight: FontWeight.w700)),
+            Text('إلى: ${_dropoffCtrl.text}', style: const TextStyle(fontSize: 12, fontWeight: FontWeight.w700)),
             const SizedBox(height: 12),
-
             if (_estimating)
               const Padding(
                 padding: EdgeInsets.symmetric(vertical: 12),
@@ -1388,7 +1069,7 @@ class _RidesParcelsScreenState extends State<RidesParcelsScreen> {
                   minimumSize: const Size.fromHeight(48),
                 ),
                 onPressed: _showConfirmSheet,
-                child: const Text('مراجعة وتأكيد الرحلة', style: TextStyle(fontWeight: FontWeight.bold)),
+                child: const Text('كمّل: تأكيد المشوار', style: TextStyle(fontWeight: FontWeight.bold)),
               ),
             ] else
               Container(

@@ -26,3 +26,16 @@ assert(app.includes('مشوارك الحالي — اسحب لفوق للتفا�
 assert(preview.includes('مشوارك الحالي #'), 'current trip card');
 
 console.log('rides-map-design: ALL PASS');
+
+// سلاسة صابع واحد + كل حاجة في صفحتها + بلا تبويبات/إحداثيات
+const geo = fs.readFileSync('src/server/geoService.ts', 'utf8');
+assert(web.includes("touchAction: 'none'") && web.includes('inertia: true') && !web.includes('fitBounds'), 'web smooth one finger');
+assert(!web.includes('حجز مشوار فوري') && !web.includes('حجز للسفر (Intercity'), 'web no tabs');
+assert(!app.includes('حجز للسفر') && !app.includes('مشوار فوري'), 'app no tabs');
+assert(web.includes("step === 'vehicle'") && web.includes("step === 'confirm'") && web.includes('كمّل: اختيار الوسيلة'), 'web pages');
+assert(app.includes("_step == 'vehicle'") && app.includes('كمّل: اختيار الوسيلة') && app.includes('_showConfirmSheet'), 'app pages');
+assert(!web.includes('سجل رحلاتي') && !app.includes('سجل رحلاتك الأخيرة'), 'no history pile under map');
+assert(!/موقع \(\$\{/.test(web) && !app.includes('toStringAsFixed(4)'), 'no coordinates label');
+assert(server.includes("app.get('/api/rides/geo/reverse', async") && server.includes("app.get('/api/rides/geo/search', async") && server.includes("app.post('/api/rides/estimate', async"), 'guest geo+estimate');
+assert(geo.includes('nearestLocalLandmark') && geo.includes('قرب ${near'), 'nearest real name');
+console.log('rides-smooth-pages: ALL PASS');
