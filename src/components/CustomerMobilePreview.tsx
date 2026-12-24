@@ -59,10 +59,16 @@ import {
 } from 'lucide-react';
 import { api } from '../lib/api.ts';
 import {
+  currentWebPushEnv,
+  diagnoseWebPushSupport,
   disableWebPush,
   enableWebPush,
   getWebPushState,
+  requestWebPushPermissionAndSubscribe,
+  shouldAutoPromptWebPush,
   syncWebPushSubscription,
+  WEB_PUSH_ASKED_KEY,
+  WebPushError,
   type WebPushState,
 } from '../lib/webPush.ts';
 import { wsUrl } from '../lib/apiBase.ts';
@@ -225,6 +231,8 @@ export const CustomerMobilePreview: React.FC<Props> = ({ lang, onNotify, onRefre
   const [pendingRatings, setPendingRatings] = useState<CaptainRatingRecord[]>([]);
   const [notifications, setNotifications] = useState<NotificationRecord[]>([]);
   const [webPushState, setWebPushState] = useState<WebPushState>('default');
+  const [showWebPushBanner, setShowWebPushBanner] = useState(false);
+  const webPushAutoPromptedRef = React.useRef(false);
 
   const [customerName, setCustomerName] = useState(customerSession?.full_name || '');
   const [customerPhone, setCustomerPhone] = useState(customerSession?.phone || '');
@@ -1732,6 +1740,131 @@ export const CustomerMobilePreview: React.FC<Props> = ({ lang, onNotify, onRefre
     syncWebPushSubscription().then(setWebPushState).catch(() => {});
   }, [customerSession?.id]);
 
+  // أنس: «اول ما يخش الموقع يجيله طلب الاذن مش هو اللي يدور عليها».
+  // On first entry (after the splash settles), ask automatically once.
+  // A refusal/dismissal is remembered and never re-asked on later
+  // entries; the menu button stays for manual enabling. If the browser
+  // would not show the prompt without a tap, a clear banner with an
+  // enable button appears instead of burying it in the menu.
+  useEffect(() => {
+    if (webPushAutoPromptedRef.current) return;
+    webPushAutoPromptedRef.current = true;
+    const timer = window.setTimeout(() => {
+      const support = diagnoseWebPushSupport(currentWebPushEnv());
+      let alreadyAsked = false;
+      try {
+        alreadyAsked = window.localStorage.getItem(WEB_PUSH_ASKED_KEY) === '1';
+      } catch {
+        alreadyAsked = false;
+      }
+      const permission =
+        typeof Notification !== 'undefined' ? Notification.permission : 'unsupported';
+      if (
+        !shouldAutoPromptWebPush({ permission, alreadyAsked, supported: support.supported })
+      ) {
+        return;
+      }
+      const markAsked = () => {
+        try {
+          window.localStorage.setItem(WEB_PUSH_ASKED_KEY, '1');
+        } catch {
+          // Private mode: the banner dismissal still covers this visit.
+        }
+      };
+      requestWebPushPermissionAndSubscribe()
+        .then((result) => {
+          markAsked();
+          if (result === 'granted') {
+            if (customerSession) {
+              syncWebPushSubscription().then(setWebPushState).catch(() => {});
+              onNotify('تم تفعيل الإشعارات، هتوصلك حتى والموقع مقفول');
+            } else {
+              setWebPushState('enabled');
+              onNotify('تم تفعيل الإشعارات، سجل دخولك عشان توصلك إشعارات طلباتك');
+            }
+          } else if (result === 'denied') {
+            setWebPushState('denied');
+          } else {
+            // Browser would not show the prompt without a tap (or it was
+            // closed): one clear banner this visit, never again after.
+            setShowWebPushBanner(true);
+          }
+        })
+        .catch((err) => {
+          markAsked();
+          if (err instanceof WebPushError && err.reason === 'server-failed') {
+            // Permission may already be granted; offer the tap banner so
+            // the customer can finish subscribing with one press.
+            setShowWebPushBanner(true);
+          }
+        });
+    }, 1600);
+    return () => window.clearTimeout(timer);
+    // eslint-disable-next-line react-hooks/exhaustive-deps
+  }, []);
+
+  const dismissWebPushBanner = () => {
+    setShowWebPushBanner(false);
+    try {
+      window.localStorage.setItem(WEB_PUSH_ASKED_KEY, '1');
+    } catch {
+      // ignore
+    }
+  };
+
+  const enableWebPushFromBanner = () => {
+    // Permission request runs first inside this click gesture.
+    requestWebPushPermissionAndSubscribe()
+      .then((result) => {
+        dismissWebPushBanner();
+        if (result === 'granted') {
+          if (customerSession) {
+            syncWebPushSubscription().then(setWebPushState).catch(() => {});
+            onNotify('تم تفعيل الإشعارات، هتوصلك حتى والموقع مقفول');
+          } else {
+            setWebPushState('enabled');
+            onNotify('تم تفعيل الإشعارات، سجل دخولك عشان توصلك إشعارات طلباتك');
+          }
+        } else if (result === 'denied') {
+          setWebPushState('denied');
+          onNotify('لم يتم منح إذن الإشعارات');
+        }
+      })
+      .catch((err) =>
+        onNotify(err instanceof WebPushError ? err.message : 'تعذر تفعيل الإشعارات، جرّب تاني')
+      );
+  };
+
+  const webPushBanner = showWebPushBanner ? (
+    <div
+      className="fixed inset-x-3 bottom-24 z-[80] rounded-2xl bg-slate-900 text-white shadow-2xl p-4 flex items-center gap-3"
+      role="dialog"
+      aria-label="تفعيل الإشعارات"
+    >
+      <span className="shrink-0 w-10 h-10 rounded-xl bg-[#A92224] flex items-center justify-center">
+        <Bell className="w-5 h-5" />
+      </span>
+      <p className="flex-1 text-xs font-bold leading-5">
+        فعّل إشعارات اطلبها عشان توصلك حالة طلبك حتى والموقع مقفول
+      </p>
+      <button
+        type="button"
+        onClick={enableWebPushFromBanner}
+        className="shrink-0 rounded-xl bg-[#F5B301] text-slate-900 px-4 py-2.5 text-xs font-black"
+      >
+        تفعيل الإشعارات
+      </button>
+      <button
+        type="button"
+        onClick={dismissWebPushBanner}
+        aria-label="مش دلوقتي"
+        className="shrink-0 rounded-xl bg-white/10 px-3 py-2.5 text-xs font-bold"
+      >
+        مش دلوقتي
+      </button>
+    </div>
+  ) : null;
+
   useEffect(() => {
     const openDeepLink = (deepLink: string) => {
       if (!deepLink) return;
@@ -2598,6 +2731,7 @@ export const CustomerMobilePreview: React.FC<Props> = ({ lang, onNotify, onRefre
     return (
       <>
         <OtlobhaSplashScreen />
+        {webPushBanner}
         <CustomerAuthPortal
           lang={lang}
           openedFromGuest={isGuest}
@@ -2678,6 +2812,7 @@ export const CustomerMobilePreview: React.FC<Props> = ({ lang, onNotify, onRefre
   return (
     <div className="flex flex-col min-h-[calc(100vh-140px)]">
       <OtlobhaSplashScreen />
+      {webPushBanner}
       {/* Main Scrollable Content Area */}
       <div className="flex-1 space-y-5 pb-32">
         {customerSession && customerSession.is_email_verified === false && (
@@ -3294,17 +3429,20 @@ export const CustomerMobilePreview: React.FC<Props> = ({ lang, onNotify, onRefre
                           ? 'إيقاف إشعارات المتصفح'
                           : webPushState === 'denied'
                             ? 'الإشعارات مرفوضة من المتصفح'
-                            : webPushState === 'unsupported'
-                              ? 'المتصفح لا يدعم الإشعارات'
-                              : 'تفعيل إشعارات المتصفح',
+                            : 'تفعيل إشعارات المتصفح',
                       icon: Bell,
                       action: () => {
-                        if (webPushState === 'unsupported') { onNotify('المتصفح لا يدعم الإشعارات'); return; }
+                        // Guests can grant permission and subscribe in
+                        // the browser; linking to the account happens
+                        // on sign-in.
+                        if (!customerSession && webPushState !== 'enabled') {
+                          enableWebPushFromBanner();
+                          return;
+                        }
                         if (webPushState === 'denied') {
                           onNotify('الإشعارات مرفوضة من إعدادات المتصفح، فعّلها من هناك الأول');
                           return;
                         }
-                        if (requireCustomerAccount('لتفعيل الإشعارات', 'to enable notifications')) return;
                         if (webPushState === 'enabled') {
                           disableWebPush()
                             .then((state) => {
@@ -3322,10 +3460,17 @@ export const CustomerMobilePreview: React.FC<Props> = ({ lang, onNotify, onRefre
                                 ? 'تم تفعيل الإشعارات، هتوصلك حتى والموقع مقفول'
                                 : state === 'denied'
                                   ? 'لم يتم منح إذن الإشعارات'
-                                  : 'تعذر تفعيل الإشعارات'
+                                  : diagnoseWebPushSupport(currentWebPushEnv()).messageAr ||
+                                    'تعذر تفعيل الإشعارات'
                             );
                           })
-                          .catch(() => onNotify('تعذر تفعيل الإشعارات، جرّب تاني'));
+                          .catch((err) =>
+                            onNotify(
+                              err instanceof WebPushError
+                                ? err.message
+                                : 'تعذر تفعيل الإشعارات، جرّب تاني'
+                            )
+                          );
                       },
                     },
                     ...(webPushState === 'enabled'
