@@ -239,8 +239,11 @@ export default function App() {
         return;
       }
       setPortalMode('customer');
-      if (path !== '/' || search !== '' || hash !== '') {
-        window.history.replaceState({}, '', '/');
+      // Keep ?notify=<deepLink> from a Web Push tap; the customer view
+      // reads it, opens the exact page, and clears it.
+      const isNotifyDeepLink = new URLSearchParams(search).has('notify');
+      if (path !== '/' || (search !== '' && !isNotifyDeepLink) || hash !== '') {
+        window.history.replaceState({}, '', isNotifyDeepLink ? `/${search}` : '/');
       }
     };
     syncLocation();

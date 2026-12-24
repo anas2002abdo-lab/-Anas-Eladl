@@ -58,6 +58,13 @@ import {
   XCircle,
 } from 'lucide-react';
 import { api } from '../lib/api.ts';
+import {
+  disableWebPush,
+  enableWebPush,
+  getWebPushState,
+  syncWebPushSubscription,
+  type WebPushState,
+} from '../lib/webPush.ts';
 import { wsUrl } from '../lib/apiBase.ts';
 import { AccountDeletionModal } from './AccountDeletionModal.tsx';
 import {
@@ -217,6 +224,7 @@ export const CustomerMobilePreview: React.FC<Props> = ({ lang, onNotify, onRefre
   const [ratings, setRatings] = useState<CaptainRatingRecord[]>([]);
   const [pendingRatings, setPendingRatings] = useState<CaptainRatingRecord[]>([]);
   const [notifications, setNotifications] = useState<NotificationRecord[]>([]);
+  const [webPushState, setWebPushState] = useState<WebPushState>('default');
 
   const [customerName, setCustomerName] = useState(customerSession?.full_name || '');
   const [customerPhone, setCustomerPhone] = useState(customerSession?.phone || '');
@@ -929,13 +937,8 @@ export const CustomerMobilePreview: React.FC<Props> = ({ lang, onNotify, onRefre
               })
               .catch(() => {});
             loadBootstrap(true).catch(() => {});
-            if (document.hidden && 'Notification' in window && Notification.permission === 'granted' &&
-                (payload.type === 'chat:message' || payload.type === 'order:status')) {
-              navigator.serviceWorker?.ready.then((reg) => reg.showNotification('اطلبها', {
-                body: payload.type === 'chat:message' ? 'عندك رسالة جديدة في شات الطلب' : 'حالة طلبك اتحدثت',
-                icon: '/pwa-192x192.png',
-              })).catch(() => {});
-            }
+            // Browser notifications come from real Web Push now; a local
+            // showNotification here would duplicate every chat/status push.
           } else if (payload.type === 'trip:accepted' && payload.trip) {
             const acceptedTrip = payload.trip as TripRecord;
             loadBootstrap(true).catch(() => {});
@@ -1717,6 +1720,46 @@ export const CustomerMobilePreview: React.FC<Props> = ({ lang, onNotify, onRefre
       await Promise.all(unreadIds.map((id) => api.markNotificationRead(id).catch(() => {})));
     }
   };
+
+  // Web Push: keep the browser subscription registered under the
+  // currently signed-in customer (covers account switching), and open the
+  // exact page when a push notification is tapped.
+  useEffect(() => {
+    if (!customerSession) {
+      getWebPushState().then(setWebPushState).catch(() => {});
+      return;
+    }
+    syncWebPushSubscription().then(setWebPushState).catch(() => {});
+  }, [customerSession?.id]);
+
+  useEffect(() => {
+    const openDeepLink = (deepLink: string) => {
+      if (!deepLink) return;
+      handleNotificationClick({
+        id: '',
+        deep_link: deepLink,
+        is_read: true,
+      } as NotificationRecord);
+    };
+    try {
+      const notify = new URLSearchParams(window.location.search).get('notify');
+      if (notify) {
+        window.history.replaceState({}, '', '/');
+        openDeepLink(notify);
+      }
+    } catch {
+      // ignore malformed deep links
+    }
+    if (!('serviceWorker' in navigator)) return;
+    const onSwMessage = (event: MessageEvent) => {
+      if (event.data?.type === 'otlobha:notification-click') {
+        openDeepLink(String(event.data.deepLink || ''));
+      }
+    };
+    navigator.serviceWorker.addEventListener('message', onSwMessage);
+    return () => navigator.serviceWorker.removeEventListener('message', onSwMessage);
+    // eslint-disable-next-line react-hooks/exhaustive-deps
+  }, []);
 
   const openInboxDrawer = () => {
     const opening = !showInbox;
@@ -3245,12 +3288,63 @@ export const CustomerMobilePreview: React.FC<Props> = ({ lang, onNotify, onRefre
                     { label: 'العروض والكوبونات', icon: TicketPercent, action: () => setTab('offers') },
                     { label: 'المتاجر المفضلة والمتابعة', icon: Heart, action: () => customerSession ? setShowFollowedStores(true) : openAuthFromGuest() },
                     { label: 'سياسة الخصوصية وحماية البيانات', icon: ShieldCheck, action: () => setShowPrivacyPolicy(true) },
-                    { label: 'تفعيل إشعارات المتصفح', icon: Bell, action: () => {
-                      if (!('Notification' in window)) { onNotify('المتصفح لا يدعم الإشعارات'); return; }
-                      Notification.requestPermission().then((perm) => {
-                        onNotify(perm === 'granted' ? 'تم تفعيل إشعارات المتصفح' : 'لم يتم منح إذن الإشعارات');
-                      }).catch(() => onNotify('تعذر طلب إذن الإشعارات'));
-                    } },
+                    {
+                      label:
+                        webPushState === 'enabled'
+                          ? 'إيقاف إشعارات المتصفح'
+                          : webPushState === 'denied'
+                            ? 'الإشعارات مرفوضة من المتصفح'
+                            : webPushState === 'unsupported'
+                              ? 'المتصفح لا يدعم الإشعارات'
+                              : 'تفعيل إشعارات المتصفح',
+                      icon: Bell,
+                      action: () => {
+                        if (webPushState === 'unsupported') { onNotify('المتصفح لا يدعم الإشعارات'); return; }
+                        if (webPushState === 'denied') {
+                          onNotify('الإشعارات مرفوضة من إعدادات المتصفح، فعّلها من هناك الأول');
+                          return;
+                        }
+                        if (requireCustomerAccount('لتفعيل الإشعارات', 'to enable notifications')) return;
+                        if (webPushState === 'enabled') {
+                          disableWebPush()
+                            .then((state) => {
+                              setWebPushState(state);
+                              onNotify('تم إيقاف إشعارات المتصفح');
+                            })
+                            .catch(() => onNotify('تعذر إيقاف الإشعارات'));
+                          return;
+                        }
+                        enableWebPush()
+                          .then((state) => {
+                            setWebPushState(state);
+                            onNotify(
+                              state === 'enabled'
+                                ? 'تم تفعيل الإشعارات، هتوصلك حتى والموقع مقفول'
+                                : state === 'denied'
+                                  ? 'لم يتم منح إذن الإشعارات'
+                                  : 'تعذر تفعيل الإشعارات'
+                            );
+                          })
+                          .catch(() => onNotify('تعذر تفعيل الإشعارات، جرّب تاني'));
+                      },
+                    },
+                    ...(webPushState === 'enabled'
+                      ? [{
+                          label: 'إرسال إشعار تجريبي',
+                          icon: Bell,
+                          action: () => {
+                            api.sendWebPushTest()
+                              .then((res) =>
+                                onNotify(
+                                  res.web_push && res.web_push.sent_count > 0
+                                    ? 'اتبعت الإشعار التجريبي، اقفل الموقع واستناه'
+                                    : 'مفيش اشتراك إشعارات واصل للسيرفر لسه'
+                                )
+                              )
+                              .catch(() => onNotify('تعذر إرسال الإشعار التجريبي'));
+                          },
+                        }]
+                      : []),
                   ].map((item) => {
                     const Icon = item.icon;
                     return (

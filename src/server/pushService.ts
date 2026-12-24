@@ -12,6 +12,7 @@ import { getAuth } from 'firebase-admin/auth';
 import { getMessaging } from 'firebase-admin/messaging';
 import { getStorage } from 'firebase-admin/storage';
 import { db, uid } from './db.ts';
+import { sendWebPushToAudience, type WebPushDeliverySummary } from './webPush.ts';
 import {
   isCaptainCompatibleWithService,
   type VehicleServiceKey,
@@ -714,7 +715,7 @@ export function getActiveTokensForAudience(params: {
          WHERE is_active = 1 AND user_id = ? AND user_role IN (${placeholders})`
       )
       .all(recipientId, ...roles) as Array<{ fcm_token: string }>;
-    return rows.map((r) => r.fcm_token);
+    return rows.map((r) => r.fcm_token).filter((t) => !t.startsWith('webpush:'));
   }
 
   const tokens = new Set<string>();
@@ -821,7 +822,7 @@ export function getActiveTokensForAudience(params: {
     for (const r of rows) tokens.add(r.fcm_token);
   }
 
-  return Array.from(tokens);
+  return Array.from(tokens).filter((t) => !t.startsWith('webpush:'));
 }
 
 const INVALID_TOKEN_CODES = new Set([
@@ -1236,6 +1237,7 @@ export async function createAndSendNotification(params: {
   fcm_topic: string;
   audience_count: number;
   fcm_delivery: PushDeliverySummary;
+  web_push_delivery?: WebPushDeliverySummary;
 }> {
   const id = uid('ntf');
   const appTarget = String(params.targetApp || 'customer');
@@ -1493,8 +1495,23 @@ export async function createAndSendNotification(params: {
       : null;
 
   // Dispatch direct device tokens AND operational wake-up topics concurrently to avoid sequential latency.
-  const [tokensResult, eagerTargetedRes, eagerBroadcastRes] = await Promise.all([
+  const [tokensResult, webPushResult, eagerTargetedRes, eagerBroadcastRes] = await Promise.all([
     sendPushToTokens(tokens, pushPayload),
+    // Real Web Push to the customer website (أنس 2026-12-24): same
+    // audience as the inbox row, deep link opens the exact page.
+    sendWebPushToAudience({
+      targetApp: appTarget,
+      recipientId: params.recipientId,
+      targetZone: zoneTarget,
+      title: titleClean,
+      body: bodyClean,
+      deepLink,
+      notificationId: id,
+      category,
+    }).catch((err) => {
+      console.warn('[WebPush] send failed:', err instanceof Error ? err.message : err);
+      return undefined;
+    }),
     eagerTargetedRecipientTopic ? sendPushToTopic(eagerTargetedRecipientTopic, pushPayload) : Promise.resolve(null),
     eagerBroadcastTopic ? sendPushToTopic(eagerBroadcastTopic, pushPayload) : Promise.resolve(null),
   ]);
@@ -1577,6 +1594,7 @@ export async function createAndSendNotification(params: {
     fcm_topic: fcmTopic,
     audience_count: audienceCount,
     fcm_delivery: fcmDelivery,
+    web_push_delivery: webPushResult,
   };
 }
 

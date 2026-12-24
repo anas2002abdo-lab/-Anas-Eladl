@@ -5,6 +5,12 @@ import type { PgColumn, PgTable } from 'drizzle-orm/pg-core';
 import { isCloudSqlConfigured, pgDb } from '../db/index.ts';
 import * as schema from '../db/schema.ts';
 import { hydratePersistedAuthSecrets } from './auth.ts';
+import {
+  decryptVapidPrivateKey,
+  encryptVapidPrivateKey,
+  generateWebPushVapidKeys,
+  hydrateWebPushVapidKeys,
+} from './webPush.ts';
 
 export class CloudSqlUnavailableError extends Error {
   readonly statusCode = 503;
@@ -159,6 +165,8 @@ const DATA_VERSION_META_KEY = 'data_version';
 const BACKFILLED_TABLES_META_KEY = 'backfilled_tables_v2';
 const JWT_ACCESS_SECRET_META_KEY = 'jwt_access_secret_v1';
 const JWT_REFRESH_SECRET_META_KEY = 'jwt_refresh_secret_v1';
+const WEB_PUSH_VAPID_PUBLIC_META_KEY = 'web_push_vapid_public_v1';
+const WEB_PUSH_VAPID_PRIVATE_META_KEY = 'web_push_vapid_private_v1';
 const UPSERT_CHUNK_SIZE = 150;
 const MEDIA_UPSERT_CHUNK_SIZE = 5;
 const MEDIA_TABLE_NAMES = new Set(['merchant_branding_media', 'service_provider_media', 'cargo_move_media']);
@@ -969,6 +977,73 @@ export async function ensureHydratedFromCloudSql(
             accessSecret: persistedAccess,
             refreshSecret: persistedRefresh,
           });
+
+          // Web Push VAPID keys (أنس 2026-12-24): generated once, kept in
+          // the existing cloud_sql_meta table (private key AES-GCM
+          // encrypted with a key derived from the JWT access secret), so
+          // browser subscriptions survive restarts with no secret step
+          // for أنس and no new Cloud SQL table / CREATE TABLE.
+          try {
+            const vapidRows = await withPgRetry('loadWebPushVapidKeys', () =>
+              pgDb
+                .select()
+                .from(schema.cloudSqlMeta)
+                .where(
+                  inArray(schema.cloudSqlMeta.key, [
+                    WEB_PUSH_VAPID_PUBLIC_META_KEY,
+                    WEB_PUSH_VAPID_PRIVATE_META_KEY,
+                  ])
+                )
+            );
+            let vapidPublic =
+              vapidRows.find((r) => r.key === WEB_PUSH_VAPID_PUBLIC_META_KEY)?.value?.trim() || '';
+            let vapidPrivateStored =
+              vapidRows.find((r) => r.key === WEB_PUSH_VAPID_PRIVATE_META_KEY)?.value?.trim() || '';
+            if (!vapidPublic || !vapidPrivateStored) {
+              const generated = generateWebPushVapidKeys();
+              await withPgRetry('seedWebPushVapidKeys', async () => {
+                await pgDb
+                  .insert(schema.cloudSqlMeta)
+                  .values([
+                    { key: WEB_PUSH_VAPID_PUBLIC_META_KEY, value: generated.publicKey, updated_at: new Date() },
+                    {
+                      key: WEB_PUSH_VAPID_PRIVATE_META_KEY,
+                      value: encryptVapidPrivateKey(generated.privateKey, persistedAccess),
+                      updated_at: new Date(),
+                    },
+                  ])
+                  .onConflictDoNothing();
+              });
+              const verified = await withPgRetry('verifyWebPushVapidKeys', () =>
+                pgDb
+                  .select()
+                  .from(schema.cloudSqlMeta)
+                  .where(
+                    inArray(schema.cloudSqlMeta.key, [
+                      WEB_PUSH_VAPID_PUBLIC_META_KEY,
+                      WEB_PUSH_VAPID_PRIVATE_META_KEY,
+                    ])
+                  )
+              );
+              vapidPublic =
+                verified.find((r) => r.key === WEB_PUSH_VAPID_PUBLIC_META_KEY)?.value?.trim() ||
+                generated.publicKey;
+              vapidPrivateStored =
+                verified.find((r) => r.key === WEB_PUSH_VAPID_PRIVATE_META_KEY)?.value?.trim() ||
+                encryptVapidPrivateKey(generated.privateKey, persistedAccess);
+            }
+            const vapidPrivate = decryptVapidPrivateKey(vapidPrivateStored, persistedAccess);
+            if (vapidPublic && vapidPrivate) {
+              hydrateWebPushVapidKeys({ publicKey: vapidPublic, privateKey: vapidPrivate });
+            } else {
+              console.warn('[CloudSQL] Web Push VAPID keys present but could not be decrypted; web push stays unconfigured');
+            }
+          } catch (vapidErr) {
+            console.warn(
+              '[CloudSQL] Web Push VAPID hydration skipped:',
+              vapidErr instanceof Error ? vapidErr.message : vapidErr
+            );
+          }
         } catch (secretErr) {
           console.warn(
             '[CloudSQL] Auth secret hydration skipped:',
