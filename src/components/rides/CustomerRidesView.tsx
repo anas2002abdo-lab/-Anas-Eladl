@@ -24,7 +24,6 @@ import {
 } from 'lucide-react';
 import { api } from '../../lib/api.ts';
 import { wsUrl as buildWsUrl } from '../../lib/apiBase.ts';
-import { CustomerTravelBookingView } from './CustomerTravelBookingView.tsx';
 
 interface Props {
   customerName: string;
@@ -91,7 +90,6 @@ export function CustomerRidesView({ customerName, customerPhone, selectedZoneId,
   const [sheetExpanded, setSheetExpanded] = useState(false);
   const sheetDragRef = useRef<number | null>(null);
   const [paymentMethod, setPaymentMethod] = useState<'cash' | 'online'>('cash');
-  const [reviewOpen, setReviewOpen] = useState(false);
   const [submitting, setSubmitting] = useState(false);
 
   // Live Active Ride & History
@@ -100,7 +98,7 @@ export function CustomerRidesView({ customerName, customerPhone, selectedZoneId,
   const [liveDriverPos, setLiveDriverPos] = useState<{ lat: number; lng: number; eta?: number; dist?: number } | null>(null);
 
   // Tab navigation between instant rides and intercity travel bookings
-  const [rideTab, setRideTab] = useState<'instant' | 'travel'>(initialTab);
+  const [step, setStep] = useState<'map' | 'vehicle' | 'confirm'>('map');
   const [disputeCategory, setDisputeCategory] = useState('safety');
 
   // Rating & Dispute
@@ -199,7 +197,18 @@ export function CustomerRidesView({ customerName, customerPhone, selectedZoneId,
     const map = L.map(mapContainerRef.current, {
       center: [pickup.lat, pickup.lng],
       zoom: 14,
-      attributionControl: true,
+      attributionControl: false,
+      zoomControl: false,
+      dragging: true,
+      inertia: true,
+      inertiaDeceleration: 2600,
+      easeLinearity: 0.22,
+      touchZoom: true,
+      scrollWheelZoom: false,
+      doubleClickZoom: false,
+      tapTolerance: 18,
+      bounceAtZoomLimits: false,
+      worldCopyJump: false,
     });
     L.tileLayer(mapConfig.tile_url || 'https://tile.openstreetmap.org/{z}/{x}/{y}.png', {
       maxZoom: 19,
@@ -226,7 +235,7 @@ export function CustomerRidesView({ customerName, customerPhone, selectedZoneId,
       if (activeTrip) return;
       const lat = Number(e.latlng.lat.toFixed(6));
       const lng = Number(e.latlng.lng.toFixed(6));
-      let label = `موقع (${lat.toFixed(4)}, ${lng.toFixed(4)})`;
+      let label = 'جاري تحديد اسم المكان…';
       try {
         const rev = await api.reverseGeocodeRide(lat, lng);
         if (rev?.short_name) label = rev.short_name;
@@ -250,7 +259,7 @@ export function CustomerRidesView({ customerName, customerPhone, selectedZoneId,
       const c = map.getCenter();
       const lat = Number(c.lat.toFixed(6));
       const lng = Number(c.lng.toFixed(6));
-      const fallback = `موقع (${lat.toFixed(4)}, ${lng.toFixed(4)})`;
+      const fallback = 'جاري تحديد اسم المكان…';
       if (pickMode === 'pickup') setPickup({ lat, lng, address: fallback });
       else setDropoff({ lat, lng, address: fallback });
       clearTimeout(dragTimer);
@@ -264,11 +273,9 @@ export function CustomerRidesView({ customerName, customerPhone, selectedZoneId,
         } catch { /* يبقى الاسم الاحتياطي */ }
       }, 250);
     };
-    map.on('click', onClick);
     map.on('dragend', onDragEnd);
     return () => {
       clearTimeout(dragTimer);
-      map.off('click', onClick);
       map.off('dragend', onDragEnd);
     };
   }, [pickMode, activeTrip]);
@@ -295,7 +302,7 @@ export function CustomerRidesView({ customerName, customerPhone, selectedZoneId,
         html: '<div style="transform:translate(-50%,-100%);background:#059669;color:#fff;padding:3px 9px;border-radius:999px;font-size:11px;font-weight:800;border:2px solid #fff;box-shadow:0 3px 10px rgba(0,0,0,0.3);white-space:nowrap;">انطلاق</div>',
         iconSize: [0, 0],
       });
-      L.marker([pLat, pLng], { icon: pin }).addTo(layer);
+      L.marker([pLat, pLng], { icon: pin, interactive: false, keyboard: false }).addTo(layer);
     }
 
     if (!activeTrip && waypoint) {
@@ -305,7 +312,7 @@ export function CustomerRidesView({ customerName, customerPhone, selectedZoneId,
         html: '<div style="transform:translate(-50%,-100%);background:#2563EB;color:#fff;padding:3px 9px;border-radius:999px;font-size:11px;font-weight:800;border:2px solid #fff;white-space:nowrap;">توقف وسيط</div>',
         iconSize: [0, 0],
       });
-      L.marker([waypoint.lat, waypoint.lng], { icon: pin }).addTo(layer);
+      L.marker([waypoint.lat, waypoint.lng], { icon: pin, interactive: false, keyboard: false }).addTo(layer);
     }
 
     if (Number.isFinite(dLat) && Number.isFinite(dLng)) {
@@ -315,14 +322,14 @@ export function CustomerRidesView({ customerName, customerPhone, selectedZoneId,
         html: '<div style="transform:translate(-50%,-100%);background:#A92224;color:#fff;padding:3px 9px;border-radius:999px;font-size:11px;font-weight:800;border:2px solid #fff;box-shadow:0 3px 10px rgba(0,0,0,0.3);white-space:nowrap;">الوجهة</div>',
         iconSize: [0, 0],
       });
-      L.marker([dLat, dLng], { icon: pin }).addTo(layer);
+      L.marker([dLat, dLng], { icon: pin, interactive: false, keyboard: false }).addTo(layer);
     }
 
     const routePts: Array<[number, number]> = activeTrip
       ? activeTrip.route_points || []
       : selectedOption?.route_points || [];
     if (routePts.length > 1) {
-      L.polyline(routePts, { color: '#A92224', weight: 4.5, opacity: 0.9 }).addTo(layer);
+      L.polyline(routePts, { color: '#A92224', weight: 4.5, opacity: 0.9, interactive: false }).addTo(layer);
     }
 
     if (activeTrip && liveDriverPos && Number.isFinite(liveDriverPos.lat)) {
@@ -332,18 +339,10 @@ export function CustomerRidesView({ customerName, customerPhone, selectedZoneId,
         html: '<div style="transform:translate(-50%,-100%);background:#0F172A;color:#F5A623;padding:4px 10px;border-radius:999px;font-size:11px;font-weight:900;border:2px solid #F5A623;box-shadow:0 4px 12px rgba(0,0,0,0.4);white-space:nowrap;">الكابتن الآن</div>',
         iconSize: [0, 0],
       });
-      L.marker([liveDriverPos.lat, liveDriverPos.lng], { icon: capIcon }).addTo(layer);
+      L.marker([liveDriverPos.lat, liveDriverPos.lng], { icon: capIcon, interactive: false, keyboard: false }).addTo(layer);
     }
 
-    if (bounds.length > 1) {
-      try {
-        map.fitBounds(bounds, { padding: [40, 40], maxZoom: 15 });
-      } catch {
-        // ignore
-      }
-    } else if (bounds.length === 1) {
-      map.setView(bounds[0], 15);
-    }
+    // لا نعيد ضبط حدود الخريطة مع كل تحريك حتى لا تحارب إصبع العميل
   }, [pickup, dropoff, waypoint, selectedOption, activeTrip, liveDriverPos]);
 
   // 4. Auto-estimate real OSRM road route & fares (or manual typed address min-fare) whenever pickup/dropoff/waypoint changes
@@ -372,7 +371,7 @@ export function CustomerRidesView({ customerName, customerPhone, selectedZoneId,
         }
       })
       .catch((err) => {
-        if (!cancelled) notify(err instanceof Error ? err.message : 'تعذر حساب المسار والتسعيرة');
+        if (!cancelled) setEstimateOptions([]);
       })
       .finally(() => {
         if (!cancelled) setEstimating(false);
@@ -477,7 +476,6 @@ export function CustomerRidesView({ customerName, customerPhone, selectedZoneId,
         customer_name: customerName,
         customer_phone: customerPhone,
       });
-      setReviewOpen(false);
       setActiveTrip(res.trip);
       notify('تم إرسال طلب الرحلة وجاري البحث عن أقرب سائق معتمد');
       await loadMyRides();
@@ -535,36 +533,9 @@ export function CustomerRidesView({ customerName, customerPhone, selectedZoneId,
 
   return (
     <div className="space-y-4">
-      {/* Top Navigation Bar / Tabs */}
-      <div className="bg-white rounded-2xl p-2 shadow-sm border border-slate-200 flex items-center justify-center gap-2">
-        <button
-          type="button"
-          onClick={() => setRideTab('instant')}
-          className={`flex-1 py-2.5 px-4 rounded-xl text-xs font-bold transition flex items-center justify-center gap-2 ${
-            rideTab === 'instant' ? 'bg-[#A92224] text-white shadow-sm' : 'text-slate-600 hover:bg-slate-50'
-          }`}
-        >
-          <Car className="w-4 h-4" />
-          حجز مشوار فوري (City Rides)
-        </button>
-        {travelEnabled && <button
-          type="button"
-          onClick={() => setRideTab('travel')}
-          className={`flex-1 py-2.5 px-4 rounded-xl text-xs font-bold transition flex items-center justify-center gap-2 ${
-            rideTab === 'travel' ? 'bg-[#A92224] text-white shadow-sm' : 'text-slate-600 hover:bg-slate-50'
-          }`}
-        >
-          <Calendar className="w-4 h-4" />
-          حجز للسفر (Intercity Travel)
-        </button>}
-      </div>
-
-      {rideTab === 'travel' && travelEnabled ? (
-        <CustomerTravelBookingView notify={notify} />
-      ) : <div className="space-y-3">
           {/* Interactive Full-Width OpenStreetMap */}
-          <div className="relative rounded-2xl overflow-hidden border border-slate-200 shadow-sm bg-slate-100">
-        <div ref={mapContainerRef} className="w-full h-[calc(100dvh-190px)] min-h-[520px] z-0" />
+          {(step === 'map' || activeTrip) && <div className="relative rounded-2xl overflow-hidden border border-slate-200 shadow-sm bg-slate-100" style={{ touchAction: 'none', overscrollBehavior: 'contain' }}>
+        <div ref={mapContainerRef} className="w-full h-[calc(100dvh-120px)] min-h-[520px] z-0 [&_.leaflet-container]:touch-none" style={{ touchAction: 'none' }} />
         {/* Floating GPS & Pick Target Controls */}
         {!activeTrip && (
           <div className="absolute top-3 right-3 z-[400] flex flex-col gap-1.5">
@@ -634,13 +605,32 @@ export function CustomerRidesView({ customerName, customerPhone, selectedZoneId,
             <div className="w-3 h-3 rounded-full bg-[#F5A623] border-2 border-white shadow" />
           </div>
         )}
+        {!activeTrip && (searchingPlaces || suggestions.length > 0) && (
+          <div className="absolute bottom-24 inset-x-3 z-[401] rounded-2xl border border-slate-200 bg-white divide-y divide-slate-100 max-h-56 overflow-y-auto shadow-xl">
+            {searchingPlaces && <div className="p-3 text-xs font-bold text-slate-500">جاري البحث في أماكن المنزلة…</div>}
+            {suggestions.map((sug) => (
+              <button key={sug.place_id} type="button" onClick={() => handleSelectSuggestion(sug)} className="w-full text-right p-3 hover:bg-slate-50 cursor-pointer">
+                <div className="text-xs font-black text-slate-900">{sug.short_name}</div>
+                <div className="text-[10px] text-slate-500 truncate">{sug.address_line}</div>
+              </button>
+            ))}
+          </div>
+        )}
+        {!activeTrip && (
+          <div className="absolute bottom-9 inset-x-3 z-[401]">
+            <button type="button" disabled={!dropoff || estimating} onClick={() => setStep('vehicle')}
+              className="w-full py-3.5 rounded-2xl bg-[#A92224] disabled:bg-slate-300 text-white font-black text-sm shadow-xl cursor-pointer">
+              {estimating ? 'جاري حساب الأجرة…' : dropoff ? 'كمّل: اختيار الوسيلة' : 'حدد رايح فين الأول'}
+            </button>
+          </div>
+        )}
         <div className="absolute bottom-0 inset-x-0 z-[400] bg-slate-900/90 text-white text-center text-[11px] font-black py-2">
           {activeTrip ? 'مشوارك الحالي — الكابتن ظاهر على الخريطة' : 'حرّك الخريطة لو نقطة الانطلاق مش مكانك'}
         </div>
         <div className="absolute bottom-9 left-2 z-[400] bg-white/90 px-2 py-0.5 rounded text-[10px] font-bold text-slate-600">
           © OpenStreetMap contributors
         </div>
-      </div>
+      </div>}
 
       {/* ACTIVE RIDE LIVE TRACKING CARD */}
       {activeTrip ? (
@@ -772,157 +762,16 @@ export function CustomerRidesView({ customerName, customerPhone, selectedZoneId,
             )}
           </div>
         </div>
-      ) : (
-        /* BOOKING FLOW: PICKUP / DESTINATION SEARCH + VEHICLE SELECTION */
+      ) : step === 'vehicle' ? (
         <div className="bg-white rounded-2xl border border-slate-200 p-4 space-y-3 shadow-sm">
-          {/* Address inputs + Nominatim search */}
-          <div className="space-y-2">
-            <div className="flex items-center gap-2">
-              <span className="w-2.5 h-2.5 rounded-full bg-emerald-600 shrink-0" />
-              <input
-                value={searchTarget === 'pickup' && searchQuery ? searchQuery : pickup.address}
-                onFocus={() => {
-                  setSearchTarget('pickup');
-                  setPickMode('pickup');
-                }}
-                onChange={(e) => {
-                  setSearchTarget('pickup');
-                  setSearchQuery(e.target.value);
-                  setPickup({ ...pickup, address: e.target.value });
-                }}
-                placeholder="موقع الانطلاق (ابحث أو اضغط الخريطة)"
-                className="flex-1 px-3 py-2 text-xs rounded-xl border border-slate-300 font-bold"
-              />
-            </div>
-
-            {showWaypoint && (
-              <div className="flex items-center gap-2">
-                <span className="w-2.5 h-2.5 rounded-full bg-blue-600 shrink-0" />
-                <input
-                  value={searchTarget === 'waypoint' && searchQuery ? searchQuery : waypoint?.address || ''}
-                  onFocus={() => {
-                    setSearchTarget('waypoint');
-                    setPickMode('waypoint');
-                  }}
-                  onChange={(e) => {
-                    setSearchTarget('waypoint');
-                    setSearchQuery(e.target.value);
-                  }}
-                  placeholder="وجهة وسيطة اختيارية..."
-                  className="flex-1 px-3 py-2 text-xs rounded-xl border border-blue-300"
-                />
-                <button
-                  type="button"
-                  onClick={() => {
-                    setShowWaypoint(false);
-                    setWaypoint(null);
-                  }}
-                  className="p-1.5 text-slate-400 hover:text-rose-600 cursor-pointer"
-                >
-                  <X className="w-4 h-4" />
-                </button>
-              </div>
-            )}
-
-            <div className="flex items-center gap-2">
-              <span className="w-2.5 h-2.5 rounded-full bg-[#A92224] shrink-0" />
-              <div className="relative flex-1">
-                <Search className="w-3.5 h-3.5 text-slate-400 absolute right-3 top-2.5" />
-                <input
-                  value={searchTarget === 'dropoff' && searchQuery ? searchQuery : dropoff?.address || ''}
-                  onFocus={() => {
-                    setSearchTarget('dropoff');
-                    setPickMode('dropoff');
-                    if (dropoff?.address && !searchQuery) {
-                      setSearchQuery(dropoff.address);
-                    }
-                  }}
-                  onChange={(e) => {
-                    setSearchTarget('dropoff');
-                    setSearchQuery(e.target.value);
-                  }}
-                  onKeyDown={(e) => {
-                    if (e.key === 'Enter' && searchTarget === 'dropoff' && searchQuery.trim().length >= 2) {
-                      e.preventDefault();
-                      handleUseTypedDropoff();
-                    }
-                  }}
-                  placeholder="اكتب اسم الوجهة (حتى لو غير موجودة على الخريطة) أو اضغط الخريطة..."
-                  className="w-full pr-9 pl-3 py-2 text-xs rounded-xl border border-slate-300 font-bold"
-                />
-              </div>
-              {searchTarget === 'dropoff' && searchQuery.trim().length >= 2 && (
-                <button
-                  type="button"
-                  onClick={handleUseTypedDropoff}
-                  className="px-2.5 py-2 rounded-xl bg-[#A92224] text-white text-[11px] font-black hover:bg-[#86191B] shrink-0 cursor-pointer"
-                >
-                  اعتماد
-                </button>
-              )}
-              {!showWaypoint && (
-                <button
-                  type="button"
-                  onClick={() => setShowWaypoint(true)}
-                  title="إضافة وجهة وسيطة"
-                  className="p-2 rounded-xl bg-slate-100 text-slate-700 hover:bg-slate-200 cursor-pointer"
-                >
-                  <Plus className="w-4 h-4" />
-                </button>
-              )}
-            </div>
-
-            {/* Smart Local + OpenStreetMap Autocomplete Suggestions + Free-Text Fallback */}
-            {(searchingPlaces || suggestions.length > 0 || (searchTarget === 'dropoff' && searchQuery.trim().length >= 2)) && (
-              <div className="rounded-xl border border-slate-200 bg-white divide-y divide-slate-100 max-h-56 overflow-y-auto shadow-md">
-                {searchingPlaces && (
-                  <div className="p-2.5 text-xs text-slate-500 flex items-center gap-2">
-                    <Loader2 className="w-3.5 h-3.5 animate-spin" /> جاري البحث في أماكن المنزلة والخريطة...
-                  </div>
-                )}
-                {suggestions.map((s) => (
-                  <button
-                    key={s.place_id}
-                    type="button"
-                    onClick={() => handleSelectSuggestion(s)}
-                    className="w-full text-right p-2.5 hover:bg-slate-50 flex items-start gap-2 cursor-pointer"
-                  >
-                    <MapPin className="w-4 h-4 text-[#A92224] shrink-0 mt-0.5" />
-                    <div className="min-w-0 flex-1">
-                      <div className="text-xs font-black text-slate-900 truncate flex items-center gap-1.5">
-                        <span className="truncate">{s.short_name}</span>
-                        {s.source === 'local_landmark' && (
-                          <span className="px-1.5 py-0.5 rounded bg-emerald-50 text-emerald-700 text-[9px] font-bold shrink-0">معلم محلي</span>
-                        )}
-                        {s.source === 'otlobha_place' && (
-                          <span className="px-1.5 py-0.5 rounded bg-amber-50 text-amber-800 text-[9px] font-bold shrink-0">اطلبها</span>
-                        )}
-                      </div>
-                      <div className="text-[10px] text-slate-500 truncate">{s.address_line}</div>
-                    </div>
-                  </button>
-                ))}
-                {searchTarget === 'dropoff' && searchQuery.trim().length >= 2 && (
-                  <button
-                    type="button"
-                    onClick={handleUseTypedDropoff}
-                    className="w-full text-right p-2.5 bg-amber-50/70 hover:bg-amber-100/70 flex items-start gap-2 cursor-pointer"
-                  >
-                    <Navigation className="w-4 h-4 text-[#A92224] shrink-0 mt-0.5" />
-                    <div className="min-w-0">
-                      <div className="text-xs font-black text-[#A92224]">
-                        استخدام العنوان كما كُتب: «{searchQuery.trim()}»
-                      </div>
-                      <div className="text-[10px] text-slate-600">
-                        اطلب المشوار مباشرة حتى لو المكان غير مسجل على الخريطة (بدون تحديد نقطة)
-                      </div>
-                    </div>
-                  </button>
-                )}
-              </div>
-            )}
+          <div className="flex items-center justify-between gap-2">
+            <h3 className="font-black text-sm">اختيار الوسيلة والأجرة</h3>
+            <button type="button" onClick={() => setStep('map')} className="text-xs font-black text-[#A92224] cursor-pointer">رجوع للخريطة</button>
           </div>
-
+          <div className="text-xs bg-slate-50 rounded-xl p-3 space-y-1">
+            <div><strong>من:</strong> {pickup.address}</div>
+            <div><strong>إلى:</strong> {dropoff?.address}</div>
+          </div>
           {/* 3 Vehicle Cards (Server OSRM Road Route + Fare) */}
           {estimating && (
             <div className="py-4 text-center text-xs font-bold text-slate-500 flex items-center justify-center gap-2">
@@ -993,22 +842,22 @@ export function CustomerRidesView({ customerName, customerPhone, selectedZoneId,
 
               <button
                 type="button"
-                onClick={() => setReviewOpen(true)}
+                onClick={() => setStep('confirm')}
                 className="w-full py-3 rounded-2xl bg-[#A92224] text-white font-black text-sm shadow-md hover:bg-[#86191B] cursor-pointer"
               >
-                مراجعة وتأكيد الرحلة ({selectedOption?.fare?.total_fare} ج.م)
+                كمّل: تأكيد المشوار ({selectedOption?.fare?.total_fare} ج.م)
               </button>
             </div>
           )}
         </div>
-      )}
+      ) : null}
 
-      {/* CONFIRMATION REVIEW MODAL */}
-      {reviewOpen && selectedOption && dropoff && (
+      {/* CONFIRMATION PAGE */}
+      {!activeTrip && step === 'confirm' && selectedOption && dropoff && (
         <div className="bg-white rounded-2xl border-2 border-slate-900 p-4 space-y-3 shadow-xl">
           <div className="flex items-center justify-between">
             <h4 className="font-black text-sm text-slate-900">مراجعة تفاصيل الرحلة قبل التأكيد</h4>
-            <button type="button" onClick={() => setReviewOpen(false)} className="text-slate-400 cursor-pointer"><X className="w-4 h-4" /></button>
+            <button type="button" onClick={() => setStep('vehicle')} className="text-xs font-black text-[#A92224] cursor-pointer">رجوع للوسيلة</button>
           </div>
           <div className="text-xs space-y-1.5 bg-slate-50 p-3 rounded-xl">
             <div><strong>الانطلاق:</strong> {pickup.address}</div>
@@ -1134,35 +983,6 @@ export function CustomerRidesView({ customerName, customerPhone, selectedZoneId,
         </div>
       )}
 
-      {/* CUSTOMER RIDE HISTORY */}
-      {rideHistory.length > 0 && (
-        <div className="bg-white rounded-2xl border border-slate-200 p-3.5 space-y-2">
-          <div className="text-xs font-black text-slate-800 flex items-center gap-1.5">
-            <Clock className="w-4 h-4 text-[#A92224]" /> سجل رحلاتي ({rideHistory.length})
-          </div>
-          <div className="space-y-2 max-h-52 overflow-y-auto">
-            {rideHistory.slice(0, 8).map((t) => (
-              <div key={t.id} className="p-2.5 rounded-xl bg-slate-50 border border-slate-200 text-xs flex items-center justify-between gap-2">
-                <div className="min-w-0">
-                  <div className="font-black text-slate-900">#{t.trip_number} · {t.vehicle_name_ar || t.vehicle_type}</div>
-                  <div className="text-[11px] text-slate-600 truncate">{t.pickup_address} ← {t.dropoff_address}</div>
-                </div>
-                <div className="text-left shrink-0">
-                  <div className="font-black text-[#A92224]">{t.final_fare ?? t.estimated_fare} ج.م</div>
-                  <div className="text-[10px] text-slate-500">{STATUS_AR[t.status] || t.status}</div>
-                  {t.status === 'completed' && (
-                    <div className="flex gap-2 mt-1">
-                      <button type="button" onClick={() => { setRatingTrip(t); setRatingStars(5); }} className="text-[11px] font-black text-amber-700">قيّم</button>
-                      <button type="button" onClick={() => { setRatingTrip(t); setDisputeOpen(true); }} className="text-[11px] font-black text-rose-700">شكوى</button>
-                    </div>
-                  )}
-                </div>
-              </div>
-            ))}
-          </div>
-        </div>
-      )}
-      </div>}
     </div>
   );
 }

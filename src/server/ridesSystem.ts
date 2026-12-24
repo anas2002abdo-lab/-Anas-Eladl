@@ -1210,7 +1210,7 @@ export function registerRidesRoutes(app: Express, deps: RidesSystemDeps) {
     return places;
   };
 
-  app.get('/api/rides/geo/search', requireAuth, async (req: Request, res: Response) => {
+  app.get('/api/rides/geo/search', async (req: Request, res: Response) => {
     const q = String(req.query.q || '').trim();
     if (q.length < 2) {
       return res.json({ items: [], allow_manual_destination: true, attribution: '© OpenStreetMap contributors' });
@@ -1231,7 +1231,7 @@ export function registerRidesRoutes(app: Express, deps: RidesSystemDeps) {
     res.json({ items, allow_manual_destination: true, attribution: '© OpenStreetMap contributors' });
   });
 
-  app.get('/api/rides/geo/reverse', requireAuth, async (req: Request, res: Response) => {
+  app.get('/api/rides/geo/reverse', async (req: Request, res: Response) => {
     const lat = Number(req.query.lat);
     const lng = Number(req.query.lng);
     if (!Number.isFinite(lat) || !Number.isFinite(lng) || lat < -90 || lat > 90 || lng < -180 || lng > 180) {
@@ -1244,7 +1244,7 @@ export function registerRidesRoutes(app: Express, deps: RidesSystemDeps) {
   // =========================================================================
   // 2. CUSTOMER RIDE ESTIMATE (Real OSRM road route per vehicle OR manual typed address)
   // =========================================================================
-  app.post('/api/rides/estimate', requireAuth, async (req: Request, res: Response) => {
+  app.post('/api/rides/estimate', async (req: Request, res: Response) => {
     try {
       const { pickup_lat, pickup_lng, dropoff_lat, dropoff_lng, dropoff_address, waypoint_lat, waypoint_lng, zone_id } = req.body || {};
       const pLat = Number(pickup_lat);

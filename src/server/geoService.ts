@@ -584,6 +584,16 @@ export async function searchPlaces(params: {
   return deduped;
 }
 
+
+function nearestLocalLandmark(lat: number, lng: number, maxKm: number) {
+  let best: any = null; let bestKm = Infinity;
+  for (const lm of [...AL_MANZALA_LANDMARKS, ...MANZALA_OSM_LANDMARKS]) {
+    const d = haversineKm(lat, lng, lm.lat, lm.lng);
+    if (d < bestKm) { bestKm = d; best = lm; }
+  }
+  return best && bestKm <= maxKm ? { lm: best, km: bestKm } : null;
+}
+
 export async function reverseGeocode(lat: number, lng: number): Promise<{
   display_name: string;
   short_name: string;
@@ -621,15 +631,19 @@ export async function reverseGeocode(lat: number, lng: number): Promise<{
       [addr.road, addr.suburb || addr.neighbourhood].filter(Boolean).join('، ') ||
       city ||
       `${lat.toFixed(5)}, ${lng.toFixed(5)}`;
+    const nearLocal = /^\d/.test(shortName) ? nearestLocalLandmark(lat, lng, 3) : null;
+    const finalShort = nearLocal ? (nearLocal.km < 0.15 ? nearLocal.lm.name : `قرب ${nearLocal.lm.name}`) : shortName;
     const result = {
-      display_name: String(item?.display_name || shortName),
-      short_name: shortName,
+      display_name: nearLocal ? (nearLocal.lm.address || finalShort) : String(item?.display_name || shortName),
+      short_name: finalShort,
       city,
       country,
     };
     setCached(reverseCache, key, result, 15 * 60 * 1000);
     return { ...result, attribution: OSM_ATTRIBUTION };
   } catch {
+    const near = nearestLocalLandmark(lat, lng, 3);
+    if (near) return { display_name: near.lm.address || near.lm.name, short_name: near.km < 0.15 ? near.lm.name : `قرب ${near.lm.name}`, city: 'المنزلة', country: 'مصر', attribution: OSM_ATTRIBUTION };
     return {
       display_name: `الموقع المحدد (${lat.toFixed(5)}, ${lng.toFixed(5)})`,
       short_name: `موقع (${lat.toFixed(4)}, ${lng.toFixed(4)})`,
