@@ -6,15 +6,18 @@ import {defineConfig} from 'vite';
 import {VitePWA} from 'vite-plugin-pwa';
 import sharp from 'sharp';
 
-const OFFICIAL_LOGO = 'public/assets/aistudio/Picsart_25-11-19_14-05-26-471_82d5a262.jpg';
-const ICON_VERSION = 'transparent-logo-1';
+// The exact logo file Anas sent (1080x1224 JPEG), stored base64 so it can
+// travel through the text-only GitHub snapshot push byte for byte.
+const OFFICIAL_LOGO_B64 = 'public/assets/brand/otlobha-logo-anas.b64';
+const ICON_VERSION = 'transparent-logo-big-2';
 
 // The official logo ships on a white background. Remove only the white
 // connected to the image edges (flood fill), feather the boundary and
 // un-blend it from white so no white halo remains on dark tab bars.
 // Enclosed white details that are part of the artwork stay untouched.
 async function transparentOfficialLogo(): Promise<Buffer> {
-  const {data, info} = await sharp(OFFICIAL_LOGO).ensureAlpha().raw().toBuffer({resolveWithObject: true});
+  const source = Buffer.from(fs.readFileSync(OFFICIAL_LOGO_B64, 'utf8').replace(/\s/g, ''), 'base64');
+  const {data, info} = await sharp(source).ensureAlpha().raw().toBuffer({resolveWithObject: true});
   const {width, height} = info;
   const px = new Uint8ClampedArray(data);
   const candidate = new Uint8Array(width * height);
@@ -65,7 +68,28 @@ async function transparentOfficialLogo(): Promise<Buffer> {
       }
     }
   }
-  return sharp(Buffer.from(px.buffer), {raw: {width, height, channels: 4}}).png().toBuffer();
+  // Trim the empty margin around the artwork (alpha bounding box) so the
+  // logo fills the icon instead of floating small in the middle. Only
+  // fully transparent border is removed; no part of the logo is cropped.
+  let minX = width, minY = height, maxX = -1, maxY = -1;
+  for (let y = 0; y < height; y++) {
+    for (let x = 0; x < width; x++) {
+      if (px[(y * width + x) * 4 + 3] > 8) {
+        if (x < minX) minX = x;
+        if (x > maxX) maxX = x;
+        if (y < minY) minY = y;
+        if (y > maxY) maxY = y;
+      }
+    }
+  }
+  const pad = 4;
+  const left = Math.max(0, minX - pad), top = Math.max(0, minY - pad);
+  const trimWidth = Math.min(width - left, maxX - minX + 1 + pad * 2);
+  const trimHeight = Math.min(height - top, maxY - minY + 1 + pad * 2);
+  return sharp(Buffer.from(px.buffer), {raw: {width, height, channels: 4}})
+    .extract({left, top, width: trimWidth, height: trimHeight})
+    .png()
+    .toBuffer();
 }
 
 function icoFromPngs(pngs: {size: number; data: Buffer}[]): Buffer {
@@ -99,7 +123,22 @@ function officialLogoIcons() {
       const iconsDir = path.join(distDir, 'icons');
       fs.mkdirSync(iconsDir, {recursive: true});
       const logo = await transparentOfficialLogo();
-      const png = (size: number) => sharp(logo).resize(size, size).png().toBuffer();
+      // Fill the icon: scale the trimmed logo to the largest size that fits
+      // with only a hairline safe margin, centered on transparency.
+      // Maskable icons keep the platform safe zone so masks never crop it.
+      const png = async (size: number, marginRatio = 0.015) => {
+        const margin = Math.round(size * marginRatio);
+        const inner = size - margin * 2;
+        const scaled = await sharp(logo)
+          .resize(inner, inner, {fit: 'inside', background: {r: 0, g: 0, b: 0, alpha: 0}})
+          .png()
+          .toBuffer();
+        const meta = await sharp(scaled).metadata();
+        return sharp({create: {width: size, height: size, channels: 4, background: {r: 0, g: 0, b: 0, alpha: 0}}})
+          .composite([{input: scaled, left: Math.round((size - (meta.width || inner)) / 2), top: Math.round((size - (meta.height || inner)) / 2)}])
+          .png()
+          .toBuffer();
+      };
       const write = async (file: string, data: Buffer) => fs.writeFileSync(file, data);
       await write(path.join(iconsDir, 'otlobha-logo-transparent.png'), logo);
       const favicons: {size: number; data: Buffer}[] = [];
@@ -114,14 +153,18 @@ function officialLogoIcons() {
       const apple = await png(180);
       await write(path.join(iconsDir, 'apple-touch-icon.png'), apple);
       await write(path.join(distDir, 'apple-touch-icon.png'), apple);
-      for (const [name, size] of [['pwa-192x192.png', 192], ['pwa-512x512.png', 512], ['pwa-maskable-512x512.png', 512]] as const) {
-        const data = await png(size);
+      for (const [name, size, marginRatio] of [['pwa-192x192.png', 192, 0.015], ['pwa-512x512.png', 512, 0.015], ['pwa-maskable-512x512.png', 512, 0.1]] as const) {
+        const data = await png(size, marginRatio);
         await write(path.join(iconsDir, name), data);
         await write(path.join(distDir, name), data);
       }
-      const ogLogo = await sharp(logo).resize(630, 630).png().toBuffer();
+      const ogLogo = await sharp(logo)
+        .resize(1160, 606, {fit: 'inside', background: {r: 0, g: 0, b: 0, alpha: 0}})
+        .png()
+        .toBuffer();
+      const ogMeta = await sharp(ogLogo).metadata();
       const og = await sharp({create: {width: 1200, height: 630, channels: 4, background: {r: 0, g: 0, b: 0, alpha: 0}}})
-        .composite([{input: ogLogo, left: 285, top: 0}])
+        .composite([{input: ogLogo, left: Math.round((1200 - (ogMeta.width || 606)) / 2), top: Math.round((630 - (ogMeta.height || 606)) / 2)}])
         .png()
         .toBuffer();
       await write(path.join(iconsDir, 'og-image.png'), og);
