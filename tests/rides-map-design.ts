@@ -39,3 +39,10 @@ assert(!/موقع \(\$\{/.test(web) && !app.includes('toStringAsFixed(4)'), 'no 
 assert(server.includes("app.get('/api/rides/geo/reverse', async") && server.includes("app.get('/api/rides/geo/search', async") && server.includes("app.post('/api/rides/estimate', async"), 'guest geo+estimate');
 assert(geo.includes('nearestLocalLandmark') && geo.includes('قرب ${near'), 'nearest real name');
 console.log('rides-smooth-pages: ALL PASS');
+
+// أسماء الـ533 على الخريطة + فصل الصفحات
+assert(web.includes('renderLandmarkLabels') && web.includes('rideLandmarks'), 'web landmark labels');
+assert(app.includes('_landmarkLabelMarkers') && app.includes('rideLandmarks'), 'app landmark labels');
+assert(server.includes("/api/rides/geo/landmarks"), 'guest landmarks endpoint');
+assert(preview.includes("ridesFocus === 'parcels'") && preview.includes("ridesFocus === 'cargo'") && preview.includes("ridesFocus === 'rides'"), 'separate service pages');
+console.log('rides-landmark-labels-pages: ALL PASS');

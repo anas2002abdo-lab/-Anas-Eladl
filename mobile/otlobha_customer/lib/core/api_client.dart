@@ -2106,6 +2106,11 @@ class OtlobhaCustomerApi {
     return _decode(res, endpointHint: '/api/rides/geo/search');
   }
 
+  Future<Map<String, dynamic>> rideLandmarks() async {
+    final res = await _sendWithAuth((h) => http.get(_apiUri('/api/rides/geo/landmarks'), headers: h));
+    return _decode(res, endpointHint: '/api/rides/geo/landmarks');
+  }
+
   Future<Map<String, dynamic>> reverseGeocodeRide(double lat, double lng) async {
     final res = await _sendWithAuth(
       (h) => http.get(

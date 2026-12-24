@@ -57,6 +57,9 @@ export function CustomerRidesView({ customerName, customerPhone, selectedZoneId,
   const mapContainerRef = useRef<HTMLDivElement | null>(null);
   const mapRef = useRef<L.Map | null>(null);
   const layerRef = useRef<L.LayerGroup | null>(null);
+  const labelLayerRef = useRef<L.LayerGroup | null>(null);
+  const landmarksRef = useRef<any[]>([]);
+  const pickModeRef = useRef<string>('dropoff');
 
   const [mapConfig, setMapConfig] = useState<any>({
     tile_url: 'https://tile.openstreetmap.org/{z}/{x}/{y}.png',
@@ -191,6 +194,43 @@ export function CustomerRidesView({ customerName, customerPhone, selectedZoneId,
     };
   }, [activeTrip?.id]);
 
+
+  // أسماء الـ533 مكانًا على الخريطة في أماكنها، حسب الزوم وبلا زحام، والضغط يختار
+  const renderLandmarkLabels = () => {
+    const map = mapRef.current; const layer = labelLayerRef.current;
+    if (!map || !layer) return;
+    layer.clearLayers();
+    const zoom = map.getZoom(); const bounds = map.getBounds().pad(0.05);
+    const rank = (c: string) => ({ city:0, village:1, neighbourhood:2, landmark:3, station:3, hospital:4, market:4, mosque:5, school:5, government:5, pharmacy:6, road:7 } as any)[c] ?? 6;
+    const minZoom = (c: string) => c==='city'?10 : c==='village'?12 : c==='neighbourhood'?14 : c==='road'?16 : 15;
+    const cell = zoom >= 17 ? 70 : zoom >= 16 ? 90 : 120;
+    const used = new Set<string>(); let shown = 0;
+    const items = landmarksRef.current
+      .filter((lm) => zoom >= minZoom(lm.category) && bounds.contains([lm.lat, lm.lng]))
+      .sort((a,b) => rank(a.category)-rank(b.category));
+    for (const lm of items) {
+      if (shown >= 70) break;
+      const pt = map.latLngToContainerPoint([lm.lat, lm.lng]);
+      const key = `${Math.floor(pt.x/cell)}:${Math.floor(pt.y/cell)}`;
+      if (used.has(key)) continue;
+      used.add(key); shown++;
+      const esc = String(lm.name).replace(/[&<>"']/g, (ch) => ({'&':'&amp;','<':'&lt;','>':'&gt;','"':'&quot;',"'":'&#39;'} as any)[ch]);
+      const icon = L.divIcon({ className: 'otlobha-place-label', iconSize: [0,0],
+        html: `<div style="transform:translate(-50%,-50%);background:rgba(255,255,255,.92);color:#7f1d1d;padding:2px 7px;border-radius:999px;font-size:10.5px;font-weight:800;border:1px solid #f5a623;white-space:nowrap;cursor:pointer;box-shadow:0 1px 4px rgba(0,0,0,.18)">${esc}</div>` });
+      const marker = L.marker([lm.lat, lm.lng], { icon, keyboard: false });
+      marker.on('click', () => {
+        if (pickModeRef.current === 'pickup') { setPickup({ lat: lm.lat, lng: lm.lng, address: lm.name }); setPickMode('dropoff'); }
+        else setDropoff({ lat: lm.lat, lng: lm.lng, address: lm.name });
+        map.panTo([lm.lat, lm.lng]);
+      });
+      marker.addTo(layer);
+    }
+  };
+  useEffect(() => { pickModeRef.current = pickMode || 'dropoff'; }, [pickMode]);
+  useEffect(() => {
+    void api.rideLandmarks().then((r) => { landmarksRef.current = r.items || []; renderLandmarkLabels(); }).catch(() => {});
+  }, []);
+
   // 3. Initialize interactive Leaflet OpenStreetMap
   useEffect(() => {
     if (!mapContainerRef.current || mapRef.current) return;
@@ -215,7 +255,10 @@ export function CustomerRidesView({ customerName, customerPhone, selectedZoneId,
       attribution: mapConfig.attribution || '© OpenStreetMap contributors',
     }).addTo(map);
     layerRef.current = L.layerGroup().addTo(map);
+    labelLayerRef.current = L.layerGroup().addTo(map);
     mapRef.current = map;
+    map.on('moveend zoomend', renderLandmarkLabels);
+    renderLandmarkLabels();
     return () => {
       try {
         map.remove();
