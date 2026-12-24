@@ -16,6 +16,7 @@ import {
   Menu,
   MessageCircle,
   MessageSquare,
+  Nfc,
   Package,
   Pencil,
   Pill,
@@ -73,6 +74,7 @@ import { AdminRecipesSection } from './components/AdminRecipesSection.tsx';
 import { AdminRewardsSection } from './components/AdminRewardsSection.tsx';
 import { AdminAutoChatConfigSection } from './components/AdminAutoChatConfigSection.tsx';
 import { AdminWhatsappSection } from './components/AdminWhatsappSection.tsx';
+import { AdminNfcCardsSection } from './components/AdminNfcCardsSection.tsx';
 import { AdminDataTools } from './components/AdminDataTools.tsx';
 import { AdminMainCategoriesSection } from './components/AdminMainCategoriesSection.tsx';
 import { PWAInstallButton, OfflineIndicator } from './components/PWAInstallButton.tsx';
@@ -662,6 +664,7 @@ export default function App() {
               { id: 'auto_chat', label: isAr ? 'رسائل الشات التلقائية' : 'Auto Chat Messages', icon: MessageSquare },
               { id: 'notifications', label: isAr ? 'الإشعارات والحملات' : 'Push Notifications', icon: Bell },
               { id: 'whatsapp_alerts', label: isAr ? 'إشعارات الواتساب التلقائية' : 'WhatsApp Order Alerts', icon: MessageCircle },
+              { id: 'nfc_cards', label: isAr ? 'كروت NFC' : 'NFC Cards', icon: Nfc },
             ],
           },
           {
@@ -1644,6 +1647,9 @@ export default function App() {
               )}
               {activeTab === 'whatsapp_alerts' && portalMode === 'admin' && (
                 <AdminWhatsappSection lang={lang} onNotify={notify} />
+              )}
+              {activeTab === 'nfc_cards' && portalMode === 'admin' && (
+                <AdminNfcCardsSection lang={lang} onNotify={notify} />
               )}
               {activeTab === 'orders' && (
                 <MerchantsOrdersSection

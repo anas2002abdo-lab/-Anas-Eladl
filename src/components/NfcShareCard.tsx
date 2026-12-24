@@ -1,34 +1,14 @@
 import React, { useEffect, useState } from 'react';
 import QRCode from 'qrcode';
 import { CheckCircle2, Copy, Nfc, Share2 } from 'lucide-react';
-import {
-  OTLOBHA_SITE_URL,
-  buildNfcWriteMessage,
-  diagnoseNfcSupport,
-  nfcStateMessageAr,
-  shareTextAr,
-  type NfcShareState,
-} from '../lib/nfcShare';
+import { OTLOBHA_SITE_URL, shareTextAr } from '../lib/nfcShare';
 
-declare global {
-  interface Window {
-    NDEFReader?: new () => {
-      write: (message: unknown) => Promise<void>;
-    };
-  }
-}
-
+// «شارك اطلبها بـNFC» في «حسابي» بالموقع: البث موبايل-لموبايل من
+// التطبيق، وQR/المشاركة/النسخ من هنا. كتابة كارت NFC اتنقلت للداش
+// بورد بس (أنس 2026-12-24)، مش من حساب العميل.
 export default function NfcShareCard({ onNotify }: { onNotify?: (msg: string) => void }) {
-  const [state, setState] = useState<NfcShareState>('ready');
-  const [detail, setDetail] = useState('');
   const [qrDataUrl, setQrDataUrl] = useState('');
   const [copied, setCopied] = useState(false);
-
-  const diagnosis = diagnoseNfcSupport({
-    isSecureContext: typeof window !== 'undefined' && window.isSecureContext,
-    hasNdefReader: typeof window !== 'undefined' && 'NDEFReader' in window,
-  });
-  const effectiveState: NfcShareState = diagnosis.supported ? state : 'unsupported';
 
   useEffect(() => {
     let alive = true;
@@ -41,30 +21,6 @@ export default function NfcShareCard({ onNotify }: { onNotify?: (msg: string) =>
       alive = false;
     };
   }, []);
-
-  const writeTag = async () => {
-    if (!diagnosis.supported || !window.NDEFReader) return;
-    setDetail('');
-    setState('waiting');
-    try {
-      const reader = new window.NDEFReader();
-      await reader.write(buildNfcWriteMessage());
-      setState('done');
-      onNotify?.(nfcStateMessageAr('done'));
-    } catch (err) {
-      const name = err instanceof Error ? err.name : '';
-      const message = err instanceof Error ? err.message : '';
-      if (name === 'NotAllowedError') {
-        setState('error');
-        setDetail('المتصفح رفض الكتابة. اسمح بـNFC للموقع وحاول تاني.');
-      } else if (name === 'NotSupportedError') {
-        setState('unsupported');
-      } else {
-        setState('error');
-        setDetail(message || '');
-      }
-    }
-  };
 
   const shareLink = async () => {
     const text = shareTextAr();
@@ -99,39 +55,13 @@ export default function NfcShareCard({ onNotify }: { onNotify?: (msg: string) =>
         <div>
           <h3 className="text-sm font-black text-slate-900">شارك اطلبها بـNFC</h3>
           <p className="text-[11px] text-slate-500">
-            عايز صاحبك يدخل على اطلبها بتقريب موبايلك من موبايله؟ البث موبايل-لموبايل بيشتغل
-            من تطبيق اطلبها على أندرويد: افتح التطبيق، «حسابي»، «ابدأ البث بـNFC»، وقرّب
-            موبايلك من موبايل صاحبك فيفتح اطلبها عنده على طول. صفحة الويب في Chrome ما تقدرش
-            تبث موبايل-لموبايل، لكن تقدر تكتب رابط الموقع على كارت أو استيكر NFC فاضي من هنا.
+            عايز صاحبك يدخل على اطلبها بتقريب موبايلك من موبايله؟ افتح تطبيق اطلبها على
+            أندرويد، «حسابي»، «ابدأ البث بـNFC»، وقرّب موبايلك من موبايل صاحبك فيفتح اطلبها
+            عنده على طول. صفحة الويب في Chrome ما تقدرش تبث موبايل-لموبايل، فمن هنا تقدر
+            تشارك الرابط أو تنسخه أو توريه QR.
           </p>
         </div>
       </div>
-
-      <p
-        className={`text-xs font-bold rounded-xl px-3 py-2 ${
-          effectiveState === 'done'
-            ? 'bg-emerald-50 text-emerald-700'
-            : effectiveState === 'error'
-              ? 'bg-rose-50 text-rose-700'
-              : 'bg-amber-50 text-amber-800'
-        }`}
-      >
-        {diagnosis.supported
-          ? nfcStateMessageAr(effectiveState, detail || undefined)
-          : diagnosis.messageAr}
-      </p>
-
-      {diagnosis.supported && (
-        <button
-          type="button"
-          disabled={state === 'waiting'}
-          onClick={writeTag}
-          className="w-full flex items-center justify-center gap-2 py-2.5 bg-[#A92224] hover:bg-[#8F1B1E] disabled:opacity-60 text-white rounded-xl text-xs font-black min-h-[42px]"
-        >
-          <Nfc className="w-4 h-4" />
-          <span>{state === 'waiting' ? 'مستني الكارت…' : 'اكتب رابط اطلبها على الكارت'}</span>
-        </button>
-      )}
 
       <div className="flex items-center gap-3">
         {qrDataUrl && (
