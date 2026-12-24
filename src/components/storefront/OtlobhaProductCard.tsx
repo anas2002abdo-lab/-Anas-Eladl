@@ -32,11 +32,11 @@ export const OtlobhaProductCard: React.FC<Props> = ({
   const isStoreClosed = product.merchant_is_open === false;
 
   return (
-    <article className="bg-white rounded-[22px] border border-slate-200/75 shadow-[0_4px_18px_rgba(15,23,42,0.045)] hover:shadow-[0_12px_28px_rgba(15,23,42,0.09)] transition-all duration-200 flex flex-col overflow-hidden group">
+    <article className="bg-white rounded-[22px] border border-[#EAECEF] shadow-[0_6px_16px_rgba(15,23,42,0.05)] transition-all duration-200 flex flex-col overflow-hidden group aspect-[0.57] lg:aspect-auto">
       {/* Large, Crystal-Clear Square Product Showcase */}
       <div
         onClick={() => onOpenDetails(product.id)}
-        className="relative aspect-square bg-[#F8FAFC] p-2.5 flex items-center justify-center cursor-pointer overflow-hidden"
+        className="relative aspect-square shrink-0 bg-gradient-to-b from-[#FAFAFA] to-[#F3F4F6] p-1.5 flex items-center justify-center cursor-pointer overflow-hidden"
       >
         {product.image_url ? (
           <img
@@ -53,45 +53,46 @@ export const OtlobhaProductCard: React.FC<Props> = ({
         )}
 
         {/* Single disciplined top-right discount/offer indicator */}
-        {isStoreClosed ? (
-          <div className="absolute top-2.5 right-2.5 px-2.5 py-1 rounded-xl bg-rose-700 text-white text-[11px] font-extrabold shadow-sm">
-            المتجر مغلق
-          </div>
-        ) : discountPct > 0 ? (
-          <div className="absolute top-2.5 right-2.5 px-2.5 py-1 rounded-xl bg-[#A92224] text-white text-[11px] font-extrabold shadow-sm tabular-nums">
+        {discountPct > 0 ? (
+          <div className="absolute top-[9px] right-[9px] px-2 py-[3.5px] rounded-[10px] bg-[#A92224] text-white text-[10.5px] font-black shadow-[0_2px_8px_rgba(169,34,36,0.2)] tabular-nums">
             خصم {discountPct}%
           </div>
         ) : product.is_offer ? (
-          <div className="absolute top-2.5 right-2.5 px-2.5 py-1 rounded-xl bg-[#F5A623] text-[#3B180E] text-[11px] font-extrabold shadow-sm">
+          <div className="absolute top-[9px] right-[9px] px-2 py-[3.5px] rounded-[10px] bg-[#F5A623] text-[#3B180E] text-[10.5px] font-black">
             عرض
           </div>
         ) : null}
+        {isStoreClosed && (
+          <div className="absolute top-[9px] left-[9px] px-2 py-[3.5px] rounded-[10px] bg-rose-600 text-white text-[10px] font-black">
+            المتجر مغلق
+          </div>
+        )}
 
         {/* Floating Quick Add (+) or Quantity Stepper */}
         <div
           onClick={(e) => e.stopPropagation()}
-          className="absolute bottom-2.5 left-2.5 z-10"
+          className="absolute bottom-[9px] left-[9px] z-10"
         >
           {isStoreClosed ? (
-            <span className="px-2.5 py-1 rounded-full bg-slate-200/95 text-slate-600 text-[10.5px] font-bold shadow-xs">
+            <span className="px-[9px] py-[5px] rounded-[14px] bg-slate-100 border border-slate-200 text-rose-700 text-[10px] font-extrabold">
               مغلق حاليًا
             </span>
           ) : cartQty > 0 ? (
-            <div className="flex items-center gap-1 bg-[#A92224] text-white rounded-full p-1 shadow-[0_6px_16px_rgba(169,34,36,0.3)]">
+            <div className="flex items-center bg-[#A92224] text-white rounded-[28px] px-1 py-[3.5px] shadow-[0_4px_12px_rgba(169,34,36,0.25)]">
               <button
                 type="button"
                 onClick={() => onAdd(product)}
                 aria-label="زيادة الكمية"
-                className="w-8 h-8 rounded-full bg-white/15 hover:bg-white/25 flex items-center justify-center cursor-pointer transition-colors"
+                className="w-7 h-7 rounded-full bg-white/20 hover:bg-white/25 flex items-center justify-center cursor-pointer transition-colors"
               >
                 <Plus className="w-4 h-4" />
               </button>
-              <span className="min-w-[22px] text-center text-xs font-black tabular-nums">{cartQty}</span>
+              <span className="px-2 text-center text-[12.5px] font-black tabular-nums">{cartQty}</span>
               <button
                 type="button"
                 onClick={() => onDecrement(product.id)}
                 aria-label="تقليل الكمية"
-                className="w-8 h-8 rounded-full bg-white/15 hover:bg-white/25 flex items-center justify-center cursor-pointer transition-colors"
+                className="w-7 h-7 rounded-full bg-white/20 hover:bg-white/25 flex items-center justify-center cursor-pointer transition-colors"
               >
                 <Minus className="w-4 h-4" />
               </button>
@@ -101,9 +102,9 @@ export const OtlobhaProductCard: React.FC<Props> = ({
               type="button"
               onClick={() => onAdd(product)}
               aria-label="إضافة سريعة للسلة"
-              className="w-10 h-10 rounded-full bg-white border border-slate-200/90 text-[#A92224] hover:bg-[#A92224] hover:text-white hover:border-[#A92224] shadow-[0_6px_16px_rgba(15,23,42,0.12)] flex items-center justify-center transition-all duration-200 active:scale-95 cursor-pointer"
+              className="w-[38px] h-[38px] rounded-full bg-white border border-slate-200 text-[#A92224] shadow-[0_4px_12px_rgba(15,23,42,0.15)] flex items-center justify-center transition-all duration-200 active:scale-95 cursor-pointer"
             >
-              <Plus className="w-5 h-5 stroke-[2.5]" />
+              <Plus className="w-[22px] h-[22px] stroke-[2.5]" />
             </button>
           )}
         </div>
@@ -112,10 +113,10 @@ export const OtlobhaProductCard: React.FC<Props> = ({
       {/* Clean Editorial Metadata & Bold Price */}
       <div
         onClick={() => onOpenDetails(product.id)}
-        className="p-3 flex-1 flex flex-col justify-between gap-2 cursor-pointer"
+        className="px-[11px] pt-[9px] pb-2.5 flex-1 flex flex-col justify-between cursor-pointer"
       >
-        <div className="space-y-1">
-          <div className="flex items-center gap-1.5 text-[11px] font-semibold text-slate-500 truncate">
+        <div>
+          <div className="flex items-center gap-[5px] text-[10.5px] font-extrabold truncate">
             <span className="text-[#A92224] font-bold truncate">
               {product.brand || product.category_name || 'اطلبها'}
             </span>
@@ -126,27 +127,27 @@ export const OtlobhaProductCard: React.FC<Props> = ({
               </>
             )}
           </div>
-          <h4 className="text-[13.5px] font-extrabold text-slate-900 leading-snug line-clamp-2 min-h-[2.4rem]">
+          <h4 className="text-[13px] font-extrabold text-[#0F172A] leading-[1.25] line-clamp-2 mt-[3px]">
             {product.name_ar}
           </h4>
         </div>
 
-        <div className="space-y-1.5 pt-1">
+        <div>
           {/* Bold Tabular Price Row */}
-          <div className="flex items-baseline gap-1.5 flex-wrap">
-            <span className="text-[16px] font-black text-slate-950 tabular-nums">
+          <div className="flex items-baseline gap-[3px] flex-wrap">
+            <span className="text-[16px] font-black text-[#0F172A] tabular-nums">
               {effPrice.toLocaleString('ar-EG')}
-              <span className="text-[11px] font-bold text-slate-500 mr-1">ج.م</span>
+              <span className="text-[10.5px] font-bold text-slate-600 mr-[3px]">ج.م</span>
             </span>
             {hasDiscount && (
-              <span className="text-[11.5px] text-slate-400 line-through tabular-nums">
+              <span className="text-[11px] text-slate-400 line-through tabular-nums mr-[3px]">
                 {product.base_price.toLocaleString('ar-EG')}
               </span>
             )}
           </div>
 
           {/* Quiet Store Metadata Footer */}
-          <div className="flex items-center justify-between gap-1.5 text-[11px] pt-1.5 border-t border-slate-100">
+          <div className="flex items-center justify-between gap-1 text-[10.5px] mt-[5px] pt-[5px] border-t border-slate-100">
             <span className="text-slate-500 truncate flex items-center gap-1 font-medium">
               <Store className="w-3 h-3 text-slate-400 shrink-0" />
               <span className="truncate">{product.merchant_name}</span>

@@ -15,6 +15,7 @@ import {
   Menu,
   Navigation,
   Package,
+  PenLine,
   Pill,
   Search,
   Settings2,
@@ -27,6 +28,8 @@ import {
   Store,
   Tag,
   UtensilsCrossed,
+  Wrench,
+  BusFront,
   X,
 } from 'lucide-react';
 import type {
@@ -205,7 +208,7 @@ export const OtlobhaStorefrontHome: React.FC<Props> = ({
   }, [heroSlides.length]);
 
   useEffect(() => {
-    const getRestOffset = () => (window.innerWidth >= 640 ? 90 : 78);
+    const getRestOffset = () => (window.innerWidth >= 640 ? 90 : 62);
 
     const updateFloatingPosition = () => {
       const heroEl = heroSectionRef.current;
@@ -222,7 +225,7 @@ export const OtlobhaStorefrontHome: React.FC<Props> = ({
       const scrolled = Math.max(0, initialHeroTopRef.current - rectTop);
       const nextOffset = Math.max(0, restOffset - scrolled);
       setFloatingOffset(nextOffset);
-      setIsSearchPinned(nextOffset <= 4);
+      setIsSearchPinned(nextOffset <= 0);
 
       const sentinelEl = categoriesSentinelRef.current;
       const stickyEl = categoriesStickyRef.current;
@@ -391,83 +394,83 @@ export const OtlobhaStorefrontHome: React.FC<Props> = ({
       id: 'recipes',
       label: 'الوصفات الذكية',
       subtitle: 'تسوق واطبخ',
-      icon: ChefHat,
-      accentBg: 'bg-rose-50',
+      icon: UtensilsCrossed,
+      accentBg: 'bg-[#A92224]/10',
       accentText: 'text-[#A92224]',
     },
     {
       id: 'free_order',
       label: 'طلب نصي حر',
-      subtitle: 'اكتب أي طلب',
-      icon: Sparkles,
+      subtitle: 'اكتب طلبك براحتك',
+      icon: PenLine,
       accentBg: 'bg-[#FEF2F2]',
       accentText: 'text-[#A92224]',
     },
     {
       id: 'pharmacy',
       label: 'الصيدليات',
-      subtitle: 'دواء وروشتة',
+      subtitle: 'روشتة وأدوية',
       icon: Pill,
-      accentBg: 'bg-teal-50',
-      accentText: 'text-teal-700',
+      accentBg: 'bg-[#0D9488]/10',
+      accentText: 'text-[#0D9488]',
     },
     {
       id: 'rides',
       label: 'اطلبها مشوار',
       subtitle: 'توصيل فوري',
       icon: Car,
-      accentBg: 'bg-amber-50',
-      accentText: 'text-amber-700',
+      accentBg: 'bg-[#D97706]/10',
+      accentText: 'text-[#D97706]',
     },
     {
       id: 'travel',
       label: 'حجز للسفر',
-      subtitle: 'رحلات بين المحافظات',
-      icon: Car,
-      accentBg: 'bg-violet-50',
-      accentText: 'text-violet-700',
+      subtitle: 'سفر بين المحافظات',
+      icon: BusFront,
+      accentBg: 'bg-[#4F46E5]/10',
+      accentText: 'text-[#4F46E5]',
     },
     {
       id: 'parcels',
       label: 'اطلبها طرود',
       subtitle: 'طرود وانقل أشيائك',
       icon: Package,
-      accentBg: 'bg-orange-50',
-      accentText: 'text-orange-700',
+      accentBg: 'bg-[#EA580C]/10',
+      accentText: 'text-[#EA580C]',
     },
     {
       id: 'home_services',
       label: 'اطلبها خدمات',
-      subtitle: 'صنايعية وصيانة',
-      icon: Sparkles,
-      accentBg: 'bg-emerald-50',
-      accentText: 'text-emerald-700',
+      subtitle: 'سباكة وكهرباء وصيانة',
+      icon: Wrench,
+      accentBg: 'bg-[#0F766E]/10',
+      accentText: 'text-[#0F766E]',
     },
     {
       id: 'market',
       label: 'سوق اطلبها',
-      subtitle: 'إعلانات مدينتك',
+      subtitle: 'عروض ومنتجات',
       icon: ShoppingBag,
-      accentBg: 'bg-indigo-50',
-      accentText: 'text-indigo-700',
+      accentBg: 'bg-[#4F46E5]/10',
+      accentText: 'text-[#4F46E5]',
     },
     {
       id: 'stores',
       label: 'كل المتاجر',
-      subtitle: 'تصفح المحلات',
+      subtitle: 'متاجر المنزلة',
       icon: Store,
-      accentBg: 'bg-slate-100',
-      accentText: 'text-slate-700',
+      accentBg: 'bg-[#334155]/10',
+      accentText: 'text-[#334155]',
     },
   ];
 
   const visibleOtlobhaServices = otlobhaServices.filter((srv) => isServiceVisible(srv.id));
 
   return (
-    <div className="relative space-y-5 pb-36" dir="rtl">
+    <div className="relative pb-36 -mx-2 -mt-2 sm:mx-0 sm:mt-0" dir="rtl">
       {/* SINGLE TRULY FLOATING OVAL SEARCH BAR (82% width, hovers independently over Hero & stays pinned on scroll while offers scroll behind it) */}
       <div
-        className={`sticky top-3 h-0 overflow-visible pointer-events-none flex justify-center !mt-0 !mb-0 ${
+        className={`sticky top-[10px] sm:top-3 h-0 overflow-visible pointer-events-none flex justify-center !mt-0 !mb-0 ${
           zonePickerOpen ? 'z-10' : 'z-40'
         }`}
       >
@@ -478,23 +481,23 @@ export const OtlobhaStorefrontHome: React.FC<Props> = ({
           <button
             type="button"
             onClick={onOpenSearch}
-            className={`w-full rounded-full backdrop-blur-xl px-4 sm:px-5 flex items-center justify-between gap-3 text-slate-500 transition-[height,background-color,box-shadow,border-color] duration-200 cursor-pointer ${
+            className={`w-full rounded-full backdrop-blur-xl px-2.5 sm:px-5 flex items-center justify-between gap-2 text-slate-500 transition-[height,background-color,box-shadow,border-color] duration-200 cursor-pointer ${
               isSearchPinned
-                ? 'h-[46px] sm:h-[52px] bg-white/95 border border-slate-200/90 shadow-[0_14px_38px_rgba(15,23,42,0.2)]'
-                : 'h-[50px] sm:h-[56px] lg:h-[60px] bg-white/92 border border-white/80 ring-4 ring-white/20 shadow-[0_22px_52px_rgba(0,0,0,0.34)] hover:bg-white'
+                ? 'h-[44px] sm:h-[52px] bg-white/[0.96] border-[1.2px] border-slate-200 shadow-[0_8px_18px_rgba(0,0,0,0.16)]'
+                : 'h-[48px] sm:h-[56px] lg:h-[60px] bg-white/[0.98] border-[1.2px] border-white/95 shadow-[0_8px_22px_rgba(0,0,0,0.22)] hover:bg-white'
             }`}
           >
-            <span className="flex-1 flex items-center gap-2.5 min-w-0">
+            <span className="flex-1 flex items-center gap-[9px] min-w-0">
               <span
                 className={`rounded-full bg-[#A92224] text-white flex items-center justify-center shrink-0 shadow-sm transition-all duration-200 ${
-                  isSearchPinned ? 'w-8 h-8' : 'w-8 h-8 sm:w-9 sm:h-9'
+                  isSearchPinned ? 'w-8 h-8' : 'w-[34px] h-[34px] sm:w-9 sm:h-9'
                 }`}
               >
-                <Search className="w-4 h-4 stroke-[2.4]" />
+                <Search className="w-[18px] h-[18px] stroke-[2.4]" />
               </span>
               <span
                 dir="rtl"
-                className="flex-1 min-w-0 text-right text-sm sm:text-base font-bold text-slate-700 truncate leading-6"
+                className="flex-1 min-w-0 text-right text-[13px] sm:text-base font-extrabold text-slate-700 truncate leading-6"
               >
                 {searchPlaceholder || '\u200B'}
                 {isSearchPlaceholderAnimating && (
@@ -505,8 +508,8 @@ export const OtlobhaStorefrontHome: React.FC<Props> = ({
                 )}
               </span>
             </span>
-            <span className="hidden sm:inline text-xs font-black text-[#A92224] shrink-0">
-              بحث ذكي
+            <span className="text-[11px] font-black text-[#A92224] bg-[#FEF2F2] rounded-full px-[9px] py-1 shrink-0">
+              بحث
             </span>
           </button>
         </div>
@@ -515,7 +518,7 @@ export const OtlobhaStorefrontHome: React.FC<Props> = ({
       {/* 1. IMMERSIVE FULL-BLEED HERO BANNER WITH FLOATING HEADER (~612px) */}
       <section
         ref={heroSectionRef}
-        className="relative w-full h-[460px] sm:h-[540px] lg:h-[612px] rounded-[28px] sm:rounded-[32px] overflow-hidden shadow-[0_18px_48px_rgba(15,23,42,0.16)] bg-[#1A0D0E] !mt-0"
+        className="relative w-full h-[clamp(355px,86vw,505px)] sm:h-[540px] lg:h-[612px] rounded-b-[34px] sm:rounded-[32px] overflow-hidden bg-[#1A0D0E] !mt-0"
       >
         {/* Auto-Fading Background Slides */}
         {heroSlides.map((slide, idx) => {
@@ -535,46 +538,44 @@ export const OtlobhaStorefrontHome: React.FC<Props> = ({
                 className="w-full h-full object-cover scale-[1.01]"
               />
               {/* Measured Contrast Scrim for Crisp Floating White Overlay Text */}
-              <div className="absolute inset-0 bg-gradient-to-b from-black/70 via-black/30 to-black/80" />
+              <div className="absolute inset-0 bg-gradient-to-b from-black/[0.58] via-black/[0.24] to-black/[0.76]" />
             </div>
           );
         })}
 
         {/* Floating Overlay Top Row: Store Logo + Delivery Location + Functional Header Actions */}
-        <div className="relative z-20 p-4 sm:p-6 flex items-center justify-between gap-2.5">
-          <div className="flex items-center gap-2.5 min-w-0">
+        <div className="relative z-20 px-3.5 pt-2 sm:p-6 flex items-center gap-2 sm:gap-2.5">
+          <div className="flex items-center gap-[9px] min-w-0 flex-1">
             <img
               src="/assets/aistudio/Picsart_25-11-19_14-05-26-471_82d5a262.jpg"
               alt="شعار اطلبها"
-              className="w-11 h-11 sm:w-12 sm:h-12 rounded-2xl object-contain bg-white p-1 shadow-[0_6px_20px_rgba(0,0,0,0.28)] ring-2 ring-white/80 shrink-0"
+              className="w-11 h-11 sm:w-12 sm:h-12 rounded-[14px] object-contain bg-white p-[2.5px] shadow-[0_4px_12px_rgba(0,0,0,0.2)] shrink-0"
             />
             <button
               type="button"
               onClick={() => setZonePickerOpen((p) => !p)}
-              className="min-w-0 text-right bg-black/35 hover:bg-black/50 backdrop-blur-md border border-white/20 rounded-2xl px-3.5 py-2 transition-colors cursor-pointer"
+              className="min-w-0 flex-1 text-right bg-black/[0.32] hover:bg-black/50 backdrop-blur-md border border-white/[0.24] rounded-2xl px-2.5 py-[5px] transition-colors cursor-pointer flex items-center gap-1.5"
             >
-              <div className="text-[10.5px] font-bold text-amber-200/95 flex items-center gap-1 leading-none mb-1">
-                <span>التوصيل إلى</span>
-                <span aria-hidden="true">·</span>
-                <span>اطلبها</span>
-              </div>
-              <div className="text-xs sm:text-sm font-extrabold text-white flex items-center gap-1 truncate">
-                <MapPin className="w-3.5 h-3.5 text-[#F5A623] shrink-0" />
-                <span className="truncate">{activeZone?.name_ar || 'وسط مدينة المنزلة'}</span>
-                <ChevronDown className="w-3.5 h-3.5 text-white/80 shrink-0" />
-              </div>
+              <MapPin className="w-[17px] h-[17px] text-[#F5A623] shrink-0" />
+              <span className="min-w-0 flex-1">
+                <span className="block text-[9.5px] font-bold text-slate-200 leading-[1.1]">التوصيل إلى</span>
+                <span className="block text-[12.5px] sm:text-sm font-black text-white truncate leading-tight">
+                  {activeZone?.name_ar || 'وسط مدينة المنزلة'}
+                </span>
+              </span>
+              <ChevronDown className="w-[18px] h-[18px] text-[#F5A623] shrink-0" />
             </button>
           </div>
 
-          <div className="flex items-center gap-2 shrink-0">
+          <div className="flex items-center gap-1.5 shrink-0">
             {onOpenLiveTracking && (
               <button
                 type="button"
                 onClick={onOpenLiveTracking}
                 aria-label="تتبع GPS والشات مع الطيار"
-                className="relative w-11 h-11 rounded-2xl bg-black/35 hover:bg-black/50 backdrop-blur-md border border-white/20 text-white flex items-center justify-center transition-colors cursor-pointer"
+                className="relative w-[38px] h-[38px] rounded-full bg-black/[0.32] hover:bg-black/50 backdrop-blur-md border border-white/[0.24] text-white flex items-center justify-center transition-colors cursor-pointer"
               >
-                <Navigation className="w-4 h-4 text-amber-200" />
+                <Navigation className="w-5 h-5 text-white" />
                 {liveTrackingCount > 0 && (
                   <span className="absolute -top-1 -right-1 min-w-[18px] h-[18px] px-1 rounded-full bg-emerald-500 text-white text-[10px] font-black flex items-center justify-center tabular-nums">
                     {liveTrackingCount}
@@ -587,11 +588,11 @@ export const OtlobhaStorefrontHome: React.FC<Props> = ({
               type="button"
               onClick={onOpenNotifications}
               aria-label="الإشعارات"
-              className="relative w-11 h-11 rounded-2xl bg-black/35 hover:bg-black/50 backdrop-blur-md border border-white/20 text-white flex items-center justify-center transition-colors cursor-pointer"
+              className="relative w-[38px] h-[38px] rounded-full bg-black/[0.32] hover:bg-black/50 backdrop-blur-md border border-white/[0.24] text-white flex items-center justify-center transition-colors cursor-pointer"
             >
-              <Bell className="w-4 h-4" />
+              <Bell className="w-5 h-5" />
               {unreadNotifCount > 0 && (
-                <span className="absolute -top-1 -right-1 min-w-[18px] h-[18px] px-1 rounded-full bg-[#A92224] text-white text-[10px] font-black flex items-center justify-center tabular-nums ring-2 ring-white/80">
+                <span className="absolute -top-1 -right-1 min-w-[18px] h-[18px] px-1 rounded-full bg-[#F5A623] text-slate-800 text-[9.5px] font-black flex items-center justify-center tabular-nums">
                   {unreadNotifCount}
                 </span>
               )}
@@ -602,9 +603,9 @@ export const OtlobhaStorefrontHome: React.FC<Props> = ({
                 type="button"
                 onClick={onOpenMenu}
                 aria-label="القائمة الجانبية"
-                className="w-11 h-11 rounded-2xl bg-black/35 hover:bg-black/50 backdrop-blur-md border border-white/20 text-white flex items-center justify-center transition-colors cursor-pointer"
+                className="w-[38px] h-[38px] rounded-full bg-black/[0.32] hover:bg-black/50 backdrop-blur-md border border-white/[0.24] text-white flex items-center justify-center transition-colors cursor-pointer"
               >
-                <Menu className="w-4 h-4" />
+                <Menu className="w-5 h-5" />
               </button>
             )}
           </div>
@@ -637,24 +638,29 @@ export const OtlobhaStorefrontHome: React.FC<Props> = ({
         )}
 
         {/* Floating Lower Overlay: Editorial Hero Offers Copy (cleanly separated from floating search above) */}
-        <div className="absolute inset-x-0 bottom-0 z-20 px-4 sm:px-8 pb-7 sm:pb-10 flex flex-col items-center">
+        <div className="absolute inset-x-0 bottom-0 z-20 px-[18px] sm:px-8 pb-5 sm:pb-10 flex flex-col items-start sm:items-center">
           {/* Active Slide Headline & Action */}
           <div
             onClick={() => handleBannerClick(currentHero)}
-            className="w-full max-w-2xl text-center space-y-2.5 cursor-pointer"
+            className="w-full max-w-2xl text-right sm:text-center cursor-pointer"
           >
-            <h1 className="text-2xl sm:text-3xl lg:text-4xl font-black text-white leading-tight drop-shadow-[0_2px_10px_rgba(0,0,0,0.45)] text-balance">
+            {currentHero?.badge_ar && (
+              <span className="inline-block mb-2 px-2.5 py-1 rounded-[10px] bg-white/[0.16] border border-[#F5A623]/65 text-[#FDE68A] text-[11px] font-black">
+                {currentHero.badge_ar}
+              </span>
+            )}
+            <h1 className="text-[22px] sm:text-3xl lg:text-4xl font-black text-white leading-[1.25] drop-shadow-[0_3px_12px_rgba(0,0,0,0.4)] text-balance">
               {currentHero?.title_ar || 'كل احتياجات بيتك بأقل سعر في المنزلة'}
             </h1>
             {currentHero?.subtitle_ar && (
-              <p className="text-xs sm:text-sm text-white/90 font-medium max-w-xl mx-auto line-clamp-2 drop-shadow-[0_1px_6px_rgba(0,0,0,0.4)]">
+              <p className="text-[12.5px] sm:text-sm text-slate-100 font-semibold leading-[1.35] max-w-xl sm:mx-auto line-clamp-2 mt-1.5 drop-shadow-[0_1px_6px_rgba(0,0,0,0.4)]">
                 {currentHero.subtitle_ar}
               </p>
             )}
-            <div className="pt-1.5 flex items-center justify-center gap-3">
-              <span className="inline-flex items-center gap-1.5 px-4 py-2 rounded-full bg-[#A92224] hover:bg-[#8E1B1D] text-white text-xs font-extrabold shadow-lg transition-colors">
+            <div className="mt-2 flex items-center justify-between sm:justify-center gap-3 w-full">
+              <span className="inline-flex items-center gap-1 px-3.5 py-2 rounded-full bg-[#F5A623] hover:bg-[#E0951A] text-[#3B180E] text-xs font-black shadow-[0_4px_12px_rgba(0,0,0,0.25)] transition-colors">
                 <span>{currentHero?.cta_label || 'تسوّق الآن'}</span>
-                <ChevronLeft className="w-3.5 h-3.5" />
+                <ChevronLeft className="w-[11px] h-[11px]" />
               </span>
               {heroSlides.length > 1 && (
                 <div className="flex items-center gap-1.5" onClick={(e) => e.stopPropagation()}>
@@ -666,8 +672,8 @@ export const OtlobhaStorefrontHome: React.FC<Props> = ({
                       onClick={() => setActiveSlideIdx(idx)}
                       className={`h-1.5 rounded-full transition-all duration-300 cursor-pointer ${
                         idx === activeSlideIdx % heroSlides.length
-                          ? 'w-6 bg-[#F5A623]'
-                          : 'w-1.5 bg-white/50 hover:bg-white/80'
+                          ? 'w-[22px] bg-[#F5A623]'
+                          : 'w-[7px] bg-white/[0.42] hover:bg-white/80'
                       }`}
                     />
                   ))}
@@ -680,8 +686,8 @@ export const OtlobhaStorefrontHome: React.FC<Props> = ({
 
       {/* 2. SERVICES DIRECTLY BELOW HERO (Ad Banners Permanently Removed — Horizontal Swipeable Cards) */}
       {(visibleOtlobhaServices.length > 0 || rewardsHomeTile) && (
-        <section aria-label="خدمات اطلبها" className="space-y-2.5">
-          <div className="flex items-center justify-between px-1">
+        <section aria-label="خدمات اطلبها" className="mt-3 sm:mt-5 sm:space-y-2.5">
+          <div className="hidden sm:flex items-center justify-between px-1">
             <h2 className="text-base font-black text-slate-900">خدمات اطلبها</h2>
             <button
               type="button"
@@ -693,7 +699,7 @@ export const OtlobhaStorefrontHome: React.FC<Props> = ({
             </button>
           </div>
 
-          <div className="flex gap-3 overflow-x-auto pb-1.5 no-scrollbar snap-x">
+          <div className="flex gap-3 overflow-x-auto px-4 sm:px-0 h-[112px] sm:h-auto no-scrollbar snap-x">
             {rewardsHomeTile && (
               <button
                 type="button"
@@ -718,18 +724,18 @@ export const OtlobhaStorefrontHome: React.FC<Props> = ({
                   key={srv.id}
                   type="button"
                   onClick={() => onOpenService(srv.id)}
-                  className="snap-start shrink-0 min-w-[132px] sm:min-w-[146px] bg-white hover:bg-slate-50/80 rounded-[20px] border border-slate-200/80 p-3.5 flex items-center gap-3 text-right shadow-[0_4px_16px_rgba(15,23,42,0.04)] hover:border-[#A92224]/40 transition-all duration-200 cursor-pointer active:scale-[0.98]"
+                  className="snap-start shrink-0 w-[118px] min-h-[112px] bg-white rounded-[20px] border border-[#EAECEF] px-2.5 py-2 flex flex-col items-center justify-center text-center shadow-[0_4px_12px_rgba(15,23,42,0.04)] cursor-pointer active:scale-[0.98] transition-transform"
                 >
                   <span
-                    className={`w-11 h-11 rounded-2xl ${srv.accentBg} ${srv.accentText} flex items-center justify-center shrink-0`}
+                    className={`w-[42px] h-[42px] rounded-[14px] ${srv.accentBg} ${srv.accentText} flex items-center justify-center shrink-0`}
                   >
-                    <Icon className="w-5 h-5" />
+                    <Icon className="w-[22px] h-[22px]" />
                   </span>
-                  <span className="min-w-0">
-                    <span className="block text-xs font-black text-slate-900 whitespace-nowrap">
+                  <span className="min-w-0 max-w-full">
+                    <span className="block text-[11.5px] font-black text-[#0F172A] whitespace-nowrap mt-[7px] max-w-full truncate">
                       {srv.label}
                     </span>
-                    <span className="block text-[10.5px] font-medium text-slate-500 whitespace-nowrap mt-0.5">
+                    <span className="block text-[9.5px] font-semibold text-[#64748B] whitespace-nowrap mt-px max-w-full truncate">
                       {srv.subtitle}
                     </span>
                   </span>
@@ -782,19 +788,9 @@ export const OtlobhaStorefrontHome: React.FC<Props> = ({
       )}
 
       {/* 3. PLATFORM MAIN CATEGORIES HEADER + STICKY FLOATING HORIZONTAL STRIP (EXACT 68px CARD HEIGHT) */}
-      <div className="flex items-center justify-between gap-2 px-1">
+      <div className="hidden sm:flex items-center justify-between gap-2 px-1 mt-5">
         <h2 className="text-base font-black text-slate-900">تصفح حسب القسم</h2>
         <div className="flex items-center gap-2 shrink-0">
-          {canAdminManageMainCategories && onOpenManageMainCategories && (
-            <button
-              type="button"
-              onClick={onOpenManageMainCategories}
-              className="inline-flex items-center gap-1 px-2.5 py-1 rounded-xl bg-[#A92224] hover:bg-[#86191B] text-white text-[11px] font-black shadow-xs transition cursor-pointer"
-            >
-              <Settings2 className="w-3.5 h-3.5" />
-              <span>إدارة الأقسام</span>
-            </button>
-          )}
           <span className="text-xs font-semibold text-slate-500 tabular-nums">
             {mainCategories.length} قسم رئيسي
           </span>
@@ -807,7 +803,7 @@ export const OtlobhaStorefrontHome: React.FC<Props> = ({
         ref={categoriesStickyRef}
         role="region"
         aria-label="الأقسام الرئيسية"
-        className={`sticky top-[66px] sm:top-[72px] !mt-2 rounded-2xl border px-1.5 py-1 -mx-1.5 transition-[background-color,box-shadow,border-color] duration-200 ${
+        className={`sticky top-[62px] sm:top-[72px] mt-3 sm:!mt-2 rounded-2xl border px-0 sm:px-1.5 py-0 sm:py-1 sm:-mx-1.5 transition-[background-color,box-shadow,border-color] duration-200 ${
           zonePickerOpen ? 'z-10' : 'z-30'
         } ${
           isCategoriesPinned
@@ -815,23 +811,33 @@ export const OtlobhaStorefrontHome: React.FC<Props> = ({
             : 'bg-transparent border-transparent shadow-none'
         }`}
       >
-        <div className="flex items-center gap-1.5 overflow-x-auto no-scrollbar snap-x">
+        <div className="flex items-center gap-1.5 overflow-x-auto px-4 sm:px-0 no-scrollbar snap-x">
+          {canAdminManageMainCategories && onOpenManageMainCategories && (
+            <button
+              type="button"
+              onClick={onOpenManageMainCategories}
+              className="snap-start h-[36px] px-2 rounded-xl bg-[#0F172A] text-white flex items-center gap-1 shrink-0 shadow-[0_2px_6px_rgba(15,23,42,0.09)] cursor-pointer"
+            >
+              <Settings2 className="w-[13px] h-[13px] text-[#F5A623]" />
+              <span className="text-[11px] font-extrabold whitespace-nowrap">إدارة الأقسام</span>
+            </button>
+          )}
           {/* Compact Filter Drawer Trigger Pill (36px height) */}
           <button
             type="button"
             onClick={() => setFilterDrawerOpen(true)}
-            className={`snap-start h-[36px] px-2.5 rounded-xl border flex items-center gap-1.5 shrink-0 transition-all cursor-pointer ${
+            className={`snap-start h-[36px] px-2 rounded-xl border flex items-center gap-[5px] shrink-0 transition-all cursor-pointer ${
               hasScopedFilter
                 ? 'bg-[#86191B] border-[#86191B] text-white shadow-xs'
                 : 'bg-white border-slate-200/90 text-slate-800 hover:border-[#A92224]/50 shadow-[0_2px_6px_rgba(15,23,42,0.04)]'
             }`}
           >
             <span
-              className={`w-[22px] h-[22px] rounded-md flex items-center justify-center shrink-0 ${
-                hasScopedFilter ? 'bg-white/15 text-[#F5A623]' : 'bg-[#FEF2F2] text-[#A92224]'
+              className={`w-[22px] h-[22px] rounded-[7px] flex items-center justify-center shrink-0 ${
+                hasScopedFilter ? 'bg-white/15 text-[#F5A623]' : 'bg-slate-100 text-slate-900'
               }`}
             >
-              <SlidersHorizontal className="w-3 h-3" />
+              <SlidersHorizontal className="w-[13px] h-[13px]" />
             </span>
             <span className="text-[11.5px] font-extrabold whitespace-nowrap">الفلاتر</span>
           </button>
@@ -843,18 +849,18 @@ export const OtlobhaStorefrontHome: React.FC<Props> = ({
               if (hasScopedFilter) onClearAllFilters();
               onSelectMainCategory('');
             }}
-            className={`snap-start h-[36px] px-2.5 rounded-xl border flex items-center gap-1.5 shrink-0 transition-all cursor-pointer ${
+            className={`snap-start h-[36px] px-2 rounded-xl border flex items-center gap-[5px] shrink-0 transition-all cursor-pointer ${
               !hasScopedFilter
                 ? 'bg-[#A92224] border-[#A92224] text-white shadow-[0_4px_12px_rgba(169,34,36,0.22)]'
                 : 'bg-white border-slate-200/90 text-slate-800 hover:border-[#A92224]/50 shadow-[0_2px_6px_rgba(15,23,42,0.04)]'
             }`}
           >
             <span
-              className={`w-[22px] h-[22px] rounded-md flex items-center justify-center shrink-0 ${
-                !hasScopedFilter ? 'bg-white/15 text-white' : 'bg-slate-100 text-slate-700'
+              className={`w-[22px] h-[22px] rounded-[7px] flex items-center justify-center shrink-0 ${
+                !hasScopedFilter ? 'bg-white/[0.18] text-white' : 'bg-[#FEF2F2] text-[#A92224]'
               }`}
             >
-              <LayoutGrid className="w-3 h-3" />
+              <LayoutGrid className="w-[13px] h-[13px]" />
             </span>
             <span className="text-[11.5px] font-extrabold whitespace-nowrap">الكل</span>
           </button>
@@ -869,7 +875,7 @@ export const OtlobhaStorefrontHome: React.FC<Props> = ({
                 key={mc.id}
                 type="button"
                 onClick={() => onSelectMainCategory(active ? '' : mc.id)}
-                className={`snap-start h-[36px] px-2.5 rounded-xl border flex items-center gap-1.5 shrink-0 transition-all cursor-pointer ${
+                className={`snap-start h-[36px] px-2 rounded-xl border flex items-center gap-[5px] shrink-0 transition-all cursor-pointer ${
                   active
                     ? 'bg-[#A92224] border-[#A92224] text-white shadow-[0_4px_12px_rgba(169,34,36,0.22)]'
                     : 'bg-white border-slate-200/90 text-slate-800 hover:border-[#A92224]/50 shadow-[0_2px_6px_rgba(15,23,42,0.04)]'
@@ -880,11 +886,11 @@ export const OtlobhaStorefrontHome: React.FC<Props> = ({
                     src={mc.image_url}
                     alt={mc.name_ar}
                     referrerPolicy="no-referrer"
-                    className="w-[22px] h-[22px] rounded-md object-cover bg-slate-100 shrink-0"
+                    className="w-[22px] h-[22px] rounded-[7px] object-cover bg-slate-100 shrink-0"
                   />
                 ) : (
                   <span
-                    className={`w-[22px] h-[22px] rounded-md flex items-center justify-center shrink-0 ${
+                    className={`w-[22px] h-[22px] rounded-[7px] flex items-center justify-center shrink-0 ${
                       active ? 'bg-white/15 text-white' : ''
                     }`}
                     style={
@@ -893,7 +899,7 @@ export const OtlobhaStorefrontHome: React.FC<Props> = ({
                         : { backgroundColor: `${accent}14`, color: accent }
                     }
                   >
-                    <Icon className="w-3 h-3" />
+                    <Icon className="w-[13px] h-[13px]" />
                   </span>
                 )}
                 <span className="text-[11.5px] font-extrabold whitespace-nowrap">{mc.name_ar}</span>
@@ -1003,8 +1009,8 @@ export const OtlobhaStorefrontHome: React.FC<Props> = ({
       </div>
 
       {/* 4. PRODUCTS GRID: 2 EQUAL COLUMNS WITH EXACT 16px GAP (gap-4) & LARGE CRISP IMAGES */}
-      <section aria-label="المنتجات" className="space-y-3">
-        <div className="flex items-center justify-between px-1">
+      <section aria-label="المنتجات" className="mt-2.5 sm:mt-5 sm:space-y-3">
+        <div className="hidden sm:flex items-center justify-between px-1">
           <h2 className="text-base font-black text-slate-900">منتجات مختارة لك</h2>
           {!loading && (
             <span className="text-xs font-semibold text-slate-500 tabular-nums">
@@ -1014,7 +1020,7 @@ export const OtlobhaStorefrontHome: React.FC<Props> = ({
         </div>
 
         {loading && products.length === 0 ? (
-          <div className="grid grid-cols-2 lg:grid-cols-4 gap-4">
+          <div className="grid grid-cols-2 lg:grid-cols-4 gap-4 px-4 sm:px-0">
             {Array.from({ length: 6 }).map((_, i) => (
               <div
                 key={i}
@@ -1053,7 +1059,7 @@ export const OtlobhaStorefrontHome: React.FC<Props> = ({
           </div>
         ) : (
           <>
-            <div className="grid grid-cols-2 lg:grid-cols-4 gap-4">
+            <div className="grid grid-cols-2 lg:grid-cols-4 gap-4 px-4 sm:px-0">
               {products.map((product) => (
                 <OtlobhaProductCard
                   key={product.id}
