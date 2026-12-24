@@ -8,6 +8,27 @@ const String otlobhaSiteUrl = 'https://otlobha.pages.dev/';
 
 enum NfcShareState { ready, waiting, done, error, unsupported, disabled }
 
+/// حالات بث NFC موبايل لموبايل (HCE في أندرويد).
+enum NfcBroadcastState { idle, broadcasting, unsupported, disabled, iosSender }
+
+String nfcBroadcastMessageAr(NfcBroadcastState state) {
+  switch (state) {
+    case NfcBroadcastState.idle:
+      return 'دوس «ابدأ البث بـNFC» وقرّب موبايلك من موبايل صاحبك، هيفتح اطلبها عنده على طول.';
+    case NfcBroadcastState.broadcasting:
+      return 'البث شغال دلوقتي: قرّب موبايلك من موبايل صاحبك (ضهر في ضهر) وخلّيهم ثابتين ثواني لحد ما يفتح عنده.';
+    case NfcBroadcastState.unsupported:
+      return 'موبايلك ما فيهوش NFC أو ما بيدعمش البث. استخدم كارت NFC أو QR تحت.';
+    case NfcBroadcastState.disabled:
+      return 'NFC مقفول في موبايلك. شغّله من إعدادات الموبايل وحاول تاني.';
+    case NfcBroadcastState.iosSender:
+      return 'آبل ما بتسمحش لتطبيق عادي يبث NFC من الآيفون، فالإرسال من هنا مش متاح. الآيفون يقدر يستقبل: قرّبه من موبايل أندرويد بيبث اطلبها أو من كارت NFC وهيفتح الرابط. وللإرسال من آيفونك استخدم QR أو المشاركة تحت.';
+  }
+}
+
+/// مدة نافذة البث بعد ضغطة الزر.
+const Duration nfcBroadcastWindow = Duration(minutes: 2);
+
 String nfcShareStateMessageAr(NfcShareState state, {String? detail}) {
   switch (state) {
     case NfcShareState.ready:
