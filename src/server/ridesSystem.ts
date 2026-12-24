@@ -64,8 +64,9 @@ export interface RidesSystemDeps {
     tripId?: string | null;
     parcelId?: string | null;
     status?: string | null;
-    channelId?: 'otlobha_orders_channel' | 'otlobha_dispatch_channel' | 'otlobha_chat_channel' | 'otlobha_admin_channel' | 'otlobha_promos_channel';
+    channelId?: 'otlobha_orders_channel' | 'otlobha_dispatch_channel' | 'otlobha_urgent_orders_channel' | 'otlobha_chat_channel' | 'otlobha_admin_channel' | 'otlobha_promos_channel';
     sentBy?: string;
+    urgentOrder?: boolean;
     extraData?: Record<string, string>;
   }) => unknown;
   postDoubleEntryLedger: (entry: {
@@ -138,6 +139,34 @@ function normalizeRideStatus(raw: string): string {
   return s;
 }
 
+
+// محطات وسيطة متعددة بترتيبها (أنس 2026-12-24): تُقبل stops[]،
+// والمحطة الواحدة القديمة waypoint_* تفضل شغالة للتوافق.
+export interface RideStop { address: string; lat: number; lng: number }
+export function parseRideStops(body: any): RideStop[] {
+  const raw = Array.isArray(body?.stops) ? body.stops : [];
+  const stops: RideStop[] = [];
+  for (const item of raw.slice(0, 5)) {
+    const lat = Number(item?.lat); const lng = Number(item?.lng);
+    if (!Number.isFinite(lat) || !Number.isFinite(lng) || lat < -90 || lat > 90 || lng < -180 || lng > 180) continue;
+    stops.push({ address: String(item?.address || 'محطة وسيطة').trim().slice(0, 200) || 'محطة وسيطة', lat, lng });
+  }
+  if (stops.length === 0 && body?.waypoint_lat != null && body?.waypoint_lng != null) {
+    const lat = Number(body.waypoint_lat); const lng = Number(body.waypoint_lng);
+    if (Number.isFinite(lat) && Number.isFinite(lng)) {
+      stops.push({ address: String(body.waypoint_address || 'محطة وسيطة').trim() || 'محطة وسيطة', lat, lng });
+    }
+  }
+  return stops;
+}
+export function tripStops(row: any): RideStop[] {
+  try {
+    const parsed = JSON.parse(String(row?.stops_json || '[]'));
+    if (Array.isArray(parsed) && parsed.length) return parseRideStops({ stops: parsed });
+  } catch { /* fallback below */ }
+  return parseRideStops(row || {});
+}
+
 function canTransitionStatus(fromStatus: string, toStatus: string): boolean {
   const from = normalizeRideStatus(fromStatus);
   const to = normalizeRideStatus(toStatus);
@@ -174,6 +203,7 @@ export function ensureRidesSchema(): void {
     ['waypoint_address', 'ALTER TABLE trips ADD COLUMN waypoint_address TEXT'],
     ['waypoint_lat', 'ALTER TABLE trips ADD COLUMN waypoint_lat REAL'],
     ['waypoint_lng', 'ALTER TABLE trips ADD COLUMN waypoint_lng REAL'],
+    ['stops_json', 'ALTER TABLE trips ADD COLUMN stops_json TEXT'],
     ['duration_min', 'ALTER TABLE trips ADD COLUMN duration_min REAL NOT NULL DEFAULT 0'],
     ['route_polyline_json', 'ALTER TABLE trips ADD COLUMN route_polyline_json TEXT'],
     ['routing_source', "ALTER TABLE trips ADD COLUMN routing_source TEXT NOT NULL DEFAULT 'osrm_live'"],
@@ -750,6 +780,7 @@ function hydrateTripRow(tripId: string, viewerRole?: string, viewerId?: string):
   const sanitized: Record<string, any> = {
     ...row,
     status: normalizedStatus,
+    stops: tripStops(row),
     route_points: routePoints,
     fare_snapshot: snapshot || null,
     status_history: history,
@@ -998,6 +1029,7 @@ export function registerRidesRoutes(app: Express, deps: RidesSystemDeps) {
       pickup_address: trip.pickup_address,
       dropoff_address: trip.dropoff_address,
       waypoint_address: trip.waypoint_address || null,
+      stops: tripStops(trip),
       pickup_lat: trip.pickup_lat,
       pickup_lng: trip.pickup_lng,
       dropoff_lat: trip.dropoff_lat,
@@ -1036,9 +1068,18 @@ export function registerRidesRoutes(app: Express, deps: RidesSystemDeps) {
       deepLink: 'ride_offer',
       tripId,
       status: 'offered',
-      channelId: 'otlobha_dispatch_channel',
+      channelId: 'otlobha_urgent_orders_channel',
       sentBy: 'محرك التوزيع',
-      extraData: { offer_id: offerId, expires_at: expiresAtIso },
+      // أنس 2026-12-24: النافذة العائمة ما كانتش بتيجي للكابتن في المشاوير
+      // لأن إشعار العرض ما كانش متعلم عاجل زي النقل؛ دلوقتي عاجل ببيانات النافذة.
+      urgentOrder: true,
+      extraData: {
+        deep_link: 'ride_offer', urgent_order: '1', offer_id: offerId, expires_at: expiresAtIso,
+        trip_id: tripId, order_number: String(trip.trip_number || ''),
+        zone_name: String(trip.pickup_address || ''),
+        items_count: String(tripStops(trip).length),
+        payment_method_ar: `الأجرة ${trip.estimated_fare} ج.م`,
+      },
     });
 
     notifyCaptainTaskWhatsApp({
@@ -1253,7 +1294,7 @@ export function registerRidesRoutes(app: Express, deps: RidesSystemDeps) {
   // =========================================================================
   app.post('/api/rides/estimate', async (req: Request, res: Response) => {
     try {
-      const { pickup_lat, pickup_lng, dropoff_lat, dropoff_lng, dropoff_address, waypoint_lat, waypoint_lng, zone_id } = req.body || {};
+      const { pickup_lat, pickup_lng, dropoff_lat, dropoff_lng, dropoff_address, zone_id } = req.body || {};
       const pLat = Number(pickup_lat);
       const pLng = Number(pickup_lng);
       const hasRawDropoffCoords =
@@ -1288,14 +1329,8 @@ export function registerRidesRoutes(app: Express, deps: RidesSystemDeps) {
         return res.status(400).json({ error: 'يرجى كتابة اسم الوجهة أو تحديدها على الخريطة' });
       }
 
-      const waypoints: GeoPoint[] = [];
-      if (waypoint_lat !== undefined && waypoint_lat !== null && waypoint_lng !== undefined && waypoint_lng !== null) {
-        const wLat = Number(waypoint_lat);
-        const wLng = Number(waypoint_lng);
-        if (Number.isFinite(wLat) && Number.isFinite(wLng)) {
-          waypoints.push({ lat: wLat, lng: wLng });
-        }
-      }
+      const stops = parseRideStops(req.body || {});
+      const waypoints: GeoPoint[] = stops.map((st) => ({ lat: st.lat, lng: st.lng }));
 
       const vehicleTypes = db
         .prepare(`
@@ -1420,6 +1455,7 @@ export function registerRidesRoutes(app: Express, deps: RidesSystemDeps) {
         resolved_dropoff: resolvedDropoff,
         unmapped_destination: isUnmappedDestination,
         waypoints,
+        stops,
         online_payment_enabled: isPaymentGatewayConfigured(),
         attribution: '© OpenStreetMap contributors',
         options,
@@ -1523,18 +1559,10 @@ export function registerRidesRoutes(app: Express, deps: RidesSystemDeps) {
         }
       }
 
-      const waypoints: GeoPoint[] = [];
-      let wLat: number | null = null;
-      let wLng: number | null = null;
-      if (waypoint_lat !== undefined && waypoint_lat !== null && waypoint_lng !== undefined && waypoint_lng !== null) {
-        const parsedWLat = Number(waypoint_lat);
-        const parsedWLng = Number(waypoint_lng);
-        if (Number.isFinite(parsedWLat) && Number.isFinite(parsedWLng)) {
-          wLat = parsedWLat;
-          wLng = parsedWLng;
-          waypoints.push({ lat: parsedWLat, lng: parsedWLng });
-        }
-      }
+      const stops = parseRideStops(req.body || {});
+      const waypoints: GeoPoint[] = stops.map((st) => ({ lat: st.lat, lng: st.lng }));
+      const wLat: number | null = stops[0]?.lat ?? null;
+      const wLng: number | null = stops[0]?.lng ?? null;
 
       // Rule #4: Server ALWAYS calculates road route & fare (never trusts client price!)
       const route = isUnmappedDestination
@@ -1589,7 +1617,7 @@ export function registerRidesRoutes(app: Express, deps: RidesSystemDeps) {
           INSERT INTO trips (
             id, trip_number, customer_id, customer_name, customer_phone, vehicle_type,
             pickup_address, dropoff_address, pickup_lat, pickup_lng, dropoff_lat, dropoff_lng,
-            waypoint_address, waypoint_lat, waypoint_lng,
+            waypoint_address, waypoint_lat, waypoint_lng, stops_json,
             distance_km, duration_min, route_polyline_json, routing_source,
             estimated_fare, customer_proposed_fare, final_fare, fare_updated_by,
             payment_method, payment_status, fare_snapshot_id,
@@ -1600,7 +1628,7 @@ export function registerRidesRoutes(app: Express, deps: RidesSystemDeps) {
           ) VALUES (
             ?, ?, ?, ?, ?, ?,
             ?, ?, ?, ?, ?, ?,
-            ?, ?, ?,
+            ?, ?, ?, ?,
             ?, ?, ?, ?,
             ?, ?, ?, 'pricing_engine',
             ?, 'pending', ?,
@@ -1622,9 +1650,10 @@ export function registerRidesRoutes(app: Express, deps: RidesSystemDeps) {
           pLng,
           dLat,
           dLng,
-          waypoint_address ? String(waypoint_address).trim() : null,
+          stops[0]?.address || (waypoint_address ? String(waypoint_address).trim() : null),
           wLat,
           wLng,
+          JSON.stringify(stops),
           route.distance_km,
           route.duration_min,
           JSON.stringify(route.route_points),

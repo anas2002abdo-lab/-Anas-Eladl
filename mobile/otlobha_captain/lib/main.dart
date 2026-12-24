@@ -446,6 +446,7 @@ class _CaptainShellState extends State<CaptainShell> with WidgetsBindingObserver
         deepLink == 'cargo_move' ||
         deepLink == 'parcels' ||
         deepLink == 'rides' ||
+        deepLink == 'ride_offer' ||
         deepLink == 'stores' ||
         deepLink == 'pharmacy' ||
         deepLink == 'market') {

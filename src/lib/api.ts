@@ -1699,8 +1699,7 @@ export const api = {
     dropoff_lat?: number | null;
     dropoff_lng?: number | null;
     dropoff_address?: string;
-    waypoint_lat?: number | null;
-    waypoint_lng?: number | null;
+    stops?: Array<{ address: string; lat: number; lng: number }>;
     zone_id?: string;
   }) =>
     request<any>('/api/rides/estimate', {
@@ -1715,9 +1714,7 @@ export const api = {
     pickup_lng: number;
     dropoff_lat?: number | null;
     dropoff_lng?: number | null;
-    waypoint_address?: string | null;
-    waypoint_lat?: number | null;
-    waypoint_lng?: number | null;
+    stops?: Array<{ address: string; lat: number; lng: number }>;
     payment_method?: 'cash' | 'online';
     customer_name?: string;
     customer_phone?: string;

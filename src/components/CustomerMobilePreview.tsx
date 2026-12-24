@@ -96,6 +96,7 @@ import { OtlobhaSmartAssistantModal } from './storefront/OtlobhaSmartAssistantMo
 import { CustomerAdminMainCategoriesModal } from './storefront/CustomerAdminMainCategoriesModal.tsx';
 import { PublicStoreWebPage } from './PublicStoreWebPage.tsx';
 import { CustomerRidesView } from './rides/CustomerRidesView.tsx';
+import { CustomerTravelBookingView } from './rides/CustomerTravelBookingView.tsx';
 import { CustomerCargoView } from './CustomerCargoView.tsx';
 import { CustomerFollowedStoresModal } from './CustomerFollowedStoresModal.tsx';
 import NfcShareCard from './NfcShareCard.tsx';
@@ -4790,16 +4791,17 @@ export const CustomerMobilePreview: React.FC<Props> = ({ lang, onNotify, onRefre
                     <button type="button" onClick={() => setRidesFocus('cargo')} className={`flex-1 py-2.5 rounded-xl text-sm font-black ${ridesFocus === 'cargo' ? 'bg-[#A92224] text-white' : 'bg-white border border-slate-200'}`}>انقل أشيائك</button>
                   </div>
                 )}
-                {(ridesFocus === 'rides' || ridesFocus === 'travel') && isServiceEnabled('rides') && (
+                {/* أنس 2026-12-24: حجز السفر صفحته لوحده، ما يعرضش خريطة المشاوير */}
+                {ridesFocus === 'travel' && isServiceEnabled('travel') && (
+                  <CustomerTravelBookingView notify={onNotify} />
+                )}
+                {ridesFocus === 'rides' && isServiceEnabled('rides') && (
                   <CustomerRidesView
                     customerName={customerName || customerSession?.full_name || 'عميل اطلبها'}
                     customerPhone={customerPhone || customerSession?.phone || ''}
                     selectedZoneId={selectedZoneId}
                     onOpenTripChat={(tripId) => setActiveChatTripId(tripId)}
                     notify={onNotify}
-                    key={ridesFocus}
-                    initialTab={ridesFocus === 'travel' ? 'travel' : 'instant'}
-                    travelEnabled={isServiceEnabled('travel')}
                   />
                 )}
 
