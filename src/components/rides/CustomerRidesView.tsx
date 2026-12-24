@@ -228,7 +228,8 @@ export function CustomerRidesView({ customerName, customerPhone, selectedZoneId,
   };
   useEffect(() => { pickModeRef.current = pickMode || 'dropoff'; }, [pickMode]);
   useEffect(() => {
-    void api.rideLandmarks().then((r) => { landmarksRef.current = r.items || []; renderLandmarkLabels(); }).catch(() => {});
+    void api.rideLandmarks().then((r) => { landmarksRef.current = r.items || []; renderLandmarkLabels(); })
+      .catch(() => fetch('/landmarks.json').then((r) => r.json()).then((r) => { landmarksRef.current = r.items || []; renderLandmarkLabels(); }).catch(() => {}));
   }, []);
 
   // 3. Initialize interactive Leaflet OpenStreetMap

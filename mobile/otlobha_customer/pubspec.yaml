@@ -50,3 +50,4 @@ flutter:
   uses-material-design: true
   assets:
     - assets/images/otlobha_logo.jpg
+    - assets/landmarks.json

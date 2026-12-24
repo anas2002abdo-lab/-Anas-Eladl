@@ -114,7 +114,14 @@ class _RidesParcelsScreenState extends State<RidesParcelsScreen> {
       final res = await widget.api.rideLandmarks();
       final items = (res['items'] as List? ?? []).whereType<Map>().map((e) => Map<String, dynamic>.from(e)).toList();
       if (mounted) setState(() => _landmarks = items);
-    } catch (_) {}
+    } catch (_) {
+      try {
+        final raw = await rootBundle.loadString('assets/landmarks.json');
+        final res = jsonDecode(raw) as Map<String, dynamic>;
+        final items = (res['items'] as List? ?? []).whereType<Map>().map((e) => Map<String, dynamic>.from(e)).toList();
+        if (mounted) setState(() => _landmarks = items);
+      } catch (_) {}
+    }
   }
 
   // أسماء الـ533 مكانًا على الخريطة حسب الزوم والقرب، والضغط يختار المكان
