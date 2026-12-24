@@ -1105,9 +1105,22 @@ class OtlobhaAdminApi {
   }
 
   Future<void> cancelTrip(String tripId, {String? reason}) async {
-    await _request('POST', '/api/trips/${Uri.encodeComponent(tripId)}/cancel', body: {
+    await _request('POST', '/api/rides/${Uri.encodeComponent(tripId)}/cancel', body: {
       if (reason != null && reason.isNotEmpty) 'reason': reason,
     });
+  }
+
+  Future<Map<String, dynamic>> fetchRideEligibleCaptains(String tripId) async {
+    final res = await _request('GET', '/api/admin/rides/trips/${Uri.encodeComponent(tripId)}/eligible-captains');
+    return res is Map ? Map<String, dynamic>.from(res) : <String, dynamic>{};
+  }
+
+  Future<Map<String, dynamic>> assignRideCaptain(String tripId, {String? captainId}) async {
+    final res = await _request('POST', '/api/admin/rides/trips/${Uri.encodeComponent(tripId)}/assign', body: {
+      if (captainId != null && captainId.isNotEmpty) 'captain_id': captainId,
+      'assign_best_captain': captainId == null || captainId.isEmpty,
+    });
+    return res is Map ? Map<String, dynamic>.from(res) : <String, dynamic>{};
   }
 
   Future<List<Map<String, dynamic>>> fetchParcels() async {
