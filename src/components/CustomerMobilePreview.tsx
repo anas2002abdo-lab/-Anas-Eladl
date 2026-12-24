@@ -59,10 +59,13 @@ import {
 } from 'lucide-react';
 import { api } from '../lib/api.ts';
 import {
+  currentWebPushEnv,
+  diagnoseWebPushSupport,
   disableWebPush,
   enableWebPush,
   getWebPushState,
   syncWebPushSubscription,
+  WebPushError,
   type WebPushState,
 } from '../lib/webPush.ts';
 import { wsUrl } from '../lib/apiBase.ts';
@@ -3294,17 +3297,16 @@ export const CustomerMobilePreview: React.FC<Props> = ({ lang, onNotify, onRefre
                           ? 'إيقاف إشعارات المتصفح'
                           : webPushState === 'denied'
                             ? 'الإشعارات مرفوضة من المتصفح'
-                            : webPushState === 'unsupported'
-                              ? 'المتصفح لا يدعم الإشعارات'
-                              : 'تفعيل إشعارات المتصفح',
+                            : 'تفعيل إشعارات المتصفح',
                       icon: Bell,
                       action: () => {
-                        if (webPushState === 'unsupported') { onNotify('المتصفح لا يدعم الإشعارات'); return; }
+                        // Guest first: direct to sign-in instead of a
+                        // misleading "unsupported" dead end.
+                        if (requireCustomerAccount('لتفعيل الإشعارات', 'to enable notifications')) return;
                         if (webPushState === 'denied') {
                           onNotify('الإشعارات مرفوضة من إعدادات المتصفح، فعّلها من هناك الأول');
                           return;
                         }
-                        if (requireCustomerAccount('لتفعيل الإشعارات', 'to enable notifications')) return;
                         if (webPushState === 'enabled') {
                           disableWebPush()
                             .then((state) => {
@@ -3322,10 +3324,17 @@ export const CustomerMobilePreview: React.FC<Props> = ({ lang, onNotify, onRefre
                                 ? 'تم تفعيل الإشعارات، هتوصلك حتى والموقع مقفول'
                                 : state === 'denied'
                                   ? 'لم يتم منح إذن الإشعارات'
-                                  : 'تعذر تفعيل الإشعارات'
+                                  : diagnoseWebPushSupport(currentWebPushEnv()).messageAr ||
+                                    'تعذر تفعيل الإشعارات'
                             );
                           })
-                          .catch(() => onNotify('تعذر تفعيل الإشعارات، جرّب تاني'));
+                          .catch((err) =>
+                            onNotify(
+                              err instanceof WebPushError
+                                ? err.message
+                                : 'تعذر تفعيل الإشعارات، جرّب تاني'
+                            )
+                          );
                       },
                     },
                     ...(webPushState === 'enabled'
