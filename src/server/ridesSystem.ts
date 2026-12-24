@@ -53,7 +53,7 @@ import {
 export interface RidesSystemDeps {
   broadcastToRooms: (roomKeys: string[], payload: Record<string, unknown>) => void;
   enqueueSystemPushNotification: (params: {
-    targetApp: 'customer' | 'captain' | 'merchant' | 'all';
+    targetApp: 'customer' | 'captain' | 'merchant' | 'admin' | 'all';
     targetZone?: string;
     recipientId?: string | null;
     category?: 'alert' | 'compliance' | 'operational' | 'promo';
@@ -917,26 +917,57 @@ export function registerRidesRoutes(app: Express, deps: RidesSystemDeps) {
     return candidates;
   };
 
-  const dispatchNextDriverForTrip = (tripId: string): {
+  const rideDispatchBlockReasons = (trip: Record<string, any>): string[] => {
+    const vehicleType = String(trip.vehicle_type || '');
+    const rows = db.prepare("SELECT * FROM captains WHERE verification_status = 'approved'").all() as Array<Record<string, any>>;
+    const sameVehicle = rows.filter((c) => String(c.vehicle_type || '') === vehicleType);
+    const available = sameVehicle.filter((c) => c.availability_status === 'available' && Number(c.is_eligible_for_rides) === 1);
+    const reasons: string[] = [
+      `كباتن معتمدين ${rows.length}، بنفس المركبة (${vehicleType}) ${sameVehicle.length}، متاحين ومؤهلين للمشاوير ${available.length}`,
+    ];
+    let walletZero = 0, cashFull = 0, busy = 0, prevOffered = 0, stale = 0;
+    for (const c of available) {
+      if (getCaptainWalletBalance(String(c.id)) <= 0) walletZero++;
+      else if (Number(c.cash_on_hand || 0) >= Number(c.cash_limit || 1000)) cashFull++;
+      else if (db.prepare("SELECT 1 FROM trips WHERE captain_id = ? AND status IN ('accepted','captain_accepted','arrived','captain_arrived','in_progress')").get(String(c.id))) busy++;
+      else if (db.prepare('SELECT 1 FROM ride_offers WHERE trip_id = ? AND captain_id = ?').get(String(trip.id), String(c.id))) prevOffered++;
+      else {
+        const loc = resolveCaptainEffectiveLocation({ id: String(c.id), lat: c.lat, lng: c.lng, location_updated_at: c.location_updated_at });
+        if (loc.lat === null || loc.lng === null || !getCaptainLocationFreshness(loc.updated_at).fresh) stale++;
+      }
+    }
+    if (walletZero) reasons.push(`محفظتهم صفر: ${walletZero}`);
+    if (cashFull) reasons.push(`وصلوا السقف النقدي: ${cashFull}`);
+    if (busy) reasons.push(`مشغولين بمشوار شغال: ${busy}`);
+    if (prevOffered) reasons.push(`اتعرض عليهم المشوار قبل كده ورفضوا/ما ردوش: ${prevOffered}`);
+    if (stale) reasons.push(`موقعهم قديم/غير مسجل: ${stale}`);
+    const offline = sameVehicle.length - available.length;
+    if (offline > 0) reasons.push(`بنفس المركبة لكن مقفولين/غير مؤهلين: ${offline}`);
+    return reasons;
+  };
+
+  const dispatchNextDriverForTrip = (tripId: string, opts?: { manual?: boolean; captainId?: string; actorName?: string }): {
     status: 'offered' | 'no_driver' | 'skipped';
     offer?: Record<string, any>;
     reason?: string;
+    reasons?: string[];
   } => {
     const trip = db.prepare('SELECT * FROM trips WHERE id = ?').get(tripId) as Record<string, any> | undefined;
     if (!trip) return { status: 'skipped', reason: 'trip_not_found' };
 
     const normStatus = normalizeRideStatus(String(trip.status || ''));
-    if (trip.captain_id || !['searching', 'offered'].includes(normStatus)) {
+    const manual = Boolean(opts?.manual);
+    if (trip.captain_id || !['searching', 'offered', ...(manual ? ['no_driver', 'expired'] : [])].includes(normStatus)) {
       return { status: 'skipped', reason: 'trip_not_dispatchable' };
     }
 
     const cfg = getDispatchConfigRow();
-    if (!cfg.auto_dispatch_enabled) {
+    if (!cfg.auto_dispatch_enabled && !manual) {
       return { status: 'skipped', reason: 'auto_dispatch_disabled' };
     }
 
-    const attemptsSoFar = Number(trip.dispatch_attempts || 0);
-    if (attemptsSoFar >= cfg.max_dispatch_attempts) {
+    const attemptsSoFar = manual && ['no_driver', 'expired'].includes(normStatus) ? 0 : Number(trip.dispatch_attempts || 0);
+    if (!manual && attemptsSoFar >= cfg.max_dispatch_attempts) {
       markTripNoDriver(trip, 'تم استنفاد الحد الأقصى لمحاولات البحث عن سائق');
       return { status: 'no_driver', reason: 'max_attempts_reached' };
     }
@@ -948,8 +979,10 @@ export function registerRidesRoutes(app: Express, deps: RidesSystemDeps) {
     let searchRadius = Math.max(cfg.initial_radius_km, Number(trip.dispatch_radius_km || cfg.initial_radius_km));
     let chosen: { captain: Record<string, any>; distance_km: number; eta_min: number; score: number } | null = null;
 
+    searchRadius = manual ? cfg.max_radius_km : searchRadius;
     while (searchRadius <= cfg.max_radius_km + 0.001) {
-      const candidates = findEligibleCandidatesForTrip(trip, searchRadius);
+      let candidates = findEligibleCandidatesForTrip(trip, searchRadius);
+      if (opts?.captainId) candidates = candidates.filter((c) => String(c.captain.id) === String(opts.captainId));
       if (candidates.length > 0) {
         chosen = candidates[0];
         break;
@@ -959,8 +992,8 @@ export function registerRidesRoutes(app: Express, deps: RidesSystemDeps) {
     }
 
     if (!chosen) {
-      markTripNoDriver(trip, `لم يتوفر سائق متاح ضمن نطاق ${cfg.max_radius_km} كم`);
-      return { status: 'no_driver', reason: 'no_eligible_drivers' };
+      if (!manual) markTripNoDriver(trip, `لم يتوفر سائق متاح ضمن نطاق ${cfg.max_radius_km} كم`);
+      return { status: 'no_driver', reason: opts?.captainId ? 'captain_not_eligible' : 'no_eligible_drivers', reasons: rideDispatchBlockReasons(trip) };
     }
 
     const offerId = uid('rof');
@@ -973,7 +1006,7 @@ export function registerRidesRoutes(app: Express, deps: RidesSystemDeps) {
       const fresh = db.prepare('SELECT status, captain_id FROM trips WHERE id = ?').get(tripId) as
         | { status: string; captain_id: string | null }
         | undefined;
-      if (!fresh || fresh.captain_id || !['searching', 'offered'].includes(normalizeRideStatus(fresh.status))) {
+      if (!fresh || fresh.captain_id || !['searching', 'offered', ...(manual ? ['no_driver', 'expired'] : [])].includes(normalizeRideStatus(fresh.status))) {
         return false;
       }
       db.prepare(`
@@ -1004,9 +1037,9 @@ export function registerRidesRoutes(app: Express, deps: RidesSystemDeps) {
         tripId,
         fromStatus: normStatus,
         toStatus: 'offered',
-        actorRole: 'system',
-        actorName: 'محرك التوزيع التلقائي',
-        note: `إرسال عرض الرحلة (محاولة #${nextAttempt}) إلى الكابتن ${String(chosen!.captain.full_name)} على بُعد ${chosen!.distance_km} كم (نطاق ${searchRadius} كم)`,
+        actorRole: manual ? 'admin' : 'system',
+        actorName: opts?.actorName || 'محرك التوزيع التلقائي',
+        note: `${manual ? 'إسناد إداري: ' : ''}إرسال عرض الرحلة (محاولة #${nextAttempt}) إلى الكابتن ${String(chosen!.captain.full_name)} على بُعد ${chosen!.distance_km} كم (نطاق ${searchRadius} كم)`,
       });
       return true;
     });
@@ -1149,6 +1182,13 @@ export function registerRidesRoutes(app: Express, deps: RidesSystemDeps) {
       message: 'نعتذر، لا يوجد سائق متاح حالياً في منطقتك. يمكنك المحاولة مرة أخرى بعد قليل أو اختيار فئة مركبة أخرى.',
     });
 
+    deps.enqueueSystemPushNotification({
+      targetApp: 'admin', recipientId: null, category: 'alert',
+      titleAr: `مشوار من غير كابتن #${String(trip.trip_number)}`,
+      bodyAr: note,
+      deepLink: `rides:${tripId}`, tripId, status: 'no_driver',
+      channelId: 'otlobha_admin_channel', sentBy: 'النظام',
+    });
     if (trip.customer_id) {
       deps.enqueueSystemPushNotification({
         targetApp: 'customer',
@@ -1735,6 +1775,14 @@ export function registerRidesRoutes(app: Express, deps: RidesSystemDeps) {
         entity_type: 'trips',
         entity_id: tripId,
         details: `طلب رحلة ${tripNumber} (${vehCode}) مسافة ${route.distance_km} كم، مدة ${route.duration_min} د، أجرة ${fare.total_fare} ج.م`,
+      });
+
+      deps.enqueueSystemPushNotification({
+        targetApp: 'admin', recipientId: null, category: 'operational',
+        titleAr: `مشوار جديد #${tripNumber}`,
+        bodyAr: `من ${String(pickup_address || '')} إلى ${String(cleanedDropoffAddress || dropoff_address || '')} · الأجرة ${fare.total_fare} ج.م`,
+        deepLink: `rides:${tripId}`, tripId, status: 'searching',
+        channelId: 'otlobha_admin_channel', sentBy: 'النظام',
       });
 
       // Trigger central auto-dispatch engine immediately!
@@ -3116,8 +3164,99 @@ export function registerRidesRoutes(app: Express, deps: RidesSystemDeps) {
       .prepare(`SELECT t.id FROM trips t ${whereSql} ORDER BY t.created_at DESC LIMIT ?`)
       .all(...params, limit) as Array<{ id: string }>;
 
-    const trips = ids.map((r) => hydrateTripRow(r.id, 'super_admin', 'admin')).filter(Boolean);
+    const trips = ids.map((r) => hydrateTripRow(r.id, 'super_admin', 'admin')).filter(Boolean).map((t: any) => {
+      const created = Date.parse(String(t.created_at || '').replace(' ', 'T') + (String(t.created_at || '').endsWith('Z') ? '' : 'Z'));
+      const waitingSeconds = Number.isFinite(created) ? Math.max(0, Math.round((Date.now() - created) / 1000)) : 0;
+      const lastChat = db.prepare('SELECT sender_role, sender_name, message_text, created_at FROM trip_chat_messages WHERE trip_id = ? ORDER BY created_at DESC LIMIT 1').get(String(t.id)) as Record<string, any> | undefined;
+      const needsCaptain = !t.captain_id && ['searching', 'offered', 'no_driver', 'expired'].includes(String(t.status));
+      return {
+        ...t,
+        waiting_seconds: waitingSeconds,
+        delay_reason_ar: needsCaptain
+          ? (t.status === 'no_driver' || t.status === 'expired'
+              ? 'ما فيش كابتن قبل المشوار لحد دلوقتي'
+              : t.active_offer
+                ? `العرض عند الكابتن ${t.active_offer.captain_name || ''} ومستني رده`
+                : 'بيدور على كابتن متاح')
+          : null,
+        dispatch_reasons: needsCaptain ? rideDispatchBlockReasons(t) : [],
+        last_chat_message: lastChat || null,
+      };
+    });
     res.json({ trips, total: trips.length });
+  });
+
+  // أنس 2026-12-24: التحكم في المشاوير من تطبيق الإدارة زي الطلبات —
+  // الكباتن المؤهلين لمشوار بعينه (نفس المركبة، متاح، محفظة موجبة)،
+  // مرتبين بالأقرب، مع أسباب الاستبعاد بالأرقام لو ما فيش حد.
+  app.get('/api/admin/rides/trips/:id/eligible-captains', ...requireAdminRides, (req: Request, res: Response) => {
+    const trip = db.prepare('SELECT * FROM trips WHERE id = ?').get(String(req.params.id)) as Record<string, any> | undefined;
+    if (!trip) return res.status(404).json({ error: 'المشوار غير موجود' });
+    const cfg = getDispatchConfigRow();
+    const candidates = findEligibleCandidatesForTrip(trip, cfg.max_radius_km).map((c) => ({
+      id: String(c.captain.id),
+      full_name: String(c.captain.full_name || ''),
+      phone: String(c.captain.phone || ''),
+      vehicle_type: String(c.captain.vehicle_type || ''),
+      vehicle_model: c.captain.vehicle_model || null,
+      plate_number: c.captain.plate_number || null,
+      rating_avg: Number(c.captain.rating_avg || 0),
+      distance_km: c.distance_km,
+      eta_min: c.eta_min,
+      wallet_balance: getCaptainWalletBalance(String(c.captain.id)),
+    }));
+    res.json({ captains: candidates, reasons: candidates.length ? [] : rideDispatchBlockReasons(trip) });
+  });
+
+  // إسناد/تغيير كابتن من الإدارة (ومحمود في المنفذ): عرض فوري للكابتن
+  // المختار أو الأقرب المؤهل، بنفس النافذة العائمة. تغيير كابتن قبل
+  // بدء المشوار يحرر الكابتن الحالي ويرجع المشوار للبحث ثم يعرض.
+  app.post('/api/admin/rides/trips/:id/assign', ...requireAdminRides, requirePermission('dispatch.manage', 'orders.reassign'), (req: Request, res: Response) => {
+    const auth = req.auth!;
+    const tripId = String(req.params.id);
+    const trip = db.prepare('SELECT * FROM trips WHERE id = ?').get(tripId) as Record<string, any> | undefined;
+    if (!trip) return res.status(404).json({ error: 'المشوار غير موجود' });
+    const status = normalizeRideStatus(String(trip.status || ''));
+    if (['completed', 'cancelled', 'in_progress'].includes(status)) {
+      return res.status(409).json({ error: 'لا يمكن إسناد أو تغيير كابتن مشوار بدأ أو انتهى أو اتلغى' });
+    }
+    const captainId = String(req.body?.captain_id || '').trim() || undefined;
+    const actorName = String(req.body?.actor_name || auth.fullName || 'الإدارة').slice(0, 80);
+    if (trip.captain_id) {
+      if (captainId && String(trip.captain_id) === captainId) {
+        return res.json({ ok: true, already_assigned: true, trip: hydrateTripRow(tripId, 'super_admin', 'admin') });
+      }
+      const oldCaptainId = String(trip.captain_id);
+      db.prepare("UPDATE trips SET captain_id = NULL, captain_name = NULL, captain_phone = NULL, status = 'searching', accepted_at = NULL WHERE id = ?").run(tripId);
+      db.prepare("UPDATE captains SET availability_status = 'available' WHERE id = ? AND availability_status = 'busy'").run(oldCaptainId);
+      recordRideStatusHistory({
+        tripId, fromStatus: status, toStatus: 'searching', actorRole: 'admin', actorId: auth.id,
+        actorName, note: 'تغيير الكابتن من الإدارة وإعادة عرض المشوار',
+      });
+      deps.broadcastToRooms([`captain:${oldCaptainId}`, 'admin:all'], { type: 'trip:unassigned', trip_id: tripId });
+      deps.enqueueSystemPushNotification({
+        targetApp: 'captain', recipientId: oldCaptainId, category: 'operational',
+        titleAr: `اتغيّر إسناد المشوار #${String(trip.trip_number)}`,
+        bodyAr: 'الإدارة أسندت المشوار لكابتن تاني، وبقيت متاح لطلبات جديدة.',
+        deepLink: 'trip', tripId, status: 'searching', channelId: 'otlobha_dispatch_channel', sentBy: actorName,
+      });
+    }
+    const result = dispatchNextDriverForTrip(tripId, { manual: true, captainId, actorName });
+    if (result.status !== 'offered') {
+      return res.status(409).json({
+        ok: false,
+        error: captainId ? 'الكابتن المختار غير مؤهل أو غير متاح للمشوار ده دلوقتي' : 'ما فيش كابتن مؤهل متاح للمشوار ده دلوقتي',
+        reason: result.reason,
+        reasons: result.reasons || [],
+        trip: hydrateTripRow(tripId, 'super_admin', 'admin'),
+      });
+    }
+    deps.recordAuditLog({
+      actor_name: actorName, actor_role: auth.role, action: 'RIDE_ADMIN_ASSIGN',
+      entity_type: 'trips', entity_id: tripId,
+      details: `إسناد مشوار #${String(trip.trip_number)} للكابتن ${String(result.offer?.captain_id || '')} من الإدارة`,
+    });
+    res.json({ ok: true, offer: result.offer, assigned_captain_id: result.offer?.captain_id, trip: hydrateTripRow(tripId, 'super_admin', 'admin') });
   });
 
   // Public vehicle types list (for captain registration & service discovery)

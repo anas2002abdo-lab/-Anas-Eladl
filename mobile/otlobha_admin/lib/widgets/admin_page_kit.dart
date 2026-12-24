@@ -28,6 +28,7 @@ String adminDeepLinkTarget(String deepLink) {
   if (link.isEmpty) return 'alerts';
   if (link.startsWith('order:') || link == 'orders') return 'orders';
   if (link.startsWith('task:') || link == 'tasks') return 'tasks';
+  if (link.startsWith('rides:') || link.startsWith('trip:') || link == 'trip' || link == 'ride_offer') return 'rides';
   const known = <String, String>{
     'alerts': 'alerts',
     'notifications': 'alerts',

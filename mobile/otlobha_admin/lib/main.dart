@@ -22,6 +22,7 @@ import 'screens/notifications_campaigns_screen.dart';
 import 'screens/operations_services_screen.dart';
 import 'screens/order_detail_screen.dart';
 import 'screens/orders_monitor_screen.dart';
+import 'screens/rides_admin_screen.dart';
 import 'screens/rapid_pricing_screen.dart';
 import 'screens/rewards_admin_screen.dart';
 import 'screens/role_dashboard_screen.dart';
@@ -748,11 +749,7 @@ class _AdminShellState extends State<AdminShell> with WidgetsBindingObserver {
           groupId: 'ops_customers',
           label: 'إدارة المشاوير',
           icon: Icons.local_taxi_rounded,
-          builder: (_) => OperationsServicesScreen(
-            api: widget.api,
-            user: u,
-            serviceKey: 'rides',
-          ),
+          builder: (_) => RidesAdminScreen(api: widget.api, user: u),
         ),
       if (u.canAccessService('parcels'))
         _NavItem(
