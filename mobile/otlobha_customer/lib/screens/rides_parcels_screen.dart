@@ -249,7 +249,7 @@ class _RidesParcelsScreenState extends State<RidesParcelsScreen> {
       Map<String, dynamic>? active;
       for (final t in trips) {
         final st = (t['status'] ?? '').toString();
-        if (st != 'completed' && st != 'cancelled' && st != 'no_driver' && st != 'expired') {
+        if (st != 'completed' && st != 'cancelled') { // المتابعة تفضل لحد التوصيل واكتمال المشوار
           active = t;
           break;
         }
