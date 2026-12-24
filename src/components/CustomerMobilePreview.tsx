@@ -191,7 +191,7 @@ export const CustomerMobilePreview: React.FC<Props> = ({ lang, onNotify, onRefre
   const [showEmailVerify, setShowEmailVerify] = useState<boolean>(false);
   const [emailVerifyCode, setEmailVerifyCode] = useState('');
   const [emailVerifySent, setEmailVerifySent] = useState(false);
-  const [ridesFocus, setRidesFocus] = useState<'rides' | 'travel' | 'parcels'>('rides');
+  const [ridesFocus, setRidesFocus] = useState<'rides' | 'travel' | 'parcels' | 'cargo'>('rides');
   const [parcelPickup, setParcelPickup] = useState('');
   const [showLiveTracking, setShowLiveTracking] = useState<boolean>(false);
   const [supportTickets, setSupportTickets] = useState<SupportTicketRecord[]>([]);
@@ -1556,9 +1556,8 @@ export const CustomerMobilePreview: React.FC<Props> = ({ lang, onNotify, onRefre
     }
     if (srv === 'parcels' || srv === 'cargo_move') {
       if (!checkServiceAvailableOrShowPause('parcels', 'اطلبها طرود وانقل أشيائك')) return;
-      setRidesFocus('parcels');
+      setRidesFocus(srv === 'cargo_move' ? 'cargo' : 'parcels');
       openServiceView('rides_parcels');
-      setTimeout(() => document.getElementById('otlobha-parcels-section')?.scrollIntoView({ behavior: 'smooth' }), 350);
       return;
     }
     if (srv === 'travel') {
@@ -2521,7 +2520,6 @@ export const CustomerMobilePreview: React.FC<Props> = ({ lang, onNotify, onRefre
         if (!checkServiceAvailableOrShowPause('parcels', 'اطلبها طرود')) return;
         setRidesFocus('parcels');
         openServiceView('rides_parcels');
-        setTimeout(() => document.getElementById('otlobha-parcels-section')?.scrollIntoView({ behavior: 'smooth' }), 350);
       },
     },
     {
@@ -4786,7 +4784,13 @@ export const CustomerMobilePreview: React.FC<Props> = ({ lang, onNotify, onRefre
 
             {serviceView === 'rides_parcels' && (
               <div className="space-y-6">
-                {isServiceEnabled('rides') && (
+                {(ridesFocus === 'parcels' || ridesFocus === 'cargo') && (
+                  <div className="flex gap-2">
+                    <button type="button" onClick={() => setRidesFocus('parcels')} className={`flex-1 py-2.5 rounded-xl text-sm font-black ${ridesFocus === 'parcels' ? 'bg-[#A92224] text-white' : 'bg-white border border-slate-200'}`}>اطلبها طرود</button>
+                    <button type="button" onClick={() => setRidesFocus('cargo')} className={`flex-1 py-2.5 rounded-xl text-sm font-black ${ridesFocus === 'cargo' ? 'bg-[#A92224] text-white' : 'bg-white border border-slate-200'}`}>انقل أشيائك</button>
+                  </div>
+                )}
+                {(ridesFocus === 'rides' || ridesFocus === 'travel') && isServiceEnabled('rides') && (
                   <CustomerRidesView
                     customerName={customerName || customerSession?.full_name || 'عميل اطلبها'}
                     customerPhone={customerPhone || customerSession?.phone || ''}
@@ -4799,7 +4803,7 @@ export const CustomerMobilePreview: React.FC<Props> = ({ lang, onNotify, onRefre
                   />
                 )}
 
-                {isServiceEnabled('parcels') && (
+                {ridesFocus === 'parcels' && isServiceEnabled('parcels') && (
                 <div id="otlobha-parcels-section" className="bg-white border border-slate-200 rounded-2xl p-5 space-y-3 h-fit scroll-mt-24">
                   <div className="flex items-center gap-2">
                     <Package className="w-4 h-4 text-orange-600" />
@@ -4898,7 +4902,7 @@ export const CustomerMobilePreview: React.FC<Props> = ({ lang, onNotify, onRefre
                 </div>
                 )}
 
-                {isServiceEnabled('parcels') && (
+                {ridesFocus === 'cargo' && isServiceEnabled('parcels') && (
                   <CustomerCargoView
                     customerPhone={customerPhone || customerSession?.phone || ''}
                     selectedZoneId={selectedZoneId}

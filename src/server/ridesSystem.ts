@@ -35,6 +35,7 @@ import {
   findBestLocalPlaceMatch,
   getMapPublicConfig,
   getVehicleRoutingProfile,
+  listManzalaLandmarks,
   reverseGeocode,
   searchPlaces,
   type GeoPlaceSuggestion,
@@ -1209,6 +1210,12 @@ export function registerRidesRoutes(app: Express, deps: RidesSystemDeps) {
     }
     return places;
   };
+
+  // أسماء أماكن المنزلة على الخريطة — متاحة للزائر بلا تسجيل دخول
+  app.get('/api/rides/geo/landmarks', async (_req: Request, res: Response) => {
+    const items = listManzalaLandmarks();
+    res.json({ items, total: items.length, attribution: '© OpenStreetMap contributors' });
+  });
 
   app.get('/api/rides/geo/search', async (req: Request, res: Response) => {
     const q = String(req.query.q || '').trim();

@@ -84,7 +84,7 @@ interface LocalLandmarkEntry {
 }
 
 // Curated Al-Manzala & Dakahlia landmarks + surrounding villages/cities to guarantee instant Arabic search coverage
-const AL_MANZALA_LANDMARKS: LocalLandmarkEntry[] = [
+export const AL_MANZALA_LANDMARKS: LocalLandmarkEntry[] = [
   { id: 'lm_manzala_center', name: 'وسط مدينة المنزلة', address: 'المنزلة، الدقهلية', city: 'المنزلة', lat: 31.1583, lng: 31.9369, category: 'city', aliases: ['المنزلة', 'مدينة المنزلة', 'البلد', 'وسط البلد'] },
   { id: 'lm_manzala_hospital', name: 'مستشفى المنزلة العام', address: 'شارع المستشفى، المنزلة، الدقهلية', city: 'المنزلة', lat: 31.1614, lng: 31.9332, category: 'hospital', aliases: ['المستشفى العام', 'مستشفي المنزله', 'مستشفى', 'طوارئ المنزلة'] },
   { id: 'lm_manzala_fever_hosp', name: 'مستشفى حميات المنزلة', address: 'المنزلة، الدقهلية', city: 'المنزلة', lat: 31.1631, lng: 31.9308, category: 'hospital', aliases: ['الحميات', 'مستشفى الحميات'] },
@@ -795,4 +795,17 @@ export async function calculateRoadRoute(params: {
     warnings,
     attribution: OSM_ATTRIBUTION,
   };
+}
+
+// كل أماكن المنزلة المحفوظة (533) بأسمائها وإحداثياتها لعرضها على الخريطة
+export function listManzalaLandmarks() {
+  const seen = new Set<string>();
+  const items = [];
+  for (const lm of [...MANZALA_OSM_LANDMARKS, ...AL_MANZALA_LANDMARKS]) {
+    const key = `${lm.name}|${lm.lat.toFixed(5)}|${lm.lng.toFixed(5)}`;
+    if (seen.has(key)) continue;
+    seen.add(key);
+    items.push({ id: lm.id, name: lm.name, address: lm.address, city: lm.city, lat: lm.lat, lng: lm.lng, category: lm.category });
+  }
+  return items;
 }

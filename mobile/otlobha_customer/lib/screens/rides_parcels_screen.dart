@@ -58,10 +58,14 @@ class _RidesParcelsScreenState extends State<RidesParcelsScreen> {
   bool _locationDenied = false;
   bool _sheetExpanded = false;
   Timer? _centerDebounce;
+  Timer? _labelDebounce;
   String _paymentMethod = 'cash';
   List<Map<String, dynamic>> _vehicleEstimates = [];
   List<LatLng> _routePoints = [];
   List<Map<String, dynamic>> _searchSuggestions = [];
+  List<Map<String, dynamic>> _landmarks = [];
+  double _mapZoom = 14.5;
+  LatLng _mapCenter = const LatLng(31.1583, 31.9369);
   bool _searchingPlaces = false;
   bool _usingManualDropoff = false;
   Timer? _searchDebounce;
@@ -85,6 +89,7 @@ class _RidesParcelsScreenState extends State<RidesParcelsScreen> {
   void initState() {
     super.initState();
     _initRidesData();
+    _loadLandmarks();
     _connectRidesWs();
     _pollTimer = Timer.periodic(const Duration(seconds: 25), (_) => _loadMyRides(silent: true));
   }
@@ -102,6 +107,54 @@ class _RidesParcelsScreenState extends State<RidesParcelsScreen> {
     _dropoffCtrl.dispose();
     _waypointCtrl.dispose();
     super.dispose();
+  }
+
+  Future<void> _loadLandmarks() async {
+    try {
+      final res = await widget.api.rideLandmarks();
+      final items = (res['items'] as List? ?? []).whereType<Map>().map((e) => Map<String, dynamic>.from(e)).toList();
+      if (mounted) setState(() => _landmarks = items);
+    } catch (_) {}
+  }
+
+  // أسماء الـ533 مكانًا على الخريطة حسب الزوم والقرب، والضغط يختار المكان
+  List<Marker> _landmarkLabelMarkers() {
+    int rank(String c) => {'city':0,'village':1,'neighbourhood':2,'landmark':3,'station':3,'hospital':4,'market':4,'mosque':5,'school':5,'government':5,'pharmacy':6,'road':7}[c] ?? 6;
+    double minZoom(String c) => c=='city'?10 : c=='village'?12 : c=='neighbourhood'?14 : c=='road'?16 : 15;
+    final span = _mapZoom >= 16 ? 0.012 : _mapZoom >= 15 ? 0.02 : _mapZoom >= 14 ? 0.035 : 0.08;
+    final cell = _mapZoom >= 16 ? 0.0012 : 0.0022;
+    final used = <String>{};
+    final items = _landmarks.where((lm) {
+      final lat = (lm['lat'] as num?)?.toDouble(); final lng = (lm['lng'] as num?)?.toDouble();
+      if (lat == null || lng == null || _mapZoom < minZoom('${lm['category']}')) return false;
+      return (lat - _mapCenter.latitude).abs() < span && (lng - _mapCenter.longitude).abs() < span;
+    }).toList()..sort((a,b) => rank('${a['category']}').compareTo(rank('${b['category']}')));
+    final markers = <Marker>[];
+    for (final lm in items) {
+      if (markers.length >= 60) break;
+      final lat = (lm['lat'] as num).toDouble(); final lng = (lm['lng'] as num).toDouble();
+      final key = '${(lat/cell).floor()}:${(lng/cell).floor()}';
+      if (used.contains(key)) continue;
+      used.add(key);
+      final name = '${lm['name']}';
+      markers.add(Marker(point: LatLng(lat, lng), width: 130, height: 26,
+        child: GestureDetector(
+          onTap: () {
+            setState(() {
+              if (_mapPickTarget == 'pickup') { _pickupPoint = LatLng(lat, lng); _pickupCtrl.text = name; _mapPickTarget = 'dropoff'; }
+              else { _dropoffPoint = LatLng(lat, lng); _dropoffCtrl.text = name; _usingManualDropoff = false; }
+            });
+            _mapController.move(LatLng(lat, lng), _mapZoom);
+            if (_dropoffPoint != null) _estimateRide();
+          },
+          child: Center(child: Container(
+            padding: const EdgeInsets.symmetric(horizontal: 7, vertical: 2),
+            decoration: BoxDecoration(color: Colors.white.withOpacity(0.92), borderRadius: BorderRadius.circular(999), border: Border.all(color: _gold)),
+            child: Text(name, maxLines: 1, overflow: TextOverflow.ellipsis, style: const TextStyle(fontSize: 10.5, fontWeight: FontWeight.w800, color: Color(0xFF7F1D1D))),
+          )),
+        )));
+    }
+    return markers;
   }
 
   Future<void> _initRidesData() async {
@@ -783,6 +836,9 @@ class _RidesParcelsScreenState extends State<RidesParcelsScreen> {
                     initialZoom: 14.5,
                     // الدبوس ثابت في النص: تحريك الخريطة يحدّث النقطة واسم المكان
                     onPositionChanged: (camera, hasGesture) {
+                      _mapZoom = camera.zoom; _mapCenter = camera.center;
+                      _labelDebounce?.cancel();
+                      _labelDebounce = Timer(const Duration(milliseconds: 300), () { if (mounted) setState(() {}); });
                       if (!hasGesture || _activeTrip != null || _mapPickTarget == 'waypoint') return;
                       final center = camera.center;
                       _centerDebounce?.cancel();
@@ -864,6 +920,7 @@ class _RidesParcelsScreenState extends State<RidesParcelsScreen> {
                           Polyline(points: [_pickupPoint, _dropoffPoint!], color: _primaryRed, strokeWidth: 3.5),
                         ],
                       ),
+                    MarkerLayer(markers: _landmarkLabelMarkers()),
                     MarkerLayer(markers: mapMarkers),
                   ],
                 ),

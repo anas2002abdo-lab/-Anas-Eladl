@@ -1688,6 +1688,7 @@ export const api = {
     }
     return request<{ items: any[]; attribution: string }>(`/api/rides/geo/search?${qs.toString()}`);
   },
+  rideLandmarks: () => request<{ items: any[]; total: number }>('/api/rides/geo/landmarks'),
   reverseGeocodeRide: (lat: number, lng: number) =>
     request<{ display_name: string; short_name: string; city: string; country: string; attribution: string }>(
       `/api/rides/geo/reverse?lat=${encodeURIComponent(String(lat))}&lng=${encodeURIComponent(String(lng))}`
