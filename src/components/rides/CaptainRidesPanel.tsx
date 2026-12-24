@@ -22,6 +22,7 @@ import {
   XCircle,
 } from 'lucide-react';
 import { api } from '../../lib/api.ts';
+import { wsUrl as buildWsUrl } from '../../lib/apiBase.ts';
 import type { CaptainRecord, Language } from '../../shared/types.ts';
 
 interface Props {
@@ -167,8 +168,7 @@ export function CaptainRidesPanel({ captain, lang, onOpenTripChat, onRefreshCore
 
     const connect = () => {
       if (closed) return;
-      const proto = window.location.protocol === 'https:' ? 'wss:' : 'ws:';
-      const wsUrl = `${proto}//${window.location.host}/ws/order-chat?channel=captain&captainId=${encodeURIComponent(captain.id)}`;
+      const wsUrl = buildWsUrl(`/ws/order-chat?channel=captain&captainId=${encodeURIComponent(captain.id)}`);
       ws = token ? new WebSocket(wsUrl, [`bearer.${token}`]) : new WebSocket(wsUrl);
       ws.onmessage = (ev) => {
         try {

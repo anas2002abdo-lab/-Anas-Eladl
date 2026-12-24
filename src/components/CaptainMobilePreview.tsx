@@ -41,6 +41,7 @@ import {
   Wallet,
 } from 'lucide-react';
 import { api } from '../lib/api.ts';
+import { wsUrl } from '../lib/apiBase.ts';
 import { AccountDeletionModal } from './AccountDeletionModal.tsx';
 import {
   buildGoogleMapsCoordsTarget,
@@ -398,12 +399,11 @@ export const CaptainMobilePreview: React.FC<Props> = ({ lang, captains, orders, 
 
     const connectWs = () => {
       if (closed) return;
-      const proto = window.location.protocol === 'https:' ? 'wss:' : 'ws:';
       const wsQuery =
         activeCaptain.verification_status === 'approved'
           ? 'channel=rides'
           : `channel=captain&captainId=${encodeURIComponent(activeCaptain.id)}`;
-      ws = new WebSocket(`${proto}//${window.location.host}/ws/order-chat?${wsQuery}`);
+      ws = new WebSocket(wsUrl(`/ws/order-chat?${wsQuery}`));
       ws.onmessage = (evt) => {
         try {
           const payload = JSON.parse(String(evt.data || '{}'));

@@ -56,6 +56,7 @@ import {
   XCircle,
 } from 'lucide-react';
 import { api } from '../lib/api.ts';
+import { wsUrl } from '../lib/apiBase.ts';
 import { AccountDeletionModal } from './AccountDeletionModal.tsx';
 import {
   computeLiveEta,
@@ -821,9 +822,8 @@ export const CustomerMobilePreview: React.FC<Props> = ({ lang, onNotify, onRefre
 
     const connectRidesWs = () => {
       if (closed) return;
-      const proto = window.location.protocol === 'https:' ? 'wss:' : 'ws:';
       ws = new WebSocket(
-        `${proto}//${window.location.host}/ws/order-chat?channel=customer&customerId=${encodeURIComponent(customerSession.id)}`
+        wsUrl(`/ws/order-chat?channel=customer&customerId=${encodeURIComponent(customerSession.id)}`)
       );
       ws.onmessage = (evt) => {
         try {

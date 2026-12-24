@@ -20,6 +20,7 @@ import {
   XCircle,
 } from 'lucide-react';
 import { api } from '../lib/api.ts';
+import { wsUrl } from '../lib/apiBase.ts';
 import { createManagedWebSocket } from '../lib/wsReconnect.ts';
 import {
   DEFAULT_INVOICE_DESIGN,
@@ -195,10 +196,7 @@ export const TripChatPage: React.FC<Props> = ({
     };
 
     const wsCtrl = createManagedWebSocket({
-      buildUrl: () => {
-        const proto = window.location.protocol === 'https:' ? 'wss:' : 'ws:';
-        return `${proto}//${window.location.host}/ws/order-chat?tripId=${encodeURIComponent(tripId)}`;
-      },
+      buildUrl: () => wsUrl(`/ws/order-chat?tripId=${encodeURIComponent(tripId)}`),
       getProtocols: () => {
         const token = localStorage.getItem('otlobha_access_token');
         return token ? [`bearer.${token}`] : undefined;

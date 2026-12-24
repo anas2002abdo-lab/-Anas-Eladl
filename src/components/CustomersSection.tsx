@@ -24,6 +24,7 @@ import {
   XCircle,
 } from 'lucide-react';
 import { api } from '../lib/api.ts';
+import { wsUrl } from '../lib/apiBase.ts';
 import { parseLocalizedNumber, sanitizeDecimalInput } from '../lib/num.ts';
 import { GpsMapPicker } from './GpsMapPicker.tsx';
 import { RichOrderChatBody } from './RichOrderChatBody.tsx';
@@ -266,8 +267,7 @@ export const CustomersSection: React.FC<Props> = ({ lang, adminEmail = '', capta
 
     const connectWs = () => {
       if (closed) return;
-      const proto = window.location.protocol === 'https:' ? 'wss:' : 'ws:';
-      ws = new WebSocket(`${proto}//${window.location.host}/ws/order-chat?orderId=${encodeURIComponent(orderId)}`);
+      ws = new WebSocket(wsUrl(`/ws/order-chat?orderId=${encodeURIComponent(orderId)}`));
       ws.onopen = () => {
         if (!closed) setOrderWsLive(true);
       };
@@ -333,8 +333,7 @@ export const CustomersSection: React.FC<Props> = ({ lang, adminEmail = '', capta
 
     const connectWs = () => {
       if (closed) return;
-      const proto = window.location.protocol === 'https:' ? 'wss:' : 'ws:';
-      ws = new WebSocket(`${proto}//${window.location.host}/ws/order-chat?tripId=${encodeURIComponent(tripId)}`);
+      ws = new WebSocket(wsUrl(`/ws/order-chat?tripId=${encodeURIComponent(tripId)}`));
       ws.onopen = () => {
         if (!closed) setTripWsLive(true);
       };

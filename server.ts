@@ -304,7 +304,42 @@ function scheduleDebouncedGpsCloudSync(): void {
   gpsCloudSyncTimer.unref?.();
 }
 
+function isAllowedCorsOrigin(origin: string): boolean {
+  if (!origin) return false;
+  if (/^https:\/\/([a-z0-9-]+\.)?otlobha\.pages\.dev$/i.test(origin)) {
+    return true;
+  }
+  const extraOrigins = String(process.env.CORS_ALLOWED_ORIGINS || '')
+    .split(',')
+    .map((s) => s.trim().replace(/\/+$/, ''))
+    .filter(Boolean);
+  for (const envVar of [process.env.APP_URL, process.env.PUBLIC_APP_URL]) {
+    const clean = String(envVar || '').trim().replace(/\/+$/, '');
+    if (clean) extraOrigins.push(clean);
+  }
+  if (extraOrigins.includes(origin)) return true;
+  if (process.env.NODE_ENV !== 'production' && /^https?:\/\/(localhost|127\.0\.0\.1)(:\d+)?$/i.test(origin)) {
+    return true;
+  }
+  return false;
+}
+
 app.use('/api', async (req, res, next) => {
+  const origin = String(req.headers.origin || '').trim().replace(/\/+$/, '');
+  if (origin && isAllowedCorsOrigin(origin)) {
+    res.setHeader('Access-Control-Allow-Origin', origin);
+    res.setHeader('Vary', 'Origin');
+    res.setHeader('Access-Control-Allow-Credentials', 'true');
+    res.setHeader('Access-Control-Allow-Methods', 'GET, POST, PUT, PATCH, DELETE, OPTIONS');
+    res.setHeader(
+      'Access-Control-Allow-Headers',
+      'Content-Type, Authorization, X-Requested-With, Idempotency-Key, X-Refresh-Token, Accept'
+    );
+    if (req.method === 'OPTIONS') {
+      return res.status(204).end();
+    }
+  }
+
   const isMutating =
     (req.method === 'POST' && !READ_ONLY_POST_PATHS.has(req.path)) ||
     req.method === 'PUT' ||
@@ -14153,9 +14188,11 @@ const CUSTOMER_PORTAL_CORS_PATHS = [
   '/api/mobile/customer/forgot-password/reset',
 ];
 app.use(CUSTOMER_PORTAL_CORS_PATHS, (req, res, next) => {
-  res.setHeader('Access-Control-Allow-Origin', '*');
-  res.setHeader('Access-Control-Allow-Methods', 'POST, OPTIONS');
-  res.setHeader('Access-Control-Allow-Headers', 'Content-Type, Accept');
+  if (!res.getHeader('Access-Control-Allow-Origin')) {
+    res.setHeader('Access-Control-Allow-Origin', '*');
+    res.setHeader('Access-Control-Allow-Methods', 'POST, OPTIONS');
+    res.setHeader('Access-Control-Allow-Headers', 'Content-Type, Accept');
+  }
   if (req.method === 'OPTIONS') {
     return res.status(204).end();
   }

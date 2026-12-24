@@ -1,6 +1,7 @@
 import React, { useEffect, useState } from 'react';
 import { MessageSquare, Image, Video, BarChart2, Save, CheckCircle2, Shield } from 'lucide-react';
 import { api } from '../lib/api.ts';
+import { apiUrl } from '../lib/apiBase.ts';
 
 interface Props {
   isAr: boolean;
@@ -27,8 +28,12 @@ export function AdminAutoChatConfigSection({ isAr, onNotify }: Props) {
     try {
       setLoading(true);
       const token = localStorage.getItem('otlobha_access_token');
-      const res = await fetch('/api/admin/auto-chat-config', {
-        headers: token ? { Authorization: `Bearer ${token}` } : {},
+      const res = await fetch(apiUrl('/api/admin/auto-chat-config'), {
+        credentials: 'include',
+        headers: {
+          'X-Requested-With': 'XMLHttpRequest',
+          ...(token ? { Authorization: `Bearer ${token}` } : {}),
+        },
       }).then((r) => r.json());
       if (res && res.config) {
         setConfig({
@@ -52,10 +57,12 @@ export function AdminAutoChatConfigSection({ isAr, onNotify }: Props) {
     try {
       setSaving(true);
       const token = localStorage.getItem('otlobha_access_token');
-      const res = await fetch('/api/admin/auto-chat-config', {
+      const res = await fetch(apiUrl('/api/admin/auto-chat-config'), {
         method: 'PUT',
+        credentials: 'include',
         headers: {
           'Content-Type': 'application/json',
+          'X-Requested-With': 'XMLHttpRequest',
           ...(token ? { Authorization: `Bearer ${token}` } : {}),
         },
         body: JSON.stringify(config),

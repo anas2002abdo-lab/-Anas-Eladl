@@ -1,3 +1,5 @@
+import { apiUrl } from './apiBase.ts';
+
 let refreshInFlight: Promise<boolean> | null = null;
 
 function shouldAttemptRefresh(url: string): boolean {
@@ -16,7 +18,7 @@ async function tryRefreshCookieSession(): Promise<boolean> {
   if (refreshInFlight) return refreshInFlight;
   refreshInFlight = (async () => {
     try {
-      const res = await fetch('/api/auth/refresh', {
+      const res = await fetch(apiUrl('/api/auth/refresh'), {
         method: 'POST',
         credentials: 'include',
         cache: 'no-store',
@@ -76,10 +78,11 @@ async function request<T>(url: string, options?: RequestInit, retryOn401 = true)
   let res: Response | null = null;
   let lastNetworkErr: unknown = null;
   const isAuthEndpoint = url.startsWith('/api/auth/');
+  const targetUrl = apiUrl(url);
 
   for (let attempt = 1; attempt <= maxNetworkAttempts; attempt++) {
     try {
-      res = await fetch(url, {
+      res = await fetch(targetUrl, {
         credentials: 'include',
         ...(isAuthEndpoint ? { cache: 'no-store' as RequestCache } : {}),
         ...options,
@@ -105,6 +108,11 @@ async function request<T>(url: string, options?: RequestInit, retryOn401 = true)
         ? lastNetworkErr.message
         : 'تعذر الاتصال بالخادم مؤقتًا — يرجى المحاولة مرة أخرى'
     );
+  }
+
+  const contentType = String(res.headers.get('content-type') || '').toLowerCase();
+  if (contentType.includes('text/html')) {
+    throw new Error('الخادم الخلفي غير متصل بهذه الاستضافة — يرجى ربط رابط السيرفر');
   }
 
   if (res.status === 401 && retryOn401 && shouldAttemptRefresh(url)) {
@@ -3025,7 +3033,7 @@ export const api = {
     if (params?.q) qs.set('q', params.q);
     if (params?.filter && params.filter !== 'all') qs.set('filter', params.filter);
     const suffix = qs.toString() ? `?${qs.toString()}` : '';
-    return `/api/admin/rapid-pricing/export.xlsx${suffix}`;
+    return apiUrl(`/api/admin/rapid-pricing/export.xlsx${suffix}`);
   },
   previewRapidExcelPricing: (body: {
     rows?: Array<Record<string, unknown>>;

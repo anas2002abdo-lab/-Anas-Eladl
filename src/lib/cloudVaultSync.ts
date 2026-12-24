@@ -9,6 +9,7 @@ import {
   writeBatch,
 } from 'firebase/firestore';
 import { onAuthStateChanged, signInWithPopup, signOut, type User } from 'firebase/auth';
+import { apiUrl } from './apiBase.ts';
 import {
   firebaseAuth,
   firestoreDb,
@@ -434,7 +435,7 @@ function mapPlatformConfig(item: { config_group: string; record_id: string; data
 
 // Helper for admin API requests (uses existing HttpOnly cookie session + auto-refresh on 401)
 async function adminApiFetch<T>(url: string, options?: RequestInit, retried = false): Promise<T> {
-  const res = await fetch(url, {
+  const res = await fetch(apiUrl(url), {
     credentials: 'include',
     cache: 'no-store',
     headers: {
@@ -445,7 +446,7 @@ async function adminApiFetch<T>(url: string, options?: RequestInit, retried = fa
     ...options,
   });
   if (res.status === 401 && !retried) {
-    const ref = await fetch('/api/auth/refresh', {
+    const ref = await fetch(apiUrl('/api/auth/refresh'), {
       method: 'POST',
       credentials: 'include',
       cache: 'no-store',

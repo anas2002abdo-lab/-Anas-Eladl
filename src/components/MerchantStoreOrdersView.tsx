@@ -24,6 +24,7 @@ import {
   X,
 } from 'lucide-react';
 import { api } from '../lib/api.ts';
+import { wsUrl as buildWsUrl } from '../lib/apiBase.ts';
 import { buildMerchantTransferVerifyWhatsappUrl } from '../lib/adminWhatsapp.ts';
 import type {
   CategoryRecord,
@@ -214,8 +215,7 @@ export const MerchantStoreOrdersView: React.FC<Props> = ({
 
     const connectWs = () => {
       if (closed) return;
-      const proto = window.location.protocol === 'https:' ? 'wss:' : 'ws:';
-      const wsUrl = `${proto}//${window.location.host}/ws/order-chat?channel=merchant&merchantId=${encodeURIComponent(merchant.id)}`;
+      const wsUrl = buildWsUrl(`/ws/order-chat?channel=merchant&merchantId=${encodeURIComponent(merchant.id)}`);
 
       try {
         ws = new WebSocket(wsUrl);

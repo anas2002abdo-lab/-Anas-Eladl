@@ -1,4 +1,5 @@
 import React, { useCallback, useEffect, useRef, useState } from 'react';
+import { apiUrl } from '../lib/apiBase.ts';
 import { Activity, Antenna, AppWindow, Armchair, ArrowUpDown, Bath, BatteryCharging, BedDouble, Bike, Blinds, BrickWall, Bug, Building, Building2, Cable, Camera, Car, CarFront, Cctv, CircleDot, ClipboardCheck, Cog, CookingPot, Cpu, Disc, Disc3, DoorClosed, DoorOpen, Drill, Droplets, Factory, Fence, Filter, Flame, Fuel, Gauge, Gem, Grid2x2, Hammer, HardHat, House, KeyRound, Layers, LayoutGrid, Leaf, LifeBuoy, Lightbulb, MapPin, Megaphone, Mic, Monitor, MonitorSmartphone, Navigation, PaintRoller, Paintbrush, Palette, PenTool, Printer, Receipt, RectangleHorizontal, RefreshCcw, Refrigerator, Ruler, SatelliteDish, Scissors, Search, Send, Settings, ShieldCheck, Shirt, ShowerHead, Siren, Smartphone, Snowflake, Sofa, Sparkles, Speaker, Sprout, Square, Star, Store, Sun, Tablet, Tractor, TreePine, Trees, Truck, Tv, Umbrella, Utensils, UtensilsCrossed, Warehouse, WashingMachine, Waves, Wifi, Wind, Wrench, X, Zap } from 'lucide-react';
 
 
@@ -159,7 +160,7 @@ const ServiceIcon = ({ iconKey, className = 'w-6 h-6' }: { iconKey?: string; cla
 // قسم خدمات اطلبها (135): مربعات برسومات وألوان المنصة، مقدمين بالأقرب،
 // شرح نصي + ريكورد، سؤال مكان الخدمة، شات فيه إحداثيات وفاتورة وطوارئ.
 async function api(path: string, options?: RequestInit) {
-  const res = await fetch(path, {
+  const res = await fetch(apiUrl(path), {
     credentials: 'include', cache: 'no-store',
     headers: { 'Content-Type': 'application/json', 'X-Requested-With': 'XMLHttpRequest' },
     ...options,

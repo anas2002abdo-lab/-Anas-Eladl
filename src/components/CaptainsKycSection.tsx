@@ -1,6 +1,7 @@
 import React, { useEffect, useState } from 'react';
 import { Eye, EyeOff, KeyRound, MapPin, Navigation, RefreshCw, Star, Trash2, X } from 'lucide-react';
 import { api } from '../lib/api.ts';
+import { wsUrl } from '../lib/apiBase.ts';
 import { GpsMapPicker } from './GpsMapPicker.tsx';
 import type {
   CaptainRatingRecord,
@@ -91,8 +92,7 @@ export const CaptainsKycSection: React.FC<Props> = ({ lang, captains, onRefresh,
 
     const connectAdminWs = () => {
       if (closed) return;
-      const proto = window.location.protocol === 'https:' ? 'wss:' : 'ws:';
-      ws = new WebSocket(`${proto}//${window.location.host}/ws/order-chat?channel=admin`);
+      ws = new WebSocket(wsUrl('/ws/order-chat?channel=admin'));
       ws.onmessage = (evt) => {
         try {
           const payload = JSON.parse(String(evt.data || '{}'));

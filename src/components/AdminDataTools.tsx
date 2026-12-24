@@ -1,12 +1,13 @@
 import React, { useRef, useState } from 'react';
 import * as XLSX from 'xlsx';
 import { Download, Upload, Trash2, X, AlertTriangle } from 'lucide-react';
+import { apiUrl } from '../lib/apiBase.ts';
 
 // Export / import / clear bar shown on every admin page (super admin only).
 // Clear always downloads the Excel export first, then asks for the exact
 // confirmation phrase before anything is deleted.
 async function postJson(url: string, body: unknown): Promise<any> {
-  const res = await fetch(url, {
+  const res = await fetch(apiUrl(url), {
     method: 'POST',
     credentials: 'include',
     headers: { 'Content-Type': 'application/json', 'X-Requested-With': 'XMLHttpRequest' },
@@ -34,7 +35,7 @@ export function AdminDataTools({
   const fileRef = useRef<HTMLInputElement | null>(null);
 
   async function downloadExport(): Promise<boolean> {
-    const res = await fetch(`/api/admin/data-tools/${section}/export.xlsx`, {
+    const res = await fetch(apiUrl(`/api/admin/data-tools/${section}/export.xlsx`), {
       credentials: 'include',
       headers: { 'X-Requested-With': 'XMLHttpRequest' },
     });

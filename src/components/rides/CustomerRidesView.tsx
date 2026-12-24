@@ -23,6 +23,7 @@ import {
   X,
 } from 'lucide-react';
 import { api } from '../../lib/api.ts';
+import { wsUrl as buildWsUrl } from '../../lib/apiBase.ts';
 import { CustomerTravelBookingView } from './CustomerTravelBookingView.tsx';
 
 interface Props {
@@ -136,10 +137,9 @@ export function CustomerRidesView({ customerName, customerPhone, selectedZoneId,
 
   // 2. Real-time WebSocket subscription for active ride & driver live GPS
   useEffect(() => {
-    const proto = window.location.protocol === 'https:' ? 'wss' : 'ws';
     const wsUrl = activeTrip?.id
-      ? `${proto}://${window.location.host}/ws/order-chat?tripId=${encodeURIComponent(activeTrip.id)}`
-      : `${proto}://${window.location.host}/ws/order-chat?channel=customer`;
+      ? buildWsUrl(`/ws/order-chat?tripId=${encodeURIComponent(activeTrip.id)}`)
+      : buildWsUrl('/ws/order-chat?channel=customer');
     let ws: WebSocket | null = null;
     let closed = false;
     try {

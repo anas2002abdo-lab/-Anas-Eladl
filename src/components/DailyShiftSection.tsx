@@ -1,4 +1,5 @@
 import React, { useCallback, useEffect, useState } from 'react';
+import { apiUrl } from '../lib/apiBase.ts';
 import { Phone, MessageCircle, CheckCircle2, RefreshCw } from 'lucide-react';
 import { AdminDataTools } from './AdminDataTools.tsx';
 
@@ -42,7 +43,7 @@ function whatsappNumber(phone: string): string {
 }
 
 async function fetchJson(url: string, options?: RequestInit): Promise<any> {
-  const res = await fetch(url, {
+  const res = await fetch(apiUrl(url), {
     credentials: 'include',
     headers: { 'Content-Type': 'application/json', 'X-Requested-With': 'XMLHttpRequest' },
     ...options,

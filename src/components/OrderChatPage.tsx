@@ -20,6 +20,7 @@ import {
   Truck,
 } from 'lucide-react';
 import { api } from '../lib/api.ts';
+import { wsUrl } from '../lib/apiBase.ts';
 import { createManagedWebSocket } from '../lib/wsReconnect.ts';
 import {
   buildGoogleMapsCoordsTarget,
@@ -157,10 +158,7 @@ export const OrderChatPage: React.FC<Props> = ({
 
     let lastFallbackPollAt = Date.now();
     const wsCtrl = createManagedWebSocket({
-      buildUrl: () => {
-        const proto = window.location.protocol === 'https:' ? 'wss:' : 'ws:';
-        return `${proto}//${window.location.host}/ws/order-chat?orderId=${encodeURIComponent(orderId)}`;
-      },
+      buildUrl: () => wsUrl(`/ws/order-chat?orderId=${encodeURIComponent(orderId)}`),
       getProtocols: () => {
         const token = localStorage.getItem('otlobha_access_token');
         return token ? [`bearer.${token}`] : undefined;
