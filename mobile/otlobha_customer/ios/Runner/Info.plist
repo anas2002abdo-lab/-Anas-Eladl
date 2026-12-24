@@ -14,6 +14,8 @@
 	<string>يحتاج تطبيق اطلبها إلى معرض الصور لإرفاق صورة الروشتة أو إعلانات سوق اطلبها.</string>
 	<key>NSPhotoLibraryAddUsageDescription</key>
 	<string>يحتاج تطبيق اطلبها إلى حفظ صورة تذكرة السفر الرسمية في معرض الصور على جهازك.</string>
+	<key>NFCReaderUsageDescription</key>
+	<string>يحتاج تطبيق اطلبها إلى NFC لكتابة رابط الموقع على كارت أو استيكر NFC من قسم حسابي، فيفتح الموقع لأي حد يقرّب موبايله من الكارت.</string>
 	<key>NSLocationWhenInUseUsageDescription</key>
 	<string>يحتاج تطبيق اطلبها إلى موقعك لتحديد عنوان التوصيل وحساب المسافة داخل المنزلة وقراها.</string>
 	<key>UIBackgroundModes</key>
