@@ -8,7 +8,7 @@ interface Props {
 
 /**
  * Animated cold-launch splash screen for Otlobha Customer App (Web).
- * Displays the official Otlobha logo (`/brand-assets/otlobha_logo.jpg`) with a smooth
+ * Displays the official Otlobha logo (`/assets/aistudio/Picsart_25-11-19_14-05-26-471_82d5a262.jpg`) with a smooth
  * scale + fade-in (~850ms), reveals «كل حاجة أقرب ليك», and cross-fades cleanly (~2.05s total).
  * Plays once per cold app launch; never re-triggers on navigation or tab focus return.
  */
@@ -77,7 +77,7 @@ export const OtlobhaSplashScreen: React.FC<Props> = ({ onDone }) => {
       dir="rtl"
       role="status"
       aria-label="جاري فتح تطبيق اطلبها"
-      className={`fixed inset-0 z-[100] flex items-center justify-center overflow-hidden bg-gradient-to-b from-[#7F1416] via-[#A92224] to-[#C8431D] transition-opacity duration-300 ease-in-out ${
+      className={`fixed inset-0 z-[100] flex items-center justify-center overflow-hidden bg-[linear-gradient(135deg,#6E1216_0%,#A92224_55%,#F5A623_130%)] transition-opacity duration-300 ease-in-out ${
         exiting ? 'opacity-0 pointer-events-none' : 'opacity-100'
       }`}
     >
@@ -94,34 +94,36 @@ export const OtlobhaSplashScreen: React.FC<Props> = ({ onDone }) => {
             logoShown ? 'opacity-100 scale-100' : 'opacity-0 scale-[0.84]'
           }`}
         >
-          <img
-            src="/brand-assets/otlobha_logo.jpg"
-            alt="شعار اطلبها"
-            referrerPolicy="no-referrer"
-            className="w-40 h-40 sm:w-48 sm:h-48 object-contain mx-auto rounded-[2rem] bg-white p-2 shadow-2xl"
-          />
-          <h1 className="mt-5 text-4xl font-black text-white">اطلبها</h1>
+          <div className="w-[168px] h-[168px] mx-auto p-3.5 rounded-[40px] bg-[#FFF7EC] shadow-[0_14px_28px_rgba(0,0,0,0.22)]">
+            <img
+              src="/assets/aistudio/Picsart_25-11-19_14-05-26-471_82d5a262.jpg"
+              alt="شعار اطلبها"
+              referrerPolicy="no-referrer"
+              className="w-full h-full object-cover rounded-[28px]"
+            />
+          </div>
+          <h1 className="mt-7 text-[44px] leading-[1.1] font-black text-white">اطلبها</h1>
         </div>
 
         <div
           aria-hidden="true"
-          className={`mt-2 h-[3px] w-11 rounded-full bg-gradient-to-l from-[#A92224] to-[#F5A623] transition-all duration-500 ease-out origin-center ${
+          className={`hidden transition-all duration-500 ease-out origin-center ${
             taglineShown ? 'opacity-100 scale-x-100' : 'opacity-0 scale-x-0'
           }`}
         />
 
         <p
-          className={`mt-3.5 text-lg sm:text-xl font-extrabold text-white tracking-tight transition-all duration-500 ease-out will-change-transform ${
+          className={`mt-3 text-[19px] leading-[1.5] font-bold text-[#FFF7EC] transition-all duration-500 ease-out will-change-transform ${
             taglineShown ? 'opacity-100 translate-y-0' : 'opacity-0 translate-y-3'
           }`}
         >
           طلبك من قلب المنزلة… يوصل لباب بيتك
         </p>
-        <p className={`mt-2 text-sm font-bold text-amber-100 transition-all duration-500 ${taglineShown ? 'opacity-100' : 'opacity-0'}`}>
-          كل اللي محتاجه.. في طلب واحد
+        <p className={`mt-2 text-[14.5px] leading-[1.5] font-medium text-white/[0.88] transition-all duration-500 ${taglineShown ? 'opacity-100' : 'opacity-0'}`}>
+          أكل ومشتريات وخدمات أهل المنزلة في مكان واحد
         </p>
-        <div className="mt-7 h-1.5 w-44 rounded-full bg-white/25 overflow-hidden" aria-hidden="true">
-          <div className={`h-full rounded-full bg-[#F5A623] transition-all duration-[1700ms] ease-out ${logoShown ? 'w-full' : 'w-0'}`} />
+        <div className="mt-[34px] h-[5px] w-[150px] mx-auto rounded-full bg-white/[0.28] overflow-hidden" aria-hidden="true">
+          <div className={`h-full rounded-full bg-[#FFF7EC] transition-all duration-[1700ms] ease-out ${logoShown ? 'w-full' : 'w-0'}`} />
         </div>
       </div>
     </div>
