@@ -43,6 +43,7 @@ interface Props {
   onAddProduct: (product: StorefrontProductCard) => void;
   onDecrementProduct: (productId: string) => void;
   onSelectStore?: (merchantId: string, merchantName: string) => void;
+  onOpenCart?: () => void;
 }
 
 export const OtlobhaSmartSearchOverlay: React.FC<Props> = ({
@@ -54,6 +55,7 @@ export const OtlobhaSmartSearchOverlay: React.FC<Props> = ({
   onAddProduct,
   onDecrementProduct,
   onSelectStore,
+  onOpenCart,
 }) => {
   const inputRef = useRef<HTMLInputElement | null>(null);
   const [query, setQuery] = useState(initialQuery);
@@ -72,6 +74,8 @@ export const OtlobhaSmartSearchOverlay: React.FC<Props> = ({
   const [trending, setTrending] = useState<string[]>([]);
   const [brands, setBrands] = useState<string[]>([]);
   const [stores, setStores] = useState<Array<{ id: string; business_name_ar: string; products_count: number }>>([]);
+  const [searchError, setSearchError] = useState('');
+  const [retryNonce, setRetryNonce] = useState(0);
 
   const shouldAnimatePlaceholder = open && !isInputFocused && query.length === 0;
   const { text: animatedPlaceholder, isAnimating: isPlaceholderAnimating } = useTypewriterPlaceholder({
@@ -101,22 +105,23 @@ export const OtlobhaSmartSearchOverlay: React.FC<Props> = ({
           min_price: minPrice || undefined,
           max_price: maxPrice || undefined,
           sort,
-          limit: 30,
+          limit: 40,
         });
+        setSearchError('');
         setItems(res.items || []);
         setMatchedStores(res.stores || []);
         setTopOffers(res.top_offers || []);
         setTrending(res.trending_queries || []);
         setBrands(res.facets?.brands || []);
         setStores(res.facets?.stores || []);
-      } catch {
-        // ignore transient search errors
+      } catch (e) {
+        setSearchError(e instanceof Error ? e.message : 'تعذر تنفيذ البحث، تحقق من الاتصال وحاول مرة أخرى');
       } finally {
         setLoading(false);
       }
     }, 200);
     return () => clearTimeout(t);
-  }, [open, query, selectedBrand, selectedStoreId, minPrice, maxPrice, sort]);
+  }, [open, query, selectedBrand, selectedStoreId, minPrice, maxPrice, sort, retryNonce]);
 
   if (!open) return null;
 
@@ -264,6 +269,12 @@ export const OtlobhaSmartSearchOverlay: React.FC<Props> = ({
       {/* Scrollable Body */}
       <div className="flex-1 overflow-y-auto px-3 py-4">
         <div className="max-w-3xl mx-auto space-y-6 pb-10">
+          {searchError && (
+            <div className="bg-white border border-rose-200 rounded-2xl p-5 text-center space-y-3">
+              <p className="text-sm font-bold text-slate-800">{searchError}</p>
+              <button type="button" onClick={() => setRetryNonce((n) => n + 1)} className="rounded-xl bg-[#A92224] text-white px-5 py-2.5 font-black">إعادة المحاولة</button>
+            </div>
+          )}
           {!showingResults ? (
             <>
               {/* Approved Stores Horizontal Discovery Strip */}
@@ -375,18 +386,19 @@ export const OtlobhaSmartSearchOverlay: React.FC<Props> = ({
                 <section className="space-y-2.5">
                   <h3 className="text-sm font-black text-slate-900 flex items-center gap-1.5">
                     <Flame className="w-4 h-4 text-[#A92224]" />
-                    أفضل العروض المتاحة الآن
+                    أفضل العروض المتاحة الآن ({topOffers.length} عرض)
                   </h3>
-                  <div className="grid grid-cols-2 sm:grid-cols-3 gap-3">
-                    {topOffers.slice(0, 6).map((p) => (
+                  <div className="flex gap-3 overflow-x-auto no-scrollbar pb-1">
+                    {topOffers.map((p) => (
+                      <div key={p.id} className="w-44 shrink-0">
                       <OtlobhaProductCard
-                        key={p.id}
                         product={p}
                         cartQty={cartQtyMap[p.id] || 0}
-                        onOpenDetails={(id) => onOpenProduct(id, topOffers.slice(0, 6))}
+                        onOpenDetails={(id) => onOpenProduct(id, topOffers)}
                         onAdd={onAddProduct}
                         onDecrement={onDecrementProduct}
                       />
+                      </div>
                     ))}
                   </div>
                 </section>
@@ -517,6 +529,13 @@ export const OtlobhaSmartSearchOverlay: React.FC<Props> = ({
           )}
         </div>
       </div>
+      {Object.values(cartQtyMap).reduce((a, b) => a + b, 0) > 0 && onOpenCart && (
+        <div className="p-3 bg-white border-t border-slate-200">
+          <button type="button" onClick={() => { onClose(); onOpenCart(); }} className="w-full max-w-3xl mx-auto flex items-center justify-center rounded-2xl bg-[#A92224] text-white py-3.5 font-black">
+            عرض السلة وإتمام الطلب ({Object.values(cartQtyMap).reduce((a, b) => a + b, 0)})
+          </button>
+        </div>
+      )}
     </div>
   );
 };

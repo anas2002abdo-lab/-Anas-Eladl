@@ -191,17 +191,27 @@ export const HomeServicesCustomerView: React.FC<{ onNotify: (m: string) => void;
   const [chatReq, setChatReq] = useState<any | null>(null);
   const [messages, setMessages] = useState<any[]>([]);
   const [chatText, setChatText] = useState('');
+  const [tab, setTab] = useState<'services' | 'mine'>('services');
+  const [catalogLoading, setCatalogLoading] = useState(true);
+  const [catalogError, setCatalogError] = useState('');
+  const [rateReq, setRateReq] = useState<any | null>(null);
+  const [rateStars, setRateStars] = useState(5);
+  const [rateReview, setRateReview] = useState('');
+  const [zoomImage, setZoomImage] = useState('');
   const recorderRef = useRef<MediaRecorder | null>(null);
   const chunksRef = useRef<Blob[]>([]);
 
   const loadCatalog = useCallback(async () => {
+    setCatalogLoading(true);
     try {
       const params = new URLSearchParams();
       if (q.trim()) params.set('q', q.trim());
       if (coords) { params.set('lat', String(coords.lat)); params.set('lng', String(coords.lng)); }
       const data = await api(`/api/home-services/catalog?${params}`);
       setSections(data.sections || []);
-    } catch (e: any) { onNotify(e.message); }
+      setCatalogError('');
+    } catch (e: any) { setCatalogError(e.message || 'تعذر تحميل الخدمات'); }
+    finally { setCatalogLoading(false); }
   }, [q, coords, onNotify]);
 
   const loadRequests = useCallback(async () => {
@@ -213,7 +223,20 @@ export const HomeServicesCustomerView: React.FC<{ onNotify: (m: string) => void;
       (p) => setCoords({ lat: p.coords.latitude, lng: p.coords.longitude }), () => {}, { timeout: 4000 });
     loadRequests();
   }, [loadRequests]);
-  useEffect(() => { loadCatalog(); }, [loadCatalog]);
+  useEffect(() => {
+    const t = setTimeout(() => { void loadCatalog(); }, q ? 350 : 0);
+    return () => clearTimeout(t);
+  }, [loadCatalog, q]);
+  useEffect(() => {
+    if (!chatReq) return;
+    const t = setInterval(async () => {
+      try {
+        const d = await api(`/api/home-services/requests/${chatReq.id}/messages`);
+        setMessages(d.messages || []);
+      } catch { /* keep last messages */ }
+    }, 5000);
+    return () => clearInterval(t);
+  }, [chatReq?.id]);
 
   const openService = async (svc: any) => {
     setService(svc); setProvider(null);
@@ -244,6 +267,8 @@ export const HomeServicesCustomerView: React.FC<{ onNotify: (m: string) => void;
 
   const submit = async () => {
     if (!service || !provider) return;
+    if (!desc.trim() && !voice) { onNotify('اشرح المشكلة كتابة أو بريكورد صوتي'); return; }
+    if (locType === 'custom' && problemAddress.trim().length < 5) { onNotify('اكتب مكان المشكلة بالظبط'); return; }
     try {
       await api('/api/home-services/requests', { method: 'POST', body: JSON.stringify({
         service_id: service.id, provider_id: provider.id, description: desc, photos,
@@ -276,6 +301,29 @@ export const HomeServicesCustomerView: React.FC<{ onNotify: (m: string) => void;
     } catch (e: any) { onNotify(e.message); }
   };
 
+  const statusAr = (s: string) => ({
+    pending: 'بانتظار قبول الفني', assigned: 'تم إسناد فني', accepted: 'الفني قبل الطلب',
+    on_the_way: 'الفني في الطريق', arrived: 'الفني وصل', in_progress: 'جاري التنفيذ',
+    completed: 'اكتملت الخدمة', cancelled: 'ملغي', rejected: 'رفضه الفني',
+  } as Record<string, string>)[s] || s;
+  const cancelRequest = async (req: any) => {
+    if (!window.confirm('هتلغي طلب الخدمة ده؟')) return;
+    try {
+      await api(`/api/home-services/requests/${req.id}/cancel`, { method: 'PATCH', body: '{}' });
+      onNotify('تم إلغاء طلب الخدمة'); loadRequests();
+    } catch (e: any) { onNotify(e.message); }
+  };
+  const confirmComplete = async () => {
+    if (!rateReq) return;
+    try {
+      await api(`/api/home-services/requests/${rateReq.id}/confirm-complete`, {
+        method: 'PATCH', body: JSON.stringify({ rating: rateStars, review: rateReview.trim() }),
+      });
+      onNotify('تم تأكيد إتمام الخدمة وتقييم الفني');
+      setRateReq(null); setRateReview(''); loadRequests();
+    } catch (e: any) { onNotify(e.message); }
+  };
+
   return (
     <div className="space-y-5" dir="rtl">
       <div className="flex items-center gap-3">
@@ -286,8 +334,12 @@ export const HomeServicesCustomerView: React.FC<{ onNotify: (m: string) => void;
         <Search className="w-5 h-5 text-red-600" />
         <input value={q} onChange={(e) => setQ(e.target.value)} placeholder="بحث عن خدمة" className="flex-1 outline-none text-sm" />
       </label>
+      <div className="grid grid-cols-2 gap-2">
+        <button onClick={() => setTab('services')} className={`py-2.5 rounded-xl font-extrabold ${tab === 'services' ? 'bg-[#A92224] text-white' : 'bg-white border'}`}>اطلبها خدمات</button>
+        <button onClick={() => setTab('mine')} className={`py-2.5 rounded-xl font-extrabold ${tab === 'mine' ? 'bg-[#A92224] text-white' : 'bg-white border'}`}>طلباتي ({requests.length})</button>
+      </div>
 
-      {!service && sections.length > 0 && (
+      {tab === 'services' && !service && sections.length > 0 && (
         <div
           className="flex flex-nowrap gap-2 overflow-x-auto pb-2 -mx-1 px-1 snap-x"
           style={{ scrollbarWidth: 'none', WebkitOverflowScrolling: 'touch' }}
@@ -313,7 +365,7 @@ export const HomeServicesCustomerView: React.FC<{ onNotify: (m: string) => void;
         </div>
       )}
 
-      {!service && sections
+      {tab === 'services' && !service && sections
         .filter((sec) => selectedSectionId === 'all' || String(sec.id) === selectedSectionId)
         .map((sec) => (
         <div key={sec.id}>
@@ -334,11 +386,15 @@ export const HomeServicesCustomerView: React.FC<{ onNotify: (m: string) => void;
           </div>
         </div>
       ))}
-      {!service && sections.length === 0 && (
+      {tab === 'services' && !service && catalogLoading && <p className="text-sm text-slate-500 bg-white border rounded-2xl p-6 text-center">جاري تحميل الخدمات...</p>}
+      {tab === 'services' && !service && !catalogLoading && catalogError && (
+        <div className="bg-white border rounded-2xl p-6 text-center space-y-3"><p className="text-sm font-bold">{catalogError}</p><button onClick={() => void loadCatalog()} className="rounded-xl bg-[#A92224] text-white px-5 py-2.5 font-black">إعادة المحاولة</button></div>
+      )}
+      {tab === 'services' && !service && !catalogLoading && !catalogError && sections.length === 0 && (
         <p className="text-sm text-slate-500 bg-white border rounded-2xl p-6 text-center">مفيش خدمات ظاهرة دلوقتي، جرب بعد شوية.</p>
       )}
 
-      {service && !provider && (
+      {tab === 'services' && service && !provider && (
         <div className="space-y-3">
           <button onClick={() => setService(null)} className="text-sm font-bold text-red-600">كل الخدمات</button>
           <h4 className="font-extrabold">{service.name_ar} — المقدمين بالأقرب</h4>
@@ -353,7 +409,18 @@ export const HomeServicesCustomerView: React.FC<{ onNotify: (m: string) => void;
                   <span>{p.provider_mode === 'fixed' ? 'ثابت' : 'متنقل'}</span>
                   {p.distance_km != null && <span className="inline-flex items-center gap-1"><MapPin className="w-3 h-3" />{p.distance_km} كم</span>}
                   {p.warranty_days > 0 && <span className="inline-flex items-center gap-1"><ShieldCheck className="w-3 h-3 text-emerald-600" />ضمان {p.warranty_days} يوم</span>}
+                  {Number(p.completed_jobs_count || 0) > 0 && <span>{p.completed_jobs_count} خدمة مكتملة</span>}
+                  {Number(p.inspection_fee || 0) > 0 && <span>المعاينة: {p.inspection_fee} ج.م</span>}
                 </div>
+                <p className="text-[11px] text-slate-500 mt-1">{p.provider_mode === 'fixed' ? 'فني ثابت في مكانه، تروح له أو يبعت لك موقعه' : 'فني متنقل ييجي لحد مكانك'}</p>
+                {Array.isArray(p.work_photos) && p.work_photos.length > 0 && (
+                  <span className="flex gap-2 mt-2 overflow-x-auto">
+                    {p.work_photos.map((src: string, i: number) => (
+                      <img key={i} src={src} alt="من أعمال الفني" className="w-16 h-16 rounded-xl object-cover shrink-0"
+                        onClick={(e) => { e.stopPropagation(); setZoomImage(src); }} />
+                    ))}
+                  </span>
+                )}
               </div>
             </button>
           ))}
@@ -361,7 +428,7 @@ export const HomeServicesCustomerView: React.FC<{ onNotify: (m: string) => void;
         </div>
       )}
 
-      {service && provider && (
+      {tab === 'services' && service && provider && (
         <div className="bg-white border rounded-2xl p-4 space-y-3">
           <div className="flex justify-between"><h4 className="font-extrabold">طلب {service.name_ar} من {provider.display_name_ar}</h4>
             <button onClick={() => setProvider(null)}><X className="w-5 h-5" /></button></div>
@@ -394,22 +461,60 @@ export const HomeServicesCustomerView: React.FC<{ onNotify: (m: string) => void;
         </div>
       )}
 
-      {requests.length > 0 && (
+      {tab === 'mine' && (
         <div className="space-y-2">
           <h4 className="font-extrabold">طلبات خدماتي</h4>
+          {requests.length === 0 && <p className="text-sm text-slate-500 bg-white border rounded-2xl p-6 text-center">لسه مفيش طلبات خدمات.</p>}
           {requests.map((r) => (
             <div key={r.id} className="bg-white border rounded-2xl p-3 text-sm space-y-2">
-              <div className="flex justify-between"><b>{r.service_name_ar || r.category_name_ar}</b><span className="text-slate-500">#{r.request_number} · {r.status}</span></div>
-              {r.quoted_price != null && <div>السعر: <b>{r.quoted_price} ج.م</b>{r.warranty_days > 0 ? ` · ضمان ${r.warranty_days} يوم` : ''}</div>}
-              {r.price_status === 'pending_approval' && (
-                <div className="flex gap-2">
-                  <button onClick={() => priceDecision(r, 'approve')} className="bg-emerald-600 text-white px-3 py-1 rounded-lg font-bold">موافق على السعر</button>
-                  <button onClick={() => priceDecision(r, 'reject')} className="bg-slate-200 px-3 py-1 rounded-lg font-bold">رفض السعر</button>
+              <div className="flex justify-between gap-2"><b>{r.service_name_ar || r.category_name_ar}</b><span className="text-slate-500">#{r.request_number}</span></div>
+              <span className="inline-block rounded-full bg-amber-50 border border-amber-200 text-amber-800 px-2.5 py-0.5 text-xs font-black">{statusAr(String(r.status))}</span>
+              {r.description && <p className="text-slate-600 leading-6">{r.description}</p>}
+              {r.voice_data_url && <audio controls src={r.voice_data_url} className="w-full" />}
+              {(r.problem_address || r.address) && <p className="text-xs text-slate-500">العنوان: {r.problem_address || r.address}</p>}
+              {r.scheduled_at && <p className="text-xs text-slate-500">الموعد: {r.scheduled_at}</p>}
+              {r.provider_name && <p className="text-xs">الفني: <b>{r.provider_name}</b>{r.provider_phone ? <> · <a className="text-[#A92224] font-bold" href={`tel:${r.provider_phone}`}>{r.provider_phone}</a></> : null}</p>}
+              {(r.final_price ?? r.quoted_price) != null && <div>السعر: <b>{r.final_price ?? r.quoted_price} ج.م</b>{r.warranty_days > 0 ? ` · ضمان ${r.warranty_days} يوم` : ''}</div>}
+              {r.completion_otp && !['completed', 'cancelled'].includes(String(r.status)) && (
+                <div className="rounded-xl bg-slate-900 text-white p-3 text-center">
+                  <div className="text-[11px] text-slate-300">كود تأكيد انتهاء الخدمة — اديه للفني بعد ما يخلص</div>
+                  <div className="text-2xl font-black tracking-[0.4em]" dir="ltr">{r.completion_otp}</div>
                 </div>
               )}
-              <button onClick={() => openChat(r)} className="text-red-600 font-bold">فتح الشات</button>
+              {r.price_status === 'pending_approval' && (
+                <div className="flex gap-2">
+                  <button onClick={() => priceDecision(r, 'approve')} className="bg-emerald-600 text-white px-3 py-1.5 rounded-lg font-bold">موافق على السعر</button>
+                  <button onClick={() => priceDecision(r, 'reject')} className="bg-slate-200 px-3 py-1.5 rounded-lg font-bold">رفض السعر</button>
+                </div>
+              )}
+              <div className="flex flex-wrap gap-3">
+                <button onClick={() => openChat(r)} className="text-red-600 font-bold">فتح الشات</button>
+                {!['completed', 'cancelled'].includes(String(r.status)) && (
+                  <button onClick={() => { setRateReq(r); setRateStars(5); }} className="text-emerald-700 font-bold">تأكيد إتمام الخدمة وتقييم الفني</button>
+                )}
+                {['pending', 'assigned', 'accepted'].includes(String(r.status)) && (
+                  <button onClick={() => void cancelRequest(r)} className="text-rose-700 font-bold">إلغاء الطلب</button>
+                )}
+              </div>
             </div>
           ))}
+          {rateReq && (
+            <div className="fixed inset-0 z-[70] bg-slate-950/60 flex items-center justify-center p-4">
+              <div className="bg-white w-full max-w-md rounded-3xl p-5 space-y-3 text-center">
+                <h4 className="font-black">تأكيد إتمام الخدمة</h4>
+                <div className="flex justify-center gap-1">
+                  {[1, 2, 3, 4, 5].map((s) => (
+                    <button key={s} onClick={() => setRateStars(s)} aria-label={`${s} نجوم`}>
+                      <Star className={`w-8 h-8 ${s <= rateStars ? 'fill-amber-400 text-amber-400' : 'text-slate-300'}`} />
+                    </button>
+                  ))}
+                </div>
+                <textarea value={rateReview} onChange={(e) => setRateReview(e.target.value)} rows={3} placeholder="اكتب رأيك في الفني" className="w-full border rounded-xl p-2.5 text-sm" />
+                <button onClick={() => void confirmComplete()} className="w-full bg-emerald-600 text-white py-3 rounded-xl font-black">تأكيد الإتمام والتقييم</button>
+                <button onClick={() => setRateReq(null)} className="w-full border rounded-xl py-2.5 font-bold">إغلاق</button>
+              </div>
+            </div>
+          )}
         </div>
       )}
 
@@ -418,7 +523,7 @@ export const HomeServicesCustomerView: React.FC<{ onNotify: (m: string) => void;
           <div className="flex justify-between items-center">
             <h4 className="font-extrabold">شات طلب #{chatReq.request_number}</h4>
             <div className="flex gap-2">
-              <button onClick={() => sendChat({ type: 'emergency' })} className="inline-flex items-center gap-1 bg-red-600 text-white px-3 py-1 rounded-lg font-bold text-sm">
+              <button onClick={() => { if (window.confirm('هتبعت تنبيه طوارئ للإدارة عن الطلب ده؟')) sendChat({ type: 'emergency' }); }} className="inline-flex items-center gap-1 bg-red-600 text-white px-3 py-1 rounded-lg font-bold text-sm">
                 <Siren className="w-4 h-4" /> طوارئ
               </button>
               <button onClick={() => setChatReq(null)}><X className="w-5 h-5" /></button>
@@ -427,7 +532,7 @@ export const HomeServicesCustomerView: React.FC<{ onNotify: (m: string) => void;
           <div className="space-y-2 max-h-80 overflow-auto">
             {messages.map((m) => (
               <div key={m.id} className={`rounded-xl p-2 text-sm ${m.sender_role === 'customer' ? 'bg-amber-100' : 'bg-slate-100'}`}>
-                {m.type === 'image' && <img src={m.media_url} className="max-w-full rounded-lg" />}
+                {m.type === 'image' && <img src={m.media_url} className="max-w-full rounded-lg cursor-zoom-in" onClick={() => setZoomImage(m.media_url)} />}
                 {m.type === 'voice' && <audio controls src={m.media_url} className="w-full" />}
                 {m.type === 'location' && (
                   <a className="inline-flex items-center gap-1 font-bold text-red-600" target="_blank" rel="noreferrer"
@@ -435,11 +540,14 @@ export const HomeServicesCustomerView: React.FC<{ onNotify: (m: string) => void;
                     <Navigation className="w-4 h-4" /> {m.body || 'إحداثيات المكان'}
                   </a>
                 )}
-                {m.type === 'invoice' && <div className="font-bold inline-flex items-center gap-1"><Receipt className="w-4 h-4" />{m.body}</div>}
+                {m.type === 'invoice' && (<div className="bg-white border border-amber-300 rounded-xl p-3 space-y-1"><div className="font-black inline-flex items-center gap-1"><Receipt className="w-4 h-4" /> فاتورة الخدمة</div><div>{m.body}</div>{m.metadata?.total != null && <div className="font-black text-[#A92224]">الإجمالي: {m.metadata.total} ج.م</div>}</div>)}
                 {!['image', 'voice', 'location', 'invoice'].includes(m.type) && <div>{m.body}</div>}
               </div>
             ))}
           </div>
+          {chatReq.status === 'cancelled' ? (
+            <p className="text-center text-sm font-bold text-slate-500 bg-slate-50 border rounded-xl py-3">الشات مقفول لأن الطلب اتلغى</p>
+          ) : (
           <div className="flex gap-2 items-center">
             <input value={chatText} onChange={(e) => setChatText(e.target.value)} placeholder="اكتب رسالة" className="flex-1 border rounded-xl p-2 text-sm" />
             <label className="cursor-pointer"><Camera className="w-5 h-5 text-red-600" />
@@ -451,6 +559,12 @@ export const HomeServicesCustomerView: React.FC<{ onNotify: (m: string) => void;
             </button>
             <button onClick={() => sendChat({ type: 'text', body: chatText })} className="bg-red-600 text-white p-2 rounded-full"><Send className="w-4 h-4" /></button>
           </div>
+          )}
+        </div>
+      )}
+      {zoomImage && (
+        <div className="fixed inset-0 z-[80] bg-slate-950/90 flex items-center justify-center p-4" onClick={() => setZoomImage('')}>
+          <img src={zoomImage} alt="" className="max-w-full max-h-full rounded-2xl" />
         </div>
       )}
     </div>

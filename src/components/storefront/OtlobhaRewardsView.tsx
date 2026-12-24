@@ -972,7 +972,7 @@ export const OtlobhaRewardsView: React.FC<OtlobhaRewardsViewProps> = ({
       {/* TAB: SCRATCH COUPON («كوبون الخدش») — beside boxes and my rewards */}
       {activeTab === 'scratch' && (
         <div className="pb-3">
-          <ScratchCouponCard onKeysChanged={() => void loadRewards()} />
+          <ScratchCouponCard onKeysChanged={() => void loadRewards()} onRequireLogin={onRequireLogin} />
         </div>
       )}
 

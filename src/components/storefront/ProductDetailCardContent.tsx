@@ -28,6 +28,7 @@ import type {
   StoreComparisonOption,
   StorefrontProductDetailsResponse,
 } from '../../shared/types';
+import { ProductReviewsSection } from './ProductReviewsSection.tsx';
 
 export interface SwipeProductPreview {
   id: string;
@@ -1040,6 +1041,7 @@ export const ProductDetailCardContent: React.FC<Props> = memo(
                   'منتجات مكملة يمكنك شراؤها معًا',
                   details.complementary_products
                 )}
+                <ProductReviewsSection productId={productId} onNotify={onNotify} />
               </div>
             ) : null}
           </div>

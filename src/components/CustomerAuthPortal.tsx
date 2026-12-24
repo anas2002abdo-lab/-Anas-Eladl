@@ -31,7 +31,7 @@ interface Props {
   onNotify: (msg: string) => void;
 }
 
-type AuthScreenMode = 'login' | 'register' | 'verify_link_sent' | 'forgot' | 'forgot_sent' | 'complete_profile';
+type AuthScreenMode = 'login' | 'register' | 'register_otp' | 'verify_link_sent' | 'forgot' | 'forgot_otp' | 'forgot_sent' | 'complete_profile';
 
 declare global {
   interface Window {
@@ -107,6 +107,8 @@ export const CustomerAuthPortal: React.FC<Props> = ({
   // Forgot password (link-based, no OTP)
   const [forgotEmail, setForgotEmail] = useState('');
   const [forgotResendIn, setForgotResendIn] = useState(0);
+  const [otpCode, setOtpCode] = useState('');
+  const [newPassword, setNewPassword] = useState('');
 
   // Onboarding / Complete Profile state (shown after Google Sign-In or first-time email verify)
   const [pendingUser, setPendingUser] = useState<any>(null);
@@ -150,6 +152,21 @@ export const CustomerAuthPortal: React.FC<Props> = ({
       setProfAddress(String(user?.address_landmark || ''));
       setProfPhone(String(user?.phone || ''));
       setProfSecondaryPhone(String(user?.secondary_phone || ''));
+      const savedLat = Number(user?.last_lat);
+      const savedLng = Number(user?.last_lng);
+      if (Number.isFinite(savedLat) && Number.isFinite(savedLng) && (savedLat !== 0 || savedLng !== 0)) {
+        setProfLat(savedLat);
+        setProfLng(savedLng);
+      } else if (navigator.geolocation && navigator.permissions) {
+        navigator.permissions.query({ name: 'geolocation' as PermissionName }).then((status) => {
+          if (status.state === 'granted') {
+            navigator.geolocation.getCurrentPosition((pos) => {
+              setProfLat(pos.coords.latitude);
+              setProfLng(pos.coords.longitude);
+            }, () => {}, { timeout: 8000 });
+          }
+        }).catch(() => {});
+      }
       setMode('complete_profile');
       return;
     }
@@ -368,6 +385,76 @@ export const CustomerAuthPortal: React.FC<Props> = ({
     } finally {
       setLoading(false);
     }
+  };
+
+  const handleRequestRegisterOtp = async (e?: React.FormEvent) => {
+    if (e) e.preventDefault();
+    if (regName.trim().length < 2) { onNotify('يرجى إدخال الاسم الكامل'); return; }
+    const cleanEmail = normalizeEmail(regEmail);
+    if (!cleanEmail) { onNotify('يرجى إدخال بريد إلكتروني صحيح'); return; }
+    if (regPassword.length < 6) { onNotify('كلمة المرور يجب أن لا تقل عن 6 أحرف'); return; }
+    if (regPassword !== regConfirmPass) { onNotify('كلمتا المرور غير متطابقتين'); return; }
+    setLoading(true);
+    try {
+      const res = await api.requestCustomerRegisterOtp({ full_name: regName.trim(), email: cleanEmail, password: regPassword });
+      setRegEmail(res.email || cleanEmail);
+      setOtpCode('');
+      setRegResendIn(60);
+      setMode('register_otp');
+      onNotify(res.message || `تم إرسال رمز التحقق المكون من 6 أرقام إلى ${res.email || cleanEmail}`);
+    } catch (err) {
+      onNotify((err as Error).message);
+    } finally { setLoading(false); }
+  };
+
+  const handleVerifyRegisterOtp = async (e: React.FormEvent) => {
+    e.preventDefault();
+    if (!/^\d{6}$/.test(otpCode.trim())) { onNotify('أدخل رمز التحقق المكون من 6 أرقام'); return; }
+    setLoading(true);
+    try {
+      const res = await api.registerCustomer({
+        full_name: regName.trim(),
+        email: normalizeEmail(regEmail) || regEmail.trim().toLowerCase(),
+        password: regPassword,
+        code: otpCode.trim(),
+      });
+      onNotify('تم تأكيد بريدك وإنشاء حسابك بنجاح');
+      enterAuthenticatedUser(res.user, res.user?.needs_profile_completion);
+    } catch (err) {
+      onNotify((err as Error).message);
+    } finally { setLoading(false); }
+  };
+
+  const handleRequestResetOtp = async (e?: React.FormEvent) => {
+    if (e) e.preventDefault();
+    const cleanEmail = normalizeEmail(forgotEmail);
+    if (!cleanEmail) { onNotify('أدخل بريدك الإلكتروني المسجل بشكل صحيح'); return; }
+    setLoading(true);
+    try {
+      const res = await api.requestCustomerPasswordReset(cleanEmail);
+      setForgotEmail(res.email || cleanEmail);
+      setOtpCode('');
+      setForgotResendIn(60);
+      setMode('forgot_otp');
+      onNotify(res.message || `تم إرسال رمز التحقق المكون من 6 أرقام إلى ${res.email || cleanEmail}`);
+    } catch (err) {
+      onNotify((err as Error).message);
+    } finally { setLoading(false); }
+  };
+
+  const handleResetPasswordOtp = async (e: React.FormEvent) => {
+    e.preventDefault();
+    if (!/^\d{6}$/.test(otpCode.trim())) { onNotify('أدخل رمز التحقق المكون من 6 أرقام'); return; }
+    if (newPassword.length < 6) { onNotify('كلمة المرور الجديدة يجب أن لا تقل عن 6 أحرف'); return; }
+    setLoading(true);
+    try {
+      const res = await api.resetCustomerPassword(normalizeEmail(forgotEmail) || forgotEmail.trim().toLowerCase(), otpCode.trim(), newPassword);
+      onNotify(res.message || 'تم تغيير كلمة المرور بنجاح');
+      if (res.user) enterAuthenticatedUser(res.user, res.user?.needs_profile_completion);
+      else { setLoginIdentifier(forgotEmail); setMode('login'); }
+    } catch (err) {
+      onNotify((err as Error).message);
+    } finally { setLoading(false); }
   };
 
   const handleDetectGps = () => {
@@ -642,6 +729,18 @@ export const CustomerAuthPortal: React.FC<Props> = ({
                   : 'Save & Enter Otlobha'}
               </span>
             </button>
+            <button
+              type="button"
+              disabled={loading}
+              onClick={async () => {
+                try { await api.logoutSession(); } catch { /* session may already be gone */ }
+                setPendingUser(null);
+                setMode('login');
+              }}
+              className="w-full py-3 rounded-xl border border-slate-200 text-sm font-bold text-slate-700"
+            >
+              تغيير الحساب / تسجيل الخروج
+            </button>
           </form>
         </div>
       </div>
@@ -828,11 +927,11 @@ export const CustomerAuthPortal: React.FC<Props> = ({
 
           {/* 2. MANUAL EMAIL REGISTRATION (LINK-BASED — NO OTP CODE) */}
           {mode === 'register' && (
-            <form onSubmit={handleSendVerificationLink} className="space-y-3.5">
+            <form onSubmit={handleRequestRegisterOtp} className="space-y-3.5">
               <p className="text-xs text-slate-600 leading-relaxed bg-slate-50 border border-slate-200 rounded-xl px-3.5 py-2.5">
                 {isAr
-                  ? 'سنرسل لك رابط تأكيد مباشر إلى بريدك الإلكتروني (بدون كود). بمجرد الضغط على الرابط يتم تفعيل حسابك فورًا.'
-                  : 'We will send a clickable confirmation link to your email (no code required).'}
+                  ? 'سنرسل لك رمز تحقق مكونًا من 6 أرقام إلى بريدك الإلكتروني لتأكيد حسابك.'
+                  : 'We will send a 6-digit verification code to your email.'}
               </p>
 
               <div>
@@ -936,13 +1035,39 @@ export const CustomerAuthPortal: React.FC<Props> = ({
                 <span>
                   {loading
                     ? isAr
-                      ? 'جاري إرسال رابط التأكيد...'
-                      : 'Sending verification link...'
+                      ? 'جاري إرسال رمز التحقق...'
+                      : 'Sending verification code...'
                     : isAr
-                    ? 'إرسال رابط تأكيد الحساب إلى البريد'
-                    : 'Send Verification Link'}
+                    ? 'إرسال رمز التحقق إلى البريد'
+                    : 'Send Verification Code'}
                 </span>
               </button>
+              <button type="button" disabled={loading} onClick={() => void handleSendVerificationLink()} className="w-full text-xs font-bold text-[#A92224]">
+                أو إرسال رابط تأكيد بدلًا من الرمز
+              </button>
+            </form>
+          )}
+
+          {mode === 'register_otp' && (
+            <form onSubmit={handleVerifyRegisterOtp} className="space-y-4 text-center py-2">
+              <div className="w-16 h-16 rounded-2xl bg-rose-50 border border-rose-200 flex items-center justify-center mx-auto">
+                <ShieldCheck className="w-8 h-8 text-[#A92224]" />
+              </div>
+              <div>
+                <h3 className="text-base font-extrabold text-slate-900">أدخل رمز التحقق</h3>
+                <p className="text-xs text-slate-600 mt-1">أرسلنا رمزًا من 6 أرقام إلى</p>
+                <p className="text-xs font-bold font-mono-num text-slate-900 bg-slate-100 rounded-lg py-1.5 px-3 inline-block mt-2" dir="ltr">{regEmail}</p>
+              </div>
+              <input value={otpCode} onChange={(e) => setOtpCode(e.target.value.replace(/\D/g, '').slice(0, 6))} inputMode="numeric" autoComplete="one-time-code" dir="ltr" placeholder="------" className="w-full text-center text-2xl font-black tracking-[0.5em] py-3.5 border border-slate-300 focus:border-[#A92224] focus:outline-none rounded-xl" />
+              <button type="submit" disabled={loading || otpCode.length !== 6} className="w-full py-3.5 bg-[#A92224] disabled:opacity-60 text-white rounded-xl text-sm font-extrabold">
+                {loading ? 'جاري التأكيد...' : 'تأكيد الرمز وإنشاء الحساب'}
+              </button>
+              <div className="flex items-center justify-between text-xs">
+                <button type="button" disabled={loading || regResendIn > 0} onClick={() => void handleRequestRegisterOtp()} className="font-bold text-[#A92224] disabled:text-slate-400">
+                  {regResendIn > 0 ? `إعادة الإرسال بعد ${regResendIn} ث` : 'إعادة إرسال الرمز'}
+                </button>
+                <button type="button" onClick={() => setMode('register')} className="font-semibold text-slate-600">تعديل البريد</button>
+              </div>
             </form>
           )}
 
@@ -1017,7 +1142,7 @@ export const CustomerAuthPortal: React.FC<Props> = ({
 
           {/* 3. FORGOT PASSWORD (LINK-BASED — NO OTP CODE) */}
           {mode === 'forgot' && (
-            <form onSubmit={handleSendResetLink} className="space-y-4">
+            <form onSubmit={handleRequestResetOtp} className="space-y-4">
               <div className="flex items-center justify-between pb-2 border-b border-slate-100">
                 <div className="flex items-center gap-2">
                   <KeyRound className="w-4 h-4 text-[#A92224]" />
@@ -1037,8 +1162,8 @@ export const CustomerAuthPortal: React.FC<Props> = ({
 
               <p className="text-xs text-slate-600 leading-relaxed">
                 {isAr
-                  ? 'أدخل بريدك الإلكتروني المسجل وسنرسل لك رابطًا مباشرًا على Gmail، عند الضغط عليه يمكنك كتابة كلمة مرور جديدة فورًا.'
-                  : 'Enter your registered email and we will send you a direct password reset link.'}
+                  ? 'أدخل بريدك الإلكتروني المسجل وسنرسل لك رمز تحقق من 6 أرقام لتعيين كلمة مرور جديدة.'
+                  : 'Enter your registered email and we will send you a 6-digit reset code.'}
               </p>
 
               <div>
@@ -1073,13 +1198,39 @@ export const CustomerAuthPortal: React.FC<Props> = ({
                 <span>
                   {loading
                     ? isAr
-                      ? 'جاري إرسال الرابط...'
-                      : 'Sending reset link...'
+                      ? 'جاري إرسال الرمز...'
+                      : 'Sending reset code...'
                     : isAr
-                    ? 'إرسال رابط تغيير كلمة المرور إلى Gmail'
-                    : 'Send Password Reset Link'}
+                    ? 'إرسال رمز تغيير كلمة المرور إلى البريد'
+                    : 'Send Password Reset Code'}
                 </span>
               </button>
+              <button type="button" disabled={loading} onClick={() => void handleSendResetLink()} className="w-full text-xs font-bold text-[#A92224]">
+                أو إرسال رابط تغيير كلمة المرور بدلًا من الرمز
+              </button>
+            </form>
+          )}
+
+          {mode === 'forgot_otp' && (
+            <form onSubmit={handleResetPasswordOtp} className="space-y-4 text-center py-2">
+              <div className="w-16 h-16 rounded-2xl bg-rose-50 border border-rose-200 flex items-center justify-center mx-auto">
+                <KeyRound className="w-8 h-8 text-[#A92224]" />
+              </div>
+              <div>
+                <h3 className="text-base font-extrabold text-slate-900">أدخل رمز التحقق وكلمة المرور الجديدة</h3>
+                <p className="text-xs font-bold font-mono-num text-slate-900 bg-slate-100 rounded-lg py-1.5 px-3 inline-block mt-2" dir="ltr">{forgotEmail}</p>
+              </div>
+              <input value={otpCode} onChange={(e) => setOtpCode(e.target.value.replace(/\D/g, '').slice(0, 6))} inputMode="numeric" autoComplete="one-time-code" dir="ltr" placeholder="------" className="w-full text-center text-2xl font-black tracking-[0.5em] py-3.5 border border-slate-300 focus:border-[#A92224] focus:outline-none rounded-xl" />
+              <input type="password" dir="ltr" value={newPassword} onChange={(e) => setNewPassword(e.target.value)} placeholder="كلمة المرور الجديدة (6 أحرف على الأقل)" className="w-full py-3.5 px-4 border border-slate-300 focus:border-[#A92224] focus:outline-none rounded-xl text-sm" />
+              <button type="submit" disabled={loading || otpCode.length !== 6} className="w-full py-3.5 bg-[#A92224] disabled:opacity-60 text-white rounded-xl text-sm font-extrabold">
+                {loading ? 'جاري التغيير...' : 'تأكيد وتغيير كلمة المرور'}
+              </button>
+              <div className="flex items-center justify-between text-xs">
+                <button type="button" disabled={loading || forgotResendIn > 0} onClick={() => void handleRequestResetOtp()} className="font-bold text-[#A92224] disabled:text-slate-400">
+                  {forgotResendIn > 0 ? `إعادة الإرسال بعد ${forgotResendIn} ث` : 'إعادة إرسال الرمز'}
+                </button>
+                <button type="button" onClick={() => setMode('forgot')} className="font-semibold text-slate-600">تغيير البريد</button>
+              </div>
             </form>
           )}
 

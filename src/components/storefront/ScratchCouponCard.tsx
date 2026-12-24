@@ -7,13 +7,14 @@ import { api } from '../../lib/api.ts';
  * coating with finger/mouse, prize is revealed and saved as a personal
  * coupon code for checkout.
  */
-export const ScratchCouponCard: React.FC<{ onKeysChanged?: () => void }> = ({ onKeysChanged }) => {
+export const ScratchCouponCard: React.FC<{ onKeysChanged?: () => void; onRequireLogin?: () => void }> = ({ onKeysChanged, onRequireLogin }) => {
   const [data, setData] = useState<any | null>(null);
   const [activeCard, setActiveCard] = useState<any | null>(null);
   const [revealed, setRevealed] = useState<any | null>(null);
   const [busy, setBusy] = useState(false);
   const [error, setError] = useState('');
   const [copied, setCopied] = useState('');
+  const [loadFailed, setLoadFailed] = useState(false);
   const canvasRef = useRef<HTMLCanvasElement | null>(null);
   const scratchingRef = useRef(false);
   const firedRef = useRef(false);
@@ -26,6 +27,7 @@ export const ScratchCouponCard: React.FC<{ onKeysChanged?: () => void }> = ({ on
       setActiveCard((prev: any) => prev || pending || null);
     } catch {
       setData(null);
+      setLoadFailed(true);
     }
   }, []);
 
@@ -67,7 +69,28 @@ export const ScratchCouponCard: React.FC<{ onKeysChanged?: () => void }> = ({ on
     ctx.fillText('اخدش واكسب 🎟️', width / 2, height / 2);
   }, [activeCard, revealed]);
 
-  if (!data || !data.enabled) return null;
+  if (!data) {
+    if (!loadFailed) return null;
+    return (
+      <div className="bg-white border border-slate-200 rounded-3xl p-6 text-center space-y-3">
+        <Ticket className="w-10 h-10 mx-auto text-[#A92224]" />
+        <h3 className="font-black text-slate-900">سجل دخولك واخدش</h3>
+        <p className="text-sm text-slate-500">كوبون الخدش متاح للعملاء المسجلين بمفاتيح «افتحها».</p>
+        {onRequireLogin && (
+          <button type="button" onClick={onRequireLogin} className="rounded-xl bg-[#A92224] text-white px-6 py-3 font-black">تسجيل الدخول</button>
+        )}
+      </div>
+    );
+  }
+  if (!data.enabled) {
+    return (
+      <div className="bg-white border border-slate-200 rounded-3xl p-6 text-center space-y-2">
+        <Ticket className="w-10 h-10 mx-auto text-slate-400" />
+        <h3 className="font-black text-slate-900">كوبون الخدش متوقف حاليًا</h3>
+        <p className="text-sm text-slate-500">تابعنا قريبًا، هيرجع بمفاجآت جديدة.</p>
+      </div>
+    );
+  }
 
   const issue = async () => {
     if (busy) return;
@@ -171,6 +194,7 @@ export const ScratchCouponCard: React.FC<{ onKeysChanged?: () => void }> = ({ on
             {data.max_cards_per_customer_per_day > 0
               ? ` — النهاردة ${data.cards_today} من ${data.max_cards_per_customer_per_day}`
               : ''}
+            {Number(data.validity_days || 0) > 0 ? ` — صلاحية الجائزة ${data.validity_days} يوم` : ''}
           </p>
         </div>
       </div>

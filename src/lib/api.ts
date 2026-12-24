@@ -906,6 +906,14 @@ export const api = {
         body: JSON.stringify({ lat, lng }),
       }
     ),
+  getSavedCart: () => request<{ ok: boolean; items: any[] }>('/api/customer/cart', { cache: 'no-store' }),
+  syncSavedCart: (items: any[]) =>
+    request<any>('/api/customer/cart', { method: 'PUT', body: JSON.stringify({ items }) }),
+  decideOrderQuote: (orderId: string, decision: 'approve' | 'reject', merchantId?: string) =>
+    request<any>(`/api/orders/${encodeURIComponent(orderId)}/quote-decision`, {
+      method: 'POST',
+      body: JSON.stringify({ decision, merchant_id: merchantId || undefined }),
+    }),
   getOrderTracking: (orderId: string) =>
     request<{
       tracking_mode?: 'eta_only' | 'admin_live';
@@ -1249,6 +1257,19 @@ export const api = {
   },
   getStorefrontProductDetails: (productId: string) =>
     request<any>(`/api/storefront/products/${encodeURIComponent(productId)}/details`),
+  getOfferProducts: (params?: { q?: string; page?: number; limit?: number }) => {
+    const qs = new URLSearchParams({
+      paginated: '1',
+      approved_only: '1',
+      offers_only: '1',
+      page: String(params?.page || 1),
+      limit: String(params?.limit || 35),
+    });
+    if (params?.q?.trim()) qs.set('q', params.q.trim());
+    return request<{ items: any[]; total: number; has_more: boolean }>(`/api/products?${qs.toString()}`, {
+      cache: 'no-store',
+    });
+  },
   askStorefrontAssistant: async (
     message: string,
     history?: Array<{ role: 'user' | 'assistant'; text: string }>
@@ -2488,6 +2509,31 @@ export const api = {
     request<{ items: any[] }>(
       `/api/cargo-moves${status ? `?status=${encodeURIComponent(status)}` : ''}`,
       { cache: 'no-store' }
+    ),
+  estimateCargoMove: (body: Record<string, unknown>) =>
+    request<any>('/api/cargo-moves/estimate', {
+      method: 'POST',
+      body: JSON.stringify(body),
+    }),
+  recommendCargoVehicle: (body: Record<string, unknown>) =>
+    request<any>('/api/cargo-moves/recommend-vehicle', {
+      method: 'POST',
+      body: JSON.stringify(body),
+    }),
+  createCargoMove: (body: Record<string, unknown>) =>
+    request<{ ok: boolean; cargo_move: any }>('/api/cargo-moves', {
+      method: 'POST',
+      body: JSON.stringify(body),
+      headers: { 'Idempotency-Key': resolveIdempotencyKey(body, undefined, 'cargo') },
+    }),
+  getCargoMoveDetail: (id: string) =>
+    request<{ ok: boolean; cargo_move: any }>(`/api/cargo-moves/${encodeURIComponent(id)}`, {
+      cache: 'no-store',
+    }),
+  confirmCargoMoveDelivery: (id: string) =>
+    request<{ ok: boolean; cargo_move: any }>(
+      `/api/cargo-moves/${encodeURIComponent(id)}/confirm-delivery`,
+      { method: 'POST', body: JSON.stringify({}) }
     ),
   getCargoSettings: () => request<{ settings: any }>('/api/cargo-moves/settings', { cache: 'no-store' }),
   saveCargoSettings: (settings: any) =>

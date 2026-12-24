@@ -16,6 +16,7 @@ import {
   FileText,
   Gift,
   Headphones,
+  Heart,
   Home,
   ImagePlus,
   KeyRound,
@@ -48,6 +49,7 @@ import {
   Store,
   Tag,
   Ticket,
+  TicketPercent,
   Trash2,
   Upload,
   User,
@@ -81,6 +83,8 @@ import { OtlobhaSmartAssistantModal } from './storefront/OtlobhaSmartAssistantMo
 import { CustomerAdminMainCategoriesModal } from './storefront/CustomerAdminMainCategoriesModal.tsx';
 import { PublicStoreWebPage } from './PublicStoreWebPage.tsx';
 import { CustomerRidesView } from './rides/CustomerRidesView.tsx';
+import { CustomerCargoView } from './CustomerCargoView.tsx';
+import { CustomerFollowedStoresModal } from './CustomerFollowedStoresModal.tsx';
 import { OtlobhaRecipesView } from './storefront/OtlobhaRecipesView.tsx';
 import { HomeServicesCustomerView } from './HomeServicesCustomerView.tsx';
 import { OtlobhaRewardsView } from './storefront/OtlobhaRewardsView.tsx';
@@ -133,6 +137,7 @@ interface CustomerSession {
   email: string;
   phone?: string;
   full_name: string;
+  is_email_verified?: boolean;
 }
 
 export const CustomerMobilePreview: React.FC<Props> = ({ lang, onNotify, onRefreshCore }) => {
@@ -161,6 +166,19 @@ export const CustomerMobilePreview: React.FC<Props> = ({ lang, onNotify, onRefre
   const [showInbox, setShowInbox] = useState<boolean>(false);
   const [showSideDrawer, setShowSideDrawer] = useState<boolean>(false);
   const [showSupportModal, setShowSupportModal] = useState<boolean>(false);
+  const [offersQuery, setOffersQuery] = useState('');
+  const [offerProducts, setOfferProducts] = useState<any[] | null>(null);
+  const [offersTotal, setOffersTotal] = useState(0);
+  const [offersPage, setOffersPage] = useState(1);
+  const [offersHasMore, setOffersHasMore] = useState(false);
+  const [offersLoading, setOffersLoading] = useState(false);
+  const [showFollowedStores, setShowFollowedStores] = useState<boolean>(false);
+  const [showPrivacyPolicy, setShowPrivacyPolicy] = useState<boolean>(false);
+  const [showEmailVerify, setShowEmailVerify] = useState<boolean>(false);
+  const [emailVerifyCode, setEmailVerifyCode] = useState('');
+  const [emailVerifySent, setEmailVerifySent] = useState(false);
+  const [ridesFocus, setRidesFocus] = useState<'rides' | 'travel' | 'parcels'>('rides');
+  const [parcelPickup, setParcelPickup] = useState('');
   const [showLiveTracking, setShowLiveTracking] = useState<boolean>(false);
   const [supportTickets, setSupportTickets] = useState<SupportTicketRecord[]>([]);
   const [activeSupportTicketId, setActiveSupportTicketId] = useState<string | null>(null);
@@ -214,6 +232,7 @@ export const CustomerMobilePreview: React.FC<Props> = ({ lang, onNotify, onRefre
       email: String(user.email || ''),
       phone: user.phone ? String(user.phone) : '',
       full_name: String(user.full_name || 'عميل اطلبها'),
+      is_email_verified: user.is_email_verified === undefined ? undefined : Boolean(user.is_email_verified),
     };
     const isOwnerEmail = sess.email.trim().toLowerCase() === 'anas2002abdo@gmail.com';
     setCustomerSession(sess);
@@ -290,18 +309,84 @@ export const CustomerMobilePreview: React.FC<Props> = ({ lang, onNotify, onRefre
 
   // Cart & Store Free-Text State
   const [selectedMerchantId, setSelectedMerchantId] = useState<string>('');
-  const [cart, setCart] = useState<Record<string, number>>({});
-  const [cartAddonsByKey, setCartAddonsByKey] = useState<Record<string, ProductAddonOption[]>>({});
+  const [cart, setCart] = useState<Record<string, number>>(() => {
+    try {
+      const raw = localStorage.getItem('otlobha_saved_cart');
+      const parsed = raw ? JSON.parse(raw) : null;
+      return parsed?.cart && typeof parsed.cart === 'object' ? parsed.cart : {};
+    } catch { return {}; }
+  });
+  const [cartAddonsByKey, setCartAddonsByKey] = useState<Record<string, ProductAddonOption[]>>(() => {
+    try {
+      const raw = localStorage.getItem('otlobha_saved_cart');
+      const parsed = raw ? JSON.parse(raw) : null;
+      return parsed?.addons && typeof parsed.addons === 'object' ? parsed.addons : {};
+    } catch { return {}; }
+  });
   const [cartPrescription, setCartPrescription] = useState<{
     merchant_id: string;
     merchant_name: string;
     free_order_text: string;
     prescription_image_url: string | null;
-  } | null>(null);
+  } | null>(() => {
+    try {
+      const raw = localStorage.getItem('otlobha_saved_cart');
+      const parsed = raw ? JSON.parse(raw) : null;
+      return parsed?.prescription || null;
+    } catch { return null; }
+  });
+  useEffect(() => {
+    const t = setTimeout(() => {
+      try {
+        localStorage.setItem('otlobha_saved_cart', JSON.stringify({ cart, addons: cartAddonsByKey, prescription: cartPrescription }));
+      } catch { /* storage full/blocked */ }
+      if (customerSession) {
+        const byId = new Map(products.map((p) => [String(p.id), p]));
+        const items = Object.entries(cart)
+          .filter(([, qty]) => qty > 0)
+          .map(([key, qty]) => {
+            const baseId = key.split('::')[0];
+            const p: any = byId.get(baseId);
+            if (!p) return null;
+            const unit = Number(p.effective_price ?? p.sale_price ?? p.base_price ?? p.price ?? 0);
+            return {
+              cart_key: key,
+              product_id: baseId,
+              merchant_id: String(p.merchant_id || ''),
+              name_ar: String(p.name_ar || ''),
+              quantity: qty,
+              unit_price: unit,
+              product: p,
+            };
+          })
+          .filter(Boolean);
+        void api.syncSavedCart(items).catch(() => {});
+      }
+    }, 600);
+    return () => clearTimeout(t);
+    // eslint-disable-next-line react-hooks/exhaustive-deps
+  }, [cart, cartAddonsByKey, cartPrescription, customerSession?.id]);
+  useEffect(() => {
+    if (!customerSession || Object.keys(cart).length > 0) return;
+    let cancelled = false;
+    api.getSavedCart().then((res) => {
+      if (cancelled || !Array.isArray(res?.items) || res.items.length === 0) return;
+      const restored: Record<string, number> = {};
+      for (const item of res.items) {
+        const key = String(item.cart_key || item.product_id || '');
+        const qty = Number(item.quantity || 0);
+        if (key && qty > 0) restored[key] = qty;
+      }
+      if (Object.keys(restored).length > 0) setCart(restored);
+    }).catch(() => {});
+    return () => { cancelled = true; };
+    // eslint-disable-next-line react-hooks/exhaustive-deps
+  }, [customerSession?.id]);
   const [freeTextOrder, setFreeTextOrder] = useState('');
   const [orderChannel, setOrderChannel] = useState<'catalog' | 'free_text' | 'voice' | 'image'>('catalog');
   const [isExpress, setIsExpress] = useState(false);
   const [couponCode, setCouponCode] = useState('');
+  const [customerNotes, setCustomerNotes] = useState('');
   const [appliedDiscount, setAppliedDiscount] = useState(0);
   const [walletBalance, setWalletBalance] = useState(45);
   const [homeSearch, setHomeSearch] = useState('');
@@ -844,6 +929,13 @@ export const CustomerMobilePreview: React.FC<Props> = ({ lang, onNotify, onRefre
               })
               .catch(() => {});
             loadBootstrap(true).catch(() => {});
+            if (document.hidden && 'Notification' in window && Notification.permission === 'granted' &&
+                (payload.type === 'chat:message' || payload.type === 'order:status')) {
+              navigator.serviceWorker?.ready.then((reg) => reg.showNotification('اطلبها', {
+                body: payload.type === 'chat:message' ? 'عندك رسالة جديدة في شات الطلب' : 'حالة طلبك اتحدثت',
+                icon: '/pwa-192x192.png',
+              })).catch(() => {});
+            }
           } else if (payload.type === 'trip:accepted' && payload.trip) {
             const acceptedTrip = payload.trip as TripRecord;
             loadBootstrap(true).catch(() => {});
@@ -968,6 +1060,7 @@ export const CustomerMobilePreview: React.FC<Props> = ({ lang, onNotify, onRefre
       (serviceView === 'pharmacy' && !isServiceEnabled('pharmacy')) ||
       (serviceView === 'market' && !isServiceEnabled('market')) ||
       (serviceView === 'recipes' && !isServiceEnabled('recipes')) ||
+      (serviceView === 'home_services' && !isServiceEnabled('home_services')) ||
       (serviceView === 'rides_parcels' &&
         !isServiceEnabled('rides') &&
         !isServiceEnabled('parcels') &&
@@ -1103,7 +1196,34 @@ export const CustomerMobilePreview: React.FC<Props> = ({ lang, onNotify, onRefre
     return p.category_id === selectedStoreSectionId;
   });
 
-  const discountedProducts = products.filter(isProductInOffers);
+  const discountedProducts = offerProducts ?? products.filter(isProductInOffers);
+
+  const loadOfferProducts = async (page: number, append: boolean) => {
+    setOffersLoading(true);
+    try {
+      const res = await api.getOfferProducts({ q: offersQuery, page, limit: 35 });
+      const items = Array.isArray(res?.items) ? res.items : [];
+      setOfferProducts((prev) => {
+        if (!append || !prev) return items;
+        const seen = new Set(prev.map((p) => String(p.id)));
+        return [...prev, ...items.filter((p) => !seen.has(String(p.id)))];
+      });
+      setOffersTotal(Number(res?.total || items.length));
+      setOffersPage(page);
+      setOffersHasMore(Boolean(res?.has_more));
+    } catch {
+      if (!append) setOfferProducts(products.filter(isProductInOffers));
+    } finally {
+      setOffersLoading(false);
+    }
+  };
+
+  useEffect(() => {
+    if (tab !== 'offers') return;
+    const t = setTimeout(() => { void loadOfferProducts(1, false); }, offersQuery ? 350 : 0);
+    return () => clearTimeout(t);
+    // eslint-disable-next-line react-hooks/exhaustive-deps
+  }, [tab, offersQuery]);
   const promoNotifications = notifications.filter((n) => n.category === 'promo');
 
   const openServiceView = (view: ServiceSubView) => {
@@ -1413,16 +1533,20 @@ export const CustomerMobilePreview: React.FC<Props> = ({ lang, onNotify, onRefre
     }
     if (srv === 'rides') {
       if (!checkServiceAvailableOrShowPause('rides', 'اطلبها مشوار')) return;
+      setRidesFocus('rides');
       openServiceView('rides_parcels');
       return;
     }
     if (srv === 'parcels' || srv === 'cargo_move') {
       if (!checkServiceAvailableOrShowPause('parcels', 'اطلبها طرود وانقل أشيائك')) return;
+      setRidesFocus('parcels');
       openServiceView('rides_parcels');
+      setTimeout(() => document.getElementById('otlobha-parcels-section')?.scrollIntoView({ behavior: 'smooth' }), 350);
       return;
     }
     if (srv === 'travel') {
       if (!checkServiceAvailableOrShowPause('travel', 'حجز السفر والرحلات')) return;
+      setRidesFocus('travel');
       openServiceView('rides_parcels');
       return;
     }
@@ -1643,12 +1767,16 @@ export const CustomerMobilePreview: React.FC<Props> = ({ lang, onNotify, onRefre
     }
     if (low.startsWith('product:')) {
       const prodId = raw.slice(8).trim();
-      const found = products.find((p) => p.id === prodId) || storefrontProducts.find((p) => p.id === prodId);
-      if (found) {
-        setStorefrontCategoryId(found.category_id || '');
-        setStorefrontMerchantId(found.merchant_id || '');
+      if (prodId) {
+        setDetailFromStorefrontHome(false);
+        setDetailProductList([]);
+        setDetailProductId(prodId);
       }
-      setTab('home');
+      return;
+    }
+    if (low === 'verify_email') {
+      if (customerSession) setShowEmailVerify(true);
+      else openAuthFromGuest();
       return;
     }
     if (low === 'offers' || low === 'promo') {
@@ -1667,7 +1795,22 @@ export const CustomerMobilePreview: React.FC<Props> = ({ lang, onNotify, onRefre
       setShowSupportModal(true);
       return;
     }
-    if (low === 'order' || low.startsWith('order:') || low === 'order_chat' || low.startsWith('order_chat:') || low === 'trip' || low.startsWith('trip:') || low === 'trip_chat' || low.startsWith('trip_chat:')) {
+    if (low.startsWith('order_chat:')) {
+      const id = raw.slice('order_chat:'.length).trim();
+      if (id) setActiveChatOrderId(id); else setTab('profile');
+      return;
+    }
+    if (low.startsWith('order:')) {
+      const id = raw.slice('order:'.length).trim();
+      if (id) setSelectedOrderDetailsId(id); else setTab('profile');
+      return;
+    }
+    if (low.startsWith('trip_chat:') || low.startsWith('trip:')) {
+      const id = raw.slice(raw.indexOf(':') + 1).trim();
+      if (id) setActiveChatTripId(id); else setTab('profile');
+      return;
+    }
+    if (low === 'order' || low === 'order_chat' || low === 'trip' || low === 'trip_chat') {
       setTab('profile');
       return;
     }
@@ -1801,7 +1944,7 @@ export const CustomerMobilePreview: React.FC<Props> = ({ lang, onNotify, onRefre
                   ? `${c.prod!.name_ar} [إضافات: ${addonsSummary}] × ${c.qty}`
                   : `${c.prod!.name_ar} × ${c.qty}`;
               })
-              .join(' + '),
+              .join(' + ') + (customerNotes.trim() ? ` | ملاحظات العميل: ${customerNotes.trim()}` : ''),
             items: grp.items.map((c) => ({
               product_id: c.prod!.id,
               name_ar: c.prod!.name_ar,
@@ -2113,7 +2256,7 @@ export const CustomerMobilePreview: React.FC<Props> = ({ lang, onNotify, onRefre
         sender_name: customerName,
         sender_phone: customerPhone,
         receiver_phone: parcelReceiverPhone,
-        pickup_address: addressLandmark,
+        pickup_address: parcelPickup.trim() || addressLandmark,
         dropoff_address: parcelDropoff,
         zone_id: selectedZoneId,
         item_category: parcelItemCat,
@@ -2194,7 +2337,9 @@ export const CustomerMobilePreview: React.FC<Props> = ({ lang, onNotify, onRefre
       boxClass: 'bg-slate-900 text-white',
       onClick: () => {
         if (!checkServiceAvailableOrShowPause('parcels', 'اطلبها طرود')) return;
+        setRidesFocus('parcels');
         openServiceView('rides_parcels');
+        setTimeout(() => document.getElementById('otlobha-parcels-section')?.scrollIntoView({ behavior: 'smooth' }), 350);
       },
     },
     {
@@ -2205,6 +2350,7 @@ export const CustomerMobilePreview: React.FC<Props> = ({ lang, onNotify, onRefre
       boxClass: 'bg-amber-600 text-white',
       onClick: () => {
         if (!checkServiceAvailableOrShowPause('rides', 'اطلبها مشوار')) return;
+        setRidesFocus('rides');
         openServiceView('rides_parcels');
       },
     },
@@ -2227,6 +2373,7 @@ export const CustomerMobilePreview: React.FC<Props> = ({ lang, onNotify, onRefre
       boxClass: 'bg-violet-600 text-white',
       onClick: () => {
         if (!checkServiceAvailableOrShowPause('travel', 'حجز السفر')) return;
+        setRidesFocus('travel');
         openServiceView('rides_parcels');
       },
     },
@@ -2485,6 +2632,53 @@ export const CustomerMobilePreview: React.FC<Props> = ({ lang, onNotify, onRefre
       <OtlobhaSplashScreen />
       {/* Main Scrollable Content Area */}
       <div className="flex-1 space-y-5 pb-32">
+        {customerSession && customerSession.is_email_verified === false && (
+          <div className="mx-1 rounded-2xl bg-amber-50 border border-amber-300 p-3.5 flex items-center justify-between gap-3">
+            <p className="text-xs font-bold text-amber-900">بريدك الإلكتروني لسه مش موثّق. وثّقه عشان حسابك يبقى آمن وتوصلك إشعارات طلباتك.</p>
+            <button type="button" onClick={() => setShowEmailVerify(true)} className="shrink-0 rounded-xl bg-[#A92224] text-white px-4 py-2 text-xs font-black">توثيق البريد</button>
+          </div>
+        )}
+        {showEmailVerify && customerSession && (
+          <div className="fixed inset-0 z-[70] bg-slate-950/60 flex items-center justify-center p-4" role="dialog" aria-modal="true" aria-label="توثيق البريد الإلكتروني">
+            <div className="bg-white w-full max-w-md rounded-3xl p-5 shadow-2xl space-y-3 text-center">
+              <h3 className="font-black text-slate-900">توثيق البريد الإلكتروني</h3>
+              <p className="text-xs text-slate-600">هنبعت رمز تحقق من 6 أرقام إلى <span dir="ltr" className="font-bold">{customerSession.email}</span></p>
+              {!emailVerifySent ? (
+                <button
+                  type="button"
+                  onClick={async () => {
+                    try {
+                      await api.requestEmailOtp(customerSession.email, 'customer');
+                      setEmailVerifySent(true);
+                      onNotify('تم إرسال رمز التحقق إلى بريدك');
+                    } catch (e) { onNotify(e instanceof Error ? e.message : 'تعذر إرسال الرمز'); }
+                  }}
+                  className="w-full rounded-xl bg-[#A92224] text-white py-3 font-black"
+                >إرسال رمز التحقق</button>
+              ) : (
+                <>
+                  <input value={emailVerifyCode} onChange={(e) => setEmailVerifyCode(e.target.value.replace(/\D/g, '').slice(0, 6))} inputMode="numeric" autoComplete="one-time-code" dir="ltr" placeholder="------" className="w-full text-center text-2xl font-black tracking-[0.5em] py-3 border border-slate-300 rounded-xl" />
+                  <button
+                    type="button"
+                    disabled={emailVerifyCode.length !== 6}
+                    onClick={async () => {
+                      try {
+                        await api.verifyEmailOtp(customerSession.email, emailVerifyCode, 'customer', customerSession.full_name, customerSession.phone);
+                        const sess = { ...customerSession, is_email_verified: true };
+                        setCustomerSession(sess);
+                        try { localStorage.setItem(CUSTOMER_SESSION_KEY, JSON.stringify(sess)); } catch { /* ignore */ }
+                        setShowEmailVerify(false);
+                        onNotify('تم توثيق بريدك الإلكتروني بنجاح');
+                      } catch (e) { onNotify(e instanceof Error ? e.message : 'رمز غير صحيح'); }
+                    }}
+                    className="w-full rounded-xl bg-[#A92224] text-white py-3 font-black disabled:opacity-60"
+                  >تأكيد الرمز</button>
+                </>
+              )}
+              <button type="button" onClick={() => setShowEmailVerify(false)} className="w-full rounded-xl border border-slate-200 py-2.5 font-bold text-slate-700">إغلاق</button>
+            </div>
+          </div>
+        )}
         {/* Top Brand Strip (Shown on secondary tabs; on Home tab the Hero Banner extends behind the floating overlay header) */}
         {tab !== 'home' && (
         <header className="sticky top-0 z-30 bg-gradient-to-l from-[#9E1C1E] via-[#B52325] to-[#C8431D] text-white rounded-xl border-b-2 border-[#F5A623]/80 shadow-sm px-3.5 sm:px-4 py-2.5 flex items-center justify-between gap-3">
@@ -2585,7 +2779,7 @@ export const CustomerMobilePreview: React.FC<Props> = ({ lang, onNotify, onRefre
           const activeOrder =
             (trackedOrderId ? candidatePool.find((o) => o.id === trackedOrderId) : null) ||
             candidatePool.find((o) =>
-              ['pending_merchant', 'awaiting_quote', 'preparing', 'ready_for_pickup', 'on_the_way'].includes(o.status)
+              ['pending_merchant', 'awaiting_quote', 'awaiting_quote_approval', 'preparing', 'ready_for_pickup', 'picked_up', 'on_the_way'].includes(o.status)
             );
 
           if (!activeOrder) return null;
@@ -3038,6 +3232,36 @@ export const CustomerMobilePreview: React.FC<Props> = ({ lang, onNotify, onRefre
                   </div>
                 </div>
 
+                <div className="grid grid-cols-2 gap-2">
+                  {[
+                    { label: 'البحث الذكي ومقارنة الأسعار', icon: Search, action: () => setSearchOverlayOpen(true) },
+                    { label: 'مساعد اطلبها الذكي', icon: Sparkles, action: () => setAssistantModalOpen(true) },
+                    { label: 'الأقسام الرئيسية والفرعية', icon: LayoutGrid, action: () => setTab('categories') },
+                    { label: 'العروض والكوبونات', icon: TicketPercent, action: () => setTab('offers') },
+                    { label: 'المتاجر المفضلة والمتابعة', icon: Heart, action: () => customerSession ? setShowFollowedStores(true) : openAuthFromGuest() },
+                    { label: 'سياسة الخصوصية وحماية البيانات', icon: ShieldCheck, action: () => setShowPrivacyPolicy(true) },
+                    { label: 'تفعيل إشعارات المتصفح', icon: Bell, action: () => {
+                      if (!('Notification' in window)) { onNotify('المتصفح لا يدعم الإشعارات'); return; }
+                      Notification.requestPermission().then((perm) => {
+                        onNotify(perm === 'granted' ? 'تم تفعيل إشعارات المتصفح' : 'لم يتم منح إذن الإشعارات');
+                      }).catch(() => onNotify('تعذر طلب إذن الإشعارات'));
+                    } },
+                  ].map((item) => {
+                    const Icon = item.icon;
+                    return (
+                      <button
+                        key={item.label}
+                        type="button"
+                        onClick={() => { setShowSideDrawer(false); item.action(); }}
+                        className="flex items-center gap-2 p-2.5 rounded-xl bg-slate-50 hover:bg-orange-50 border border-slate-200 hover:border-orange-300 text-xs font-bold text-slate-800 text-right"
+                      >
+                        <Icon className="w-4 h-4 text-[#A92224] shrink-0" />
+                        <span>{item.label}</span>
+                      </button>
+                    );
+                  })}
+                </div>
+
                 {/* 2. Support & Admin Communication */}
                 <div className="space-y-2 pt-3 border-t border-slate-100">
                   <p className="text-xs font-extrabold text-slate-500 px-1">
@@ -3366,7 +3590,21 @@ export const CustomerMobilePreview: React.FC<Props> = ({ lang, onNotify, onRefre
                           }}
                           className="px-3 py-1.5 bg-orange-50 text-orange-700 border border-orange-200 hover:bg-orange-100 rounded-lg text-xs font-semibold whitespace-nowrap"
                         >
-                          {isAr ? 'الانتقال للصفحة' : 'Open'}
+                          {(() => {
+                            const link = String(n.deep_link || '').toLowerCase();
+                            if (link.startsWith('order_chat')) return 'شات الطلب';
+                            if (link.startsWith('order')) return 'تفاصيل الطلب';
+                            if (link.startsWith('trip')) return 'شات المشوار';
+                            if (link.includes('scratch')) return 'كوبون الخدش';
+                            if (link.includes('reward') || link.includes('radar')) return 'افتحها';
+                            if (link === 'offers' || link === 'promo') return 'العروض';
+                            if (link === 'cart') return 'السلة';
+                            if (link === 'support') return 'الدعم';
+                            if (link === 'verify_email') return 'توثيق البريد';
+                            if (link.startsWith('product')) return 'عرض المنتج';
+                            if (link.startsWith('merchant')) return 'عرض المتجر';
+                            return isAr ? 'الانتقال للصفحة' : 'Open';
+                          })()}
                         </button>
                       ) : null}
                     </div>
@@ -4202,7 +4440,7 @@ export const CustomerMobilePreview: React.FC<Props> = ({ lang, onNotify, onRefre
                           .filter((m) => m.merchant_type === 'pharmacy')
                           .map((p) => (
                             <option key={p.id} value={p.id}>
-                              {p.business_name_ar} — ترخيص {p.pharmacy_license_no}
+                              {p.business_name_ar} — ترخيص {p.pharmacy_license_no}{p.is_open_now ? '' : ' — مغلقة حاليًا'}
                             </option>
                           ))}
                       </select>
@@ -4347,16 +4585,34 @@ export const CustomerMobilePreview: React.FC<Props> = ({ lang, onNotify, onRefre
                     selectedZoneId={selectedZoneId}
                     onOpenTripChat={(tripId) => setActiveChatTripId(tripId)}
                     notify={onNotify}
+                    key={ridesFocus}
+                    initialTab={ridesFocus === 'travel' ? 'travel' : 'instant'}
+                    travelEnabled={isServiceEnabled('travel')}
                   />
                 )}
 
                 {isServiceEnabled('parcels') && (
-                <div className="bg-white border border-slate-200 rounded-2xl p-5 space-y-3 h-fit">
+                <div id="otlobha-parcels-section" className="bg-white border border-slate-200 rounded-2xl p-5 space-y-3 h-fit scroll-mt-24">
                   <div className="flex items-center gap-2">
                     <Package className="w-4 h-4 text-orange-600" />
                     <h3 className="text-base font-bold text-slate-900">اطلبها أي حاجة (توصيل طرد بـ OTP)</h3>
                   </div>
                   <div className="grid grid-cols-1 sm:grid-cols-2 gap-3">
+                    <div className="flex gap-2">
+                      <input
+                        type="text"
+                        value={parcelPickup}
+                        onChange={(e) => setParcelPickup(e.target.value)}
+                        placeholder="عنوان الاستلام منك"
+                        className="flex-1 px-3 py-2 border border-slate-200 rounded-xl text-xs"
+                      />
+                      <button type="button" onClick={() => {
+                        if (!navigator.geolocation) { onNotify('المتصفح لا يدعم تحديد الموقع'); return; }
+                        navigator.geolocation.getCurrentPosition(
+                          (pos) => setParcelPickup(`موقعي الحالي (${pos.coords.latitude.toFixed(5)}, ${pos.coords.longitude.toFixed(5)})`),
+                          () => onNotify('تعذر تحديد موقعك الحالي'));
+                      }} className="px-3 py-2 rounded-xl bg-slate-900 text-white text-xs font-bold whitespace-nowrap">موقعي الحالي</button>
+                    </div>
                     <input
                       type="text"
                       value={parcelDropoff}
@@ -4432,6 +4688,16 @@ export const CustomerMobilePreview: React.FC<Props> = ({ lang, onNotify, onRefre
                     </div>
                   )}
                 </div>
+                )}
+
+                {isServiceEnabled('parcels') && (
+                  <CustomerCargoView
+                    customerPhone={customerPhone || customerSession?.phone || ''}
+                    selectedZoneId={selectedZoneId}
+                    isGuest={isGuest}
+                    onRequireAuth={openAuthFromGuest}
+                    notify={onNotify}
+                  />
                 )}
               </div>
             )}
@@ -4755,8 +5021,20 @@ export const CustomerMobilePreview: React.FC<Props> = ({ lang, onNotify, onRefre
                 <h3 className="text-base font-bold text-slate-900">
                   {isAr ? 'عروض المتاجر والمنتجات المخفضة الآن' : 'Store Offers & Products on Sale'}
                 </h3>
-                <span className="text-xs text-slate-500 tabular-nums">{discountedProducts.length} منتج</span>
+                <span className="text-xs text-slate-500 tabular-nums">{offersTotal || discountedProducts.length} عرض</span>
               </div>
+              <div className="relative">
+                <Search className="w-4 h-4 absolute top-1/2 -translate-y-1/2 start-3 text-slate-400" />
+                <input
+                  value={offersQuery}
+                  onChange={(e) => setOffersQuery(e.target.value)}
+                  placeholder="ابحث في العروض..."
+                  className="w-full rounded-2xl border border-slate-200 bg-white py-3 ps-10 pe-4 text-sm font-semibold"
+                />
+              </div>
+              {offersLoading && discountedProducts.length === 0 && (
+                <p className="text-sm text-slate-500">جاري تحميل العروض...</p>
+              )}
               {discountedProducts.length === 0 ? (
                 <div className="bg-white border border-slate-200 rounded-2xl p-5 text-xs text-slate-500">
                   {isAr ? 'لا توجد عروض منتجات حاليًا.' : 'No offer products.'}
@@ -4855,6 +5133,16 @@ export const CustomerMobilePreview: React.FC<Props> = ({ lang, onNotify, onRefre
                   })}
                 </div>
               )}
+              {offersHasMore && (
+                <button
+                  type="button"
+                  disabled={offersLoading}
+                  onClick={() => void loadOfferProducts(offersPage + 1, true)}
+                  className="w-full rounded-2xl border border-slate-200 bg-white py-3 font-black text-[#A92224] disabled:opacity-60"
+                >
+                  {offersLoading ? 'جاري التحميل...' : 'عرض المزيد من العروض'}
+                </button>
+              )}
             </div>
 
             {/* Promo Broadcasts */}
@@ -4885,8 +5173,6 @@ export const CustomerMobilePreview: React.FC<Props> = ({ lang, onNotify, onRefre
                   {[
                     { id: 'catalog' as const, label: 'سلة المنتجات' },
                     { id: 'free_text' as const, label: 'طلب نصي حر' },
-                    { id: 'voice' as const, label: 'تسجيل صوتي' },
-                    { id: 'image' as const, label: 'صورة قائمة' },
                   ].map((ch) => (
                     <button
                       type="button"
@@ -5055,11 +5341,7 @@ export const CustomerMobilePreview: React.FC<Props> = ({ lang, onNotify, onRefre
               ) : (
                 <div className="bg-white border border-slate-200 rounded-2xl p-5 space-y-3">
                   <h4 className="text-sm font-bold text-slate-900">
-                    {orderChannel === 'free_text'
-                      ? 'اكتب طلبك الحر كما تحب (مثال: 2 كيلو طماطم + كيلو خيار + عيش بلدي)'
-                      : orderChannel === 'voice'
-                      ? 'محاكاة مرفق رسالة صوتية للطلب الحر'
-                      : 'محاكاة إرفاق صورة ورقة مقاضي'}
+                    اكتب طلبك الحر كما تحب (مثال: 2 كيلو طماطم + كيلو خيار + عيش بلدي)
                   </h4>
                   <textarea
                     rows={4}
@@ -5644,12 +5926,23 @@ export const CustomerMobilePreview: React.FC<Props> = ({ lang, onNotify, onRefre
                 <span>توصيل مستعجل Express (+10 ج.م)</span>
               </label>
 
+              <div>
+                <label className="block text-xs font-bold text-slate-700 mb-1.5">ملاحظات أو طلب إضافي مع المنتجات</label>
+                <textarea
+                  value={customerNotes}
+                  onChange={(e) => setCustomerNotes(e.target.value)}
+                  rows={2}
+                  placeholder="مثال: من غير شطة، أو زوّد كيس تلج..."
+                  className="w-full px-3 py-2.5 border border-slate-200 rounded-xl text-xs"
+                />
+              </div>
+
               <div className="flex gap-2">
                 <input
                   type="text"
                   placeholder="كود الخصم (مثال: MANZALA20)"
                   value={couponCode}
-                  onChange={(e) => setCouponCode(e.target.value)}
+                  onChange={(e) => { setCouponCode(e.target.value); setAppliedDiscount(0); }}
                   className="flex-1 px-3 py-2 border border-slate-200 rounded-xl text-xs font-mono-num"
                 />
                 <button
@@ -6038,20 +6331,37 @@ export const CustomerMobilePreview: React.FC<Props> = ({ lang, onNotify, onRefre
                 }}
               />
 
-              {/* Offers Shortcut Card (Wallet is Captain-only) */}
-              <div className="bg-white border border-slate-200 rounded-2xl p-5 space-y-3">
+              <div className="bg-gradient-to-l from-[#9E1C1E] to-[#C8431D] text-white rounded-2xl p-5 space-y-2">
                 <div className="flex items-center justify-between">
-                  <h3 className="text-sm font-bold text-slate-900">العروض وكوبونات الخصم</h3>
-                  <Wallet className="w-4 h-4 text-teal-600" />
+                  <h3 className="text-sm font-black">محفظة اطلبها</h3>
+                  <Wallet className="w-5 h-5 text-amber-200" />
                 </div>
-                <p className="text-xs text-slate-600">
-                  الدفع متاح كاش عند الاستلام أو عبر طرق الدفع المعتمدة، واستفد من العروض اليومية وكوبونات الخصم.
-                </p>
+                <p className="text-xs text-rose-100">الرصيد المتاح</p>
+                <p className="text-2xl font-black tabular-nums">{walletBalance} ج.م</p>
+              </div>
+              <div className="bg-white border border-slate-200 rounded-2xl p-3 space-y-2">
+                <button type="button" onClick={() => customerSession ? setShowFollowedStores(true) : openAuthFromGuest()} className="w-full flex items-center gap-2.5 px-3 py-3 rounded-xl hover:bg-slate-50 text-sm font-bold text-slate-800 text-right">
+                  <Heart className="w-4 h-4 text-[#A92224]" /> المتاجر المفضلة والمتابعة وأحدث عروضها
+                </button>
+                <button type="button" onClick={() => setShowPrivacyPolicy(true)} className="w-full flex items-center gap-2.5 px-3 py-3 rounded-xl hover:bg-slate-50 text-sm font-bold text-slate-800 text-right">
+                  <ShieldCheck className="w-4 h-4 text-[#A92224]" /> سياسة الخصوصية وحماية البيانات
+                </button>
                 <button
                   type="button"
-                  onClick={() => setTab('offers')}
-                  className="w-full py-2.5 bg-slate-900 text-white rounded-xl text-xs font-semibold min-h-[42px]"
+                  onClick={() => {
+                    if (!navigator.geolocation) { onNotify('المتصفح لا يدعم تحديد الموقع'); return; }
+                    navigator.geolocation.getCurrentPosition(async (pos) => {
+                      try {
+                        await api.updateCustomerProfile({ last_lat: pos.coords.latitude, last_lng: pos.coords.longitude });
+                        onNotify(`تم تحديث موقعك: ${pos.coords.latitude.toFixed(5)}, ${pos.coords.longitude.toFixed(5)}`);
+                      } catch (e) { onNotify(e instanceof Error ? e.message : 'تعذر حفظ الموقع'); }
+                    }, () => onNotify('تعذر تحديد الموقع، فعّل إذن الموقع وحاول تاني'));
+                  }}
+                  className="w-full flex items-center gap-2.5 px-3 py-3 rounded-xl hover:bg-slate-50 text-sm font-bold text-slate-800 text-right"
                 >
+                  <Crosshair className="w-4 h-4 text-[#A92224]" /> التقاط / تحديث موقعي GPS
+                </button>
+                <button type="button" onClick={() => setTab('offers')} className="w-full py-2.5 bg-slate-900 text-white rounded-xl text-xs font-semibold min-h-[42px]">
                   استعراض العروض وكوبونات الخصم
                 </button>
               </div>
@@ -6611,6 +6921,72 @@ export const CustomerMobilePreview: React.FC<Props> = ({ lang, onNotify, onRefre
         )}
       </div>
 
+      <CustomerFollowedStoresModal
+        open={showFollowedStores}
+        onClose={() => setShowFollowedStores(false)}
+        onOpenStore={(merchantId) => setActiveStorePageId(merchantId)}
+        cartQtyByProduct={cartQtyByProduct}
+        onAddProduct={(prod, delta) => {
+          if (delta < 0) {
+            handleDecrementStorefrontProduct(String(prod.id));
+            return;
+          }
+          const basePrice = Number(prod.base_price ?? prod.price ?? 0);
+          const salePrice = prod.sale_price != null ? Number(prod.sale_price) : null;
+          const effPrice = Number(prod.effective_price ?? salePrice ?? basePrice);
+          handleAddStorefrontCard({
+            id: String(prod.id),
+            merchant_id: String(prod.merchant_id || ''),
+            merchant_name: String(prod.merchant_name_ar || prod.merchant_name || ''),
+            category_id: String(prod.category_id || ''),
+            name_ar: String(prod.name_ar || ''),
+            name_en: String(prod.name_en || prod.name_ar || ''),
+            description: String(prod.description || ''),
+            image_url: String(prod.image_url || ''),
+            base_price: basePrice,
+            sale_price: salePrice,
+            effective_price: effPrice,
+            discount_percent: Number(prod.discount_percent ?? prod.discount_pct ?? 0),
+            is_offer: Boolean(prod.is_offer || (salePrice != null && salePrice < basePrice)),
+            is_weighted: Boolean(prod.is_weighted),
+            weight_step: Number(prod.weight_step || 0.25),
+            weight_unit: String(prod.weight_unit || 'كجم'),
+            stock_quantity: Number(prod.stock_quantity ?? 99),
+            min_order_qty: Number(prod.min_order_qty ?? 1),
+            is_available: prod.is_available !== false,
+            requires_prescription: Boolean(prod.requires_prescription),
+            addons_text: String(prod.addons_text || ''),
+            addons: normalizeProductAddonsList(prod.addons, prod.addons_text),
+            brand: String(prod.brand || ''),
+            size_label: String(prod.size_label || ''),
+            stores_count: Number(prod.stores_count ?? 1),
+            lowest_store_price: Number(prod.lowest_store_price ?? effPrice),
+            max_store_savings: Number(prod.max_store_savings ?? 0),
+          });
+        }}
+        notify={onNotify}
+      />
+
+      {showPrivacyPolicy && (
+        <div className="fixed inset-0 z-[70] bg-slate-950/60 flex items-center justify-center p-4" role="dialog" aria-modal="true" aria-label="سياسة الخصوصية وحماية البيانات">
+          <div className="bg-white w-full max-w-lg rounded-3xl p-5 shadow-2xl max-h-[88vh] overflow-y-auto">
+            <div className="flex items-center justify-between gap-3">
+              <h3 className="font-black text-slate-900">سياسة الخصوصية وحماية البيانات</h3>
+              <button type="button" onClick={() => setShowPrivacyPolicy(false)} className="p-2 rounded-xl bg-slate-100" aria-label="إغلاق"><X className="w-5 h-5" /></button>
+            </div>
+            <div className="mt-4 space-y-3 text-sm leading-7 text-slate-700">
+              <p>نلتزم في اطلبها (Otlobha) بحماية خصوصية بياناتك:</p>
+              <p>• البيانات التي نجمعها: الاسم، رقم الهاتف، البريد الإلكتروني، عنوان التوصيل والموقع الجغرافي (GPS) عند استخدامك ميزة تحديد الموقع، وتفاصيل الطلبات والشات، ومعرّف الإشعارات.</p>
+              <p>• الاستخدام والمشاركة: تُستخدم البيانات فقط لتنفيذ طلباتك ومشاركتها مع المتجر وكابتن التوصيل المختص، ولا يتم بيع أو مشاركة بياناتك مع أي أطراف تسويقية.</p>
+              <p>• الأمان: جميع الاتصالات مشفرة عبر بروتوكول HTTPS.</p>
+              <p>• حذف الحساب: يمكنك حذف حسابك وجميع بياناتك نهائيًا في أي وقت من قائمة الحساب عبر زر «حذف الحساب نهائيًا».</p>
+              <p>• التواصل: <a className="text-[#A92224] font-bold" href="mailto:anas2002abdo@gmail.com">anas2002abdo@gmail.com</a></p>
+            </div>
+            <button type="button" onClick={() => setShowPrivacyPolicy(false)} className="mt-5 w-full rounded-xl bg-[#A92224] text-white py-3 font-black">إغلاق</button>
+          </div>
+        </div>
+      )}
+
       {/* SMART SEARCH OVERLAY, PRODUCT DETAIL + COMPARISON SHEET, AND SMART ASSISTANT MODAL */}
       <OtlobhaSmartSearchOverlay
         open={searchOverlayOpen}
@@ -6627,6 +7003,7 @@ export const CustomerMobilePreview: React.FC<Props> = ({ lang, onNotify, onRefre
           setSearchOverlayOpen(false);
           setActiveStorePageId(mid);
         }}
+        onOpenCart={() => setTab('cart')}
       />
 
       {activeStorePageId && (
@@ -6635,6 +7012,11 @@ export const CustomerMobilePreview: React.FC<Props> = ({ lang, onNotify, onRefre
             merchantId={activeStorePageId}
             embedded
             cart={cartQtyByProduct}
+            onOpenProduct={(pid) => {
+              setDetailFromStorefrontHome(false);
+              setDetailProductList([]);
+              setDetailProductId(pid);
+            }}
             onAddProduct={(prod, delta) => {
               if (delta > 0) {
                 const basePrice = Number(prod.base_price ?? prod.price ?? 0);
@@ -6821,6 +7203,13 @@ export const CustomerMobilePreview: React.FC<Props> = ({ lang, onNotify, onRefre
       )}
 
       {/* FLOATING 89% WIDTH BOTTOM NAVIGATION DOCK: الرئيسية | الأقسام | [المساعد الذكي المركزي] | السلة | حسابي */}
+      {cartTotalQty > 0 && tab !== 'cart' && (
+        <div className="fixed bottom-28 inset-x-0 z-40 flex justify-center pointer-events-none px-4">
+          <button type="button" onClick={() => setTab('cart')} className="pointer-events-auto rounded-full bg-[#A92224] text-white px-5 py-2.5 font-black shadow-xl text-sm">
+            السلة: {cartSubtotal} ج.م · عرض السلة
+          </button>
+        </div>
+      )}
       <div className="fixed bottom-3 inset-x-0 z-40 flex justify-center pointer-events-none px-2">
         <nav
           aria-label={isAr ? 'شريط التنقل السفلي لتطبيق العميل' : 'Customer Bottom Navigation'}

@@ -27,6 +27,7 @@ interface PublicStoreWebPageProps {
   embedded?: boolean;
   cart?: Record<string, number>;
   onAddProduct?: (product: any, delta: number) => void;
+  onOpenProduct?: (productId: string) => void;
   onOpenCart?: () => void;
   onBack?: () => void;
   onOpenPlatform?: () => void;
@@ -38,6 +39,7 @@ export const PublicStoreWebPage: React.FC<PublicStoreWebPageProps> = ({
   embedded = false,
   cart = {},
   onAddProduct,
+  onOpenProduct,
   onOpenCart,
   onBack,
   onOpenPlatform,
@@ -676,7 +678,12 @@ export const PublicStoreWebPage: React.FC<PublicStoreWebPageProps> = ({
                         key={p.id}
                         className="bg-white border border-slate-200 rounded-2xl overflow-hidden flex flex-col hover:border-slate-300 transition-colors"
                       >
-                        <div className="relative aspect-[4/3] bg-slate-50 flex items-center justify-center p-3">
+                        <button
+                          type="button"
+                          onClick={() => onOpenProduct?.(String(p.id))}
+                          className="relative aspect-[4/3] bg-slate-50 flex items-center justify-center p-3 w-full cursor-pointer"
+                          aria-label={`عرض تفاصيل ${p.name_ar}`}
+                        >
                           {p.image_url ? (
                             <img src={p.image_url} alt={p.name_ar} className="w-full h-full object-contain" />
                           ) : (
@@ -692,13 +699,15 @@ export const PublicStoreWebPage: React.FC<PublicStoreWebPageProps> = ({
                               غير متوفر حاليًا
                             </span>
                           )}
-                        </div>
+                        </button>
                         <div className="p-3 flex-1 flex flex-col justify-between gap-2">
                           <div>
                             <div className="text-[11px] text-slate-500 truncate">{p.category_name_ar || ''}</div>
-                            <h3 className="text-xs sm:text-sm font-bold text-slate-900 line-clamp-2 mt-0.5 leading-snug">
-                              {p.name_ar}
-                            </h3>
+                            <button type="button" onClick={() => onOpenProduct?.(String(p.id))} className="text-right">
+                              <h3 className="text-xs sm:text-sm font-bold text-slate-900 line-clamp-2 mt-0.5 leading-snug">
+                                {p.name_ar}
+                              </h3>
+                            </button>
                             {p.is_weighted && (
                               <div className="text-[10.5px] font-semibold text-teal-700 mt-1">
                                 يُباع بالوزن ({p.weight_step} {p.weight_unit})
@@ -953,12 +962,49 @@ export const PublicStoreWebPage: React.FC<PublicStoreWebPageProps> = ({
                 <dd className="font-bold text-slate-900 mt-1">{store.address_detail || store.zone_name || 'المنزلة'}</dd>
               </div>
               <div className="p-3.5 rounded-xl bg-slate-50 border border-slate-100">
+                <dt className="text-xs text-slate-500">الطلب النصي الحر</dt>
+                <dd className="font-bold text-slate-900 mt-1">{store.supports_free_order ? 'يدعم إرسال طلبات نصية حرة' : 'الطلب من الكتالوج فقط'}</dd>
+              </div>
+              <div className="p-3.5 rounded-xl bg-slate-50 border border-slate-100">
                 <dt className="text-xs text-slate-500">رابط المتجر المباشر</dt>
                 <dd dir="ltr" className="font-mono text-xs text-slate-700 mt-1 break-all">
                   {store.share_url}
                 </dd>
+                {store.share_url && (
+                  <button
+                    type="button"
+                    onClick={async () => {
+                      try {
+                        await navigator.clipboard.writeText(String(store.share_url));
+                        onNotify?.('تم نسخ رابط المتجر');
+                      } catch {
+                        onNotify?.('تعذر نسخ الرابط');
+                      }
+                    }}
+                    className="mt-2 text-xs font-black text-[#A92224]"
+                  >
+                    نسخ الرابط
+                  </button>
+                )}
               </div>
             </dl>
+            <div className="space-y-2">
+              {store.lat != null && store.lng != null && (
+                <a href={`https://www.google.com/maps/search/?api=1&query=${store.lat},${store.lng}`} target="_blank" rel="noreferrer" className="flex items-center justify-center gap-2 w-full rounded-xl border border-slate-300 py-3 font-black text-slate-800">
+                  <MapPin className="w-4 h-4" /> عرض موقع المتجر على الخريطة
+                </a>
+              )}
+              {store.phone && (
+                <a href={`tel:${store.phone}`} className="flex items-center justify-center gap-2 w-full rounded-xl bg-slate-900 text-white py-3 font-black">
+                  الاتصال بالمتجر ({store.phone})
+                </a>
+              )}
+              {store.whatsapp_phone && (
+                <a href={`https://wa.me/${String(store.whatsapp_phone).replace(/[^0-9]/g, '')}`} target="_blank" rel="noreferrer" className="flex items-center justify-center gap-2 w-full rounded-xl border border-green-300 text-green-700 py-3 font-black">
+                  تواصل عبر واتساب
+                </a>
+              )}
+            </div>
           </section>
         )}
       </div>
