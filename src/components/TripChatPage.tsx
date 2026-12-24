@@ -55,8 +55,13 @@ interface Props {
 }
 
 const STATUS_LABELS: Record<string, string> = {
-  searching: 'جاري البحث عن طيار',
-  captain_accepted: 'وافق الطيار وهو في طريقه إليك',
+  searching: 'بندور لك على كابتن',
+  offered: 'بندور لك على كابتن',
+  no_driver: 'بندور لك على كابتن',
+  expired: 'بندور لك على كابتن',
+  accepted: 'الكابتن قبل وهو في طريقه إليك',
+  captain_accepted: 'الكابتن قبل وهو في طريقه إليك',
+  captain_arrived: 'الكابتن وصل عند نقطة الانطلاق',
   arrived: 'الطيار وصل عند نقطة الانطلاق',
   in_progress: 'الرحلة جارية الآن',
   completed: 'تم إنهاء المشوار',
@@ -410,7 +415,7 @@ export const TripChatPage: React.FC<Props> = ({
         setRatingPrompt(res.rating_prompt as CaptainRatingRecord);
         onNotify?.(
           isAr
-            ? `تم إنهاء المشوار (${res.fare} ج.م) وإضافته على الطيار 10% (${res.fee_10pct} ج.م) — قيّم الطيار الآن`
+            ? `تم إنهاء المشوار (${res.fare} ج.م) — قيّم الكابتن الآن`
             : 'Ride finished — please rate your captain'
         );
       } else if (senderRole === 'captain') {
@@ -777,14 +782,16 @@ export const TripChatPage: React.FC<Props> = ({
             <div className="space-y-1 text-xs">
               <div className="flex flex-wrap items-center gap-2">
                 <span className="px-2.5 py-1 rounded-lg bg-orange-50 text-orange-800 font-bold border border-orange-200">
-                  {STATUS_LABELS[trip.status] || trip.status}
+                  {STATUS_LABELS[trip.status] || 'بندور لك على كابتن'}
                 </span>
                 <span className="font-bold text-slate-900 tabular-nums">
                   {trip.distance_km} كم · السعر الحالي: {activeFare} ج.م
                 </span>
-                <span className="px-2 py-0.5 rounded bg-slate-100 text-slate-700 font-mono-num">
-                  حصة التطبيق 10%: {fee10Pct} ج.م
-                </span>
+                {senderRole !== 'customer' && (
+                  <span className="px-2 py-0.5 rounded bg-slate-100 text-slate-700 font-mono-num">
+                    حصة التطبيق 10%: {fee10Pct} ج.م
+                  </span>
+                )}
               </div>
               {trip.captain_name && (
                 <p className="text-slate-700">
@@ -932,9 +939,11 @@ export const TripChatPage: React.FC<Props> = ({
                 <span>الأجرة المعتمدة للرحلة: {activeFare} ج.م</span>
               </div>
               <span className="text-slate-600">
-                {trip.preferred_captain_name
-                  ? `موجه للطيار: ${trip.preferred_captain_name}`
-                  : 'اتفق في الشات أو تواصل مع الإدارة لتعديل الأجرة'}
+                {senderRole === 'customer'
+                  ? 'الأجرة ثابتة ومعلنة من الأول'
+                  : trip.preferred_captain_name
+                    ? `موجه للطيار: ${trip.preferred_captain_name}`
+                    : 'اتفق في الشات أو تواصل مع الإدارة لتعديل الأجرة'}
               </span>
             </div>
           )}
@@ -1015,7 +1024,7 @@ export const TripChatPage: React.FC<Props> = ({
         ) : messages.length === 0 ? (
           <div className="py-10 text-center text-xs text-slate-500 space-y-1">
             <MessageSquare className="w-7 h-7 mx-auto text-slate-400" />
-            <p>تفاوضا هنا على السعر النهائي ونقطة الالتقاء، ثم ارفعا السعر للسيستم قبل الإنهاء.</p>
+            <p>{senderRole === 'customer' ? 'اتكلم مع الكابتن هنا عن مكانك ووصوله، والأجرة ثابتة ومعلنة من الأول.' : 'تفاوضا هنا على السعر النهائي ونقطة الالتقاء، ثم ارفعا السعر للسيستم قبل الإنهاء.'}</p>
           </div>
         ) : (
           messages.map((m) => {
@@ -1105,7 +1114,7 @@ export const TripChatPage: React.FC<Props> = ({
           type="text"
           value={text}
           onChange={(e) => setText(e.target.value)}
-          placeholder={isAr ? 'اكتب رسالتك أو عرض السعر للتفاوض...' : 'Write a message...'}
+          placeholder={isAr ? (senderRole === 'customer' ? 'اتكلم مع الكابتن عن مكانك ووصوله...' : 'اكتب رسالتك أو عرض السعر للتفاوض...') : 'Write a message...'}
           className="flex-1 px-3.5 py-2.5 border border-slate-200 rounded-xl text-sm focus:outline-none focus:border-orange-500"
         />
         <button

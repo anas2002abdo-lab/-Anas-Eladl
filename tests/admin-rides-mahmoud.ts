@@ -28,3 +28,16 @@ assert(api.includes('/api/admin/rides/trips/${Uri.encodeComponent(tripId)}/assig
 assert(api.includes("'/api/rides/${Uri.encodeComponent(tripId)}/cancel'"), 'cancel correct path');
 
 console.log('admin-rides-mahmoud: ALL PASS');
+
+// خصوصية العميل في المشاوير (أنس 2026-12-24، صورة TRP-50322)
+const custApp = fs.readFileSync('mobile/otlobha_customer/lib/screens/trip_chat_screen.dart', 'utf8');
+const tripChatWeb = fs.readFileSync('src/components/TripChatPage.tsx', 'utf8');
+for (const leak of ['حصة التطبيق', 'تفاوض على السعر', 'اتفق مع الطيار', 'fee_10pct']) {
+  assert(!custApp.includes(leak), `customer app leak: ${leak}`);
+}
+assert(custApp.includes("'no_driver': 'بندور لك على كابتن'"), 'no_driver arabic app');
+assert(custApp.includes('الأجرة ثابتة ومعلنة من الأول'), 'fixed fare app');
+assert(tripChatWeb.includes("senderRole !== 'customer'"), 'web fee hidden from customer');
+assert(tripChatWeb.includes("no_driver: 'بندور لك على كابتن'"), 'no_driver arabic web');
+assert(tripChatWeb.includes('الأجرة ثابتة ومعلنة من الأول'), 'fixed fare web');
+console.log('customer-ride-privacy: ALL PASS');

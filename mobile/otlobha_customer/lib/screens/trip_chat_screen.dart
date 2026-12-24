@@ -55,8 +55,13 @@ class _TripChatScreenState extends State<TripChatScreen> {
   final WsBackoffController _wsBackoff = WsBackoffController();
 
   static const Map<String, String> _statusLabels = {
-    'searching': 'جاري البحث عن طيار',
-    'captain_accepted': 'وافق الطيار وهو في طريقه إليك',
+    'searching': 'بندور لك على كابتن',
+    'offered': 'بندور لك على كابتن',
+    'no_driver': 'بندور لك على كابتن',
+    'expired': 'بندور لك على كابتن',
+    'accepted': 'الكابتن قبل وهو في طريقه إليك',
+    'captain_accepted': 'الكابتن قبل وهو في طريقه إليك',
+    'captain_arrived': 'الكابتن وصل عند نقطة الانطلاق',
     'arrived': 'الطيار وصل عند نقطة الانطلاق',
     'in_progress': 'الرحلة جارية الآن',
     'completed': 'تم إنهاء المشوار',
@@ -285,7 +290,7 @@ class _TripChatScreenState extends State<TripChatScreen> {
         await _showPostTripRatingDialog(prompt);
       } else {
         ScaffoldMessenger.of(context).showSnackBar(
-          SnackBar(content: Text('تم إنهاء المشوار (${res['fare']} ج.م) وخصم 10% (${res['fee_10pct']} ج.م) للتطبيق ✓')),
+          SnackBar(content: Text('تم إنهاء المشوار، الأجرة ${res['fare']} ج.م ✓')),
         );
         _safeCloseScreen();
       }
@@ -434,9 +439,8 @@ class _TripChatScreenState extends State<TripChatScreen> {
   @override
   Widget build(BuildContext context) {
     final status = _trip?['status']?.toString() ?? 'searching';
-    final statusLabel = _statusLabels[status] ?? status;
+    final statusLabel = _statusLabels[status] ?? 'بندور لك على كابتن';
     final currentFare = ((_trip?['final_fare'] ?? _trip?['estimated_fare'] ?? 0) as num).toDouble();
-    final fee10 = (currentFare * 0.10).toStringAsFixed(2);
 
     return Directionality(
       textDirection: TextDirection.rtl,
@@ -479,7 +483,7 @@ class _TripChatScreenState extends State<TripChatScreen> {
                           children: [
                             Text(statusLabel, style: const TextStyle(fontSize: 12, fontWeight: FontWeight.bold, color: Color(0xFF0F172A))),
                             Text(
-                              'السعر: $currentFare ج.م (حصة التطبيق 10%: $fee10 ج.م) · ${_trip?['distance_km'] ?? '--'} كم'
+                              'الأجرة الثابتة: $currentFare ج.م · ${_trip?['distance_km'] ?? '--'} كم'
                               '${_etaMin != null ? ' · الوقت التقديري للوصول: ~$_etaMin دقيقة${_distanceToPickupKm != null ? ' (${_distanceToPickupKm!.toStringAsFixed(1)} كم)' : ''}' : ''}',
                               style: const TextStyle(fontSize: 10.5, color: Color(0xFF0F766E)),
                             ),
@@ -503,7 +507,7 @@ class _TripChatScreenState extends State<TripChatScreen> {
                       border: Border.all(color: const Color(0xFFCCFBF1)),
                     ),
                     child: Text(
-                      'الأجرة المعتمدة للرحلة: $currentFare ج.م · اتفق مع الطيار في الشات أو تواصل مع الإدارة لتعديل الأجرة',
+                      'الأجرة ثابتة ومعلنة من الأول: $currentFare ج.م',
                       style: const TextStyle(fontSize: 11.5, color: Color(0xFF0F172A), fontWeight: FontWeight.w600),
                     ),
                   ),
@@ -620,7 +624,7 @@ class _TripChatScreenState extends State<TripChatScreen> {
                       child: TextField(
                         controller: _msgCtrl,
                         decoration: const InputDecoration(
-                          hintText: 'تحدث مع الطيار وتفاوض على السعر هنا...',
+                          hintText: 'اتكلم مع الكابتن عن مكانك ووصوله...',
                           border: OutlineInputBorder(),
                           isDense: true,
                           contentPadding: EdgeInsets.symmetric(horizontal: 12, vertical: 10),
