@@ -1512,11 +1512,16 @@ export const CustomerMobilePreview: React.FC<Props> = ({ lang, onNotify, onRefre
       | 'orders'
       | 'support'
       | 'hub'
+      | 'rewards'
   ) => {
     if (srv === 'free_order') {
       if (!checkServiceAvailableOrShowPause('free_order', 'الطلب النصي الحر')) return;
       setOrderChannel('free_text');
       setTab('cart');
+      return;
+    }
+    if (srv === 'rewards') {
+      openServiceView('rewards');
       return;
     }
     if (srv === 'offers') {
@@ -3712,68 +3717,6 @@ export const CustomerMobilePreview: React.FC<Props> = ({ lang, onNotify, onRefre
               </div>
             )}
 
-            {/* Otlobha Rewards («افتحها من اطلبها») Home Banner — strictly vanishes when disabled */}
-            {rewardsConfig?.enabled && rewardsConfig?.show_on_home && (
-              <button
-                type="button"
-                onClick={() => openServiceView('rewards')}
-                className="w-full text-right rounded-2xl p-4 text-white shadow-md border border-amber-400/30 relative overflow-hidden transition hover:brightness-105 active:scale-[0.99]"
-                style={{
-                  background: `linear-gradient(135deg, #24070A 0%, ${rewardsConfig.primary_color || '#A92224'} 68%, #7F1D1D 100%)`,
-                }}
-              >
-                <div className="flex items-center justify-between gap-3 relative z-10">
-                  <div className="min-w-0 flex-1">
-                    <div className="flex items-center gap-2 flex-wrap">
-                      <span className="inline-flex items-center gap-1 px-2 py-0.5 rounded-full bg-amber-400/20 border border-amber-300/40 text-amber-200 text-[10px] font-black">
-                        <Sparkles className="w-3 h-3" />
-                        <span>{rewardsConfig.system_name_ar || 'افتحها من اطلبها'}</span>
-                      </span>
-                      {(Number(rewardsConfig.customer?.ready_boxes_count || 0) > 0 ||
-                        rewardsConfig.customer?.has_pending_reveal) && (
-                        <span className="px-2 py-0.5 rounded-full bg-amber-400 text-[#21070A] text-[10px] font-black animate-pulse">
-                          🎁 صندوقك جاهز للفتح!
-                        </span>
-                      )}
-                    </div>
-                    <h3 className="text-sm sm:text-base font-black mt-1.5">
-                      {rewardsConfig.customer
-                        ? Number(rewardsConfig.customer.ready_boxes_count || 0) > 0
-                          ? 'لديك صندوق مكافآت جاهز الآن — افتحه واكسب جائزتك!'
-                          : `لديك ${rewardsConfig.customer.available_keys} مفاتيح — أكمل ${Math.max(
-                              0,
-                              Number(rewardsConfig.customer.next_box_required_keys || 3) -
-                                Number(rewardsConfig.customer.available_keys || 0)
-                            )} لفتح الصندوق`
-                        : 'اجمع المفاتيح مع كل طلب وافتح صناديق الهدايا والخصومات'}
-                    </h3>
-                    {rewardsConfig.customer && (
-                      <div className="mt-2 max-w-xs">
-                        <div className="h-1.5 rounded-full bg-white/15 overflow-hidden">
-                          <div
-                            className="h-full rounded-full bg-gradient-to-l from-amber-300 to-amber-500 transition-all duration-500"
-                            style={{
-                              width: `${Math.min(
-                                100,
-                                Math.round(
-                                  (Number(rewardsConfig.customer.available_keys || 0) /
-                                    Math.max(1, Number(rewardsConfig.customer.next_box_required_keys || 3))) *
-                                    100
-                                )
-                              )}%`,
-                            }}
-                          />
-                        </div>
-                      </div>
-                    )}
-                  </div>
-                  <div className="w-13 h-13 rounded-2xl bg-gradient-to-br from-amber-300 to-amber-600 text-[#21070A] flex items-center justify-center shrink-0 shadow-lg">
-                    <Gift className="w-7 h-7" />
-                  </div>
-                </div>
-              </button>
-            )}
-
             <OtlobhaStorefrontHome
               enabledServices={enabledServicesMap}
               zones={zones}
@@ -3899,6 +3842,19 @@ export const CustomerMobilePreview: React.FC<Props> = ({ lang, onNotify, onRefre
                 setShowLiveTracking(false);
               }}
               onOpenService={handleOpenOtlobhaService}
+              rewardsHomeTile={
+                rewardsConfig?.enabled && rewardsConfig?.show_on_home !== false
+                  ? {
+                      label: rewardsConfig.system_name_ar || 'افتحها من اطلبها',
+                      subtitle:
+                        Number(rewardsConfig.customer?.ready_boxes_count || 0) > 0
+                          ? '🎁 صندوقك جاهز للفتح!'
+                          : rewardsConfig.customer
+                            ? `🔑 ${rewardsConfig.customer.available_keys ?? 0} مفاتيح`
+                            : 'مفاتيح وهدايا حقيقية',
+                    }
+                  : null
+              }
               onAddProduct={handleAddStorefrontCard}
               onDecrementProduct={handleDecrementStorefrontProduct}
               canAdminManageMainCategories={
