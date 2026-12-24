@@ -4,6 +4,7 @@ import {
   Bell,
   Car,
   ChefHat,
+  Gift,
   ChevronDown,
   ChevronLeft,
   Fish,
@@ -88,12 +89,13 @@ interface Props {
   onOpenSearch: () => void;
   onOpenProduct: (productId: string) => void;
   onOpenNotifications: () => void;
-  onOpenService: (service: 'pharmacy' | 'rides' | 'parcels' | 'market' | 'free_order' | 'stores' | 'recipes' | 'travel' | 'home_services' | 'hub') => void;
+  onOpenService: (service: 'pharmacy' | 'rides' | 'parcels' | 'market' | 'free_order' | 'stores' | 'recipes' | 'travel' | 'home_services' | 'hub' | 'rewards') => void;
   onAddProduct: (product: StorefrontProductCard) => void;
   onDecrementProduct: (productId: string) => void;
   canAdminManageMainCategories?: boolean;
   onOpenManageMainCategories?: () => void;
   enabledServices?: Record<string, boolean>;
+  rewardsHomeTile?: { label: string; subtitle: string } | null;
 }
 
 const FALLBACK_HERO_IMAGES = [
@@ -158,6 +160,7 @@ export const OtlobhaStorefrontHome: React.FC<Props> = ({
   canAdminManageMainCategories = false,
   onOpenManageMainCategories,
   enabledServices,
+  rewardsHomeTile,
 }) => {
   const isServiceVisible = (key: string) => enabledServices?.[key] !== false;
   const [zonePickerOpen, setZonePickerOpen] = useState(false);
@@ -676,7 +679,7 @@ export const OtlobhaStorefrontHome: React.FC<Props> = ({
       </section>
 
       {/* 2. SERVICES DIRECTLY BELOW HERO (Ad Banners Permanently Removed — Horizontal Swipeable Cards) */}
-      {visibleOtlobhaServices.length > 0 && (
+      {(visibleOtlobhaServices.length > 0 || rewardsHomeTile) && (
         <section aria-label="خدمات اطلبها" className="space-y-2.5">
           <div className="flex items-center justify-between px-1">
             <h2 className="text-base font-black text-slate-900">خدمات اطلبها</h2>
@@ -691,6 +694,23 @@ export const OtlobhaStorefrontHome: React.FC<Props> = ({
           </div>
 
           <div className="flex gap-3 overflow-x-auto pb-1.5 no-scrollbar snap-x">
+            {rewardsHomeTile && (
+              <button
+                type="button"
+                onClick={() => onOpenService('rewards')}
+                className="snap-start shrink-0 w-[118px] min-h-[112px] bg-white rounded-[20px] border border-[#EAECEF] px-2.5 py-2 flex flex-col items-center justify-center text-center shadow-[0_4px_12px_rgba(15,23,42,0.04)] cursor-pointer active:scale-[0.98] transition-transform"
+              >
+                <span className="w-[42px] h-[42px] rounded-[14px] bg-[#D97706]/10 text-[#D97706] flex items-center justify-center shrink-0">
+                  <Gift className="w-[22px] h-[22px]" />
+                </span>
+                <span className="block text-[11.5px] font-black text-[#0F172A] whitespace-nowrap mt-[7px] max-w-full truncate">
+                  {rewardsHomeTile.label}
+                </span>
+                <span className="block text-[9.5px] font-semibold text-[#64748B] whitespace-nowrap mt-px max-w-full truncate">
+                  {rewardsHomeTile.subtitle}
+                </span>
+              </button>
+            )}
             {visibleOtlobhaServices.map((srv) => {
               const Icon = srv.icon;
               return (
