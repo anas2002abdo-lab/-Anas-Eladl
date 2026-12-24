@@ -4,15 +4,140 @@ import fs from 'fs';
 import path from 'path';
 import {defineConfig} from 'vite';
 import {VitePWA} from 'vite-plugin-pwa';
+import sharp from 'sharp';
+
+const OFFICIAL_LOGO = 'public/assets/aistudio/Picsart_25-11-19_14-05-26-471_82d5a262.jpg';
+const ICON_VERSION = 'transparent-logo-1';
+
+// The official logo ships on a white background. Remove only the white
+// connected to the image edges (flood fill), feather the boundary and
+// un-blend it from white so no white halo remains on dark tab bars.
+// Enclosed white details that are part of the artwork stay untouched.
+async function transparentOfficialLogo(): Promise<Buffer> {
+  const {data, info} = await sharp(OFFICIAL_LOGO).ensureAlpha().raw().toBuffer({resolveWithObject: true});
+  const {width, height} = info;
+  const px = new Uint8ClampedArray(data);
+  const candidate = new Uint8Array(width * height);
+  for (let i = 0; i < width * height; i++) {
+    const r = px[i * 4], g = px[i * 4 + 1], b = px[i * 4 + 2];
+    const mn = Math.min(r, g, b), mx = Math.max(r, g, b);
+    candidate[i] = mn > 188 && mx - mn < 52 ? 1 : 0;
+  }
+  const background = new Uint8Array(width * height);
+  const queue: number[] = [];
+  const seed = (i: number) => { if (candidate[i] && !background[i]) { background[i] = 1; queue.push(i); } };
+  for (let x = 0; x < width; x++) { seed(x); seed((height - 1) * width + x); }
+  for (let y = 0; y < height; y++) { seed(y * width); seed(y * width + width - 1); }
+  for (let head = 0; head < queue.length; head++) {
+    const i = queue[head], x = i % width, y = (i / width) | 0;
+    if (x > 0) seed(i - 1);
+    if (x < width - 1) seed(i + 1);
+    if (y > 0) seed(i - width);
+    if (y < height - 1) seed(i + width);
+  }
+  const alpha = new Uint8Array(width * height).fill(255);
+  for (let i = 0; i < width * height; i++) {
+    if (!background[i]) continue;
+    const mn = Math.min(px[i * 4], px[i * 4 + 1], px[i * 4 + 2]);
+    alpha[i] = Math.max(0, Math.min(255, Math.round(((240 - mn) * 255) / 52)));
+  }
+  // Erode alpha by one pixel to drop the JPEG fringe around the artwork.
+  const eroded = new Uint8Array(alpha);
+  for (let y = 0; y < height; y++) {
+    for (let x = 0; x < width; x++) {
+      let m = 255;
+      for (let dy = -1; dy <= 1; dy++) {
+        for (let dx = -1; dx <= 1; dx++) {
+          const nx = x + dx, ny = y + dy;
+          if (nx >= 0 && nx < width && ny >= 0 && ny < height) m = Math.min(m, alpha[ny * width + nx]);
+        }
+      }
+      eroded[y * width + x] = m;
+    }
+  }
+  for (let i = 0; i < width * height; i++) {
+    const a = eroded[i];
+    px[i * 4 + 3] = a;
+    if (a > 0 && a < 255) {
+      const f = a / 255;
+      for (let c = 0; c < 3; c++) {
+        px[i * 4 + c] = Math.max(0, Math.min(255, Math.round((px[i * 4 + c] - (1 - f) * 255) / f)));
+      }
+    }
+  }
+  return sharp(Buffer.from(px.buffer), {raw: {width, height, channels: 4}}).png().toBuffer();
+}
+
+function icoFromPngs(pngs: {size: number; data: Buffer}[]): Buffer {
+  const header = Buffer.alloc(6 + pngs.length * 16);
+  header.writeUInt16LE(0, 0);
+  header.writeUInt16LE(1, 2);
+  header.writeUInt16LE(pngs.length, 4);
+  let offset = header.length;
+  pngs.forEach(({size, data}, index) => {
+    const at = 6 + index * 16;
+    header.writeUInt8(size >= 256 ? 0 : size, at);
+    header.writeUInt8(size >= 256 ? 0 : size, at + 1);
+    header.writeUInt16LE(1, at + 4);
+    header.writeUInt16LE(32, at + 6);
+    header.writeUInt32LE(data.length, at + 8);
+    header.writeUInt32LE(offset, at + 12);
+    offset += data.length;
+  });
+  return Buffer.concat([header, ...pngs.map(({data}) => data)]);
+}
+
+// Regenerate every site icon from the official logo at build time so the
+// tab / PWA / share icons always show the real transparent logo instead of
+// the generic placeholder artwork that used to sit in public/.
+function officialLogoIcons() {
+  return {
+    name: 'official-logo-icons',
+    apply: 'build' as const,
+    async closeBundle() {
+      const distDir = path.resolve(__dirname, 'dist');
+      const iconsDir = path.join(distDir, 'icons');
+      fs.mkdirSync(iconsDir, {recursive: true});
+      const logo = await transparentOfficialLogo();
+      const png = (size: number) => sharp(logo).resize(size, size).png().toBuffer();
+      const write = async (file: string, data: Buffer) => fs.writeFileSync(file, data);
+      await write(path.join(iconsDir, 'otlobha-logo-transparent.png'), logo);
+      const favicons: {size: number; data: Buffer}[] = [];
+      for (const size of [16, 32, 48]) {
+        const data = await png(size);
+        favicons.push({size, data});
+        await write(path.join(iconsDir, `favicon-${size}x${size}.png`), data);
+      }
+      const ico = icoFromPngs(favicons);
+      await write(path.join(iconsDir, 'favicon.ico'), ico);
+      await write(path.join(distDir, 'favicon.ico'), ico);
+      const apple = await png(180);
+      await write(path.join(iconsDir, 'apple-touch-icon.png'), apple);
+      await write(path.join(distDir, 'apple-touch-icon.png'), apple);
+      for (const [name, size] of [['pwa-192x192.png', 192], ['pwa-512x512.png', 512], ['pwa-maskable-512x512.png', 512]] as const) {
+        const data = await png(size);
+        await write(path.join(iconsDir, name), data);
+        await write(path.join(distDir, name), data);
+      }
+      const ogLogo = await sharp(logo).resize(630, 630).png().toBuffer();
+      const og = await sharp({create: {width: 1200, height: 630, channels: 4, background: {r: 0, g: 0, b: 0, alpha: 0}}})
+        .composite([{input: ogLogo, left: 285, top: 0}])
+        .png()
+        .toBuffer();
+      await write(path.join(iconsDir, 'og-image.png'), og);
+    },
+  };
+}
 
 export default defineConfig(() => {
   return {
     plugins: [
+      officialLogoIcons(),
       react(),
       tailwindcss(),
       VitePWA({
         registerType: 'autoUpdate',
-        includeAssets: ['icon.svg', 'apple-touch-icon.png', 'pwa-192x192.png', 'pwa-512x512.png', 'pwa-maskable-512x512.png', 'manifest-merchant.webmanifest'],
+        includeAssets: ['icons/favicon.ico', 'icons/favicon-16x16.png', 'icons/favicon-32x32.png', 'icons/favicon-48x48.png', 'icons/apple-touch-icon.png', 'icons/pwa-192x192.png', 'icons/pwa-512x512.png', 'icons/pwa-maskable-512x512.png', 'manifest-merchant.webmanifest'],
         manifest: {
           id: '/',
           name: 'اطلبها – Otlobha Super App',
@@ -27,19 +152,19 @@ export default defineConfig(() => {
           dir: 'rtl',
           icons: [
             {
-              src: '/pwa-192x192.png',
+              src: '/icons/pwa-192x192.png?v=' + ICON_VERSION,
               sizes: '192x192',
               type: 'image/png',
               purpose: 'any',
             },
             {
-              src: '/pwa-512x512.png',
+              src: '/icons/pwa-512x512.png?v=' + ICON_VERSION,
               sizes: '512x512',
               type: 'image/png',
               purpose: 'any',
             },
             {
-              src: '/pwa-maskable-512x512.png',
+              src: '/icons/pwa-maskable-512x512.png?v=' + ICON_VERSION,
               sizes: '512x512',
               type: 'image/png',
               purpose: 'maskable',
@@ -51,21 +176,21 @@ export default defineConfig(() => {
               short_name: 'العميل',
               description: 'فتح تطبيق العميل للطلب من المتاجر والصيدليات والمشاوير',
               url: '/?portal=customer&standalone=1',
-              icons: [{ src: '/pwa-192x192.png', sizes: '192x192', type: 'image/png' }],
+              icons: [{ src: '/icons/pwa-192x192.png?v=' + ICON_VERSION, sizes: '192x192', type: 'image/png' }],
             },
             {
               name: 'تطبيق الطيارين – اطلبها كابتن',
               short_name: 'الطيارين',
               description: 'فتح تطبيق الكابتن لاستلام الطلبات والمشاوير ونقطة البيع POS',
               url: '/?portal=captain&standalone=1',
-              icons: [{ src: '/pwa-192x192.png', sizes: '192x192', type: 'image/png' }],
+              icons: [{ src: '/icons/pwa-192x192.png?v=' + ICON_VERSION, sizes: '192x192', type: 'image/png' }],
             },
             {
               name: 'بوابة التاجر والصيدلي',
               short_name: 'التاجر',
               description: 'إدارة طلبات المتجر والمنتجات',
               url: '/?portal=merchant&standalone=1',
-              icons: [{ src: '/pwa-192x192.png', sizes: '192x192', type: 'image/png' }],
+              icons: [{ src: '/icons/pwa-192x192.png?v=' + ICON_VERSION, sizes: '192x192', type: 'image/png' }],
             },
           ],
         },
