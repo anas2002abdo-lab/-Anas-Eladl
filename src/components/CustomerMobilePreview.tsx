@@ -98,6 +98,7 @@ import { PublicStoreWebPage } from './PublicStoreWebPage.tsx';
 import { CustomerRidesView } from './rides/CustomerRidesView.tsx';
 import { CustomerCargoView } from './CustomerCargoView.tsx';
 import { CustomerFollowedStoresModal } from './CustomerFollowedStoresModal.tsx';
+import NfcShareCard from './NfcShareCard.tsx';
 import { OtlobhaRecipesView } from './storefront/OtlobhaRecipesView.tsx';
 import { HomeServicesCustomerView } from './HomeServicesCustomerView.tsx';
 import { OtlobhaRewardsView } from './storefront/OtlobhaRewardsView.tsx';
@@ -6534,6 +6535,7 @@ export const CustomerMobilePreview: React.FC<Props> = ({ lang, onNotify, onRefre
                 <p className="text-xs text-rose-100">الرصيد المتاح</p>
                 <p className="text-2xl font-black tabular-nums">{walletBalance} ج.م</p>
               </div>
+              <NfcShareCard onNotify={onNotify} />
               <div className="bg-white border border-slate-200 rounded-2xl p-3 space-y-2">
                 <button type="button" onClick={() => customerSession ? setShowFollowedStores(true) : openAuthFromGuest()} className="w-full flex items-center gap-2.5 px-3 py-3 rounded-xl hover:bg-slate-50 text-sm font-bold text-slate-800 text-right">
                   <Heart className="w-4 h-4 text-[#A92224]" /> المتاجر المفضلة والمتابعة وأحدث عروضها

@@ -1,5 +1,7 @@
 import 'package:flutter/material.dart';
 
+import '../widgets/nfc_share_card.dart';
+
 class ProfileScreen extends StatefulWidget {
   final Map<String, dynamic> bootstrap;
   final String customerEmail;
@@ -152,6 +154,8 @@ class _ProfileScreenState extends State<ProfileScreen> {
             icon: const Icon(Icons.local_offer_outlined, size: 18),
             label: const Text('تصفح العروض والكوبونات'),
           ),
+          const SizedBox(height: 12),
+          const NfcShareCard(),
         ],
       );
     }
@@ -417,6 +421,8 @@ class _ProfileScreenState extends State<ProfileScreen> {
             ),
           ),
         ),
+        const SizedBox(height: 8),
+        const NfcShareCard(),
         const SizedBox(height: 8),
         Row(
           children: [
