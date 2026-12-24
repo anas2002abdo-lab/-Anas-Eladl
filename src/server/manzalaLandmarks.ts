@@ -1,4 +1,4 @@
-// معالم وأحياء وشوارع المنزلة بإحداثيات حقيقية من OpenStreetMap (ODbL).
+// معالم وأحياء وشوارع المنزلة بإحداثيات مدققة من OpenStreetMap ومصادر أماكن منشورة (2026-12-24).
 // العميل يبحث بالاسم في بحث الخريطة الموجود، والضغط على النتيجة يحددها على الخريطة.
 // Generated from OpenStreetMap data © OpenStreetMap contributors, ODbL.
 export interface ManzalaLandmarkEntry { id: string; name: string; address: string; city: string; lat: number; lng: number; category: string; aliases: string[] }
@@ -6,19 +6,16 @@ export interface ManzalaLandmarkEntry { id: string; name: string; address: strin
 export const MANZALA_OSM_LANDMARKS: ManzalaLandmarkEntry[] = [
   { id: 'osm_lm_1', name: 'العصافرة', address: 'مركز المنزلة، الدقهلية', city: 'المنزلة', lat: 31.169962, lng: 32.010987, category: 'city', aliases: [] }, // node/10651073722
   { id: 'osm_lm_2', name: 'المنزلة', address: 'المنزلة، الدقهلية', city: 'المنزلة', lat: 31.159401, lng: 31.936453, category: 'city', aliases: [] }, // node/395459213
-  { id: 'osm_lm_3', name: 'بحيرة المنزلة', address: 'مركز المنزلة، الدقهلية', city: 'المنزلة', lat: 31.195, lng: 31.94, category: 'landmark', aliases: [] }, // relation/6311481
+  { id: 'osm_lm_3', name: 'بحيرة المنزلة', address: 'مركز المنزلة، الدقهلية', city: 'المنزلة', lat: 31.234691, lng: 31.944467, category: 'landmark', aliases: [] }, // relation/6311481
   { id: 'osm_lm_4', name: 'سيدي يعقوب', address: 'المنزلة، الدقهلية', city: 'المنزلة', lat: 31.133333, lng: 31.933333, category: 'landmark', aliases: [] }, // node/768598258
   { id: 'osm_lm_5', name: 'السوق التجاري', address: 'المنزلة، الدقهلية', city: 'المنزلة', lat: 31.165964, lng: 31.952508, category: 'market', aliases: [] }, // node/9562069128
-  { id: 'osm_lm_6', name: 'مسجد الغريب', address: 'المنزلة، الدقهلية', city: 'المنزلة', lat: 31.145631, lng: 31.934954, category: 'mosque', aliases: [] }, // nominatim
-  { id: 'osm_lm_7', name: 'جديدة المنزلة', address: 'المنزلة، الدقهلية', city: 'المنزلة', lat: 31.147057, lng: 31.916806, category: 'neighbourhood', aliases: [] }, // nominatim
-  { id: 'osm_lm_8', name: 'حي الأعجام', address: 'المنزلة، الدقهلية', city: 'المنزلة', lat: 31.160559, lng: 31.937527, category: 'neighbourhood', aliases: ['الأعجام'] }, // nominatim
   { id: 'osm_lm_9', name: 'حي توفيق حماده', address: 'المنزلة، الدقهلية', city: 'المنزلة', lat: 31.147274, lng: 31.937975, category: 'neighbourhood', aliases: ['توفيق حماده'] }, // way/762877863
   { id: 'osm_lm_10', name: 'مدينة المنزلة', address: 'المنزلة، الدقهلية', city: 'المنزلة', lat: 31.129832, lng: 31.94433, category: 'neighbourhood', aliases: [] }, // way/762883594
   { id: 'osm_lm_11', name: 'مساكن 114 فدان', address: 'المنزلة، الدقهلية', city: 'المنزلة', lat: 31.156484, lng: 31.951761, category: 'neighbourhood', aliases: ['114 فدان'] }, // way/771841002
   { id: 'osm_lm_12', name: 'مساكن عرفات شلباية', address: 'المنزلة، الدقهلية', city: 'المنزلة', lat: 31.15416, lng: 31.948292, category: 'neighbourhood', aliases: ['عرفات شلباية'] }, // way/696016836
   { id: 'osm_lm_13', name: 'صيدلية حنه', address: 'المنزلة، الدقهلية', city: 'المنزلة', lat: 31.161295, lng: 31.933374, category: 'pharmacy', aliases: [] }, // node/9517406237
   { id: 'osm_lm_14', name: 'حارة ابو بكر الصديق', address: 'المنزلة، الدقهلية', city: 'المنزلة', lat: 31.155578, lng: 31.937897, category: 'road', aliases: [] }, // way/761720911
-  { id: 'osm_lm_15', name: 'حارة عمر', address: 'المنزلة، الدقهلية', city: 'المنزلة', lat: 31.1614, lng: 31.937069, category: 'road', aliases: [] }, // way/761682981
+  { id: 'osm_lm_15', name: 'حارة عمر', address: 'المنزلة، الدقهلية', city: 'المنزلة', lat: 31.161463, lng: 31.936757, category: 'road', aliases: [] }, // way/761682981
   { id: 'osm_lm_16', name: 'حارة عمرو', address: 'المنزلة، الدقهلية', city: 'المنزلة', lat: 31.161571, lng: 31.937909, category: 'road', aliases: [] }, // way/761020615
   { id: 'osm_lm_17', name: 'حارة عنين', address: 'المنزلة، الدقهلية', city: 'المنزلة', lat: 31.160806, lng: 31.938701, category: 'road', aliases: [] }, // way/761020586
   { id: 'osm_lm_18', name: 'حارة هاشم حال', address: 'المنزلة، الدقهلية', city: 'المنزلة', lat: 31.155436, lng: 31.933065, category: 'road', aliases: [] }, // way/762820778
@@ -36,12 +33,12 @@ export const MANZALA_OSM_LANDMARKS: ManzalaLandmarkEntry[] = [
   { id: 'osm_lm_30', name: 'شارع 106', address: 'المنزلة، الدقهلية', city: 'المنزلة', lat: 31.158786, lng: 31.925068, category: 'road', aliases: ['106'] }, // way/739858153
   { id: 'osm_lm_31', name: 'شارع 11', address: 'المنزلة، الدقهلية', city: 'المنزلة', lat: 31.157706, lng: 31.940107, category: 'road', aliases: ['11'] }, // way/761978860
   { id: 'osm_lm_32', name: 'شارع 110', address: 'المنزلة، الدقهلية', city: 'المنزلة', lat: 31.158744, lng: 31.925418, category: 'road', aliases: ['110'] }, // way/761682972
-  { id: 'osm_lm_33', name: 'شارع 111', address: 'المنزلة، الدقهلية', city: 'المنزلة', lat: 31.158788, lng: 31.925451, category: 'road', aliases: ['111'] }, // way/739858150
+  { id: 'osm_lm_33', name: 'شارع 111', address: 'المنزلة، الدقهلية', city: 'المنزلة', lat: 31.158727, lng: 31.925188, category: 'road', aliases: ['111'] }, // way/739858150
   { id: 'osm_lm_34', name: 'شارع 112', address: 'المنزلة، الدقهلية', city: 'المنزلة', lat: 31.156993, lng: 31.932013, category: 'road', aliases: ['112'] }, // way/761947338
   { id: 'osm_lm_35', name: 'شارع 113', address: 'المنزلة، الدقهلية', city: 'المنزلة', lat: 31.159355, lng: 31.925294, category: 'road', aliases: ['113'] }, // way/739858154
   { id: 'osm_lm_36', name: 'شارع 115', address: 'المنزلة، الدقهلية', city: 'المنزلة', lat: 31.16499, lng: 31.939467, category: 'road', aliases: ['115'] }, // way/737887468
   { id: 'osm_lm_37', name: 'شارع 12', address: 'المنزلة، الدقهلية', city: 'المنزلة', lat: 31.163036, lng: 31.939046, category: 'road', aliases: ['12'] }, // way/761682983
-  { id: 'osm_lm_38', name: 'شارع 121', address: 'المنزلة، الدقهلية', city: 'المنزلة', lat: 31.164323, lng: 31.939816, category: 'road', aliases: ['121'] }, // way/737887467
+  { id: 'osm_lm_38', name: 'شارع 121', address: 'المنزلة، الدقهلية', city: 'المنزلة', lat: 31.164329, lng: 31.940095, category: 'road', aliases: ['121'] }, // way/737887467
   { id: 'osm_lm_39', name: 'شارع 13', address: 'المنزلة، الدقهلية', city: 'المنزلة', lat: 31.157572, lng: 31.943337, category: 'road', aliases: ['13'] }, // way/739774873
   { id: 'osm_lm_40', name: 'شارع 14', address: 'المنزلة، الدقهلية', city: 'المنزلة', lat: 31.156812, lng: 31.942632, category: 'road', aliases: ['14'] }, // way/761020540
   { id: 'osm_lm_41', name: 'شارع 15', address: 'المنزلة، الدقهلية', city: 'المنزلة', lat: 31.157266, lng: 31.939713, category: 'road', aliases: ['15'] }, // way/761282002
@@ -154,7 +151,7 @@ export const MANZALA_OSM_LANDMARKS: ManzalaLandmarkEntry[] = [
   { id: 'osm_lm_148', name: 'شارع ابراهيم الساحلى', address: 'المنزلة، الدقهلية', city: 'المنزلة', lat: 31.158389, lng: 31.938883, category: 'road', aliases: ['ابراهيم الساحلى'] }, // way/761282011
   { id: 'osm_lm_149', name: 'شارع ابراهيم عطا الجمال', address: 'المنزلة، الدقهلية', city: 'المنزلة', lat: 31.15267, lng: 31.932637, category: 'road', aliases: ['ابراهيم عطا الجمال'] }, // way/762646938
   { id: 'osm_lm_150', name: 'شارع ابن الفارسكوري', address: 'المنزلة، الدقهلية', city: 'المنزلة', lat: 31.158301, lng: 31.940364, category: 'road', aliases: ['ابن الفارسكوري'] }, // way/761281986
-  { id: 'osm_lm_151', name: 'شارع ابن تميم', address: 'المنزلة، الدقهلية', city: 'المنزلة', lat: 31.159694, lng: 31.934516, category: 'road', aliases: ['ابن تميم'] }, // way/731095860
+  { id: 'osm_lm_151', name: 'شارع ابن تميم', address: 'المنزلة، الدقهلية', city: 'المنزلة', lat: 31.159406, lng: 31.934048, category: 'road', aliases: ['ابن تميم'] }, // way/731095860
   { id: 'osm_lm_152', name: 'شارع ابو النور عامر', address: 'المنزلة، الدقهلية', city: 'المنزلة', lat: 31.157366, lng: 31.930441, category: 'road', aliases: ['ابو النور عامر'] }, // way/761765176
   { id: 'osm_lm_153', name: 'شارع ابو بكر الصديق', address: 'المنزلة، الدقهلية', city: 'المنزلة', lat: 31.155522, lng: 31.938177, category: 'road', aliases: ['ابو بكر الصديق'] }, // way/761720912
   { id: 'osm_lm_154', name: 'شارع ابو خطاب', address: 'المنزلة، الدقهلية', city: 'المنزلة', lat: 31.159475, lng: 31.937655, category: 'road', aliases: ['ابو خطاب'] }, // way/735213144
@@ -163,19 +160,19 @@ export const MANZALA_OSM_LANDMARKS: ManzalaLandmarkEntry[] = [
   { id: 'osm_lm_157', name: 'شارع ابو زيد', address: 'المنزلة، الدقهلية', city: 'المنزلة', lat: 31.16383, lng: 31.942922, category: 'road', aliases: ['ابو زيد'] }, // way/760145575
   { id: 'osm_lm_158', name: 'شارع ابو سلطان', address: 'المنزلة، الدقهلية', city: 'المنزلة', lat: 31.161807, lng: 31.940283, category: 'road', aliases: ['ابو سلطان'] }, // way/737887477
   { id: 'osm_lm_159', name: 'شارع ابو عمر', address: 'المنزلة، الدقهلية', city: 'المنزلة', lat: 31.159844, lng: 31.936258, category: 'road', aliases: ['ابو عمر'] }, // way/761998191
-  { id: 'osm_lm_160', name: 'شارع ابو يونس', address: 'المنزلة، الدقهلية', city: 'المنزلة', lat: 31.153883, lng: 31.939421, category: 'road', aliases: ['ابو يونس'] }, // way/761667419
+  { id: 'osm_lm_160', name: 'شارع ابو يونس', address: 'المنزلة، الدقهلية', city: 'المنزلة', lat: 31.154004, lng: 31.939787, category: 'road', aliases: ['ابو يونس'] }, // way/761667419
   { id: 'osm_lm_161', name: 'شارع ابى بكر الصديق', address: 'المنزلة، الدقهلية', city: 'المنزلة', lat: 31.160166, lng: 31.931978, category: 'road', aliases: ['ابى بكر الصديق'] }, // way/735153675
   { id: 'osm_lm_162', name: 'شارع احمد ابو سليمان', address: 'المنزلة، الدقهلية', city: 'المنزلة', lat: 31.154766, lng: 31.940531, category: 'road', aliases: ['احمد ابو سليمان'] }, // way/735213133
   { id: 'osm_lm_163', name: 'شارع احمد التوبجي', address: 'المنزلة، الدقهلية', city: 'المنزلة', lat: 31.16011, lng: 31.934771, category: 'road', aliases: ['احمد التوبجي'] }, // way/761998201
-  { id: 'osm_lm_164', name: 'شارع احمد المجدى', address: 'المنزلة، الدقهلية', city: 'المنزلة', lat: 31.157391, lng: 31.942337, category: 'road', aliases: ['احمد المجدى'] }, // way/735253987
-  { id: 'osm_lm_165', name: 'شارع احمد سعيد رضوان', address: 'المنزلة، الدقهلية', city: 'المنزلة', lat: 31.156398, lng: 31.950582, category: 'road', aliases: ['احمد سعيد رضوان'] }, // way/739774881
+  { id: 'osm_lm_164', name: 'شارع احمد المجدى', address: 'المنزلة، الدقهلية', city: 'المنزلة', lat: 31.157268, lng: 31.942101, category: 'road', aliases: ['احمد المجدى'] }, // way/735253987
+  { id: 'osm_lm_165', name: 'شارع احمد سعيد رضوان', address: 'المنزلة، الدقهلية', city: 'المنزلة', lat: 31.157398, lng: 31.950547, category: 'road', aliases: ['احمد سعيد رضوان'] }, // way/739774881
   { id: 'osm_lm_166', name: 'شارع احمد شاهين', address: 'المنزلة، الدقهلية', city: 'المنزلة', lat: 31.16072, lng: 31.931998, category: 'road', aliases: ['احمد شاهين'] }, // way/735153680
   { id: 'osm_lm_167', name: 'شارع احمد عافيه', address: 'المنزلة، الدقهلية', city: 'المنزلة', lat: 31.157615, lng: 31.934254, category: 'road', aliases: ['احمد عافيه'] }, // way/762020179
   { id: 'osm_lm_168', name: 'شارع احمد عامر', address: 'المنزلة، الدقهلية', city: 'المنزلة', lat: 31.161483, lng: 31.929912, category: 'road', aliases: ['احمد عامر'] }, // way/761275697
   { id: 'osm_lm_169', name: 'شارع احمد عرفات', address: 'المنزلة، الدقهلية', city: 'المنزلة', lat: 31.162232, lng: 31.930304, category: 'road', aliases: ['احمد عرفات'] }, // way/761275703
   { id: 'osm_lm_170', name: 'شارع الإمام الحسين', address: 'المنزلة، الدقهلية', city: 'المنزلة', lat: 31.152198, lng: 31.927515, category: 'road', aliases: ['الإمام الحسين'] }, // way/761765136
   { id: 'osm_lm_171', name: 'شارع الإمام الحوينى', address: 'المنزلة، الدقهلية', city: 'المنزلة', lat: 31.16186, lng: 31.929851, category: 'road', aliases: ['الإمام الحوينى'] }, // way/761275698
-  { id: 'osm_lm_172', name: 'شارع الاستاد الرياضي', address: 'المنزلة، الدقهلية', city: 'المنزلة', lat: 31.159597, lng: 31.946006, category: 'road', aliases: ['الاستاد الرياضي'] }, // way/731055191
+  { id: 'osm_lm_172', name: 'شارع الاستاد الرياضي', address: 'المنزلة، الدقهلية', city: 'المنزلة', lat: 31.159765, lng: 31.94771, category: 'road', aliases: ['الاستاد الرياضي'] }, // way/731055191
   { id: 'osm_lm_173', name: 'شارع الاسمر شلبايه', address: 'المنزلة، الدقهلية', city: 'المنزلة', lat: 31.152587, lng: 31.938239, category: 'road', aliases: ['الاسمر شلبايه'] }, // way/761667429
   { id: 'osm_lm_174', name: 'شارع الاقطان الغربى', address: 'المنزلة، الدقهلية', city: 'المنزلة', lat: 31.152412, lng: 31.934668, category: 'road', aliases: ['الاقطان الغربى'] }, // way/762646899
   { id: 'osm_lm_175', name: 'شارع الانصارى', address: 'المنزلة، الدقهلية', city: 'المنزلة', lat: 31.159706, lng: 31.936033, category: 'road', aliases: ['الانصارى'] }, // way/735213150
@@ -189,11 +186,11 @@ export const MANZALA_OSM_LANDMARKS: ManzalaLandmarkEntry[] = [
   { id: 'osm_lm_183', name: 'شارع الجميعى', address: 'المنزلة، الدقهلية', city: 'المنزلة', lat: 31.158864, lng: 31.934516, category: 'road', aliases: ['الجميعى'] }, // way/761998183
   { id: 'osm_lm_184', name: 'شارع الحبالى', address: 'المنزلة، الدقهلية', city: 'المنزلة', lat: 31.159727, lng: 31.935984, category: 'road', aliases: ['الحبالى'] }, // way/761998192
   { id: 'osm_lm_185', name: 'شارع الحديدي المطر', address: 'المنزلة، الدقهلية', city: 'المنزلة', lat: 31.159705, lng: 31.938292, category: 'road', aliases: ['الحديدي المطر'] }, // way/761020588
-  { id: 'osm_lm_186', name: 'شارع الحمزاوي', address: 'المنزلة، الدقهلية', city: 'المنزلة', lat: 31.15775, lng: 31.937637, category: 'road', aliases: ['الحمزاوي'] }, // way/735213147
+  { id: 'osm_lm_186', name: 'شارع الحمزاوي', address: 'المنزلة، الدقهلية', city: 'المنزلة', lat: 31.157559, lng: 31.937995, category: 'road', aliases: ['الحمزاوي'] }, // way/735213147
   { id: 'osm_lm_187', name: 'شارع الحنفى', address: 'المنزلة، الدقهلية', city: 'المنزلة', lat: 31.157391, lng: 31.93995, category: 'road', aliases: ['الحنفى'] }, // way/761978847
   { id: 'osm_lm_188', name: 'شارع الخربيبى', address: 'المنزلة، الدقهلية', city: 'المنزلة', lat: 31.157596, lng: 31.936197, category: 'road', aliases: ['الخربيبى'] }, // way/761020611
   { id: 'osm_lm_189', name: 'شارع الخضرى', address: 'المنزلة، الدقهلية', city: 'المنزلة', lat: 31.160354, lng: 31.935668, category: 'road', aliases: ['الخضرى'] }, // way/761998195
-  { id: 'osm_lm_190', name: 'شارع الخلا', address: 'المنزلة، الدقهلية', city: 'المنزلة', lat: 31.153538, lng: 31.937247, category: 'road', aliases: ['الخلا'] }, // way/761667339
+  { id: 'osm_lm_190', name: 'شارع الخلا', address: 'المنزلة، الدقهلية', city: 'المنزلة', lat: 31.153312, lng: 31.937106, category: 'road', aliases: ['الخلا'] }, // way/761667339
   { id: 'osm_lm_191', name: 'شارع الخلفاء الراشدين', address: 'المنزلة، الدقهلية', city: 'المنزلة', lat: 31.159925, lng: 31.93212, category: 'road', aliases: ['الخلفاء الراشدين'] }, // way/761953537
   { id: 'osm_lm_192', name: 'شارع الخليفه طوبان', address: 'المنزلة، الدقهلية', city: 'المنزلة', lat: 31.159906, lng: 31.939339, category: 'road', aliases: ['الخليفه طوبان'] }, // way/761020582
   { id: 'osm_lm_193', name: 'شارع الدقوقى', address: 'المنزلة، الدقهلية', city: 'المنزلة', lat: 31.1587, lng: 31.938246, category: 'road', aliases: ['الدقوقى'] }, // way/761282039
@@ -211,10 +208,10 @@ export const MANZALA_OSM_LANDMARKS: ManzalaLandmarkEntry[] = [
   { id: 'osm_lm_205', name: 'شارع السلطان حسن', address: 'المنزلة، الدقهلية', city: 'المنزلة', lat: 31.152929, lng: 31.937044, category: 'road', aliases: ['السلطان حسن'] }, // way/761667409
   { id: 'osm_lm_206', name: 'شارع السمك', address: 'المنزلة، الدقهلية', city: 'المنزلة', lat: 31.160898, lng: 31.936318, category: 'road', aliases: ['السمك'] }, // way/761998221
   { id: 'osm_lm_207', name: 'شارع الشامى', address: 'المنزلة، الدقهلية', city: 'المنزلة', lat: 31.157813, lng: 31.938184, category: 'road', aliases: ['الشامى'] }, // way/735253975
-  { id: 'osm_lm_208', name: 'شارع الشهيد حسن الصنعى', address: 'المنزلة، الدقهلية', city: 'المنزلة', lat: 31.155189, lng: 31.939511, category: 'road', aliases: ['الشهيد حسن الصنعى'] }, // way/735213163
+  { id: 'osm_lm_208', name: 'شارع الشهيد حسن الصنعى', address: 'المنزلة، الدقهلية', city: 'المنزلة', lat: 31.155391, lng: 31.939788, category: 'road', aliases: ['الشهيد حسن الصنعى'] }, // way/735213163
   { id: 'osm_lm_209', name: 'شارع الشهيد عاطف الشريف', address: 'المنزلة، الدقهلية', city: 'المنزلة', lat: 31.154972, lng: 31.935701, category: 'road', aliases: ['الشهيد عاطف الشريف'] }, // way/735213146
   { id: 'osm_lm_210', name: 'شارع الشهيد كامل الصفى', address: 'المنزلة، الدقهلية', city: 'المنزلة', lat: 31.154292, lng: 31.940262, category: 'road', aliases: ['الشهيد كامل الصفى'] }, // way/761667338
-  { id: 'osm_lm_211', name: 'شارع الشهيد نجم', address: 'المنزلة، الدقهلية', city: 'المنزلة', lat: 31.151646, lng: 31.936117, category: 'road', aliases: ['الشهيد نجم'] }, // way/735213140
+  { id: 'osm_lm_211', name: 'شارع الشهيد نجم', address: 'المنزلة، الدقهلية', city: 'المنزلة', lat: 31.151398, lng: 31.935676, category: 'road', aliases: ['الشهيد نجم'] }, // way/735213140
   { id: 'osm_lm_212', name: 'شارع الشيخ احمد زين الدين', address: 'المنزلة، الدقهلية', city: 'المنزلة', lat: 31.1615, lng: 31.930684, category: 'road', aliases: ['الشيخ احمد زين الدين'] }, // way/761947354
   { id: 'osm_lm_213', name: 'شارع الشيخ البرعي', address: 'المنزلة، الدقهلية', city: 'المنزلة', lat: 31.157705, lng: 31.939254, category: 'road', aliases: ['الشيخ البرعي'] }, // way/735253974
   { id: 'osm_lm_214', name: 'شارع الشيخ الطنطاوى', address: 'المنزلة، الدقهلية', city: 'المنزلة', lat: 31.161997, lng: 31.932087, category: 'road', aliases: ['الشيخ الطنطاوى'] }, // way/761275694
@@ -225,7 +222,7 @@ export const MANZALA_OSM_LANDMARKS: ManzalaLandmarkEntry[] = [
   { id: 'osm_lm_219', name: 'شارع الشيخ محمد عبده', address: 'المنزلة، الدقهلية', city: 'المنزلة', lat: 31.161252, lng: 31.935252, category: 'road', aliases: ['الشيخ محمد عبده'] }, // way/761998217
   { id: 'osm_lm_220', name: 'شارع الطيب', address: 'المنزلة، الدقهلية', city: 'المنزلة', lat: 31.160624, lng: 31.940657, category: 'road', aliases: ['الطيب'] }, // way/772939503
   { id: 'osm_lm_221', name: 'شارع الظاهر بيبرس', address: 'المنزلة، الدقهلية', city: 'المنزلة', lat: 31.159022, lng: 31.930489, category: 'road', aliases: ['الظاهر بيبرس'] }, // way/761947350
-  { id: 'osm_lm_222', name: 'شارع العاشر من رمضان', address: 'المنزلة، الدقهلية', city: 'المنزلة', lat: 31.158616, lng: 31.931478, category: 'road', aliases: ['العاشر من رمضان'] }, // way/735153682
+  { id: 'osm_lm_222', name: 'شارع العاشر من رمضان', address: 'المنزلة، الدقهلية', city: 'المنزلة', lat: 31.1585, lng: 31.931142, category: 'road', aliases: ['العاشر من رمضان'] }, // way/735153682
   { id: 'osm_lm_223', name: 'شارع العبور', address: 'المنزلة، الدقهلية', city: 'المنزلة', lat: 31.157417, lng: 31.940448, category: 'road', aliases: ['العبور'] }, // way/761978848
   { id: 'osm_lm_224', name: 'شارع العتبانى', address: 'المنزلة، الدقهلية', city: 'المنزلة', lat: 31.157892, lng: 31.929569, category: 'road', aliases: ['العتبانى'] }, // way/735161298
   { id: 'osm_lm_225', name: 'شارع العجمى', address: 'المنزلة، الدقهلية', city: 'المنزلة', lat: 31.164953, lng: 31.93586, category: 'road', aliases: ['العجمى'] }, // way/737906419
@@ -245,11 +242,11 @@ export const MANZALA_OSM_LANDMARKS: ManzalaLandmarkEntry[] = [
   { id: 'osm_lm_239', name: 'شارع الكابتن', address: 'المنزلة، الدقهلية', city: 'المنزلة', lat: 31.153666, lng: 31.933078, category: 'road', aliases: ['الكابتن'] }, // way/762604430
   { id: 'osm_lm_240', name: 'شارع الكنانى', address: 'المنزلة، الدقهلية', city: 'المنزلة', lat: 31.164579, lng: 31.934991, category: 'road', aliases: ['الكنانى'] }, // way/761208592
   { id: 'osm_lm_241', name: 'شارع الكيال', address: 'المنزلة، الدقهلية', city: 'المنزلة', lat: 31.15615, lng: 31.940009, category: 'road', aliases: ['الكيال'] }, // way/761725900
-  { id: 'osm_lm_242', name: 'شارع اللبان', address: 'المنزلة، الدقهلية', city: 'المنزلة', lat: 31.154353, lng: 31.93832, category: 'road', aliases: ['اللبان'] }, // way/761667397
+  { id: 'osm_lm_242', name: 'شارع اللبان', address: 'المنزلة، الدقهلية', city: 'المنزلة', lat: 31.154535, lng: 31.938724, category: 'road', aliases: ['اللبان'] }, // way/761667397
   { id: 'osm_lm_243', name: 'شارع المتولي البياع', address: 'المنزلة، الدقهلية', city: 'المنزلة', lat: 31.154016, lng: 31.938506, category: 'road', aliases: ['المتولي البياع'] }, // way/761667361
   { id: 'osm_lm_244', name: 'شارع المتولي شلبايه', address: 'المنزلة، الدقهلية', city: 'المنزلة', lat: 31.159136, lng: 31.934865, category: 'road', aliases: ['المتولي شلبايه'] }, // way/735153665
   { id: 'osm_lm_245', name: 'شارع المجلس', address: 'المنزلة، الدقهلية', city: 'المنزلة', lat: 31.162546, lng: 31.930544, category: 'road', aliases: ['المجلس'] }, // way/737865759
-  { id: 'osm_lm_246', name: 'شارع المحطة', address: 'المنزلة، الدقهلية', city: 'المنزلة', lat: 31.150942, lng: 31.93997, category: 'road', aliases: ['المحطة'] }, // way/734838763
+  { id: 'osm_lm_246', name: 'شارع المحطة', address: 'المنزلة، الدقهلية', city: 'المنزلة', lat: 31.150681, lng: 31.940093, category: 'road', aliases: ['المحطة'] }, // way/734838763
   { id: 'osm_lm_247', name: 'شارع المحكمة', address: 'المنزلة، الدقهلية', city: 'المنزلة', lat: 31.159671, lng: 31.934779, category: 'road', aliases: ['المحكمة'] }, // way/735153670
   { id: 'osm_lm_248', name: 'شارع المحلاوي', address: 'المنزلة، الدقهلية', city: 'المنزلة', lat: 31.154658, lng: 31.934114, category: 'road', aliases: ['المحلاوي'] }, // way/762820805
   { id: 'osm_lm_249', name: 'شارع المدارس', address: 'المنزلة، الدقهلية', city: 'المنزلة', lat: 31.165074, lng: 31.930574, category: 'road', aliases: ['المدارس'] }, // way/761208591
@@ -287,18 +284,18 @@ export const MANZALA_OSM_LANDMARKS: ManzalaLandmarkEntry[] = [
   { id: 'osm_lm_281', name: 'شارع حسان', address: 'المنزلة، الدقهلية', city: 'المنزلة', lat: 31.1608, lng: 31.940998, category: 'road', aliases: ['حسان'] }, // way/760145517
   { id: 'osm_lm_282', name: 'شارع حسن المنيسي', address: 'المنزلة، الدقهلية', city: 'المنزلة', lat: 31.164182, lng: 31.938945, category: 'road', aliases: ['حسن المنيسي'] }, // way/737887470
   { id: 'osm_lm_283', name: 'شارع حسن تعيلب', address: 'المنزلة، الدقهلية', city: 'المنزلة', lat: 31.160089, lng: 31.930385, category: 'road', aliases: ['حسن تعيلب'] }, // way/761947353
-  { id: 'osm_lm_284', name: 'شارع حسن طوبار', address: 'المنزلة، الدقهلية', city: 'المنزلة', lat: 31.160904, lng: 31.938187, category: 'road', aliases: ['حسن طوبار'] }, // way/735213157
+  { id: 'osm_lm_284', name: 'شارع حسن طوبار', address: 'المنزلة، الدقهلية', city: 'المنزلة', lat: 31.161423, lng: 31.937125, category: 'road', aliases: ['حسن طوبار'] }, // way/735213157
   { id: 'osm_lm_285', name: 'شارع حسن عميش', address: 'المنزلة، الدقهلية', city: 'المنزلة', lat: 31.158749, lng: 31.932221, category: 'road', aliases: ['حسن عميش'] }, // way/761953539
   { id: 'osm_lm_286', name: 'شارع حسن غريب', address: 'المنزلة، الدقهلية', city: 'المنزلة', lat: 31.150994, lng: 31.935118, category: 'road', aliases: ['حسن غريب'] }, // way/734838759
   { id: 'osm_lm_287', name: 'شارع حلمي الحنفى', address: 'المنزلة، الدقهلية', city: 'المنزلة', lat: 31.165198, lng: 31.936062, category: 'road', aliases: ['حلمي الحنفى'] }, // way/737906429
   { id: 'osm_lm_288', name: 'شارع حمام الخولى', address: 'المنزلة، الدقهلية', city: 'المنزلة', lat: 31.157184, lng: 31.938357, category: 'road', aliases: ['حمام الخولى'] }, // way/761282008
   { id: 'osm_lm_289', name: 'شارع حميش', address: 'المنزلة، الدقهلية', city: 'المنزلة', lat: 31.160008, lng: 31.932101, category: 'road', aliases: ['حميش'] }, // way/735153679
   { id: 'osm_lm_290', name: 'شارع حنه', address: 'المنزلة، الدقهلية', city: 'المنزلة', lat: 31.157317, lng: 31.938494, category: 'road', aliases: ['حنه'] }, // way/761282006
-  { id: 'osm_lm_291', name: 'شارع حي الاعجام', address: 'المنزلة، الدقهلية', city: 'المنزلة', lat: 31.160383, lng: 31.937832, category: 'road', aliases: ['حي الاعجام'] }, // way/735213143
+  { id: 'osm_lm_291', name: 'شارع حي الاعجام', address: 'المنزلة، الدقهلية', city: 'المنزلة', lat: 31.160559, lng: 31.937528, category: 'road', aliases: ['حي الاعجام', 'حي الأعجام', 'الأعجام'] }, // way/735213143
   { id: 'osm_lm_292', name: 'شارع حي الفداء', address: 'المنزلة، الدقهلية', city: 'المنزلة', lat: 31.156289, lng: 31.94014, category: 'road', aliases: ['حي الفداء'] }, // way/761667342
   { id: 'osm_lm_293', name: 'شارع خلف الجامع الجديد 1', address: 'المنزلة، الدقهلية', city: 'المنزلة', lat: 31.156703, lng: 31.934202, category: 'road', aliases: ['خلف الجامع الجديد 1'] }, // way/762820744
   { id: 'osm_lm_294', name: 'شارع خلف الجامع الجديد 2', address: 'المنزلة، الدقهلية', city: 'المنزلة', lat: 31.1566, lng: 31.934036, category: 'road', aliases: ['خلف الجامع الجديد 2'] }, // way/762820746
-  { id: 'osm_lm_295', name: 'شارع خلف الخزان', address: 'المنزلة، الدقهلية', city: 'المنزلة', lat: 31.155143, lng: 31.929939, category: 'road', aliases: ['خلف الخزان'] }, // way/761765178
+  { id: 'osm_lm_295', name: 'شارع خلف الخزان', address: 'المنزلة، الدقهلية', city: 'المنزلة', lat: 31.154926, lng: 31.929557, category: 'road', aliases: ['خلف الخزان'] }, // way/761765178
   { id: 'osm_lm_296', name: 'شارع خلف مدرسه ابن تميم الابتدائيه', address: 'المنزلة، الدقهلية', city: 'المنزلة', lat: 31.155768, lng: 31.9329, category: 'road', aliases: ['خلف مدرسه ابن تميم الابتدائيه'] }, // way/762820791
   { id: 'osm_lm_297', name: 'شارع خلف مسجد الحكمة', address: 'المنزلة، الدقهلية', city: 'المنزلة', lat: 31.154383, lng: 31.93534, category: 'road', aliases: ['خلف مسجد الحكمة'] }, // way/762820810
   { id: 'osm_lm_298', name: 'شارع خلف مسجد عبد الحليم العسقلانى 1', address: 'المنزلة، الدقهلية', city: 'المنزلة', lat: 31.153912, lng: 31.935367, category: 'road', aliases: ['خلف مسجد عبد الحليم العسقلانى 1'] }, // way/762820815
@@ -330,7 +327,7 @@ export const MANZALA_OSM_LANDMARKS: ManzalaLandmarkEntry[] = [
   { id: 'osm_lm_324', name: 'شارع سيدى عبد الحليم', address: 'المنزلة، الدقهلية', city: 'المنزلة', lat: 31.153819, lng: 31.935805, category: 'road', aliases: ['سيدى عبد الحليم'] }, // way/735255470
   { id: 'osm_lm_325', name: 'شارع سيدى على ابو ضوه', address: 'المنزلة، الدقهلية', city: 'المنزلة', lat: 31.157909, lng: 31.936261, category: 'road', aliases: ['سيدى على ابو ضوه'] }, // way/761020610
   { id: 'osm_lm_326', name: 'شارع سيدى على الزناتى', address: 'المنزلة، الدقهلية', city: 'المنزلة', lat: 31.158265, lng: 31.933303, category: 'road', aliases: ['سيدى على الزناتى'] }, // way/762020177
-  { id: 'osm_lm_327', name: 'شارع سيدى محي الدين', address: 'المنزلة، الدقهلية', city: 'المنزلة', lat: 31.155615, lng: 31.937966, category: 'road', aliases: ['سيدى محي الدين'] }, // way/761667398
+  { id: 'osm_lm_327', name: 'شارع سيدى محي الدين', address: 'المنزلة، الدقهلية', city: 'المنزلة', lat: 31.155696, lng: 31.937673, category: 'road', aliases: ['سيدى محي الدين'] }, // way/761667398
   { id: 'osm_lm_328', name: 'شارع شبكه الكهرباء', address: 'المنزلة، الدقهلية', city: 'المنزلة', lat: 31.161984, lng: 31.93964, category: 'road', aliases: ['شبكه الكهرباء'] }, // way/737887480
   { id: 'osm_lm_329', name: 'شارع شفيق الفار', address: 'المنزلة، الدقهلية', city: 'المنزلة', lat: 31.157031, lng: 31.940114, category: 'road', aliases: ['شفيق الفار'] }, // way/761282016
   { id: 'osm_lm_330', name: 'شارع شفيق عامر', address: 'المنزلة، الدقهلية', city: 'المنزلة', lat: 31.157786, lng: 31.92968, category: 'road', aliases: ['شفيق عامر'] }, // way/735161310
@@ -352,20 +349,19 @@ export const MANZALA_OSM_LANDMARKS: ManzalaLandmarkEntry[] = [
   { id: 'osm_lm_346', name: 'شارع عبد الله النديم', address: 'المنزلة، الدقهلية', city: 'المنزلة', lat: 31.160768, lng: 31.931142, category: 'road', aliases: ['عبد الله النديم'] }, // way/737865761
   { id: 'osm_lm_347', name: 'شارع عبد الله بن مسعود', address: 'المنزلة، الدقهلية', city: 'المنزلة', lat: 31.158414, lng: 31.927898, category: 'road', aliases: ['عبد الله بن مسعود'] }, // way/735161293
   { id: 'osm_lm_348', name: 'شارع عبد الله حراز', address: 'المنزلة، الدقهلية', city: 'المنزلة', lat: 31.15112, lng: 31.936341, category: 'road', aliases: ['عبد الله حراز'] }, // way/762604435
-  { id: 'osm_lm_349', name: 'شارع عبد المنعم رياض', address: 'المنزلة، الدقهلية', city: 'المنزلة', lat: 31.159727, lng: 31.930365, category: 'road', aliases: ['عبد المنعم رياض'] }, // way/773569308
+  { id: 'osm_lm_349', name: 'شارع عبد المنعم رياض', address: 'المنزلة، الدقهلية', city: 'المنزلة', lat: 31.15954, lng: 31.929856, category: 'road', aliases: ['عبد المنعم رياض'] }, // way/773569308
   { id: 'osm_lm_350', name: 'شارع عبد المنعم طوبار', address: 'المنزلة، الدقهلية', city: 'المنزلة', lat: 31.157038, lng: 31.941634, category: 'road', aliases: ['عبد المنعم طوبار'] }, // way/761020564
   { id: 'osm_lm_351', name: 'شارع عبد الوهاب طوبار', address: 'المنزلة، الدقهلية', city: 'المنزلة', lat: 31.158833, lng: 31.940082, category: 'road', aliases: ['عبد الوهاب طوبار'] }, // way/761282013
   { id: 'osm_lm_352', name: 'شارع عبد ربه', address: 'المنزلة، الدقهلية', city: 'المنزلة', lat: 31.158682, lng: 31.937864, category: 'road', aliases: ['عبد ربه'] }, // way/761995836
   { id: 'osm_lm_353', name: 'شارع عبده ابو حسين', address: 'المنزلة، الدقهلية', city: 'المنزلة', lat: 31.15893, lng: 31.940266, category: 'road', aliases: ['عبده ابو حسين'] }, // way/735253992
   { id: 'osm_lm_354', name: 'شارع عبده امين', address: 'المنزلة، الدقهلية', city: 'المنزلة', lat: 31.152905, lng: 31.935945, category: 'road', aliases: ['عبده امين'] }, // way/761720921
   { id: 'osm_lm_355', name: 'شارع عثمان بن عفان', address: 'المنزلة، الدقهلية', city: 'المنزلة', lat: 31.157374, lng: 31.93142, category: 'road', aliases: ['عثمان بن عفان'] }, // way/761947339
-  { id: 'osm_lm_356', name: 'شارع عرابى باشا', address: 'المنزلة، الدقهلية', city: 'المنزلة', lat: 31.161015, lng: 31.935641, category: 'road', aliases: ['عرابى باشا'] }, // way/735213149
-  { id: 'osm_lm_357', name: 'شارع عرابي', address: 'المنزلة، الدقهلية', city: 'المنزلة', lat: 31.161047, lng: 31.93555, category: 'road', aliases: ['عرابي'] }, // nominatim
+  { id: 'osm_lm_356', name: 'شارع عرابى باشا', address: 'المنزلة، الدقهلية', city: 'المنزلة', lat: 31.161015, lng: 31.935641, category: 'road', aliases: ['عرابى باشا', 'عرابي', 'شارع عرابي'] }, // way/735213149
   { id: 'osm_lm_358', name: 'شارع عزبة الادهم', address: 'المنزلة، الدقهلية', city: 'المنزلة', lat: 31.160505, lng: 31.956023, category: 'road', aliases: ['عزبة الادهم'] }, // way/731075618
   { id: 'osm_lm_359', name: 'شارع عساسة', address: 'المنزلة، الدقهلية', city: 'المنزلة', lat: 31.164775, lng: 31.93949, category: 'road', aliases: ['عساسة'] }, // way/737887469
-  { id: 'osm_lm_360', name: 'شارع على ابو الحاج', address: 'المنزلة، الدقهلية', city: 'المنزلة', lat: 31.157692, lng: 31.941946, category: 'road', aliases: ['على ابو الحاج'] }, // way/739774879
+  { id: 'osm_lm_360', name: 'شارع على ابو الحاج', address: 'المنزلة، الدقهلية', city: 'المنزلة', lat: 31.157906, lng: 31.941816, category: 'road', aliases: ['على ابو الحاج'] }, // way/739774879
   { id: 'osm_lm_361', name: 'شارع على السوده', address: 'المنزلة، الدقهلية', city: 'المنزلة', lat: 31.161286, lng: 31.93021, category: 'road', aliases: ['على السوده'] }, // way/735153662
-  { id: 'osm_lm_362', name: 'شارع على العلمي', address: 'المنزلة، الدقهلية', city: 'المنزلة', lat: 31.161255, lng: 31.94351, category: 'road', aliases: ['على العلمي'] }, // way/731137796
+  { id: 'osm_lm_362', name: 'شارع على العلمي', address: 'المنزلة، الدقهلية', city: 'المنزلة', lat: 31.160615, lng: 31.94279, category: 'road', aliases: ['على العلمي'] }, // way/731137796
   { id: 'osm_lm_363', name: 'شارع على بن ابى طالب', address: 'المنزلة، الدقهلية', city: 'المنزلة', lat: 31.162947, lng: 31.93852, category: 'road', aliases: ['على بن ابى طالب'] }, // way/761682988
   { id: 'osm_lm_364', name: 'شارع على شاهين', address: 'المنزلة، الدقهلية', city: 'المنزلة', lat: 31.161476, lng: 31.929697, category: 'road', aliases: ['على شاهين'] }, // way/737865755
   { id: 'osm_lm_365', name: 'شارع على عامر', address: 'المنزلة، الدقهلية', city: 'المنزلة', lat: 31.157552, lng: 31.930315, category: 'road', aliases: ['على عامر'] }, // way/735161296
@@ -402,25 +398,25 @@ export const MANZALA_OSM_LANDMARKS: ManzalaLandmarkEntry[] = [
   { id: 'osm_lm_396', name: 'شارع محمد العزبى', address: 'المنزلة، الدقهلية', city: 'المنزلة', lat: 31.157197, lng: 31.929491, category: 'road', aliases: ['محمد العزبى'] }, // way/735161292
   { id: 'osm_lm_397', name: 'شارع محمد الفاتح', address: 'المنزلة، الدقهلية', city: 'المنزلة', lat: 31.158952, lng: 31.925842, category: 'road', aliases: ['محمد الفاتح'] }, // way/735161312
   { id: 'osm_lm_398', name: 'شارع محمد المتولي', address: 'المنزلة، الدقهلية', city: 'المنزلة', lat: 31.154496, lng: 31.936762, category: 'road', aliases: ['محمد المتولي'] }, // way/761667381
-  { id: 'osm_lm_399', name: 'شارع محمد المظلوم', address: 'المنزلة، الدقهلية', city: 'المنزلة', lat: 31.158924, lng: 31.94228, category: 'road', aliases: ['محمد المظلوم'] }, // way/739774878
+  { id: 'osm_lm_399', name: 'شارع محمد المظلوم', address: 'المنزلة، الدقهلية', city: 'المنزلة', lat: 31.159128, lng: 31.942605, category: 'road', aliases: ['محمد المظلوم'] }, // way/739774878
   { id: 'osm_lm_400', name: 'شارع محمد سالم', address: 'المنزلة، الدقهلية', city: 'المنزلة', lat: 31.158366, lng: 31.931417, category: 'road', aliases: ['محمد سالم'] }, // way/762020167
   { id: 'osm_lm_401', name: 'شارع محمد عامر', address: 'المنزلة، الدقهلية', city: 'المنزلة', lat: 31.157291, lng: 31.930484, category: 'road', aliases: ['محمد عامر'] }, // way/735161290
   { id: 'osm_lm_402', name: 'شارع محمود عبد الرازق', address: 'المنزلة، الدقهلية', city: 'المنزلة', lat: 31.15965, lng: 31.932675, category: 'road', aliases: ['محمود عبد الرازق'] }, // way/761979062
   { id: 'osm_lm_403', name: 'شارع مختار النشار', address: 'المنزلة، الدقهلية', city: 'المنزلة', lat: 31.161695, lng: 31.929902, category: 'road', aliases: ['مختار النشار'] }, // way/761275699
   { id: 'osm_lm_404', name: 'شارع مخيمر', address: 'المنزلة، الدقهلية', city: 'المنزلة', lat: 31.15498, lng: 31.934051, category: 'road', aliases: ['مخيمر'] }, // way/762820798
-  { id: 'osm_lm_405', name: 'شارع مدرسه الإمام على', address: 'المنزلة، الدقهلية', city: 'المنزلة', lat: 31.152328, lng: 31.941465, category: 'road', aliases: ['مدرسه الإمام على'] }, // way/734888923
+  { id: 'osm_lm_405', name: 'شارع مدرسه الإمام على', address: 'المنزلة، الدقهلية', city: 'المنزلة', lat: 31.152603, lng: 31.941535, category: 'road', aliases: ['مدرسه الإمام على'] }, // way/734888923
   { id: 'osm_lm_406', name: 'شارع مروه الفار', address: 'المنزلة، الدقهلية', city: 'المنزلة', lat: 31.157329, lng: 31.933884, category: 'road', aliases: ['مروه الفار'] }, // way/735153664
   { id: 'osm_lm_407', name: 'شارع مساكن السكة الحديد', address: 'المنزلة، الدقهلية', city: 'المنزلة', lat: 31.151196, lng: 31.935402, category: 'road', aliases: ['مساكن السكة الحديد'] }, // way/762604432
   { id: 'osm_lm_408', name: 'شارع مساكن الصنايع', address: 'المنزلة، الدقهلية', city: 'المنزلة', lat: 31.160943, lng: 31.927761, category: 'road', aliases: ['مساكن الصنايع'] }, // way/735153641
   { id: 'osm_lm_409', name: 'شارع مسجد البدري', address: 'المنزلة، الدقهلية', city: 'المنزلة', lat: 31.165278, lng: 31.932764, category: 'road', aliases: ['مسجد البدري'] }, // way/737906416
-  { id: 'osm_lm_410', name: 'شارع مسجد الحنفى', address: 'المنزلة، الدقهلية', city: 'المنزلة', lat: 31.166384, lng: 31.933698, category: 'road', aliases: ['مسجد الحنفى'] }, // way/737906428
+  { id: 'osm_lm_410', name: 'شارع مسجد الحنفى', address: 'المنزلة، الدقهلية', city: 'المنزلة', lat: 31.166615, lng: 31.933831, category: 'road', aliases: ['مسجد الحنفى'] }, // way/737906428
   { id: 'osm_lm_411', name: 'شارع مسجد الدقدوقى', address: 'المنزلة، الدقهلية', city: 'المنزلة', lat: 31.159347, lng: 31.93794, category: 'road', aliases: ['مسجد الدقدوقى'] }, // way/761282036
   { id: 'osm_lm_412', name: 'شارع مسجد الدكتور نسيم', address: 'المنزلة، الدقهلية', city: 'المنزلة', lat: 31.157051, lng: 31.950968, category: 'road', aliases: ['مسجد الدكتور نسيم'] }, // way/760012068
   { id: 'osm_lm_413', name: 'شارع مسجد الرحمن', address: 'المنزلة، الدقهلية', city: 'المنزلة', lat: 31.150727, lng: 31.935014, category: 'road', aliases: ['مسجد الرحمن'] }, // way/734838751
   { id: 'osm_lm_414', name: 'شارع مسجد السلام', address: 'المنزلة، الدقهلية', city: 'المنزلة', lat: 31.155479, lng: 31.928694, category: 'road', aliases: ['مسجد السلام'] }, // way/761765193
   { id: 'osm_lm_415', name: 'شارع مسجد العجمى', address: 'المنزلة، الدقهلية', city: 'المنزلة', lat: 31.153357, lng: 31.939116, category: 'road', aliases: ['مسجد العجمى'] }, // way/761667340
   { id: 'osm_lm_416', name: 'شارع مسجد العلى القدير', address: 'المنزلة، الدقهلية', city: 'المنزلة', lat: 31.158554, lng: 31.941517, category: 'road', aliases: ['مسجد العلى القدير'] }, // way/735253982
-  { id: 'osm_lm_417', name: 'شارع مسجد الغريب', address: 'المنزلة، الدقهلية', city: 'المنزلة', lat: 31.145789, lng: 31.934651, category: 'road', aliases: ['مسجد الغريب'] }, // way/734846277
+  { id: 'osm_lm_417', name: 'شارع مسجد الغريب', address: 'المنزلة، الدقهلية', city: 'المنزلة', lat: 31.145718, lng: 31.93498, category: 'road', aliases: ['مسجد الغريب'] }, // way/734846277
   { id: 'osm_lm_418', name: 'شارع مسجد النور', address: 'المنزلة، الدقهلية', city: 'المنزلة', lat: 31.158803, lng: 31.942076, category: 'road', aliases: ['مسجد النور'] }, // way/761020555
   { id: 'osm_lm_419', name: 'شارع مسجد سيدى خالد', address: 'المنزلة، الدقهلية', city: 'المنزلة', lat: 31.155248, lng: 31.932041, category: 'road', aliases: ['مسجد سيدى خالد'] }, // way/762820824
   { id: 'osm_lm_420', name: 'شارع مسجد صفاء حلبة', address: 'المنزلة، الدقهلية', city: 'المنزلة', lat: 31.16519, lng: 31.933523, category: 'road', aliases: ['مسجد صفاء حلبة'] }, // way/737906402
@@ -447,15 +443,15 @@ export const MANZALA_OSM_LANDMARKS: ManzalaLandmarkEntry[] = [
   { id: 'osm_lm_441', name: 'شارع نجيب عاص', address: 'المنزلة، الدقهلية', city: 'المنزلة', lat: 31.1562, lng: 31.930739, category: 'road', aliases: ['نجيب عاص'] }, // way/761765166
   { id: 'osm_lm_442', name: 'شارع نور الدين', address: 'المنزلة، الدقهلية', city: 'المنزلة', lat: 31.158123, lng: 31.939242, category: 'road', aliases: ['نور الدين'] }, // way/761282014
   { id: 'osm_lm_443', name: 'شارع نوفل', address: 'المنزلة، الدقهلية', city: 'المنزلة', lat: 31.152514, lng: 31.9345, category: 'road', aliases: ['نوفل'] }, // way/734904786
-  { id: 'osm_lm_444', name: 'شارع هاشم الضوينى', address: 'المنزلة، الدقهلية', city: 'المنزلة', lat: 31.159741, lng: 31.940484, category: 'road', aliases: ['هاشم الضوينى'] }, // way/761020589
+  { id: 'osm_lm_444', name: 'شارع هاشم الضوينى', address: 'المنزلة، الدقهلية', city: 'المنزلة', lat: 31.159571, lng: 31.940733, category: 'road', aliases: ['هاشم الضوينى'] }, // way/761020589
   { id: 'osm_lm_445', name: 'شارع هاشم حال', address: 'المنزلة، الدقهلية', city: 'المنزلة', lat: 31.155372, lng: 31.933303, category: 'road', aliases: ['هاشم حال'] }, // way/762820775
   { id: 'osm_lm_446', name: 'شارع وائل محمد الجميع', address: 'المنزلة، الدقهلية', city: 'المنزلة', lat: 31.164306, lng: 31.93038, category: 'road', aliases: ['وائل محمد الجميع'] }, // way/761208539
   { id: 'osm_lm_447', name: 'شارع ياسر رفعت', address: 'المنزلة، الدقهلية', city: 'المنزلة', lat: 31.157969, lng: 31.928647, category: 'road', aliases: ['ياسر رفعت'] }, // way/735161294
   { id: 'osm_lm_448', name: 'شارع يوسف باشا', address: 'المنزلة، الدقهلية', city: 'المنزلة', lat: 31.159027, lng: 31.933688, category: 'road', aliases: ['يوسف باشا'] }, // way/761979054
   { id: 'osm_lm_449', name: 'طريق الجمالية, المطريه', address: 'المنزلة، الدقهلية', city: 'المنزلة', lat: 31.126235, lng: 31.957471, category: 'road', aliases: ['الجمالية, المطريه'] }, // way/739756234
   { id: 'osm_lm_450', name: 'طريق الطويل', address: 'المنزلة، الدقهلية', city: 'المنزلة', lat: 31.141856, lng: 31.948331, category: 'road', aliases: ['الطويل'] }, // way/762611031
-  { id: 'osm_lm_451', name: 'طريق العزيزيه', address: 'المنزلة، الدقهلية', city: 'المنزلة', lat: 31.168303, lng: 31.941413, category: 'road', aliases: ['العزيزيه'] }, // way/99408030
-  { id: 'osm_lm_452', name: 'طريق المطريه', address: 'المنزلة، الدقهلية', city: 'المنزلة', lat: 31.162758, lng: 31.936407, category: 'road', aliases: ['المطريه'] }, // way/735169393
+  { id: 'osm_lm_451', name: 'طريق العزيزيه', address: 'المنزلة، الدقهلية', city: 'المنزلة', lat: 31.168284, lng: 31.940353, category: 'road', aliases: ['العزيزيه'] }, // way/99408030
+  { id: 'osm_lm_452', name: 'طريق المطريه', address: 'المنزلة، الدقهلية', city: 'المنزلة', lat: 31.162345, lng: 31.936721, category: 'road', aliases: ['المطريه'] }, // way/735169393
   { id: 'osm_lm_453', name: 'طريق المنصوره، المنزله', address: 'المنزلة، الدقهلية', city: 'المنزلة', lat: 31.168163, lng: 31.9076, category: 'road', aliases: ['المنصوره، المنزله'] }, // way/739872510
   { id: 'osm_lm_454', name: 'طريق حال', address: 'المنزلة، الدقهلية', city: 'المنزلة', lat: 31.151496, lng: 31.931661, category: 'road', aliases: ['حال'] }, // way/762646956
   { id: 'osm_lm_455', name: 'المعهد الديني المنزله', address: 'المنزلة، الدقهلية', city: 'المنزلة', lat: 31.164637, lng: 31.943945, category: 'school', aliases: [] }, // node/8008006996
@@ -468,7 +464,7 @@ export const MANZALA_OSM_LANDMARKS: ManzalaLandmarkEntry[] = [
   { id: 'osm_lm_462', name: 'فراخه', address: 'المنزلة، الدقهلية', city: 'المنزلة', lat: 31.158658, lng: 31.935095, category: 'shop', aliases: [] }, // node/14039062601
   { id: 'osm_lm_463', name: 'مجمدات فشير', address: 'المنزلة، الدقهلية', city: 'المنزلة', lat: 31.157222, lng: 31.932524, category: 'shop', aliases: [] }, // node/9241083691
   { id: 'osm_lm_464', name: 'Mit Merga Selsil', address: 'مركز المنزلة، الدقهلية', city: 'المنزلة', lat: 31.175307, lng: 31.840186, category: 'village', aliases: [] }, // node/12067771869
-  { id: 'osm_lm_465', name: 'عزبة جديدة المنزلة', address: 'المنزلة، الدقهلية', city: 'المنزلة', lat: 31.147015, lng: 31.914811, category: 'village', aliases: [] }, // way/696016839
+  { id: 'osm_lm_465', name: 'عزبة جديدة المنزلة', address: 'المنزلة، الدقهلية', city: 'المنزلة', lat: 31.147015, lng: 31.914811, category: 'village', aliases: ['جديدة المنزلة'] }, // way/696016839
   { id: 'osm_lm_466', name: 'ميت خضير', address: 'المنزلة، الدقهلية', city: 'المنزلة', lat: 31.155452, lng: 31.891783, category: 'village', aliases: [] }, // node/768598259
 
   // قوائم المنزلة والمطرية المثبتة: أجهزة كهربائية وموبيليا ومفروشات ومطاعم وكافيهات وقرى (2026-12-23)
@@ -512,7 +508,7 @@ export const MANZALA_OSM_LANDMARKS: ManzalaLandmarkEntry[] = [
   { id: 'place_lm_38', name: 'الجماملة', address: 'مركز المنزلة، الدقهلية', city: 'المنزلة', lat: 31.18134, lng: 32.00834, category: 'village', aliases: [] }, // verified published coordinates 2026-12-23
   { id: 'place_lm_39', name: 'الحوتة', address: 'مركز المنزلة، الدقهلية', city: 'المنزلة', lat: 31.1706, lng: 31.97619, category: 'village', aliases: [] }, // verified published coordinates 2026-12-23
   { id: 'place_lm_40', name: 'الخلايفة', address: 'مركز المنزلة، الدقهلية', city: 'المنزلة', lat: 31.16217, lng: 31.98286, category: 'village', aliases: [] }, // verified published coordinates 2026-12-23
-  { id: 'place_lm_41', name: 'الدقانوة', address: 'مركز المنزلة، الدقهلية', city: 'المنزلة', lat: 31.10864, lng: 32.02609, category: 'village', aliases: [] }, // verified published coordinates 2026-12-23
+  { id: 'place_lm_41', name: 'الدقانوة', address: 'مركز المنزلة، الدقهلية', city: 'المنزلة', lat: 31.141296, lng: 32.004986, category: 'village', aliases: [] }, // verified published coordinates 2026-12-23
   { id: 'place_lm_42', name: 'الرودة', address: 'مركز المنزلة، الدقهلية', city: 'المنزلة', lat: 31.21062, lng: 31.98716, category: 'village', aliases: [] }, // verified published coordinates 2026-12-23
   { id: 'place_lm_43', name: 'الستايتة', address: 'مركز المنزلة، الدقهلية', city: 'المنزلة', lat: 31.15054, lng: 31.89586, category: 'village', aliases: [] }, // verified published coordinates 2026-12-23
   { id: 'place_lm_44', name: 'الشبول', address: 'مركز المنزلة، الدقهلية', city: 'المنزلة', lat: 31.20678, lng: 31.96955, category: 'village', aliases: [] }, // verified published coordinates 2026-12-23
@@ -522,7 +518,7 @@ export const MANZALA_OSM_LANDMARKS: ManzalaLandmarkEntry[] = [
   { id: 'place_lm_48', name: 'العزيزة', address: 'مركز المنزلة، الدقهلية', city: 'المنزلة', lat: 31.18235, lng: 31.96227, category: 'village', aliases: [] }, // verified published coordinates 2026-12-23
   { id: 'place_lm_49', name: 'العمارنة', address: 'مركز المنزلة، الدقهلية', city: 'المنزلة', lat: 31.15654, lng: 31.97296, category: 'village', aliases: [] }, // verified published coordinates 2026-12-23
   { id: 'place_lm_50', name: 'الفروسات', address: 'مركز المنزلة، الدقهلية', city: 'المنزلة', lat: 31.13884, lng: 31.92235, category: 'village', aliases: [] }, // verified published coordinates 2026-12-23
-  { id: 'place_lm_51', name: 'القزاقزة', address: 'مركز المنزلة، الدقهلية', city: 'المنزلة', lat: 31.16307, lng: 31.96811, category: 'village', aliases: [] }, // verified published coordinates 2026-12-23
+  { id: 'place_lm_51', name: 'القزاقزة', address: 'مركز المنزلة، الدقهلية', city: 'المنزلة', lat: 31.140375, lng: 32.024076, category: 'village', aliases: [] }, // verified published coordinates 2026-12-23
   { id: 'place_lm_52', name: 'القطشة', address: 'مركز المنزلة، الدقهلية', city: 'المنزلة', lat: 31.18083, lng: 32.00012, category: 'village', aliases: [] }, // verified published coordinates 2026-12-23
   { id: 'place_lm_53', name: 'المواجد', address: 'مركز المنزلة، الدقهلية', city: 'المنزلة', lat: 31.16045, lng: 31.87944, category: 'village', aliases: [] }, // verified published coordinates 2026-12-23
   { id: 'place_lm_54', name: 'النسايمة', address: 'مركز المنزلة، الدقهلية', city: 'المنزلة', lat: 31.21191, lng: 31.99351, category: 'village', aliases: [] }, // verified published coordinates 2026-12-23
@@ -536,7 +532,7 @@ export const MANZALA_OSM_LANDMARKS: ManzalaLandmarkEntry[] = [
   { id: 'place_lm_62', name: 'بني هلال', address: 'مركز المنزلة، الدقهلية', city: 'المنزلة', lat: 31.17412, lng: 31.96416, category: 'village', aliases: [] }, // verified published coordinates 2026-12-23
   { id: 'place_lm_64', name: 'دار السلام', address: 'مركز المنزلة، الدقهلية', city: 'المنزلة', lat: 31.15778, lng: 31.97194, category: 'village', aliases: [] }, // verified published coordinates 2026-12-23
   { id: 'place_lm_65', name: 'عزبة الطوابرة', address: 'مركز المنزلة، الدقهلية', city: 'المنزلة', lat: 31.15934, lng: 31.97098, category: 'village', aliases: [] }, // verified published coordinates 2026-12-23
-  { id: 'place_lm_66', name: 'كفر حجاج', address: 'مركز المنزلة، الدقهلية', city: 'المنزلة', lat: 31.15443, lng: 31.88966, category: 'village', aliases: [] }, // verified published coordinates 2026-12-23
+  { id: 'place_lm_66', name: 'كفر حجاج', address: 'مركز المنزلة، الدقهلية', city: 'المنزلة', lat: 31.1448, lng: 31.8785, category: 'village', aliases: [] }, // verified published coordinates 2026-12-23
   { id: 'place_lm_69', name: 'الضهير', address: 'مركز المطرية، الدقهلية', city: 'المطرية', lat: 31.17401, lng: 32.00167, category: 'village', aliases: [] }, // verified published coordinates 2026-12-23
   { id: 'place_lm_70', name: 'أولاد صبور', address: 'مركز المطرية، الدقهلية', city: 'المطرية', lat: 31.16722, lng: 31.99528, category: 'village', aliases: [] }, // verified published coordinates 2026-12-23
 ];

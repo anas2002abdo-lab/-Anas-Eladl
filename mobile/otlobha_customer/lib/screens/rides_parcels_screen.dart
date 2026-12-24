@@ -109,22 +109,76 @@ class _RidesParcelsScreenState extends State<RidesParcelsScreen> {
     super.dispose();
   }
 
+  static const Set<String> _removedLandmarkLabels = {
+    'شارع الجمهورية - المنزلة','شارع التحرير - المنزلة','نادي المنزلة الرياضي','سوق المنزلة العمومي',
+    'كوبري المنزلة','التأمين الصحي - المنزلة','القباب الكبرى - المنزلة','ميدان الساعة - المنزلة',
+    'شارع البحر - المنزلة','مسجد الغريب','حي الأعجام','جديدة المنزلة','شارع عرابي',
+    'العزيزة - مركز المنزلة','الفروسات - مركز المنزلة','الشبول - مركز المنزلة','البصراط - مركز المنزلة',
+    'النسايمة - مركز المنزلة','الحوتة - مركز المنزلة','العامرة - مركز المنزلة','أولاد صبور - مركز المنزلة',
+    'المواجد - مركز المنزلة','الخلايفة - مركز المنزلة','أولاد ناصر - مركز المنزلة',
+  };
+
+  String _normalizePlaceText(Object? value) => '$value'
+      .replaceAll(RegExp(r'[\u064B-\u065F\u0670]'), '')
+      .replaceAll(RegExp(r'[إأآ]'), 'ا')
+      .replaceAll('ى', 'ي')
+      .replaceAll('ة', 'ه')
+      .replaceAll(RegExp(r'[^\p{L}\p{N}]+', unicode: true), ' ')
+      .trim()
+      .toLowerCase();
+
+  List<Map<String, dynamic>> _searchAuditedLandmarks(String query) {
+    final q = _normalizePlaceText(query);
+    if (q.isEmpty) return [];
+    final scored = <({int score, double dist, Map<String, dynamic> item})>[];
+    for (final lm in _landmarks) {
+      final aliases = lm['aliases'] is List ? lm['aliases'] as List : const [];
+      final names = [lm['name'], ...aliases].map(_normalizePlaceText).toList();
+      var score = -1;
+      if (names.contains(q)) {
+        score = 0;
+      } else if (names.any((n) => n.startsWith(q))) {
+        score = 1;
+      } else if (names.any((n) => n.contains(q))) {
+        score = 2;
+      } else if (q.split(' ').every((part) => names.any((n) => n.contains(part)))) {
+        score = 3;
+      }
+      if (score < 0) continue;
+      final lat = (lm['lat'] as num?)?.toDouble() ?? 0;
+      final lng = (lm['lng'] as num?)?.toDouble() ?? 0;
+      final dLat = lat - _pickupPoint.latitude;
+      final dLng = lng - _pickupPoint.longitude;
+      scored.add((score: score, dist: dLat * dLat + dLng * dLng, item: {
+        ...lm,
+        'short_name': lm['name'],
+        'display_name': lm['name'],
+        'source': 'audited_landmark',
+      }));
+    }
+    scored.sort((a, b) => a.score != b.score ? a.score.compareTo(b.score) : a.dist.compareTo(b.dist));
+    return scored.take(10).map((x) => x.item).toList();
+  }
+
   Future<void> _loadLandmarks() async {
+    // النسخة المدققة المدمجة هي المرجع حتى لا ترجع نقاط قديمة من سيرفر لم يُنشر بعد.
+    try {
+      final raw = await rootBundle.loadString('assets/landmarks.json');
+      final res = jsonDecode(raw) as Map<String, dynamic>;
+      final items = (res['items'] as List? ?? []).whereType<Map>().map((e) => Map<String, dynamic>.from(e)).toList();
+      if (items.isNotEmpty) {
+        if (mounted) setState(() => _landmarks = items);
+        return;
+      }
+    } catch (_) {}
     try {
       final res = await widget.api.rideLandmarks();
       final items = (res['items'] as List? ?? []).whereType<Map>().map((e) => Map<String, dynamic>.from(e)).toList();
       if (mounted) setState(() => _landmarks = items);
-    } catch (_) {
-      try {
-        final raw = await rootBundle.loadString('assets/landmarks.json');
-        final res = jsonDecode(raw) as Map<String, dynamic>;
-        final items = (res['items'] as List? ?? []).whereType<Map>().map((e) => Map<String, dynamic>.from(e)).toList();
-        if (mounted) setState(() => _landmarks = items);
-      } catch (_) {}
-    }
+    } catch (_) {}
   }
 
-  // أسماء الـ533 مكانًا على الخريطة حسب الزوم والقرب، والضغط يختار المكان
+  // أسماء الأماكن المدققة على الخريطة حسب الزوم والقرب، والضغط يختار المكان
   List<Marker> _landmarkLabelMarkers() {
     int rank(String c) => {'city':0,'village':1,'neighbourhood':2,'landmark':3,'station':3,'hospital':4,'market':4,'mosque':5,'school':5,'government':5,'pharmacy':6,'road':7}[c] ?? 6;
     double minZoom(String c) => c=='city'?10 : c=='village'?12 : c=='neighbourhood'?14 : c=='road'?16 : 15;
@@ -332,16 +386,26 @@ class _RidesParcelsScreenState extends State<RidesParcelsScreen> {
     _searchDebounce = Timer(const Duration(milliseconds: 450), () async {
       setState(() => _searchingPlaces = true);
       try {
-        final res = await widget.api.searchRidePlaces(
-          value.trim(),
-          nearLat: _pickupPoint.latitude,
-          nearLng: _pickupPoint.longitude,
-        );
-        final list = (res['items'] as List?) ?? (res['results'] as List?) ?? [];
+        final local = _searchAuditedLandmarks(value.trim());
+        var remote = <Map<String, dynamic>>[];
+        try {
+          final res = await widget.api.searchRidePlaces(
+            value.trim(),
+            nearLat: _pickupPoint.latitude,
+            nearLng: _pickupPoint.longitude,
+          );
+          final list = (res['items'] as List?) ?? (res['results'] as List?) ?? [];
+          remote = list.whereType<Map>().map((e) => Map<String, dynamic>.from(e)).toList();
+        } catch (_) {
+          // النتائج المدققة المحلية تكفي عند تعذر السيرفر
+        }
+        final seen = local.map((x) => _normalizePlaceText(x['short_name'] ?? x['name'])).toSet();
+        final extra = remote.where((x) {
+          final label = '${x['short_name'] ?? x['name'] ?? ''}';
+          return !_removedLandmarkLabels.contains(label) && !seen.contains(_normalizePlaceText(label));
+        });
         if (mounted) {
-          setState(() {
-            _searchSuggestions = list.whereType<Map>().map((e) => Map<String, dynamic>.from(e)).toList();
-          });
+          setState(() => _searchSuggestions = [...local, ...extra].take(10).toList());
         }
       } catch (_) {
         if (mounted) setState(() => _searchSuggestions = []);

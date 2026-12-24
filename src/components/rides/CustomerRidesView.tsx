@@ -53,6 +53,36 @@ const STATUS_AR: Record<string, string> = {
   expired: 'انتهت مهلة الطلب',
 };
 
+
+// النسخة المدققة المدمجة هي المرجع في الموقع حتى لا ترجع نقاط قديمة من سيرفر لم يُنشر بعد.
+const REMOVED_LANDMARK_LABELS = new Set([
+  'شارع الجمهورية - المنزلة','شارع التحرير - المنزلة','نادي المنزلة الرياضي','سوق المنزلة العمومي',
+  'كوبري المنزلة','التأمين الصحي - المنزلة','القباب الكبرى - المنزلة','ميدان الساعة - المنزلة',
+  'شارع البحر - المنزلة','مسجد الغريب','حي الأعجام','جديدة المنزلة','شارع عرابي',
+  'العزيزة - مركز المنزلة','الفروسات - مركز المنزلة','الشبول - مركز المنزلة','البصراط - مركز المنزلة',
+  'النسايمة - مركز المنزلة','الحوتة - مركز المنزلة','العامرة - مركز المنزلة','أولاد صبور - مركز المنزلة',
+  'المواجد - مركز المنزلة','الخلايفة - مركز المنزلة','أولاد ناصر - مركز المنزلة',
+]);
+const normalizePlaceText = (value: unknown) => String(value || '')
+  .replace(/[\u064B-\u065F\u0670]/g, '').replace(/[إأآ]/g, 'ا').replace(/ى/g, 'ي').replace(/ة/g, 'ه')
+  .replace(/[^\p{L}\p{N}]+/gu, ' ').trim().toLowerCase();
+function searchAuditedLandmarks(items: any[], query: string, nearLat: number, nearLng: number) {
+  const q = normalizePlaceText(query); if (!q) return [];
+  const scored: Array<{ score: number; dist: number; item: any }> = [];
+  for (const lm of items) {
+    const names = [lm.name, ...(Array.isArray(lm.aliases) ? lm.aliases : [])].map(normalizePlaceText);
+    let score = -1;
+    if (names.includes(q)) score = 0;
+    else if (names.some((n) => n.startsWith(q))) score = 1;
+    else if (names.some((n) => n.includes(q))) score = 2;
+    else if (q.split(' ').every((part) => names.some((n) => n.includes(part)))) score = 3;
+    if (score < 0) continue;
+    const dist = Math.hypot(Number(lm.lat) - nearLat, Number(lm.lng) - nearLng);
+    scored.push({ score, dist, item: { ...lm, short_name: lm.name, display_name: lm.address || lm.name, source: 'audited_landmark' } });
+  }
+  return scored.sort((a, b) => a.score - b.score || a.dist - b.dist).slice(0, 10).map((x) => x.item);
+}
+
 export function CustomerRidesView({ customerName, customerPhone, selectedZoneId, onOpenTripChat, notify, initialTab = 'instant', travelEnabled = true }: Props) {
   const mapContainerRef = useRef<HTMLDivElement | null>(null);
   const mapRef = useRef<L.Map | null>(null);
@@ -195,7 +225,7 @@ export function CustomerRidesView({ customerName, customerPhone, selectedZoneId,
   }, [activeTrip?.id]);
 
 
-  // أسماء الـ533 مكانًا على الخريطة في أماكنها، حسب الزوم وبلا زحام، والضغط يختار
+  // أسماء الأماكن المدققة على الخريطة في أماكنها، حسب الزوم وبلا زحام، والضغط يختار
   const renderLandmarkLabels = () => {
     const map = mapRef.current; const layer = labelLayerRef.current;
     if (!map || !layer) return;
@@ -228,8 +258,9 @@ export function CustomerRidesView({ customerName, customerPhone, selectedZoneId,
   };
   useEffect(() => { pickModeRef.current = pickMode || 'dropoff'; }, [pickMode]);
   useEffect(() => {
-    void api.rideLandmarks().then((r) => { landmarksRef.current = r.items || []; renderLandmarkLabels(); })
-      .catch(() => fetch('/landmarks.json').then((r) => r.json()).then((r) => { landmarksRef.current = r.items || []; renderLandmarkLabels(); }).catch(() => {}));
+    void fetch('/landmarks.json?v=20261224-audit').then((r) => { if (!r.ok) throw new Error('landmarks'); return r.json(); })
+      .then((r) => { landmarksRef.current = r.items || []; renderLandmarkLabels(); })
+      .catch(() => api.rideLandmarks().then((r) => { landmarksRef.current = r.items || []; renderLandmarkLabels(); }).catch(() => {}));
   }, []);
 
   // 3. Initialize interactive Leaflet OpenStreetMap
@@ -434,8 +465,18 @@ export function CustomerRidesView({ customerName, customerPhone, selectedZoneId,
     const timer = setTimeout(async () => {
       setSearchingPlaces(true);
       try {
-        const res = await api.searchRidePlaces(searchQuery.trim(), { lat: pickup.lat, lng: pickup.lng });
-        setSuggestions(res.items || []);
+        const local = searchAuditedLandmarks(landmarksRef.current, searchQuery.trim(), pickup.lat, pickup.lng);
+        let remote: any[] = [];
+        try {
+          const res = await api.searchRidePlaces(searchQuery.trim(), { lat: pickup.lat, lng: pickup.lng });
+          remote = res.items || [];
+        } catch { /* النتائج المدققة المحلية تكفي عند تعذر السيرفر */ }
+        const seen = new Set(local.map((x: any) => normalizePlaceText(x.short_name || x.name)));
+        const extra = remote.filter((x: any) => {
+          const label = String(x.short_name || x.name || '');
+          return !REMOVED_LANDMARK_LABELS.has(label) && !seen.has(normalizePlaceText(label));
+        });
+        setSuggestions([...local, ...extra].slice(0, 10));
       } catch {
         setSuggestions([]);
       } finally {
