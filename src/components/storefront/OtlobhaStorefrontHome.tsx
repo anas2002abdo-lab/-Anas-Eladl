@@ -480,11 +480,6 @@ export const OtlobhaStorefrontHome: React.FC<Props> = ({
     };
   }, []);
 
-  const activeMainCatObj = mainCategories.find((c) => c.id === selectedMainCategoryId);
-  const activeCatObj =
-    linkedCategories.find((c) => c.id === selectedCategoryId) ||
-    categories.find((c) => c.id === selectedCategoryId);
-  const activeMerchantObj = merchants.find((m) => m.id === selectedMerchantId);
   const hasScopedFilter = Boolean(
     selectedMainCategoryId || selectedCategoryId || selectedBrand || selectedMerchantId
   );
@@ -980,47 +975,6 @@ export const OtlobhaStorefrontHome: React.FC<Props> = ({
         </section>
       )}
 
-      {/* Active Scoped Filter Summary (Only when Main Category / Subcategory / Brand / Merchant filter is active) */}
-      {hasScopedFilter && (
-        <div className="bg-white rounded-2xl border border-red-200/80 px-4 py-3 flex items-center justify-between gap-3 shadow-xs">
-          <div className="text-xs font-bold text-slate-700 flex items-center gap-2 flex-wrap">
-            <span className="text-[#A92224] font-black">تصفية نشطة</span>
-            {activeMainCatObj && (
-              <>
-                <span aria-hidden="true" className="text-slate-300">·</span>
-                <span className="text-slate-900 font-extrabold">{activeMainCatObj.name_ar}</span>
-              </>
-            )}
-            {activeCatObj && (
-              <>
-                <span aria-hidden="true" className="text-slate-300">·</span>
-                <span className="text-slate-900 font-extrabold">{activeCatObj.name_ar}</span>
-              </>
-            )}
-            {selectedBrand && (
-              <>
-                <span aria-hidden="true" className="text-slate-300">·</span>
-                <span className="text-amber-800 font-extrabold">{selectedBrand}</span>
-              </>
-            )}
-            {activeMerchantObj && (
-              <>
-                <span aria-hidden="true" className="text-slate-300">·</span>
-                <span className="text-slate-900 font-extrabold">{activeMerchantObj.business_name_ar}</span>
-              </>
-            )}
-          </div>
-          <button
-            type="button"
-            onClick={onClearAllFilters}
-            className="text-xs font-black text-[#A92224] hover:underline flex items-center gap-1 shrink-0 cursor-pointer"
-          >
-            <X className="w-3.5 h-3.5" />
-            <span>مسح</span>
-          </button>
-        </div>
-      )}
-
       {/* 3. PLATFORM MAIN CATEGORIES HEADER + STICKY FLOATING HORIZONTAL STRIP (EXACT 68px CARD HEIGHT) */}
       <div className="hidden sm:flex items-center justify-between gap-2 px-1 mt-5">
         <h2 className="text-base font-black text-slate-900">تصفح حسب القسم</h2>
@@ -1054,7 +1008,7 @@ export const OtlobhaStorefrontHome: React.FC<Props> = ({
 
         {/* Row 2: Compact Linked Categories Strip (shown when a Main Category is selected and has linked categories) */}
         {selectedMainCategoryId && linkedHierarchy.level1Nodes.length > 0 && (
-          <div className="mt-1.5 pt-1.5 border-t border-slate-200/70 flex items-center gap-1.5 overflow-x-auto no-scrollbar snap-x">
+          <div className="mt-1.5 flex items-center gap-1.5 overflow-x-auto no-scrollbar snap-x">
             <button
               type="button"
               onClick={() => onSelectCategory('')}

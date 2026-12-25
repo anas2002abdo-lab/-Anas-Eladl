@@ -425,38 +425,6 @@ class _HomeScreenState extends State<HomeScreen> with WidgetsBindingObserver {
           widget.storefrontFilter == 'for_you' ||
           widget.storefrontFilter == 'all');
 
-  String _activeScopeLabel() {
-    final parts = <String>[];
-    if (widget.selectedMainCategoryId.isNotEmpty) {
-      final found = _mainCategories.where((c) => (c['id'] ?? '').toString() == widget.selectedMainCategoryId);
-      final name = widget.selectedMainCategoryName.isNotEmpty
-          ? widget.selectedMainCategoryName
-          : (found.isNotEmpty ? (found.first['name_ar'] ?? 'القسم الرئيسي').toString() : 'قسم رئيسي');
-      parts.add('القسم الرئيسي: $name');
-    }
-    if (widget.selectedCategoryId.isNotEmpty) {
-      final foundLinked = _linkedCategories.where((c) => (c['id'] ?? '').toString() == widget.selectedCategoryId);
-      final found = foundLinked.isNotEmpty
-          ? foundLinked
-          : _categories.where((c) => (c['id'] ?? '').toString() == widget.selectedCategoryId);
-      final name = widget.selectedCategoryName.isNotEmpty
-          ? widget.selectedCategoryName
-          : (found.isNotEmpty ? (found.first['name_ar'] ?? 'القسم الفرعي').toString() : 'قسم فرعي');
-      parts.add('القسم: $name');
-    }
-    if (widget.selectedBrand.isNotEmpty) {
-      parts.add('الماركة: ${widget.selectedBrand}');
-    }
-    if (widget.selectedMerchantId.isNotEmpty) {
-      final merchants = ((widget.bootstrap['merchants'] as List?) ?? []).whereType<Map>();
-      final found = merchants.where((m) => (m['id'] ?? '').toString() == widget.selectedMerchantId);
-      final mName = widget.selectedMerchantName.isNotEmpty
-          ? widget.selectedMerchantName
-          : (found.isNotEmpty ? (found.first['name_ar'] ?? 'المتجر').toString() : 'متجر محدد');
-      parts.add('المتجر: $mName');
-    }
-    return parts.join(' · ');
-  }
 
   void _openFilterModal() {
     final merchants = ((widget.bootstrap['merchants'] as List?) ?? [])
@@ -2346,55 +2314,6 @@ class _HomeScreenState extends State<HomeScreen> with WidgetsBindingObserver {
                     ),
                   ),
                 ),
-
-                // 5. Active Scoped Filter Banner (if Category / Brand / Merchant active)
-                if (_hasScopedFilter)
-                  SliverToBoxAdapter(
-                    child: Padding(
-                      padding: const EdgeInsets.fromLTRB(16, 14, 16, 0),
-                      child: Container(
-                        padding: const EdgeInsets.symmetric(horizontal: 13, vertical: 10),
-                        decoration: BoxDecoration(
-                          color: const Color(0xFFFEF2F2),
-                          borderRadius: BorderRadius.circular(16),
-                          border: Border.all(color: const Color(0xFFFECACA)),
-                        ),
-                        child: Row(
-                          children: [
-                            const Icon(Icons.filter_alt_rounded, size: 18, color: Color(0xFFA92224)),
-                            const SizedBox(width: 7),
-                            Expanded(
-                              child: Text(
-                                _activeScopeLabel(),
-                                maxLines: 2,
-                                overflow: TextOverflow.ellipsis,
-                                style: const TextStyle(
-                                  fontSize: 12,
-                                  fontWeight: FontWeight.w800,
-                                  color: Color(0xFF86191B),
-                                ),
-                              ),
-                            ),
-                            InkWell(
-                              onTap: widget.onClearAllFilters,
-                              borderRadius: BorderRadius.circular(10),
-                              child: Container(
-                                padding: const EdgeInsets.symmetric(horizontal: 10, vertical: 5),
-                                decoration: BoxDecoration(
-                                  color: const Color(0xFFA92224),
-                                  borderRadius: BorderRadius.circular(10),
-                                ),
-                                child: const Text(
-                                  'إلغاء',
-                                  style: TextStyle(color: Colors.white, fontSize: 11, fontWeight: FontWeight.w900),
-                                ),
-                              ),
-                            ),
-                          ],
-                        ),
-                      ),
-                    ),
-                  ),
 
                 // 6. Compact spacing before Products Grid
                 const SliverToBoxAdapter(child: SizedBox(height: 10)),
