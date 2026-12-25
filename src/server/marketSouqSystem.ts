@@ -1361,6 +1361,34 @@ export function registerMarketSouqRoutes(app: Express): void {
     return res.json(marketSupportSummaries());
   });
 
+  app.get(
+    '/api/market/admin/support/:customer_id/messages',
+    requireAuth,
+    adminOnly,
+    (req: Request, res: Response) => {
+      const customerId = String(req.params.customer_id);
+      const messages = db
+        .prepare(
+          'SELECT * FROM market_support_messages WHERE customer_id = ? ORDER BY created_at ASC, rowid ASC'
+        )
+        .all(customerId) as Row[];
+      db.prepare(
+        `UPDATE market_support_messages SET is_read_by_admin = 1
+         WHERE customer_id = ? AND sender_role = 'customer' AND is_read_by_admin = 0`
+      ).run(customerId);
+      return res.json({
+        customer_id: customerId,
+        messages: messages.map((m) => ({
+          id: m.id,
+          sender_role: m.sender_role,
+          sender_name: m.sender_name,
+          body: m.body,
+          created_at: m.created_at,
+        })),
+      });
+    }
+  );
+
   app.post(
     '/api/market/admin/support/:customer_id/messages',
     requireAuth,
@@ -1484,6 +1512,11 @@ function marketSupportSummaries(): Array<Record<string, unknown>> {
         )
         .get(String(c.customer_id)) as { c: number }
     ).c;
+    const messages = db
+      .prepare(
+        'SELECT id, sender_role, sender_name, body, created_at FROM market_support_messages WHERE customer_id = ? ORDER BY created_at ASC, rowid ASC'
+      )
+      .all(String(c.customer_id)) as Row[];
     return {
       id: c.customer_id,
       customer_id: c.customer_id,
@@ -1491,6 +1524,13 @@ function marketSupportSummaries(): Array<Record<string, unknown>> {
       last_message: last?.body ?? '',
       last_message_at: last?.created_at ?? c.last_message_at,
       unread,
+      messages: messages.map((m) => ({
+        id: m.id,
+        sender_role: m.sender_role,
+        sender_name: m.sender_name,
+        body: m.body,
+        created_at: m.created_at,
+      })),
     };
   });
 }
