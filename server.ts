@@ -205,6 +205,13 @@ import {
 } from './src/server/orderOfferSystem.ts';
 import { ensureDailyShiftSchema, registerDailyShiftRoutes } from './src/server/dailyShift.ts';
 import { registerMerchantFinanceRoutes } from './src/server/merchantFinance.ts';
+import {
+  ensureMarketManagerRolePermissions,
+  initMarketSouqTables,
+  mapMarketListing,
+  registerMarketSouqRoutes,
+  runMarketSouqSweep,
+} from './src/server/marketSouqSystem.ts';
 import { registerPartyContactRoutes } from './src/server/partyContact.ts';
 import {
   calculateFinancialModel,
@@ -268,6 +275,8 @@ ensureCommissionSchema();
 ensureDailyShiftSchema();
 initScratchCouponTables();
 ensureOrderOfferSchema();
+// سوق اطلبها tables before hydration, same reason as home services above.
+initMarketSouqTables();
 ensureBootstrapSuperAdmin();
 if (!isCloudSqlConfigured()) {
   try {
@@ -387,8 +396,13 @@ app.use('/api', async (req, res, next) => {
           // release (e.g. «عمال تحميل وتنزيل» never appeared live, 2026-12-23).
           const homeServicesSeed = initHomeServicesTables();
           const bootRes = ensureBootstrapSuperAdmin();
+          // سوق اطلبها: operations_manager must carry market.* on the
+          // cloud copy of the role row too (Ahmed moderates from Gomaa's
+          // account); boot-time canonical upsert is overwritten by
+          // hydration, so re-apply here and sync the fix back up.
+          const marketRole = ensureMarketManagerRolePermissions();
           const recon = reconcileAllExistingProductsToMasterCatalog();
-          if (seededServices.changed || homeServicesSeed.changed || bootRes.created || recon.reconciled > 0 || recon.new_masters > 0) {
+          if (seededServices.changed || homeServicesSeed.changed || bootRes.created || marketRole.changed || recon.reconciled > 0 || recon.new_masters > 0) {
             await syncChangesToCloudSql(db, 'startup:post_hydration_init', rebuildProductsFtsIndex);
           }
         } catch (reconErr) {
@@ -9211,201 +9225,10 @@ app.delete('/api/products/:id', requireAuth, requireRole('merchant', ...ALL_ADMI
   res.json({ ok: true });
 });
 
-// 8. Otlobha Market C2C CRUD & Moderation
-app.get('/api/market', (req, res) => {
-  const auth = optionalAuth(req);
-  const paginated = req.query.paginated === '1' || req.query.paginated === 'true';
-  const page = Math.max(1, parseInt(String(req.query.page || '1'), 10) || 1);
-  const limit = Math.min(200, Math.max(1, parseInt(String(req.query.limit || (paginated ? '40' : '120')), 10) || 120));
-  const offset = (page - 1) * limit;
-  const q = typeof req.query.q === 'string' ? req.query.q.trim() : '';
-
-  const clauses: string[] = [];
-  const params: unknown[] = [];
-  if (isAdminAuth(auth) && hasAuthPermission(auth, 'market.approve', 'market.delete', 'market.disputes')) {
-    // admin sees all
-  } else if (auth) {
-    clauses.push("(moderation_status = 'approved' OR seller_id = ?)");
-    params.push(auth.id);
-  } else {
-    clauses.push("moderation_status = 'approved'");
-  }
-  if (q) {
-    const like = `%${q}%`;
-    clauses.push('(title LIKE ? OR description LIKE ? OR category_ar LIKE ?)');
-    params.push(like, like, like);
-  }
-  const whereSql = clauses.length > 0 ? `WHERE ${clauses.join(' AND ')}` : '';
-  const rows = db
-    .prepare(`SELECT * FROM market_listings ${whereSql} ORDER BY created_at DESC LIMIT ? OFFSET ?`)
-    .all(...params, limit, offset) as Array<Record<string, unknown>>;
-  const mapped = rows.map((m) => ({ ...m, is_negotiable: Boolean(m.is_negotiable) }));
-
-  if (paginated) {
-    const total = (db.prepare(`SELECT COUNT(*) as c FROM market_listings ${whereSql}`).get(...params) as { c: number }).c;
-    return res.json({
-      items: mapped,
-      total,
-      page,
-      limit,
-      total_pages: Math.max(1, Math.ceil(total / limit)),
-      has_more: offset + mapped.length < total,
-    });
-  }
-  res.json(mapped);
-});
-
-app.post('/api/market', requireAuth, (req, res) => {
-  if (!assertServiceEnabled(res, 'market')) return;
-  const auth = req.auth!;
-  const { seller_phone, category_ar, title, description, image_url, condition, price, quantity, zone_name, is_negotiable } = req.body;
-  const numPrice = Number(price);
-  if (!title || !String(title).trim() || !Number.isFinite(numPrice) || numPrice <= 0) {
-    return res.status(400).json({ error: 'اسم المنتج والسعر الصحيح مطلوبان' });
-  }
-  const numQty = Math.max(1, Math.floor(Number(quantity || 1)));
-  const profilePhone = typeof auth.profile?.phone === 'string' ? auth.profile.phone : '';
-  const resolvedPhone = String(profilePhone || seller_phone || '01000000000').trim();
-  const id = uid('mkt');
-  db.prepare(`
-    INSERT INTO market_listings (
-      id, seller_id, seller_name, seller_phone, category_ar, title, description, image_url, condition, price,
-      quantity, zone_name, is_negotiable, moderation_status, reports_count, escrow_held_amount
-    ) VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, 'approved', 0, 0)
-  `).run(
-    id,
-    auth.id,
-    auth.fullName || 'مستخدم المنزلة',
-    resolvedPhone,
-    category_ar || 'منتجات يدوية ومنزلية',
-    String(title).trim(),
-    String(description || ''),
-    String(image_url || '').trim(),
-    condition === 'new' ? 'new' : 'used',
-    numPrice,
-    numQty,
-    zone_name || 'وسط مدينة المنزلة',
-    is_negotiable !== false ? 1 : 0
-  );
-  recordAuditLog({
-    actor_name: auth.fullName,
-    actor_role: auth.role,
-    action: 'MARKET_LISTING_CREATED',
-    entity_type: 'market_listings',
-    entity_id: id,
-    details: `إضافة إعلان سوق جديد: ${String(title).trim()} (${numPrice} ج.م)`,
-  });
-  res.status(201).json({ id });
-});
-
-app.put('/api/market/:id', requireAuth, (req, res) => {
-  const auth = req.auth!;
-  const { id } = req.params;
-  const existing = db.prepare('SELECT * FROM market_listings WHERE id = ?').get(id) as Record<string, unknown> | undefined;
-  if (!existing) return res.status(404).json({ error: 'الإعلان غير موجود' });
-
-  const isModerator = isAdminAuth(auth) && hasAuthPermission(auth, 'market.approve', 'market.delete', 'market.disputes');
-  const isOwner = Boolean(existing.seller_id) && String(existing.seller_id) === auth.id;
-  if (!isOwner && !isModerator) {
-    return res.status(403).json({ error: 'غير مصرح لك بتعديل إعلان لا يخصك' });
-  }
-
-  const b = req.body;
-  const nextPrice = b.price !== undefined ? Number(b.price) : Number(existing.price);
-  if (!Number.isFinite(nextPrice) || nextPrice <= 0) {
-    return res.status(400).json({ error: 'السعر غير صالح' });
-  }
-  const nextModerationStatus = isModerator && b.moderation_status !== undefined ? b.moderation_status : existing.moderation_status;
-
-  db.prepare(`
-    UPDATE market_listings SET
-      category_ar = ?, title = ?, description = ?, image_url = ?, condition = ?, price = ?,
-      quantity = ?, zone_name = ?, is_negotiable = ?, moderation_status = ?
-    WHERE id = ?
-  `).run(
-    b.category_ar ?? existing.category_ar,
-    b.title !== undefined ? String(b.title).trim() || existing.title : existing.title,
-    b.description !== undefined ? b.description : existing.description,
-    b.image_url !== undefined ? String(b.image_url || '') : String(existing.image_url || ''),
-    b.condition ?? existing.condition,
-    nextPrice,
-    b.quantity !== undefined ? Math.max(1, Math.floor(Number(b.quantity))) : existing.quantity,
-    b.zone_name ?? existing.zone_name,
-    b.is_negotiable !== undefined ? (b.is_negotiable ? 1 : 0) : existing.is_negotiable,
-    nextModerationStatus,
-    id
-  );
-  recordAuditLog({
-    actor_name: auth.fullName,
-    actor_role: auth.role,
-    action: 'MARKET_LISTING_UPDATED',
-    entity_type: 'market_listings',
-    entity_id: id,
-    details: `تعديل إعلان السوق: ${b.title ?? existing.title}`,
-  });
-  res.json({ ok: true });
-});
-
-app.delete('/api/market/:id', requireAuth, (req, res) => {
-  const auth = req.auth!;
-  const { id } = req.params;
-  const existing = db.prepare('SELECT id, seller_id, title FROM market_listings WHERE id = ?').get(id) as
-    | { id: string; seller_id: string | null; title: string }
-    | undefined;
-  if (!existing) return res.status(404).json({ error: 'الإعلان غير موجود' });
-
-  const isModerator = isAdminAuth(auth) && hasAuthPermission(auth, 'market.approve', 'market.delete', 'market.disputes');
-  const isOwner = Boolean(existing.seller_id) && String(existing.seller_id) === auth.id;
-  if (!isOwner && !isModerator) {
-    return res.status(403).json({ error: 'غير مصرح لك بحذف إعلان لا يخصك' });
-  }
-
-  db.prepare('DELETE FROM market_listings WHERE id = ?').run(id);
-  recordAuditLog({
-    actor_name: auth.fullName,
-    actor_role: auth.role,
-    action: 'MARKET_LISTING_DELETED',
-    entity_type: 'market_listings',
-    entity_id: id,
-    details: `حذف إعلان السوق: ${existing.title}`,
-  });
-  res.json({ ok: true });
-});
-
-app.patch('/api/market/:id/moderate', requireAuth, requirePermission('market.approve', 'market.delete'), (req, res) => {
-  const { id } = req.params;
-  const { moderation_status, reason } = req.body;
-  const item = db.prepare('SELECT * FROM market_listings WHERE id = ?').get(id) as Record<string, unknown> | undefined;
-  if (!item) return res.status(404).json({ error: 'الإعلان غير موجود' });
-
-  db.prepare('UPDATE market_listings SET moderation_status = ? WHERE id = ?').run(moderation_status, id);
-
-  if (moderation_status === 'sold' && Number(item.escrow_held_amount) > 0) {
-    const marketPct = getCommissionSettings().market_commission_pct;
-    const comm = Number(((Number(item.price) * marketPct) / 100).toFixed(2));
-    postDoubleEntryLedger({
-      idempotency_base: `market_sold_${id}`,
-      reference_type: 'market_listing',
-      reference_id: id,
-      description_ar: `إتمام بيع السوق واستحقاق عمولة إعلان (${String(item.title)})`,
-      debit_account_code: `ESCROW_HOLD_${id}`,
-      debit_account_type: 'escrow_hold',
-      credit_account_code: 'PLATFORM_REVENUE_MARKET',
-      credit_account_type: 'platform_revenue',
-      amount: comm,
-    });
-  }
-
-  recordAuditLog({
-    action: 'MARKET_LISTING_MODERATED',
-    entity_type: 'market_listings',
-    entity_id: id,
-    reason: reason ?? 'مراجعة إعلان السوق',
-    details: `تحديث إعلان (${String(item.title)}) إلى ${moderation_status}`,
-  });
-
-  res.json({ ok: true });
-});
+// 8. سوق اطلبها (Otlobha Market C2C) — routes live in
+// src/server/marketSouqSystem.ts and are registered with the other
+// system routes below (pending-first moderation, no seller phone outside
+// admin, likes/reports/chat/support, expiry + purge sweep).
 
 // 9. Finance, Wallets, Double-Entry Ledger & Settlements
 app.get('/api/finance/ledger', requireAuth, requirePermission('ledger.view'), (req, res) => {
@@ -10344,6 +10167,9 @@ function buildBootstrapStaticCatalogSnapshot() {
     merchantProductCounts[row.merchant_id] = (merchantProductCounts[row.merchant_id] || 0) + Number(row.product_count || 0);
   }
 
+  // سوق اطلبها bootstrap slice: approved + unexpired only, mapped through
+  // the market mapper so seller_phone never reaches customers.
+  runMarketSouqSweep();
   const market = db
     .prepare("SELECT * FROM market_listings WHERE moderation_status = 'approved' ORDER BY created_at DESC LIMIT 60")
     .all() as Array<Record<string, unknown>>;
@@ -10381,7 +10207,7 @@ function buildBootstrapStaticCatalogSnapshot() {
         is_available: Boolean(p.is_available),
       };
     }),
-    market: market.map((m) => ({ ...m, is_negotiable: Boolean(m.is_negotiable) })),
+    market: market.map((m) => mapMarketListing(m, null)),
     coupons: coupons.map((c) => ({
       ...c,
       is_active: Boolean(c.is_active),
@@ -17946,6 +17772,10 @@ registerMerchantFinanceRoutes(app);
 
 // Admin phone change for merchants/captains with a notification to the owner.
 registerPartyContactRoutes(app);
+
+// سوق اطلبها: pending-first C2C market (moderation, likes, reports,
+// buyer/seller chat, Ahmed support, expiry/purge).
+registerMarketSouqRoutes(app);
 
 async function startServer() {
   const PORT = Number(process.env.PORT || 3000);

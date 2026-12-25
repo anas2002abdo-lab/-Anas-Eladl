@@ -102,6 +102,7 @@ import { CustomerFollowedStoresModal } from './CustomerFollowedStoresModal.tsx';
 import NfcShareCard from './NfcShareCard.tsx';
 import { OtlobhaRecipesView } from './storefront/OtlobhaRecipesView.tsx';
 import { HomeServicesCustomerView } from './HomeServicesCustomerView.tsx';
+import { MarketSouqView } from './market/MarketSouqView.tsx';
 import { OtlobhaRewardsView } from './storefront/OtlobhaRewardsView.tsx';
 import type { SelectedRecipeCartItem } from './storefront/OtlobhaRecipeDetailView.tsx';
 import { OtlobhaSplashScreen } from './storefront/OtlobhaSplashScreen.tsx';
@@ -117,7 +118,6 @@ import type {
   CategoryRecord,
   CouponRecord,
   Language,
-  MarketListingRecord,
   MerchantRecord,
   NearbyCaptainRecord,
   NotificationRecord,
@@ -225,7 +225,6 @@ export const CustomerMobilePreview: React.FC<Props> = ({ lang, onNotify, onRefre
   const [categories, setCategories] = useState<CategoryRecord[]>([]);
   const [products, setProducts] = useState<ProductRecord[]>([]);
   const [coupons, setCoupons] = useState<CouponRecord[]>([]);
-  const [market, setMarket] = useState<MarketListingRecord[]>([]);
   const [orders, setOrders] = useState<OrderRecord[]>([]);
   const [trips, setTrips] = useState<TripRecord[]>([]);
   const [parcels, setParcels] = useState<any[]>([]);
@@ -479,14 +478,6 @@ export const CustomerMobilePreview: React.FC<Props> = ({ lang, onNotify, onRefre
   const [prohibitedConfirmed, setProhibitedConfirmed] = useState(true);
   const [lastParcelOtp, setLastParcelOtp] = useState<{ num: string; otp: string } | null>(null);
 
-  // Market Listing State
-  const [mktTitle, setMktTitle] = useState('');
-  const [mktPrice, setMktPrice] = useState(450);
-  const [mktCategory, setMktCategory] = useState('هواتف وإلكترونيات');
-  const [mktDesc, setMktDesc] = useState('');
-  const [mktImageUrl, setMktImageUrl] = useState('');
-  const [mktImageName, setMktImageName] = useState('');
-  const [mktCondition, setMktCondition] = useState<'new' | 'used'>('used');
   const [trackedOrderId, setTrackedOrderId] = useState<string | null>(null);
   const [checkoutPaymentMethod, setCheckoutPaymentMethod] = useState<'cash' | 'vodafone_cash' | 'instapay' | 'network'>('cash');
   const [paymentProofImageUrl, setPaymentProofImageUrl] = useState<string>('');
@@ -653,7 +644,6 @@ export const CustomerMobilePreview: React.FC<Props> = ({ lang, onNotify, onRefre
     setCategories(boot.categories || []);
     setProducts(boot.products || []);
     setCoupons(boot.coupons || []);
-    setMarket(boot.market || []);
     setTrips(boot.trips || []);
     setParcels(boot.parcels || []);
     setRatings(boot.ratings || []);
@@ -2244,34 +2234,6 @@ export const CustomerMobilePreview: React.FC<Props> = ({ lang, onNotify, onRefre
     e.target.value = '';
   };
 
-  const handleMarketImagePick = (e: React.ChangeEvent<HTMLInputElement>) => {
-    const file = e.target.files?.[0];
-    if (!file) return;
-    setMktImageName(file.name);
-    const reader = new FileReader();
-    reader.onload = () => {
-      const rawDataUrl = String(reader.result || '');
-      const img = new Image();
-      img.onload = () => {
-        const maxW = 1000;
-        const scale = img.width > maxW ? maxW / img.width : 1;
-        const canvas = document.createElement('canvas');
-        canvas.width = Math.round(img.width * scale);
-        canvas.height = Math.round(img.height * scale);
-        const ctx = canvas.getContext('2d');
-        if (ctx) {
-          ctx.drawImage(img, 0, 0, canvas.width, canvas.height);
-          setMktImageUrl(canvas.toDataURL('image/jpeg', 0.78));
-        } else {
-          setMktImageUrl(rawDataUrl);
-        }
-      };
-      img.onerror = () => setMktImageUrl(rawDataUrl);
-      img.src = rawDataUrl;
-    };
-    reader.readAsDataURL(file);
-    e.target.value = '';
-  };
 
   const handleSubmitRx = async () => {
     if (!pharmacyId) return;
@@ -2460,32 +2422,6 @@ export const CustomerMobilePreview: React.FC<Props> = ({ lang, onNotify, onRefre
     }
   };
 
-  const handleCreateMarket = async (e: React.FormEvent) => {
-    e.preventDefault();
-    if (requireCustomerAccount('لنشر إعلان في سوق اطلبها', 'post a listing')) return;
-    if (!mktTitle.trim()) return;
-    const zone = zones.find((z) => z.id === selectedZoneId);
-    await api.createMarketListing({
-      seller_name: customerName,
-      seller_phone: customerPhone,
-      category_ar: mktCategory,
-      title: mktTitle,
-      description: mktDesc || 'حالة ممتازة — المعاينة في المنزلة',
-      condition: mktCondition,
-      price: mktPrice,
-      quantity: 1,
-      zone_name: zone?.name_ar || 'وسط مدينة المنزلة',
-      is_negotiable: true,
-      image_url: mktImageUrl || '',
-    });
-    setMktTitle('');
-    setMktDesc('');
-    setMktImageUrl('');
-    setMktImageName('');
-    setMktCondition('used');
-    await loadBootstrap();
-    onNotify(isAr ? 'تم نشر إعلانك في سوق اطلبها فورًا' : 'Listing published');
-  };
 
   const quickServiceTiles = [
     {
@@ -4917,269 +4853,12 @@ export const CustomerMobilePreview: React.FC<Props> = ({ lang, onNotify, onRefre
             )}
 
             {serviceView === 'market' && (
-              <div className="grid grid-cols-1 lg:grid-cols-12 gap-6">
-                <form onSubmit={handleCreateMarket} className="lg:col-span-4 bg-white border border-slate-200 rounded-2xl p-5 space-y-3 h-fit">
-                  <h3 className="text-base font-bold text-slate-900">انشر منتجًا للبيع في سوق اطلبها</h3>
-                  <input
-                    type="text"
-                    required
-                    value={mktTitle}
-                    onChange={(e) => setMktTitle(e.target.value)}
-                    placeholder="اسم المنتج أو السلعة"
-                    className="w-full px-3 py-2 border border-slate-200 rounded-xl text-xs"
-                  />
-                  <div className="grid grid-cols-2 gap-2">
-                    <select
-                      value={mktCategory}
-                      onChange={(e) => setMktCategory(e.target.value)}
-                      className="w-full px-3 py-2 border border-slate-200 rounded-xl text-xs bg-white"
-                    >
-                      {categories
-                        .filter((c) => c.scope === 'market')
-                        .map((c) => (
-                          <option key={c.id} value={c.name_ar}>
-                            {c.name_ar}
-                          </option>
-                        ))}
-                    </select>
-                    <select
-                      value={mktCondition}
-                      onChange={(e) => setMktCondition(e.target.value as 'new' | 'used')}
-                      className="w-full px-3 py-2 border border-slate-200 rounded-xl text-xs bg-white"
-                    >
-                      <option value="used">الحالة: مستعمل</option>
-                      <option value="new">الحالة: جديد</option>
-                    </select>
-                  </div>
-                  <input
-                    type="number"
-                    required
-                    value={mktPrice}
-                    onChange={(e) => setMktPrice(Number(e.target.value))}
-                    placeholder="السعر بالجنيه"
-                    className="w-full px-3 py-2 border border-slate-200 rounded-xl text-xs tabular-nums"
-                  />
-                  <textarea
-                    rows={3}
-                    value={mktDesc}
-                    onChange={(e) => setMktDesc(e.target.value)}
-                    placeholder="وصف الحالة والمكان في المنزلة..."
-                    className="w-full px-3 py-2 border border-slate-200 rounded-xl text-xs"
-                  />
-
-                  <div className="border border-dashed border-orange-300 bg-orange-50/40 rounded-xl p-3 space-y-2">
-                    <p className="text-[11px] font-bold text-slate-800 flex items-center gap-1.5">
-                      <Camera className="w-3.5 h-3.5 text-orange-600" />
-                      {isAr ? 'تصوير المنتج أو إرفاق صورة مع الإعلان' : 'Capture or attach product photo'}
-                    </p>
-                    <div className="grid grid-cols-2 gap-2">
-                      <label className="flex items-center justify-center gap-1.5 px-2.5 py-2 bg-orange-600 hover:bg-orange-700 text-white rounded-xl text-[11px] font-bold cursor-pointer min-h-[38px]">
-                        <Camera className="w-3.5 h-3.5" />
-                        <span>{isAr ? 'تصوير بالكاميرا' : 'Take Photo'}</span>
-                        <input
-                          type="file"
-                          accept="image/*"
-                          capture="environment"
-                          onChange={handleMarketImagePick}
-                          className="hidden"
-                        />
-                      </label>
-                      <label className="flex items-center justify-center gap-1.5 px-2.5 py-2 bg-white border border-slate-200 hover:bg-slate-50 text-slate-800 rounded-xl text-[11px] font-bold cursor-pointer min-h-[38px]">
-                        <ImagePlus className="w-3.5 h-3.5 text-orange-600" />
-                        <span>{isAr ? 'من المعرض' : 'From Gallery'}</span>
-                        <input
-                          type="file"
-                          accept="image/*"
-                          onChange={handleMarketImagePick}
-                          className="hidden"
-                        />
-                      </label>
-                    </div>
-                    {mktImageUrl && (
-                      <div className="relative rounded-xl overflow-hidden border border-slate-200 bg-white">
-                        <img
-                          src={mktImageUrl}
-                          alt={mktImageName || 'صورة المنتج'}
-                          className="w-full h-36 object-cover"
-                        />
-                        <button
-                          type="button"
-                          onClick={() => {
-                            setMktImageUrl('');
-                            setMktImageName('');
-                          }}
-                          className="absolute top-2 end-2 p-1.5 rounded-lg bg-slate-900/75 hover:bg-red-600 text-white"
-                          title={isAr ? 'إزالة الصورة' : 'Remove photo'}
-                        >
-                          <Trash2 className="w-3.5 h-3.5" />
-                        </button>
-                      </div>
-                    )}
-                  </div>
-
-                  <button
-                    type="submit"
-                    className="w-full py-2.5 bg-orange-600 hover:bg-orange-700 text-white rounded-xl text-xs font-semibold min-h-[44px]"
-                  >
-                    نشر الإعلان الآن
-                  </button>
-                </form>
-
-                <div className="lg:col-span-8 max-w-2xl w-full space-y-5">
-                  {market.length === 0 ? (
-                    <div className="bg-white border border-slate-200 rounded-2xl p-8 text-center text-sm text-slate-500">
-                      لا توجد منشورات في سوق اطلبها حاليًا — كن أول من ينشر إعلانًا!
-                    </div>
-                  ) : (
-                    market.map((item) => {
-                      const sellerInitial = (item.seller_name || 'ع').trim().charAt(0) || 'ع';
-                      const rawPhone = String(item.seller_phone || '').replace(/\D/g, '');
-                      const waPhone = rawPhone.startsWith('01') ? `2${rawPhone}` : rawPhone;
-                      const createdMs = Date.parse(
-                        String(item.created_at || '').includes('T')
-                          ? String(item.created_at)
-                          : `${String(item.created_at || '').replace(' ', 'T')}Z`
-                      );
-                      let relativeTime = 'منشور حديث';
-                      if (Number.isFinite(createdMs)) {
-                        const diffMin = Math.max(0, Math.floor((Date.now() - createdMs) / 60000));
-                        if (diffMin < 2) relativeTime = 'الآن';
-                        else if (diffMin < 60) relativeTime = `منذ ${diffMin} دقيقة`;
-                        else if (diffMin < 1440) relativeTime = `منذ ${Math.floor(diffMin / 60)} ساعة`;
-                        else if (diffMin < 10080) relativeTime = `منذ ${Math.floor(diffMin / 1440)} يوم`;
-                        else relativeTime = new Date(createdMs).toLocaleDateString('ar-EG');
-                      }
-                      const shareText = `${item.title} — ${item.price} ج.م\n${item.description}\nالمنطقة: ${item.zone_name}${item.seller_phone ? `\nللتواصل: ${item.seller_phone}` : ''}`;
-
-                      return (
-                        <article
-                          key={item.id}
-                          className="bg-white border border-slate-200 rounded-2xl overflow-hidden shadow-sm"
-                        >
-                          {/* Post Header (Avatar + Seller Name + Time · Zone · Category) */}
-                          <header className="px-4 pt-4 pb-3 flex items-start justify-between gap-3">
-                            <div className="flex items-center gap-3 min-w-0">
-                              <div className="w-11 h-11 rounded-full bg-gradient-to-br from-orange-500 to-rose-600 text-white font-extrabold text-base flex items-center justify-center shrink-0 shadow-xs">
-                                {sellerInitial}
-                              </div>
-                              <div className="min-w-0">
-                                <div className="flex items-center gap-1.5 flex-wrap">
-                                  <h4 className="text-sm font-extrabold text-slate-900 truncate">
-                                    {item.seller_name || 'مستخدم اطلبها'}
-                                  </h4>
-                                  <span className="text-xs text-slate-400" aria-hidden="true">·</span>
-                                  <span className="text-xs font-semibold text-orange-700">
-                                    {item.condition === 'new' ? 'جديد' : 'مستعمل'}
-                                  </span>
-                                </div>
-                                <p className="text-xs text-slate-500 flex items-center gap-1.5 flex-wrap mt-0.5">
-                                  <span>{relativeTime}</span>
-                                  <span aria-hidden="true">·</span>
-                                  <span>{item.zone_name}</span>
-                                  <span aria-hidden="true">·</span>
-                                  <span>{item.category_ar}</span>
-                                </p>
-                              </div>
-                            </div>
-
-                            <div className="text-end shrink-0">
-                              <div className="text-lg font-extrabold text-orange-700 tabular-nums leading-tight">
-                                {item.price} ج.م
-                              </div>
-                              {item.is_negotiable && (
-                                <p className="text-[11px] text-teal-700 font-semibold mt-0.5">
-                                  قابل للتفاوض
-                                </p>
-                              )}
-                            </div>
-                          </header>
-
-                          {/* Post Caption Body */}
-                          <div className="px-4 pb-3 space-y-1.5">
-                            <h5 className="text-base font-bold text-slate-900 leading-snug">
-                              {item.title}
-                            </h5>
-                            {item.description && (
-                              <p className="text-sm text-slate-700 leading-relaxed whitespace-pre-line">
-                                {item.description}
-                              </p>
-                            )}
-                          </div>
-
-                          {/* Post Media */}
-                          {item.image_url ? (
-                            <div className="bg-slate-100 border-y border-slate-100">
-                              <img
-                                src={item.image_url}
-                                alt={item.title}
-                                referrerPolicy="no-referrer"
-                                className="w-full max-h-[420px] object-cover"
-                              />
-                            </div>
-                          ) : (
-                            <div className="mx-4 mb-3 rounded-xl bg-gradient-to-l from-orange-50 via-amber-50/70 to-slate-50 border border-orange-100 px-4 py-5 flex items-center justify-between gap-3">
-                              <div className="space-y-0.5">
-                                <p className="text-xs font-bold text-orange-800">{item.category_ar}</p>
-                                <p className="text-sm font-extrabold text-slate-900">{item.title}</p>
-                              </div>
-                              <span className="text-xl font-extrabold text-orange-700 tabular-nums shrink-0">
-                                {item.price} ج.م
-                              </span>
-                            </div>
-                          )}
-
-                          {/* Social Action Bar */}
-                          <footer className="px-3 py-2 border-t border-slate-100 grid grid-cols-3 gap-1.5 bg-slate-50/60">
-                            {rawPhone.length >= 8 ? (
-                              <a
-                                href={`tel:${item.seller_phone}`}
-                                className="flex items-center justify-center gap-1.5 py-2.5 px-2 rounded-xl text-xs font-bold text-slate-700 hover:bg-white hover:text-orange-700 transition-colors min-h-[42px]"
-                              >
-                                <Phone className="w-4 h-4 text-orange-600 shrink-0" />
-                                <span>اتصال بالبائع</span>
-                              </a>
-                            ) : (
-                              <div className="flex items-center justify-center gap-1.5 py-2.5 px-2 rounded-xl text-xs font-semibold text-slate-400 min-h-[42px]">
-                                <Phone className="w-4 h-4 shrink-0" />
-                                <span>اتصال غير متاح</span>
-                              </div>
-                            )}
-
-                            {waPhone.length >= 10 ? (
-                              <a
-                                href={`https://wa.me/${waPhone}?text=${encodeURIComponent(`مرحبًا، استفسار بخصوص إعلانك على سوق اطلبها: ${item.title}`)}`}
-                                target="_blank"
-                                rel="noopener noreferrer"
-                                className="flex items-center justify-center gap-1.5 py-2.5 px-2 rounded-xl text-xs font-bold text-slate-700 hover:bg-white hover:text-emerald-700 transition-colors min-h-[42px]"
-                              >
-                                <MessageCircle className="w-4 h-4 text-emerald-600 shrink-0" />
-                                <span>واتساب</span>
-                              </a>
-                            ) : (
-                              <div className="flex items-center justify-center gap-1.5 py-2.5 px-2 rounded-xl text-xs font-semibold text-slate-400 min-h-[42px]">
-                                <MessageCircle className="w-4 h-4 shrink-0" />
-                                <span>واتساب</span>
-                              </div>
-                            )}
-
-                            <button
-                              type="button"
-                              onClick={() => {
-                                navigator.clipboard?.writeText(shareText).catch(() => {});
-                                onNotify(isAr ? 'تم نسخ تفاصيل الإعلان للمشاركة' : 'Listing copied to share');
-                              }}
-                              className="flex items-center justify-center gap-1.5 py-2.5 px-2 rounded-xl text-xs font-bold text-slate-700 hover:bg-white hover:text-slate-900 transition-colors min-h-[42px]"
-                            >
-                              <Share2 className="w-4 h-4 text-slate-600 shrink-0" />
-                              <span>مشاركة</span>
-                            </button>
-                          </footer>
-                        </article>
-                      );
-                    })
-                  )}
-                </div>
-              </div>
+              <MarketSouqView
+                onNotify={onNotify}
+                requireAccount={(actionAr) => requireCustomerAccount(actionAr, 'use Otlobha Market')}
+                defaultZoneName={zones.find((z) => z.id === selectedZoneId)?.name_ar || 'المنزلة'}
+                myName={customerName}
+              />
             )}
           </div>
         )}

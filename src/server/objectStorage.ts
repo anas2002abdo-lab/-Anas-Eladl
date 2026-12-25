@@ -282,3 +282,80 @@ export async function offloadBodyDataUrlsToObjectStorage(body: unknown, reqPath:
   await walk(body, 0);
   return state.count;
 }
+
+/**
+ * Deletes objects previously uploaded to the configured R2/S3 bucket.
+ * Only URLs under the configured public base URL are touched; anything
+ * else (external links, data URLs, other buckets) is ignored so a listing
+ * purge can never delete someone else's file. Returns how many objects
+ * were deleted (404 counts as deleted: the goal state is "gone").
+ */
+export async function deleteObjectStorageUrls(rawUrls: string[]): Promise<number> {
+  const cfg = getConfig();
+  if (!cfg) return 0;
+  const prefix = `${cfg.publicBaseUrl}/`;
+  const keys = new Set<string>();
+  for (const raw of rawUrls) {
+    const url = String(raw || '').trim();
+    if (!url.startsWith(prefix)) continue;
+    let key = url.slice(prefix.length).split(/[?#]/)[0];
+    try {
+      key = key.split('/').map((seg) => decodeURIComponent(seg)).join('/');
+    } catch {
+      continue;
+    }
+    if (!key || key.includes('..') || key.startsWith('/') || /[\r\n\0]/.test(key)) continue;
+    keys.add(key);
+  }
+  if (keys.size === 0) return 0;
+
+  const endpointUrl = new URL(cfg.endpoint);
+  const basePathname = endpointUrl.pathname.replace(/\/+$/, '');
+  const emptyHash = sha256Hex('');
+  let deleted = 0;
+
+  for (const objectKey of keys) {
+    const now = new Date();
+    const canonicalUri = `${basePathname}/${encodeS3Path(cfg.bucket)}/${encodeS3Path(objectKey)}`;
+    const deleteUrl = `${endpointUrl.origin}${canonicalUri}`;
+    const amzDate = now.toISOString().replace(/[:-]|\.\d{3}/g, '');
+    const dateStamp = amzDate.slice(0, 8);
+    const canonicalHeaders =
+      `host:${endpointUrl.host}\n` +
+      `x-amz-content-sha256:${emptyHash}\n` +
+      `x-amz-date:${amzDate}\n`;
+    const signedHeaders = 'host;x-amz-content-sha256;x-amz-date';
+    const canonicalRequest = ['DELETE', canonicalUri, '', canonicalHeaders, signedHeaders, emptyHash].join('\n');
+    const credentialScope = `${dateStamp}/${cfg.region}/s3/aws4_request`;
+    const stringToSign = ['AWS4-HMAC-SHA256', amzDate, credentialScope, sha256Hex(canonicalRequest)].join('\n');
+    const kDate = hmacSha256(`AWS4${cfg.secretAccessKey}`, dateStamp);
+    const kRegion = hmacSha256(kDate, cfg.region);
+    const kService = hmacSha256(kRegion, 's3');
+    const kSigning = hmacSha256(kService, 'aws4_request');
+    const signature = crypto.createHmac('sha256', kSigning).update(stringToSign, 'utf8').digest('hex');
+    try {
+      const response = await fetch(deleteUrl, {
+        method: 'DELETE',
+        headers: {
+          'x-amz-content-sha256': emptyHash,
+          'x-amz-date': amzDate,
+          Authorization:
+            `AWS4-HMAC-SHA256 Credential=${cfg.accessKeyId}/${credentialScope}, ` +
+            `SignedHeaders=${signedHeaders}, Signature=${signature}`,
+        },
+        signal: AbortSignal.timeout(15000),
+      });
+      if (response.ok || response.status === 404) {
+        deleted += 1;
+      } else {
+        console.warn(`[ObjectStorage] Delete failed for "${objectKey}" (HTTP ${response.status})`);
+      }
+    } catch (err) {
+      console.warn(
+        `[ObjectStorage] Delete failed for "${objectKey}":`,
+        err instanceof Error ? err.message : err
+      );
+    }
+  }
+  return deleted;
+}

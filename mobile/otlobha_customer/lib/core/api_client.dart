@@ -1521,6 +1521,147 @@ class OtlobhaCustomerApi {
     return _decode(res, endpointHint: '/api/market');
   }
 
+  // ---- سوق اطلبها (C2C) — عقد API 2026-12-25: محادثة داخل التطبيق فقط،
+  // مفيش رقم بائع ولا اتصال ولا واتساب في أي رد للعميل. ----
+
+  List<Map<String, dynamic>> _marketList(dynamic data) {
+    final list = data is List
+        ? data
+        : data is Map
+            ? (data['items'] ?? data['listings'] ?? data['chats'] ?? data['messages'] ?? const [])
+            : const [];
+    return (list as List).whereType<Map>().map((e) => Map<String, dynamic>.from(e)).toList();
+  }
+
+  /// إعلانات السوق المنشورة (approved وغير منتهية) مع بحث وقسم.
+  Future<List<Map<String, dynamic>>> getMarketListings({String q = '', String category = ''}) async {
+    final params = <String, String>{
+      if (q.trim().isNotEmpty) 'q': q.trim(),
+      if (category.trim().isNotEmpty) 'category': category.trim(),
+    };
+    final res = await _sendWithAuth(
+      (h) => http.get(_apiUri('/api/market', queryParameters: params.isEmpty ? null : params), headers: h),
+    );
+    return _marketList(parseJsonResponse(res, endpointHint: '/api/market'));
+  }
+
+  /// إعلاناتي بكل حالاتها (بانتظار الموافقة/منشور/مرفوض وسببه/اتباع/انتهى).
+  Future<List<Map<String, dynamic>>> getMyMarketListings() async {
+    final res = await _sendWithAuth((h) => http.get(_apiUri('/api/market/mine'), headers: h));
+    return _marketList(parseJsonResponse(res, endpointHint: '/api/market/mine'));
+  }
+
+  /// تعديل إعلاني — يرجّعه بانتظار موافقة إدارة السوق من جديد.
+  Future<Map<String, dynamic>> updateMarketListing(String id, Map<String, dynamic> payload) async {
+    final res = await _sendWithAuth(
+      (h) => http.put(
+        _apiUri('/api/market/${Uri.encodeComponent(id)}'),
+        headers: h,
+        body: jsonEncode(payload),
+      ),
+      json: true,
+      timeout: _uploadTimeout,
+    );
+    return _decode(res, endpointHint: '/api/market/$id');
+  }
+
+  Future<void> deleteMarketListing(String id) async {
+    final res = await _sendWithAuth(
+      (h) => http.delete(_apiUri('/api/market/${Uri.encodeComponent(id)}'), headers: h),
+    );
+    _ensureSuccess(res, endpointHint: '/api/market/$id');
+  }
+
+  /// تم البيع — يتشال من السوق فورًا.
+  Future<Map<String, dynamic>> markMarketListingSold(String id) async {
+    final res = await _sendWithAuth(
+      (h) => http.post(
+        _apiUri('/api/market/${Uri.encodeComponent(id)}/sold'),
+        headers: h,
+        body: jsonEncode({}),
+      ),
+      json: true,
+    );
+    return _decode(res, endpointHint: '/api/market/$id/sold');
+  }
+
+  /// لايك toggle → {liked, likes_count}
+  Future<Map<String, dynamic>> toggleMarketLike(String id) async {
+    final res = await _sendWithAuth(
+      (h) => http.post(
+        _apiUri('/api/market/${Uri.encodeComponent(id)}/like'),
+        headers: h,
+        body: jsonEncode({}),
+      ),
+      json: true,
+    );
+    return _decode(res, endpointHint: '/api/market/$id/like');
+  }
+
+  Future<void> reportMarketListing(String id, String reason) async {
+    final res = await _sendWithAuth(
+      (h) => http.post(
+        _apiUri('/api/market/${Uri.encodeComponent(id)}/report'),
+        headers: h,
+        body: jsonEncode({'reason': reason}),
+      ),
+      json: true,
+    );
+    _ensureSuccess(res, endpointHint: '/api/market/$id/report');
+  }
+
+  /// فتح/إيجاد محادثة مع بائع الإعلان → {chat_id}
+  Future<Map<String, dynamic>> openMarketChat(String listingId) async {
+    final res = await _sendWithAuth(
+      (h) => http.post(
+        _apiUri('/api/market/${Uri.encodeComponent(listingId)}/chat'),
+        headers: h,
+        body: jsonEncode({}),
+      ),
+      json: true,
+    );
+    return _decode(res, endpointHint: '/api/market/$listingId/chat');
+  }
+
+  /// محادثاتي في السوق (بائع أو مشتري).
+  Future<List<Map<String, dynamic>>> getMarketChats() async {
+    final res = await _sendWithAuth((h) => http.get(_apiUri('/api/market/chats'), headers: h));
+    return _marketList(parseJsonResponse(res, endpointHint: '/api/market/chats'));
+  }
+
+  Future<List<Map<String, dynamic>>> getMarketChatMessages(String chatId) async {
+    final res = await _sendWithAuth(
+      (h) => http.get(_apiUri('/api/market/chats/${Uri.encodeComponent(chatId)}/messages'), headers: h),
+    );
+    return _marketList(parseJsonResponse(res, endpointHint: '/api/market/chats/$chatId/messages'));
+  }
+
+  Future<Map<String, dynamic>> sendMarketChatMessage(String chatId, String body) async {
+    final res = await _sendWithAuth(
+      (h) => http.post(
+        _apiUri('/api/market/chats/${Uri.encodeComponent(chatId)}/messages'),
+        headers: h,
+        body: jsonEncode({'body': body}),
+      ),
+      json: true,
+    );
+    return _decode(res, endpointHint: '/api/market/chats/$chatId/messages');
+  }
+
+  /// محادثتي مع دعم السوق (أحمد) → {messages:[...]}
+  Future<List<Map<String, dynamic>>> getMarketSupportMessages() async {
+    final res = await _sendWithAuth((h) => http.get(_apiUri('/api/market/support'), headers: h));
+    return _marketList(parseJsonResponse(res, endpointHint: '/api/market/support'));
+  }
+
+  Future<Map<String, dynamic>> sendMarketSupportMessage(String body) async {
+    final res = await _sendWithAuth(
+      (h) => http.post(_apiUri('/api/market/support'), headers: h, body: jsonEncode({'body': body})),
+      json: true,
+    );
+    return _decode(res, endpointHint: '/api/market/support');
+  }
+
   Future<List<dynamic>> getNotifications() async {
     final res = await _sendWithAuth(
       (h) => http.get(_apiUri('/api/mobile/notifications', queryParameters: {'app': 'customer'}), headers: h),

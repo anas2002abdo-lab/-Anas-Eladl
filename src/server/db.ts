@@ -1007,6 +1007,11 @@ export function initDatabase(): void {
         'alerts.escalate',
         'chat.view',
         'chat.intervene',
+        // سوق اطلبها (2026-12-25): Ahmed moderates from Gomaa's
+        // operations_manager account.
+        'market.approve',
+        'market.delete',
+        'market.disputes',
       ]),
     ],
     [
@@ -2031,7 +2036,7 @@ function seedInitialData(): void {
     const roles = [
       ['super_admin', 'السوبر أدمن (مالك المنظومة)', 'Super Admin (Owner)', JSON.stringify(['*'])],
       ['general_manager', 'المدير العام', 'General Manager', JSON.stringify(['services.manage', 'pricing.manage', 'reports.view', 'captains.review', 'merchants.verify'])],
-      ['operations_manager', 'المدير التشغيلي', 'Operations Manager', JSON.stringify(['orders.view', 'orders.reassign', 'dispatch.manage', 'zones.manage', 'captains.monitor', 'captains.review', 'captains.suspend', 'docs.verify', 'merchants.verify', 'merchants.commission', 'pharmacy.verify_license', 'reports.view', 'alerts.view', 'alerts.ack', 'alerts.resolve', 'alerts.escalate', 'chat.view', 'chat.intervene'])],
+      ['operations_manager', 'المدير التشغيلي', 'Operations Manager', JSON.stringify(['orders.view', 'orders.reassign', 'dispatch.manage', 'zones.manage', 'captains.monitor', 'captains.review', 'captains.suspend', 'docs.verify', 'merchants.verify', 'merchants.commission', 'pharmacy.verify_license', 'reports.view', 'alerts.view', 'alerts.ack', 'alerts.resolve', 'alerts.escalate', 'chat.view', 'chat.intervene', 'market.approve', 'market.delete', 'market.disputes'])],
       ['finance_manager', 'المحاسب', 'Accountant', JSON.stringify(['ledger.view', 'settlements.approve', 'wallet.adjust_with_reason', 'refunds.process', 'coupons.manage', 'pricing.manage', 'reports.view', 'reports.export', 'alerts.view', 'alerts.ack', 'alerts.resolve'])],
       ['captain_manager', 'مسؤول الكباتن', 'Captain Manager', JSON.stringify(['captains.review', 'captains.suspend', 'docs.verify'])],
       ['merchant_manager', 'مسؤول التجار', 'Merchant Manager', JSON.stringify(['merchants.verify', 'merchants.commission', 'orders.view'])],

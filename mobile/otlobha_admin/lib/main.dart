@@ -16,6 +16,7 @@ import 'screens/admin_login_screen.dart';
 import 'screens/captains_fleet_screen.dart';
 import 'screens/catalog_and_stores_services_screen.dart';
 import 'screens/finance_hub_screen.dart';
+import 'screens/market_admin_screen.dart';
 import 'screens/merchants_prep_screen.dart';
 import 'screens/missing_admin_pages.dart';
 import 'screens/notifications_campaigns_screen.dart';
@@ -799,13 +800,9 @@ class _AdminShellState extends State<AdminShell> with WidgetsBindingObserver {
         _NavItem(
           keyId: 'market_management',
           groupId: 'ops_customers',
-          label: 'إدارة السوق',
-          icon: Icons.local_mall_rounded,
-          builder: (_) => OperationsServicesScreen(
-            api: widget.api,
-            user: u,
-            serviceKey: 'market_management',
-          ),
+          label: 'سوق اطلبها',
+          icon: Icons.storefront_rounded,
+          builder: (_) => MarketAdminScreen(api: widget.api, user: u),
         ),
       if (u.canViewSupport)
         _NavItem(

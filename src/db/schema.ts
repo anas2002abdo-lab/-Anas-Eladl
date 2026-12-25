@@ -2234,3 +2234,83 @@ export const providerSupportMessages = pgTable('provider_support_messages', {
   is_read_by_provider: integer('is_read_by_provider').notNull().default(0),
   created_at: text('created_at').notNull().default(''),
 });
+
+// سوق اطلبها (2026-12-25): new tables only — no new columns on existing
+// tables (Cloud SQL user has no DDL privilege, 42501 took the platform down
+// 2026-12-22). These are registered as OPTIONAL in cloudSqlPersistence: if
+// CREATE TABLE is refused in PostgreSQL, sync/hydration/backfill skip them
+// with a warning instead of failing mutations. Listing extras (multiple
+// images, approval/expiry/sold timestamps, rejection reason) live in
+// market_listing_extras keyed by listing_id for the same reason.
+export const marketListingExtras = pgTable('market_listing_extras', {
+  listing_id: text('listing_id').primaryKey(),
+  images_json: text('images_json').notNull().default('[]'),
+  approved_at: text('approved_at'),
+  expires_at: text('expires_at'),
+  sold_at: text('sold_at'),
+  rejection_reason: text('rejection_reason'),
+  status_changed_at: text('status_changed_at'),
+  updated_at: text('updated_at').notNull().default(''),
+});
+
+export const marketSettings = pgTable('market_settings', {
+  id: text('id').primaryKey(),
+  display_days: integer('display_days').notNull().default(14),
+  purge_after_days: integer('purge_after_days').notNull().default(7),
+  updated_by: text('updated_by').notNull().default(''),
+  updated_at: text('updated_at').notNull().default(''),
+});
+
+export const marketLikes = pgTable('market_likes', {
+  id: text('id').primaryKey(),
+  listing_id: text('listing_id').notNull(),
+  customer_id: text('customer_id').notNull(),
+  created_at: text('created_at').notNull().default(''),
+});
+
+export const marketReports = pgTable('market_reports', {
+  id: text('id').primaryKey(),
+  listing_id: text('listing_id').notNull(),
+  reporter_id: text('reporter_id').notNull(),
+  reporter_name: text('reporter_name').notNull().default(''),
+  reason: text('reason').notNull().default(''),
+  status: text('status').notNull().default('open'),
+  resolved_by: text('resolved_by').notNull().default(''),
+  resolved_at: text('resolved_at'),
+  created_at: text('created_at').notNull().default(''),
+});
+
+export const marketChats = pgTable('market_chats', {
+  id: text('id').primaryKey(),
+  listing_id: text('listing_id').notNull(),
+  buyer_id: text('buyer_id').notNull(),
+  buyer_name: text('buyer_name').notNull().default(''),
+  seller_id: text('seller_id').notNull(),
+  seller_name: text('seller_name').notNull().default(''),
+  created_at: text('created_at').notNull().default(''),
+  updated_at: text('updated_at').notNull().default(''),
+});
+
+export const marketChatMessages = pgTable('market_chat_messages', {
+  id: text('id').primaryKey(),
+  chat_id: text('chat_id').notNull(),
+  sender_id: text('sender_id').notNull(),
+  sender_name: text('sender_name').notNull().default(''),
+  sender_role: text('sender_role').notNull().default('buyer'),
+  body: text('body').notNull().default(''),
+  is_read: integer('is_read').notNull().default(0),
+  created_at: text('created_at').notNull().default(''),
+});
+
+export const marketSupportMessages = pgTable('market_support_messages', {
+  id: text('id').primaryKey(),
+  customer_id: text('customer_id').notNull(),
+  customer_name: text('customer_name').notNull().default(''),
+  sender_role: text('sender_role').notNull().default('customer'),
+  sender_id: text('sender_id').notNull().default(''),
+  sender_name: text('sender_name').notNull().default(''),
+  body: text('body').notNull().default(''),
+  is_read_by_admin: integer('is_read_by_admin').notNull().default(0),
+  is_read_by_customer: integer('is_read_by_customer').notNull().default(0),
+  created_at: text('created_at').notNull().default(''),
+});
