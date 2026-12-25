@@ -464,21 +464,15 @@ export const OtlobhaStorefrontHome: React.FC<Props> = ({
   const [activeSlideIdx, setActiveSlideIdx] = useState(0);
   const [floatingOffset, setFloatingOffset] = useState(82);
   const [isSearchPinned, setIsSearchPinned] = useState(false);
-  const [isCategoriesPinned, setIsCategoriesPinned] = useState(false);
-  // Measured box of the categories block (sibha + main-category rows +
-  // subcategory rows). When pinned, the block becomes a fixed layer under
-  // the search bar and its in-flow wrapper keeps this exact height, so the
-  // rows can never scroll away with the products and the page never jumps
-  // (أنس 2026-12-25: «لسه بتنزل مع ال scroll»).
-  const [categoriesBox, setCategoriesBox] = useState<{
-    left: number;
-    width: number;
-    height: number;
-    pinTop: number;
-  } | null>(null);
   const heroSectionRef = useRef<HTMLElement | null>(null);
+  // Zero-height marker at the categories block's natural slot, used only
+  // to glide back to the start of a newly chosen category. The pinning
+  // itself is native CSS sticky on the block below (see its className):
+  // no scroll handler, no measured box, no state toggle that can miss
+  // on the phone and let the strip under the sibha move with the scroll
+  // (أنس 2026-12-25: «الشريط اللي تحت السبحة عايز يفضل ثابت فوق مش
+  // عايزه يتحرك معايا وانا نازل»).
   const categoriesSentinelRef = useRef<HTMLDivElement | null>(null);
-  const categoriesStickyRef = useRef<HTMLDivElement | null>(null);
   const initialHeroTopRef = useRef<number | null>(null);
   const { text: searchPlaceholder, isAnimating: isSearchPlaceholderAnimating } = useTypewriterPlaceholder({
     active: true,
@@ -530,30 +524,6 @@ export const OtlobhaStorefrontHome: React.FC<Props> = ({
       const nextOffset = Math.max(0, restOffset - scrolled);
       setFloatingOffset(nextOffset);
       setIsSearchPinned(nextOffset <= 0);
-
-      // Pin the whole categories block (sibha + main-category rows +
-      // subcategory rows) as a fixed layer under the search bar once its
-      // in-flow slot reaches the pin line. Fixed, not sticky: sticky alone
-      // let the rows scroll away on أنس's phone (2026-12-25).
-      const sentinelEl = categoriesSentinelRef.current;
-      const stickyEl = categoriesStickyRef.current;
-      if (sentinelEl && stickyEl) {
-        const pinTop = window.innerWidth >= 640 ? 72 : 62;
-        const slotRect = sentinelEl.getBoundingClientRect();
-        const blockHeight = stickyEl.getBoundingClientRect().height;
-        setCategoriesBox((prev) =>
-          prev &&
-          Math.abs(prev.left - slotRect.left) < 0.5 &&
-          Math.abs(prev.width - slotRect.width) < 0.5 &&
-          Math.abs(prev.height - blockHeight) < 0.5 &&
-          prev.pinTop === pinTop
-            ? prev
-            : { left: slotRect.left, width: slotRect.width, height: blockHeight, pinTop }
-        );
-        setIsCategoriesPinned(slotRect.top <= pinTop);
-      } else {
-        setIsCategoriesPinned(false);
-      }
     };
 
     updateFloatingPosition();
@@ -563,21 +533,6 @@ export const OtlobhaStorefrontHome: React.FC<Props> = ({
       window.removeEventListener('scroll', updateFloatingPosition, true);
       window.removeEventListener('resize', updateFloatingPosition);
     };
-  }, []);
-
-  // Rows appearing/disappearing while pinned change the block height:
-  // keep the reserved slot height in sync so products never jump under it.
-  useEffect(() => {
-    const stickyEl = categoriesStickyRef.current;
-    if (!stickyEl || typeof ResizeObserver === 'undefined') return;
-    const ro = new ResizeObserver(() => {
-      const h = stickyEl.getBoundingClientRect().height;
-      setCategoriesBox((prev) =>
-        prev && Math.abs(prev.height - h) >= 0.5 ? { ...prev, height: h } : prev
-      );
-    });
-    ro.observe(stickyEl);
-    return () => ro.disconnect();
   }, []);
 
   const hasScopedFilter = Boolean(
@@ -590,7 +545,7 @@ export const OtlobhaStorefrontHome: React.FC<Props> = ({
   // (أنس 2026-12-25).
   const glideToCategoriesStart = () => {
     const slotEl = categoriesSentinelRef.current;
-    if (!slotEl || !isCategoriesPinned) return;
+    if (!slotEl) return;
     const pinTop = window.innerWidth >= 640 ? 72 : 62;
     const target = window.scrollY + slotEl.getBoundingClientRect().top - pinTop;
     if (window.scrollY > target + 40) {
@@ -1107,36 +1062,21 @@ export const OtlobhaStorefrontHome: React.FC<Props> = ({
         </div>
       </div>
 
-      {/* السبحة وأقسام القسم الرئيسي (آيس كريم وأطعمة معلبة والأجبان...)
-          والأقسام الفرعية تحتها (أسماك معلبة وتونة...) في طبقة واحدة:
-          أول ما توصل تحت البحث تثبت fixed فوق وما تنزلش مع السكرول
-          أبدًا، والمنتجات بس اللي تتحرك تحتها. المكان المحجوز تحتها
-          بيحتفظ بنفس ارتفاعها عشان الصفحة ما تنطش (أنس 2026-12-25). */}
+      {/* السبحة والشريط اللي تحتها (أقسام القسم الرئيسي: آيس كريم
+          وأطعمة معلبة والأجبان... وتحتها أسماك معلبة وتونة...) في كتلة
+          واحدة لاصقة أصلية (sticky) تحت البحث: تفضل ثابتة فوق وما
+          تتحركش مع العميل وهو نازل أبدًا، والمنتجات بس اللي تتحرك
+          تحتها. الكتلة بنت جذر الرئيسية مباشرة عشان مدى لصقها يغطي
+          المنتجات كلها (أنس 2026-12-25). */}
+      {/* علامة مكان الكتلة الطبيعي (ارتفاع صفر) للرجوع السلس لبداية
+          القسم، مش حاوية للكتلة: الحاوية القصيرة كانت بتقيد التثبيت. */}
+      <div ref={categoriesSentinelRef} aria-hidden="true" className="h-0 mt-3 sm:!mt-2" />
       <div
-        ref={categoriesSentinelRef}
-        className="relative mt-3 sm:!mt-2"
-        style={
-          isCategoriesPinned && categoriesBox
-            ? { height: categoriesBox.height }
-            : undefined
-        }
-      >
-      <div
-        ref={categoriesStickyRef}
         role="region"
         aria-label="الأقسام الرئيسية والفرعية"
-        className={`px-0 py-0 bg-transparent ${zonePickerOpen ? 'z-10' : 'z-30'} ${
-          isCategoriesPinned && categoriesBox ? 'fixed' : 'relative'
+        className={`sticky top-[62px] sm:top-[72px] px-0 py-0 bg-transparent ${
+          zonePickerOpen ? 'z-10' : 'z-30'
         }`}
-        style={
-          isCategoriesPinned && categoriesBox
-            ? {
-                top: categoriesBox.pinTop,
-                left: categoriesBox.left,
-                width: categoriesBox.width,
-              }
-            : undefined
-        }
       >
         <div className="h-[80px]">
         <CategoriesSibhaStrip
@@ -1257,7 +1197,6 @@ export const OtlobhaStorefrontHome: React.FC<Props> = ({
         )}
         </div>
       )}
-      </div>
       </div>
 
       {/* 4. PRODUCTS GRID: 2 EQUAL COLUMNS WITH EXACT 16px GAP (gap-4) & LARGE CRISP IMAGES */}
