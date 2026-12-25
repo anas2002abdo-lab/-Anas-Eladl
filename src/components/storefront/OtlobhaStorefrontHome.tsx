@@ -1140,7 +1140,7 @@ export const OtlobhaStorefrontHome: React.FC<Props> = ({
 
         {/* Row 2: Compact Linked Categories Strip (shown when a Main Category is selected and has linked categories) */}
         {selectedMainCategoryId && linkedHierarchy.level1Nodes.length > 0 && (
-          <div className="mt-1.5 pt-1.5 border-t border-slate-200/70 flex items-center gap-1.5 overflow-x-auto no-scrollbar snap-x">
+          <div className="mt-1 flex items-center gap-1.5 overflow-x-auto no-scrollbar snap-x">
             <button
               type="button"
               onClick={() => onSelectCategory('')}
