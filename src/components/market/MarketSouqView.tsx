@@ -24,6 +24,7 @@ import {
   Smartphone,
   Sofa,
   Trash2,
+  User,
   X,
 } from 'lucide-react';
 import {
@@ -76,7 +77,8 @@ export const MarketSouqView: React.FC<Props> = ({ onNotify, requireAccount, defa
   const [editing, setEditing] = useState<MarketListing | null>(null);
   const [chatTarget, setChatTarget] = useState<{ chatId: string; title: string; subtitle: string } | null>(null);
   const [supportOpen, setSupportOpen] = useState(false);
-  const [viewer, setViewer] = useState<{ images: string[]; title: string } | null>(null);
+  const [viewer, setViewer] = useState<{ images: string[]; title: string; index?: number } | null>(null);
+  const [detail, setDetail] = useState<MarketListing | null>(null);
   const [reportTarget, setReportTarget] = useState<MarketListing | null>(null);
   const debounceRef = useRef<number | undefined>(undefined);
 
@@ -119,15 +121,20 @@ export const MarketSouqView: React.FC<Props> = ({ onNotify, requireAccount, defa
         x.id === m.id ? { ...x, liked_by_me: !wasLiked, likes_count: wasCount + (wasLiked ? -1 : 1) } : x
       )
     );
+    setDetail((d) =>
+      d && d.id === m.id ? { ...d, liked_by_me: !wasLiked, likes_count: wasCount + (wasLiked ? -1 : 1) } : d
+    );
     try {
       const res = await marketApi.like(m.id);
       setListings((prev) =>
         prev.map((x) => (x.id === m.id ? { ...x, liked_by_me: res.liked, likes_count: res.likes_count } : x))
       );
+      setDetail((d) => (d && d.id === m.id ? { ...d, liked_by_me: res.liked, likes_count: res.likes_count } : d));
     } catch (e) {
       setListings((prev) =>
         prev.map((x) => (x.id === m.id ? { ...x, liked_by_me: wasLiked, likes_count: wasCount } : x))
       );
+      setDetail((d) => (d && d.id === m.id ? { ...d, liked_by_me: wasLiked, likes_count: wasCount } : d));
       onNotify((e as Error).message);
     }
   };
@@ -261,7 +268,7 @@ export const MarketSouqView: React.FC<Props> = ({ onNotify, requireAccount, defa
                     if (requireAccount('للإبلاغ عن إعلان')) return;
                     setReportTarget(m);
                   }}
-                  onImages={() => setViewer({ images: listingImages(m), title: m.title })}
+                  onOpen={() => setDetail(m)}
                 />
               ))}
             </div>
@@ -278,7 +285,7 @@ export const MarketSouqView: React.FC<Props> = ({ onNotify, requireAccount, defa
             setPostOpen(true);
           }}
           onSupport={() => setSupportOpen(true)}
-          onImages={(m) => setViewer({ images: listingImages(m), title: m.title })}
+          onImages={(m) => setDetail(m)}
           reloadFeed={() => void loadFeed()}
         />
       )}
@@ -354,8 +361,23 @@ export const MarketSouqView: React.FC<Props> = ({ onNotify, requireAccount, defa
         />
       )}
 
+      {detail && (
+        <ListingDetail
+          listing={detail}
+          onClose={() => setDetail(null)}
+          onLike={() => void toggleLike(detail)}
+          onChat={() => void openChat(detail)}
+          onShare={() => void share(detail)}
+          onReport={() => {
+            if (requireAccount('للإبلاغ عن إعلان')) return;
+            setReportTarget(detail);
+          }}
+          onZoom={(index) => setViewer({ images: listingImages(detail), title: detail.title, index })}
+        />
+      )}
+
       {viewer && viewer.images.length > 0 && (
-        <ImageViewer images={viewer.images} title={viewer.title} onClose={() => setViewer(null)} />
+        <ImageViewer images={viewer.images} title={viewer.title} initialIndex={viewer.index || 0} onClose={() => setViewer(null)} />
       )}
 
       {reportTarget && (
@@ -375,14 +397,14 @@ const ListingCard: React.FC<{
   onChat: () => void;
   onShare: () => void;
   onReport: () => void;
-  onImages: () => void;
-}> = ({ listing: m, onLike, onChat, onShare, onReport, onImages }) => {
+  onOpen: () => void;
+}> = ({ listing: m, onLike, onChat, onShare, onReport, onOpen }) => {
   const images = listingImages(m);
   return (
     <article className="bg-white border border-orange-100 rounded-3xl overflow-hidden shadow-sm">
       <div className="relative">
         {images.length ? (
-          <button type="button" onClick={onImages} className="block w-full cursor-zoom-in">
+          <button type="button" onClick={onOpen} className="block w-full cursor-pointer" aria-label="فتح صفحة المنتج">
             <img src={images[0]} alt={m.title} referrerPolicy="no-referrer" className="w-full h-56 object-cover" />
           </button>
         ) : (
@@ -407,7 +429,9 @@ const ListingCard: React.FC<{
 
       <div className="px-4 pt-3 pb-1 flex items-start justify-between gap-3">
         <div className="min-w-0">
-          <h4 className="text-base font-black text-slate-900">{m.title}</h4>
+          <button type="button" onClick={onOpen} className="text-start">
+            <h4 className="text-base font-black text-slate-900">{m.title}</h4>
+          </button>
           <p className="text-xs text-slate-500 flex items-center gap-1 mt-1">
             <MapPin className="w-3.5 h-3.5 text-slate-400" />
             {m.zone_name} · {m.category_ar}
@@ -1184,12 +1208,293 @@ const ChatOverlay: React.FC<{
   );
 };
 
-const ImageViewer: React.FC<{ images: string[]; title: string; onClose: () => void }> = ({
+/**
+ * صفحة المنتج لوحده — زي الصورة المعتمدة بالظبط:
+ * صورة كبيرة بعدّاد وأسهم ونقط ومصغرات، تتقلب وتتكبر بصابعين،
+ * عنوان وسعر وحالة ومكان ووصف، وشريط تحت: محادثة + مشاركة + لايك.
+ * مفيش رقم ولا اتصال ولا واتساب.
+ */
+const ListingDetail: React.FC<{
+  listing: MarketListing;
+  onClose: () => void;
+  onLike: () => void;
+  onChat: () => void;
+  onShare: () => void;
+  onReport: () => void;
+  onZoom: (index: number) => void;
+}> = ({ listing: m, onClose, onLike, onChat, onShare, onReport, onZoom }) => {
+  const images = listingImages(m);
+  const [index, setIndex] = useState(0);
+  const [scale, setScale] = useState(1);
+  const touchRef = useRef<{ x: number; dist: number; moved: boolean } | null>(null);
+
+  const go = (dir: number) => {
+    if (!images.length) return;
+    setScale(1);
+    setIndex((i) => (i + dir + images.length) % images.length);
+  };
+
+  const specs: { label: string; value: string; icon: React.ReactNode }[] = [
+    { label: 'البائع', value: m.seller_name || 'مستخدم اطلبها', icon: <User className="w-4 h-4" /> },
+    { label: 'القسم', value: m.category_ar || 'أخرى', icon: <LayoutGrid className="w-4 h-4" /> },
+    { label: 'الحالة', value: conditionLabel(m.condition), icon: <ShieldCheck className="w-4 h-4" /> },
+    { label: 'المكان', value: m.zone_name || 'المنزلة', icon: <MapPin className="w-4 h-4" /> },
+  ];
+
+  return (
+    <div className="fixed inset-0 z-40 bg-[#FFFBF7] overflow-y-auto" role="dialog" aria-modal="true" aria-label="صفحة المنتج">
+      <div className="max-w-2xl mx-auto pb-28">
+        {/* الصورة الكبيرة */}
+        <div
+          className="relative bg-orange-50 overflow-hidden touch-none select-none"
+          onWheel={(e) => setScale((s) => Math.min(5, Math.max(1, s - Math.sign(e.deltaY) * 0.25)))}
+          onDoubleClick={() => setScale((s) => (s > 1 ? 1 : 2.5))}
+          onTouchStart={(e) => {
+            if (e.touches.length === 2) {
+              const [a, b] = [e.touches[0], e.touches[1]];
+              touchRef.current = { x: 0, dist: Math.hypot(a.clientX - b.clientX, a.clientY - b.clientY), moved: true };
+            } else {
+              touchRef.current = { x: e.touches[0].clientX, dist: 0, moved: false };
+            }
+          }}
+          onTouchMove={(e) => {
+            const t = touchRef.current;
+            if (!t) return;
+            if (e.touches.length === 2 && t.dist > 0) {
+              const [a, b] = [e.touches[0], e.touches[1]];
+              const dist = Math.hypot(a.clientX - b.clientX, a.clientY - b.clientY);
+              setScale((s) => Math.min(5, Math.max(1, s * (dist / t.dist))));
+              touchRef.current = { x: 0, dist, moved: true };
+            } else if (Math.abs(e.touches[0].clientX - t.x) > 12) {
+              t.moved = true;
+            }
+          }}
+          onTouchEnd={(e) => {
+            const t = touchRef.current;
+            touchRef.current = null;
+            if (!t || scale > 1 || images.length < 2) return;
+            const dx = e.changedTouches[0].clientX - t.x;
+            if (Math.abs(dx) > 50) go(dx > 0 ? -1 : 1);
+          }}
+        >
+          {images.length ? (
+            <img
+              src={images[index]}
+              alt={m.title}
+              referrerPolicy="no-referrer"
+              draggable={false}
+              onClick={() => {
+                if (scale <= 1) onZoom(index);
+              }}
+              className="w-full h-[52vh] min-h-[320px] object-cover cursor-zoom-in transition-transform duration-150"
+              style={{ transform: `scale(${scale})` }}
+            />
+          ) : (
+            <div className="w-full h-[40vh] min-h-[260px] flex items-center justify-center text-orange-300">
+              <ImagePlus className="w-14 h-14" />
+            </div>
+          )}
+
+          <button
+            type="button"
+            onClick={onClose}
+            aria-label="رجوع للسوق"
+            className="absolute top-4 start-4 p-2.5 rounded-full bg-black/55 text-white shadow"
+          >
+            <X className="w-6 h-6" />
+          </button>
+          <button
+            type="button"
+            onClick={onShare}
+            aria-label="مشاركة"
+            className="absolute top-4 end-4 p-2.5 rounded-full bg-black/55 text-white shadow"
+          >
+            <Share2 className="w-6 h-6" />
+          </button>
+          {images.length > 0 && (
+            <span className="absolute top-4 left-1/2 -translate-x-1/2 bg-black/60 text-white text-sm font-extrabold px-4 py-1.5 rounded-full tabular-nums">
+              {index + 1} من {images.length}
+            </span>
+          )}
+          <span className="absolute top-[4.5rem] end-4 flex items-center gap-1.5 bg-white/95 text-teal-700 text-xs font-extrabold px-3 py-1.5 rounded-full shadow">
+            <span className="w-2 h-2 rounded-full bg-emerald-500" />
+            {conditionLabel(m.condition)}
+          </span>
+
+          {images.length > 1 && (
+            <>
+              <button
+                type="button"
+                onClick={() => go(-1)}
+                aria-label="الصورة اللي قبلها"
+                className="absolute start-3 top-1/2 -translate-y-1/2 p-2.5 rounded-full bg-black/45 text-white"
+              >
+                <ChevronRight className="w-6 h-6" />
+              </button>
+              <button
+                type="button"
+                onClick={() => go(1)}
+                aria-label="الصورة اللي بعدها"
+                className="absolute end-3 top-1/2 -translate-y-1/2 p-2.5 rounded-full bg-black/45 text-white"
+              >
+                <ChevronLeft className="w-6 h-6" />
+              </button>
+              <div className="absolute bottom-4 left-1/2 -translate-x-1/2 flex items-center gap-1.5">
+                {images.map((_, i) => (
+                  <span
+                    key={i}
+                    className={`rounded-full transition-all ${i === index ? 'w-7 h-2 bg-white' : 'w-2 h-2 bg-white/60'}`}
+                  />
+                ))}
+              </div>
+            </>
+          )}
+          <span className="absolute bottom-4 end-4 bg-black/55 text-white text-[11px] font-bold px-3 py-1.5 rounded-full">
+            اسحب أو كبّر بصوابعك
+          </span>
+        </div>
+
+        {/* المصغرات */}
+        {images.length > 1 && (
+          <div className="flex gap-2.5 px-4 pt-3 overflow-x-auto pb-1">
+            {images.map((src, i) => (
+              <button
+                key={i}
+                type="button"
+                onClick={() => {
+                  setIndex(i);
+                  setScale(1);
+                }}
+                className={`shrink-0 rounded-2xl overflow-hidden border-[3px] ${
+                  i === index ? 'border-orange-500' : 'border-transparent'
+                }`}
+                aria-label={`صورة ${i + 1}`}
+              >
+                <img src={src} alt="" referrerPolicy="no-referrer" className="w-20 h-20 object-cover" />
+              </button>
+            ))}
+          </div>
+        )}
+
+        {/* العنوان والسعر */}
+        <div className="px-5 pt-4">
+          <div className="flex items-start justify-between gap-3">
+            <h3 className="text-[22px] leading-snug font-black text-slate-900">{m.title}</h3>
+            <button
+              type="button"
+              onClick={onLike}
+              aria-label="لايك"
+              className="shrink-0 p-2.5 rounded-full bg-white border border-orange-100 shadow-sm"
+            >
+              <Heart className={`w-5 h-5 ${m.liked_by_me ? 'fill-red-600 text-red-600' : 'text-slate-500'}`} />
+            </button>
+          </div>
+
+          <div className="flex items-end justify-between gap-3 mt-2">
+            <div>
+              <div className="text-[28px] leading-none font-black text-orange-600 tabular-nums">
+                {priceText(m.price)} ج.م
+              </div>
+              <div className={`text-xs font-extrabold mt-1.5 ${m.is_negotiable ? 'text-teal-600' : 'text-slate-500'}`}>
+                {m.is_negotiable ? 'قابل للتفاوض' : 'نهائي'}
+              </div>
+            </div>
+            <span className="flex items-center gap-1.5 bg-slate-100 text-slate-600 text-xs font-bold px-3 py-1.5 rounded-full">
+              <Clock className="w-3.5 h-3.5" />
+              {relativeTimeAr(m.approved_at || m.created_at)}
+            </span>
+          </div>
+
+          <div className="flex flex-wrap gap-2 mt-4">
+            <span className="flex items-center gap-1.5 bg-emerald-50 text-teal-700 text-xs font-extrabold px-3 py-2 rounded-xl">
+              <ShieldCheck className="w-4 h-4" />
+              {conditionLabel(m.condition)}
+            </span>
+            <span className="flex items-center gap-1.5 bg-orange-50 text-orange-700 text-xs font-extrabold px-3 py-2 rounded-xl">
+              <MapPin className="w-4 h-4" />
+              {m.zone_name || 'المنزلة'}
+            </span>
+            <span className="flex items-center gap-1.5 bg-slate-100 text-slate-700 text-xs font-extrabold px-3 py-2 rounded-xl">
+              <LayoutGrid className="w-4 h-4" />
+              {m.category_ar || 'أخرى'}
+            </span>
+          </div>
+
+          <div className="border-t border-orange-100 mt-5 pt-4">
+            <div className="flex items-center justify-between">
+              <h4 className="text-lg font-black text-slate-900">وصف الإعلان</h4>
+              <button
+                type="button"
+                onClick={onReport}
+                title="بلاغ عن الإعلان"
+                className="flex items-center gap-1 text-xs font-bold text-slate-400 hover:text-red-600 px-2 py-1.5 rounded-full"
+              >
+                <Flag className="w-4 h-4" />
+                بلاغ
+              </button>
+            </div>
+            <p className="text-[15px] text-slate-700 leading-loose mt-2 whitespace-pre-line">
+              {m.description?.trim() || 'البائع ما كتبش وصف للإعلان ده.'}
+            </p>
+          </div>
+
+          <div className="grid grid-cols-2 sm:grid-cols-4 gap-2.5 mt-5">
+            {specs.map((s) => (
+              <div key={s.label} className="bg-slate-100/80 rounded-2xl px-3.5 py-3">
+                <div className="flex items-center gap-1.5 text-slate-600 text-xs font-extrabold">
+                  {s.icon}
+                  {s.label}
+                </div>
+                <div className="text-slate-800 text-sm font-bold mt-1.5 truncate">{s.value}</div>
+              </div>
+            ))}
+          </div>
+        </div>
+      </div>
+
+      {/* شريط تحت: محادثة + مشاركة + لايك */}
+      <div className="fixed bottom-0 inset-x-0 z-40 bg-white/95 backdrop-blur border-t border-orange-100">
+        <div className="max-w-2xl mx-auto flex items-stretch gap-2.5 px-4 py-3 pb-[max(0.75rem,env(safe-area-inset-bottom))]">
+          <button
+            type="button"
+            onClick={onChat}
+            className={`flex-1 flex items-center justify-center gap-2 rounded-2xl text-white text-lg font-black py-3.5 shadow-lg shadow-orange-500/25 ${GRADIENT}`}
+          >
+            <MessageCircle className="w-6 h-6" />
+            محادثة
+          </button>
+          <button
+            type="button"
+            onClick={onShare}
+            className="flex flex-col items-center justify-center gap-0.5 px-5 rounded-2xl bg-white border border-orange-200 text-rose-800 text-xs font-extrabold"
+          >
+            <Share2 className="w-5 h-5" />
+            مشاركة
+          </button>
+          <button
+            type="button"
+            onClick={onLike}
+            aria-label="لايك"
+            className={`flex flex-col items-center justify-center gap-0.5 px-5 rounded-2xl bg-white border text-xs font-extrabold tabular-nums ${
+              m.liked_by_me ? 'border-red-200 text-red-600' : 'border-orange-200 text-slate-600'
+            }`}
+          >
+            <Heart className={`w-5 h-5 ${m.liked_by_me ? 'fill-red-600 text-red-600' : ''}`} />
+            {m.likes_count || 0}
+          </button>
+        </div>
+      </div>
+    </div>
+  );
+};
+
+const ImageViewer: React.FC<{ images: string[]; title: string; initialIndex?: number; onClose: () => void }> = ({
   images,
   title,
+  initialIndex = 0,
   onClose,
 }) => {
-  const [index, setIndex] = useState(0);
+  const [index, setIndex] = useState(initialIndex);
   const [scale, setScale] = useState(1);
   const touchRef = useRef<{ x: number; dist: number } | null>(null);
 
