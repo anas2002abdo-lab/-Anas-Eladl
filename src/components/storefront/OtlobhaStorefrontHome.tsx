@@ -1,4 +1,4 @@
-import React, { useCallback, useEffect, useMemo, useRef, useState } from 'react';
+import React, { useEffect, useMemo, useRef, useState } from 'react';
 import {
   Apple,
   Bell,
@@ -59,241 +59,6 @@ const MAIN_CAT_ICONS: Record<string, React.ComponentType<{ className?: string }>
   general: LayoutGrid,
 };
 
-
-/* «حبات السبحة» المستقيمة لشريط الأقسام اللي تحت الشريط الرفيع:
-   الحبات على خط مستقيم واحد من غير قوس ولا فوق وتحت، «الكل» في
-   المنتصف أكبر وبارزة، وكل ما بعدنا على الجانبين الحبات بتصغر،
-   والسحب يلفّ الحبات والمختارة تثبت في المنتصف.
-   الفلاتر رمز ثابت في الجانب الأيمن بره السبحة. */
-const CAT_SIBHA_ITEM_W = 68;
-const CategoriesSibhaStrip: React.FC<{
-  mainCategories: PlatformMainCategory[];
-  selectedMainCategoryId: string;
-  hasScopedFilter: boolean;
-  onSelectMainCategory: (id: string) => void;
-  onClearAllFilters: () => void;
-  onOpenFilters: () => void;
-  canAdminManageMainCategories?: boolean;
-  onOpenManageMainCategories?: () => void;
-}> = ({
-  mainCategories,
-  selectedMainCategoryId,
-  hasScopedFilter,
-  onSelectMainCategory,
-  onClearAllFilters,
-  onOpenFilters,
-  canAdminManageMainCategories = false,
-  onOpenManageMainCategories,
-}) => {
-  const scrollRef = useRef<HTMLDivElement | null>(null);
-  const [centerFloat, setCenterFloat] = useState(0);
-  const programmaticUntilRef = useRef(0);
-  const settleTimerRef = useRef<number | null>(null);
-  const syncedKeyRef = useRef('');
-
-  type Bead = {
-    id: string;
-    name: string;
-    image: string;
-    iconKey: string;
-    accent: string;
-    kind: 'all' | 'category' | 'manage';
-  };
-  // Logical order: «الكل» first, then the main categories (supermarket,
-  // restaurants, ...), then «إدارة الأقسام» for admins. Reversed inside an
-  // LTR scroller so the first bead sits at the right like the design.
-  const beads = useMemo<Bead[]>(
-    () =>
-      [
-        { id: '', name: 'الكل', image: '', iconKey: 'general', accent: '#A92224', kind: 'all' as const },
-        ...mainCategories.map((mc) => ({
-          id: mc.id,
-          name: mc.name_ar,
-          image: mc.image_url || '',
-          iconKey: mc.icon_key || 'general',
-          accent: mc.accent_color || '#A92224',
-          kind: 'category' as const,
-        })),
-        ...(canAdminManageMainCategories && onOpenManageMainCategories
-          ? [{ id: '__manage__', name: 'إدارة الأقسام', image: '', iconKey: 'general', accent: '#0F172A', kind: 'manage' as const }]
-          : []),
-      ].reverse(),
-    [mainCategories, canAdminManageMainCategories, onOpenManageMainCategories]
-  );
-  const selectedIndex = Math.max(
-    0,
-    beads.findIndex((b) => b.kind !== 'manage' && b.id === selectedMainCategoryId)
-  );
-
-  const scrollToIndex = useCallback((idx: number, smooth: boolean) => {
-    const el = scrollRef.current;
-    if (!el) return;
-    programmaticUntilRef.current = Date.now() + (smooth ? 650 : 120);
-    el.scrollTo({ left: idx * CAT_SIBHA_ITEM_W, behavior: smooth ? 'smooth' : 'auto' });
-    setCenterFloat(idx);
-  }, []);
-
-  // «الكل» starts in the center; re-center when the bead list arrives.
-  useEffect(() => {
-    const key = beads.map((b) => b.id || 'all').join('|');
-    if (beads.length > 1 && syncedKeyRef.current !== key) {
-      syncedKeyRef.current = key;
-      requestAnimationFrame(() => scrollToIndex(selectedIndex, false));
-    }
-    // eslint-disable-next-line react-hooks/exhaustive-deps
-  }, [beads]);
-
-  const applyBead = (bead: Bead, idx: number) => {
-    if (bead.kind === 'manage') {
-      onOpenManageMainCategories?.();
-      scrollToIndex(selectedIndex, true);
-      return;
-    }
-    if (bead.kind === 'all') {
-      if (hasScopedFilter) onClearAllFilters();
-      onSelectMainCategory('');
-    } else {
-      onSelectMainCategory(bead.id === selectedMainCategoryId ? '' : bead.id);
-      if (bead.id === selectedMainCategoryId) {
-        const allIdx = beads.findIndex((b) => b.kind === 'all');
-        scrollToIndex(allIdx, true);
-        return;
-      }
-    }
-    scrollToIndex(idx, true);
-  };
-
-  const handleScroll = () => {
-    const el = scrollRef.current;
-    if (!el) return;
-    const idxFloat = el.scrollLeft / CAT_SIBHA_ITEM_W;
-    setCenterFloat(idxFloat);
-    if (Date.now() < programmaticUntilRef.current) return;
-    if (settleTimerRef.current) window.clearTimeout(settleTimerRef.current);
-    settleTimerRef.current = window.setTimeout(() => {
-      if (Date.now() < programmaticUntilRef.current) return;
-      const nearest = Math.min(beads.length - 1, Math.max(0, Math.round(idxFloat)));
-      const bead = beads[nearest];
-      if (!bead) return;
-      if (bead.kind === 'manage') {
-        onOpenManageMainCategories?.();
-        scrollToIndex(selectedIndex, true);
-        return;
-      }
-      if (bead.id !== selectedMainCategoryId) {
-        if (bead.kind === 'all') {
-          if (hasScopedFilter) onClearAllFilters();
-          onSelectMainCategory('');
-        } else {
-          onSelectMainCategory(bead.id);
-        }
-      }
-      scrollToIndex(nearest, true);
-    }, 140);
-  };
-
-  return (
-    <div className="relative">
-      {/* Filters: icon only, fixed at the right side outside the beads */}
-      <button
-        type="button"
-        onClick={onOpenFilters}
-        aria-label="الفلاتر"
-        className={`absolute right-1 top-1 z-10 w-9 h-9 rounded-full border flex items-center justify-center shadow-[0_8px_18px_rgba(15,23,42,0.22)] cursor-pointer ${
-          hasScopedFilter
-            ? 'bg-[#86191B] border-[#86191B] text-[#F5A623]'
-            : 'bg-white border-slate-200/90 text-slate-800'
-        }`}
-      >
-        <SlidersHorizontal className="w-[15px] h-[15px]" />
-      </button>
-      <div
-        ref={scrollRef}
-        dir="ltr"
-        role="tablist"
-        aria-label="الأقسام الرئيسية"
-        onScroll={handleScroll}
-        className="w-full overflow-x-auto no-scrollbar snap-x snap-mandatory"
-        style={{ paddingInline: `calc(50% - ${CAT_SIBHA_ITEM_W / 2}px)` }}
-      >
-        <div className="flex items-start" style={{ width: 'max-content' }}>
-          {beads.map((bead, idx) => {
-            const dist = Math.abs(idx - centerFloat);
-            const scale = Math.max(0.62, 1 - dist * 0.16);
-            // Straight sibha (أنس: «وخلي السبحة مستقيمة»): every bead on
-            // one straight line — no ∩ arc, nothing moves up or down.
-            const isSelected = bead.kind !== 'manage' && bead.id === selectedMainCategoryId;
-            const Icon = bead.kind === 'manage' ? Settings2 : MAIN_CAT_ICONS[bead.iconKey] || LayoutGrid;
-            const circle = 54;
-            return (
-              <button
-                key={bead.id || 'all'}
-                type="button"
-                role="tab"
-                aria-selected={isSelected}
-                aria-label={bead.name}
-                onClick={() => applyBead(bead, idx)}
-                className="snap-center shrink-0 flex flex-col items-center cursor-pointer bg-transparent border-0 pt-1 pb-0.5"
-                style={{ width: CAT_SIBHA_ITEM_W }}
-              >
-                <span
-                  className="relative block rounded-full"
-                  style={{
-                    width: circle,
-                    height: circle,
-                    transform: `scale(${scale})`,
-                    transformOrigin: 'center',
-                    opacity: Math.max(0.55, 1 - dist * 0.18),
-                    transition: 'transform 90ms linear, opacity 90ms linear',
-                    boxShadow: isSelected
-                      ? '0 14px 30px rgba(169,34,36,0.42), 0 4px 10px rgba(15,23,42,0.18)'
-                      : '0 8px 18px rgba(15,23,42,0.22), 0 2px 6px rgba(15,23,42,0.12)',
-                  }}
-                >
-                  <span
-                    className={`block w-full h-full rounded-full overflow-hidden flex items-center justify-center ${
-                      isSelected ? 'ring-[3px] ring-[#A92224] bg-[#FEF2F2]' : 'ring-1 ring-slate-200 bg-white'
-                    }`}
-                  >
-                    {bead.image ? (
-                      <img
-                        src={bead.image}
-                        alt={bead.name}
-                        loading="lazy"
-                        referrerPolicy="no-referrer"
-                        className="w-full h-full object-cover"
-                        draggable={false}
-                      />
-                    ) : (
-                      <span style={{ color: bead.kind === 'manage' ? '#B45309' : bead.accent }}>
-                        <Icon className="w-6 h-6" />
-                      </span>
-                    )}
-                  </span>
-                </span>
-                <span
-                  dir="rtl"
-                  className={`mt-0.5 max-w-full truncate leading-tight ${
-                    isSelected
-                      ? 'text-[12px] font-black text-[#A92224]'
-                      : 'text-[10.5px] font-extrabold text-slate-700'
-                  }`}
-                  style={{
-                    opacity: Math.max(0.5, 1 - dist * 0.22),
-                    textShadow: '0 1px 6px rgba(255,255,255,0.95), 0 0 2px rgba(255,255,255,0.9)',
-                  }}
-                >
-                  {bead.name}
-                </span>
-              </button>
-            );
-          })}
-        </div>
-      </div>
-    </div>
-  );
-};
-
 interface Props {
   zones: ServiceZone[];
   selectedZoneId: string;
@@ -334,8 +99,6 @@ interface Props {
   onOpenManageMainCategories?: () => void;
   enabledServices?: Record<string, boolean>;
   rewardsHomeTile?: { label: string; subtitle: string } | null;
-  selectedStripSectionId?: string;
-  onSelectStripSection?: (sectionId: string) => boolean;
 }
 
 const FALLBACK_HERO_IMAGES = [
@@ -401,8 +164,6 @@ export const OtlobhaStorefrontHome: React.FC<Props> = ({
   onOpenManageMainCategories,
   enabledServices,
   rewardsHomeTile,
-  selectedStripSectionId,
-  onSelectStripSection,
 }) => {
   const isServiceVisible = (key: string) => enabledServices?.[key] !== false;
   const [zonePickerOpen, setZonePickerOpen] = useState(false);
@@ -410,14 +171,10 @@ export const OtlobhaStorefrontHome: React.FC<Props> = ({
   const [activeSlideIdx, setActiveSlideIdx] = useState(0);
   const [floatingOffset, setFloatingOffset] = useState(82);
   const [isSearchPinned, setIsSearchPinned] = useState(false);
-  // Sibha hides while scrolling down and reappears while scrolling up
-  // (أنس: «السبحة تختفي وانت نازل وتظهر وانت طالع»).
-  const [sibhaVisible, setSibhaVisible] = useState(true);
-  const sibhaRef = useRef<HTMLDivElement | null>(null);
-  const lastScrolledRef = useRef(0);
-  const scrollDownAccumRef = useRef(0);
-  const scrollUpAccumRef = useRef(0);
+  const [isCategoriesPinned, setIsCategoriesPinned] = useState(false);
   const heroSectionRef = useRef<HTMLElement | null>(null);
+  const categoriesSentinelRef = useRef<HTMLDivElement | null>(null);
+  const categoriesStickyRef = useRef<HTMLDivElement | null>(null);
   const initialHeroTopRef = useRef<number | null>(null);
   const { text: searchPlaceholder, isAnimating: isSearchPlaceholderAnimating } = useTypewriterPlaceholder({
     active: true,
@@ -441,14 +198,6 @@ export const OtlobhaStorefrontHome: React.FC<Props> = ({
   useEffect(() => {
     setActiveSlideIdx(0);
   }, [heroSlides.length]);
-
-  useEffect(() => {
-    if (selectedStripSectionId === 'sections') {
-      setSibhaVisible(true);
-      scrollDownAccumRef.current = 0;
-      scrollUpAccumRef.current = 0;
-    }
-  }, [selectedStripSectionId]);
 
   useEffect(() => {
     if (heroSlides.length <= 1) return;
@@ -478,28 +227,13 @@ export const OtlobhaStorefrontHome: React.FC<Props> = ({
       setFloatingOffset(nextOffset);
       setIsSearchPinned(nextOffset <= 0);
 
-      // Hide the pinned sibha while scrolling down, show it scrolling up.
-      // Direction is accumulated so small jitter does not flicker it, and
-      // it only hides once it has reached its sticky spot under the search
-      // bar — before that it simply scrolls with the page.
-      const delta = scrolled - lastScrolledRef.current;
-      lastScrolledRef.current = scrolled;
-      if (delta > 0) {
-        scrollDownAccumRef.current += delta;
-        scrollUpAccumRef.current = 0;
-      } else if (delta < 0) {
-        scrollUpAccumRef.current += -delta;
-        scrollDownAccumRef.current = 0;
-      }
-      const sibhaTop = sibhaRef.current?.getBoundingClientRect().top;
-      const stickyTop = window.innerWidth >= 640 ? 72 : 62;
-      const sibhaPinned = sibhaTop !== undefined && sibhaTop <= stickyTop + 4;
-      if (scrolled <= 10 || !sibhaPinned) {
-        setSibhaVisible(true);
-      } else if (scrollDownAccumRef.current > 24) {
-        setSibhaVisible(false);
-      } else if (scrollUpAccumRef.current > 12) {
-        setSibhaVisible(true);
+      const sentinelEl = categoriesSentinelRef.current;
+      const stickyEl = categoriesStickyRef.current;
+      if (sentinelEl && stickyEl) {
+        const gap = stickyEl.getBoundingClientRect().top - sentinelEl.getBoundingClientRect().top;
+        setIsCategoriesPinned(gap > 14);
+      } else {
+        setIsCategoriesPinned(false);
       }
     };
 
@@ -512,6 +246,11 @@ export const OtlobhaStorefrontHome: React.FC<Props> = ({
     };
   }, []);
 
+  const activeMainCatObj = mainCategories.find((c) => c.id === selectedMainCategoryId);
+  const activeCatObj =
+    linkedCategories.find((c) => c.id === selectedCategoryId) ||
+    categories.find((c) => c.id === selectedCategoryId);
+  const activeMerchantObj = merchants.find((m) => m.id === selectedMerchantId);
   const hasScopedFilter = Boolean(
     selectedMainCategoryId || selectedCategoryId || selectedBrand || selectedMerchantId
   );
@@ -727,173 +466,8 @@ export const OtlobhaStorefrontHome: React.FC<Props> = ({
 
   const visibleOtlobhaServices = otlobhaServices.filter((srv) => isServiceVisible(srv.id));
 
-  // Two-half services strip (website trial): current section on the white
-  // half, next section under the platform-colour half. Dragging slides the
-  // labels across the colour boundary; a clipped white copy of the labels
-  // sits over the coloured half so the words visibly pass under the colour.
-  const stripItems: Array<{
-    id: string;
-    label: string;
-    icon: React.ComponentType<{ className?: string }>;
-  }> = [
-    // «الأقسام» is the opening section of the site: first in the strip and
-    // selected when the site opens, before «افتحها».
-    { id: 'sections', label: 'الأقسام', icon: LayoutGrid },
-    ...(rewardsHomeTile
-      ? [{ id: 'rewards', label: rewardsHomeTile.label, icon: Gift }]
-      : []),
-    ...visibleOtlobhaServices.map((srv) => ({
-      id: srv.id,
-      label: srv.label,
-      icon: srv.icon,
-    })),
-  ];
-  const [uncontrolledStripIndex, setUncontrolledStripIndex] = useState(0);
-  const [stripDragPx, setStripDragPx] = useState(0);
-  const [stripDragging, setStripDragging] = useState(false);
-  const [stripDragBaseIndex, setStripDragBaseIndex] = useState<number | null>(null);
-  const stripRef = useRef<HTMLDivElement | null>(null);
-  const stripDragRef = useRef<{ startX: number; moved: boolean; baseIndex: number } | null>(null);
-  const rejectedStripIndexRef = useRef<number | null>(null);
-  const stripHalfPx = () => (stripRef.current?.clientWidth || 0) / 2;
-  const stripMaxIndex = Math.max(0, stripItems.length - 1);
-  const controlledStripIndex = selectedStripSectionId
-    ? stripItems.findIndex((item) => item.id === selectedStripSectionId)
-    : -1;
-  const clampedStripIndex = Math.min(
-    controlledStripIndex >= 0 ? controlledStripIndex : uncontrolledStripIndex,
-    stripMaxIndex
-  );
-  const visualStripIndex = stripDragBaseIndex ?? clampedStripIndex;
-
-  const handleStripPointerDown = (e: React.PointerEvent<HTMLDivElement>) => {
-    stripDragRef.current = { startX: e.clientX, moved: false, baseIndex: clampedStripIndex };
-    rejectedStripIndexRef.current = null;
-    setStripDragBaseIndex(clampedStripIndex);
-    setStripDragging(true);
-    e.currentTarget.setPointerCapture?.(e.pointerId);
-  };
-  const handleStripPointerMove = (e: React.PointerEvent<HTMLDivElement>) => {
-    const drag = stripDragRef.current;
-    if (!drag) return;
-    const dx = e.clientX - drag.startX;
-    if (Math.abs(dx) > 6) drag.moved = true;
-    const half = stripHalfPx();
-    if (!half) return;
-    const raw = drag.baseIndex * half + dx;
-    const clamped = Math.max(0, Math.min(stripMaxIndex * half, raw));
-    setStripDragPx(clamped - drag.baseIndex * half);
-    // The actual page under the strip follows the nearest section while
-    // dragging, not only after the finger is released.
-    const nearest = Math.max(0, Math.min(stripMaxIndex, Math.round(clamped / half)));
-    if (nearest === clampedStripIndex) {
-      rejectedStripIndexRef.current = null;
-    } else if (rejectedStripIndexRef.current !== nearest) {
-      if (!selectStripIndex(nearest, false)) rejectedStripIndexRef.current = nearest;
-    }
-  };
-  // Choosing anything other than «الأقسام» scrolls the page up by itself so
-  // the search stays and the strip sits right under it, as if the customer
-  // had scrolled there; they can scroll back up themselves.
-  const scrollStripUnderSearch = () => {
-    const el = stripRef.current;
-    if (!el) return;
-    const offset = 64;
-    let node: HTMLElement | null = el.parentElement;
-    while (node) {
-      const style = window.getComputedStyle(node);
-      if ((style.overflowY === 'auto' || style.overflowY === 'scroll') && node.scrollHeight > node.clientHeight) {
-        const top = el.getBoundingClientRect().top - node.getBoundingClientRect().top + node.scrollTop - offset;
-        node.scrollTo({ top: Math.max(0, top), behavior: 'smooth' });
-        return;
-      }
-      node = node.parentElement;
-    }
-    const top = el.getBoundingClientRect().top + window.scrollY - offset;
-    window.scrollTo({ top: Math.max(0, top), behavior: 'smooth' });
-  };
-  const selectStripIndex = (idx: number, scroll = true): boolean => {
-    const item = stripItems[idx];
-    if (!item) return false;
-    if (idx !== clampedStripIndex && onSelectStripSection && !onSelectStripSection(item.id)) {
-      return false;
-    }
-    if (controlledStripIndex < 0) setUncontrolledStripIndex(idx);
-    if (scroll && idx > 0) window.setTimeout(scrollStripUnderSearch, 60);
-    return true;
-  };
-  const endStripDrag = () => {
-    const drag = stripDragRef.current;
-    if (!drag) return;
-    const half = stripHalfPx() || 1;
-    const next = Math.max(
-      0,
-      Math.min(stripMaxIndex, Math.round((drag.baseIndex * half + stripDragPx) / half))
-    );
-    if (next !== clampedStripIndex && rejectedStripIndexRef.current !== next) selectStripIndex(next);
-    else if (drag.moved && clampedStripIndex > 0) {
-      window.setTimeout(scrollStripUnderSearch, 60);
-    }
-    setStripDragPx(0);
-    setStripDragging(false);
-    setStripDragBaseIndex(null);
-    // Keep `moved` readable for the click that follows pointerup.
-    window.setTimeout(() => {
-      stripDragRef.current = null;
-    }, 0);
-  };
-  const handleStripItemClick = (idx: number) => {
-    if (stripDragRef.current?.moved) return;
-    if (idx === clampedStripIndex) {
-      // The selected section's actual page is already open under the strip.
-      if (idx > 0) scrollStripUnderSearch();
-    } else selectStripIndex(idx);
-  };
-  const renderStripLabels = (onColour: boolean) => (
-    <div
-      className="flex h-full will-change-transform"
-      style={{
-        transform: `translate3d(calc(${visualStripIndex * 50}% + ${stripDragPx}px), 0, 0)`,
-        transition: stripDragging ? 'none' : 'transform 0.35s cubic-bezier(0.22, 1, 0.36, 1)',
-      }}
-    >
-      {stripItems.map((item, idx) => {
-        const Icon = item.icon;
-        const content = (
-          <>
-            <Icon className={`w-4 h-4 shrink-0 ${onColour ? 'text-white' : 'text-[#D97706]'}`} />
-            <span className="text-[12.5px] font-black whitespace-nowrap truncate">{item.label}</span>
-          </>
-        );
-        const cls = `w-1/2 shrink-0 h-full flex items-center justify-center gap-1.5 px-2 ${
-          onColour ? 'text-white' : 'text-slate-900'
-        }`;
-        return onColour ? (
-          <span key={item.id} aria-hidden="true" className={cls}>
-            {content}
-          </span>
-        ) : (
-          <button
-            key={item.id}
-            type="button"
-            aria-label={item.label}
-            onClick={() => handleStripItemClick(idx)}
-            className={`${cls} cursor-pointer`}
-          >
-            {content}
-          </button>
-        );
-      })}
-    </div>
-  );
-
-  const isSectionsSelected = clampedStripIndex === 0;
-
   return (
-    <div
-      className={`relative ${isSectionsSelected ? 'pb-36' : 'pb-0'} -mx-2 -mt-2 sm:mx-0 sm:mt-0`}
-      dir="rtl"
-    >
+    <div className="relative pb-36 -mx-2 -mt-2 sm:mx-0 sm:mt-0" dir="rtl">
       {/* SINGLE TRULY FLOATING OVAL SEARCH BAR (82% width, hovers independently over Hero & stays pinned on scroll while offers scroll behind it) */}
       <div
         className={`sticky top-[10px] sm:top-3 h-0 overflow-visible pointer-events-none flex justify-center !mt-0 !mb-0 ${
@@ -1110,46 +684,111 @@ export const OtlobhaStorefrontHome: React.FC<Props> = ({
         </div>
       </section>
 
-      {/* 2. TWO-HALF SERVICES STRIP DIRECTLY BELOW HERO (website trial, no gaps) */}
-      {stripItems.length > 0 && (
-        <section aria-label="خدمات اطلبها" className="mt-0 px-4 sm:px-0">
-          <div
-            ref={stripRef}
-            role="group"
-            aria-label="اسحب للتنقل بين الأقسام"
-            onPointerDown={handleStripPointerDown}
-            onPointerMove={handleStripPointerMove}
-            onPointerUp={endStripDrag}
-            onPointerCancel={endStripDrag}
-            className="relative h-[36px] rounded-xl border border-[#EAECEF] overflow-hidden select-none touch-pan-y shadow-[0_2px_6px_rgba(15,23,42,0.04)]"
-          >
-            {/* Halves: white = current (right in RTL), platform colour = next */}
-            <div aria-hidden="true" className="absolute inset-0 flex">
-              <div className="w-1/2 bg-white" />
-              <div className="w-1/2 bg-gradient-to-l from-[#F5A623] via-[#E4572E] to-[#A92224]" />
-            </div>
-            {/* Labels sliding across the boundary */}
-            <div className="absolute inset-0">{renderStripLabels(false)}</div>
-            {/* White copy clipped to the coloured half: words pass under the colour */}
-            <div
-              aria-hidden="true"
-              className="absolute inset-0 pointer-events-none"
-              style={{ clipPath: 'inset(0 50% 0 0)' }}
+      {/* 2. SERVICES DIRECTLY BELOW HERO (Ad Banners Permanently Removed — Horizontal Swipeable Cards) */}
+      {(visibleOtlobhaServices.length > 0 || rewardsHomeTile) && (
+        <section aria-label="خدمات اطلبها" className="mt-3 sm:mt-5 sm:space-y-2.5">
+          <div className="hidden sm:flex items-center justify-between px-1">
+            <h2 className="text-base font-black text-slate-900">خدمات اطلبها</h2>
+            <button
+              type="button"
+              onClick={() => onOpenService('hub')}
+              className="text-xs font-extrabold text-[#A92224] hover:underline flex items-center gap-0.5 cursor-pointer"
             >
-              {renderStripLabels(true)}
-            </div>
+              <span>عرض الكل</span>
+              <ChevronLeft className="w-3.5 h-3.5" />
+            </button>
+          </div>
+
+          <div className="flex gap-3 overflow-x-auto px-4 sm:px-0 h-[112px] sm:h-auto no-scrollbar snap-x">
+            {rewardsHomeTile && (
+              <button
+                type="button"
+                onClick={() => onOpenService('rewards')}
+                className="snap-start shrink-0 w-[118px] min-h-[112px] bg-white rounded-[20px] border border-[#EAECEF] px-2.5 py-2 flex flex-col items-center justify-center text-center shadow-[0_4px_12px_rgba(15,23,42,0.04)] cursor-pointer active:scale-[0.98] transition-transform"
+              >
+                <span className="w-[42px] h-[42px] rounded-[14px] bg-[#D97706]/10 text-[#D97706] flex items-center justify-center shrink-0">
+                  <Gift className="w-[22px] h-[22px]" />
+                </span>
+                <span className="block text-[11.5px] font-black text-[#0F172A] whitespace-nowrap mt-[7px] max-w-full truncate">
+                  {rewardsHomeTile.label}
+                </span>
+                <span className="block text-[9.5px] font-semibold text-[#64748B] whitespace-nowrap mt-px max-w-full truncate">
+                  {rewardsHomeTile.subtitle}
+                </span>
+              </button>
+            )}
+            {visibleOtlobhaServices.map((srv) => {
+              const Icon = srv.icon;
+              return (
+                <button
+                  key={srv.id}
+                  type="button"
+                  onClick={() => onOpenService(srv.id)}
+                  className="snap-start shrink-0 w-[118px] min-h-[112px] bg-white rounded-[20px] border border-[#EAECEF] px-2.5 py-2 flex flex-col items-center justify-center text-center shadow-[0_4px_12px_rgba(15,23,42,0.04)] cursor-pointer active:scale-[0.98] transition-transform"
+                >
+                  <span
+                    className={`w-[42px] h-[42px] rounded-[14px] ${srv.accentBg} ${srv.accentText} flex items-center justify-center shrink-0`}
+                  >
+                    <Icon className="w-[22px] h-[22px]" />
+                  </span>
+                  <span className="min-w-0 max-w-full">
+                    <span className="block text-[11.5px] font-black text-[#0F172A] whitespace-nowrap mt-[7px] max-w-full truncate">
+                      {srv.label}
+                    </span>
+                    <span className="block text-[9.5px] font-semibold text-[#64748B] whitespace-nowrap mt-px max-w-full truncate">
+                      {srv.subtitle}
+                    </span>
+                  </span>
+                </button>
+              );
+            })}
           </div>
         </section>
       )}
 
-      {/* For any section other than «الأقسام», the parent renders that
-          section's actual page immediately after this home block, directly
-          under the strip. No summary panel and no open button. */}
+      {/* Active Scoped Filter Summary (Only when Main Category / Subcategory / Brand / Merchant filter is active) */}
+      {hasScopedFilter && (
+        <div className="bg-white rounded-2xl border border-red-200/80 px-4 py-3 flex items-center justify-between gap-3 shadow-xs">
+          <div className="text-xs font-bold text-slate-700 flex items-center gap-2 flex-wrap">
+            <span className="text-[#A92224] font-black">تصفية نشطة</span>
+            {activeMainCatObj && (
+              <>
+                <span aria-hidden="true" className="text-slate-300">·</span>
+                <span className="text-slate-900 font-extrabold">{activeMainCatObj.name_ar}</span>
+              </>
+            )}
+            {activeCatObj && (
+              <>
+                <span aria-hidden="true" className="text-slate-300">·</span>
+                <span className="text-slate-900 font-extrabold">{activeCatObj.name_ar}</span>
+              </>
+            )}
+            {selectedBrand && (
+              <>
+                <span aria-hidden="true" className="text-slate-300">·</span>
+                <span className="text-amber-800 font-extrabold">{selectedBrand}</span>
+              </>
+            )}
+            {activeMerchantObj && (
+              <>
+                <span aria-hidden="true" className="text-slate-300">·</span>
+                <span className="text-slate-900 font-extrabold">{activeMerchantObj.business_name_ar}</span>
+              </>
+            )}
+          </div>
+          <button
+            type="button"
+            onClick={onClearAllFilters}
+            className="text-xs font-black text-[#A92224] hover:underline flex items-center gap-1 shrink-0 cursor-pointer"
+          >
+            <X className="w-3.5 h-3.5" />
+            <span>مسح</span>
+          </button>
+        </div>
+      )}
 
-      {isSectionsSelected && (
-        <>
       {/* 3. PLATFORM MAIN CATEGORIES HEADER + STICKY FLOATING HORIZONTAL STRIP (EXACT 68px CARD HEIGHT) */}
-      <div className="hidden sm:flex items-center justify-between gap-2 px-1 mt-0">
+      <div className="hidden sm:flex items-center justify-between gap-2 px-1 mt-5">
         <h2 className="text-base font-black text-slate-900">تصفح حسب القسم</h2>
         <div className="flex items-center gap-2 shrink-0">
           <span className="text-xs font-semibold text-slate-500 tabular-nums">
@@ -1158,45 +797,120 @@ export const OtlobhaStorefrontHome: React.FC<Props> = ({
         </div>
       </div>
 
-      {/* No white rectangle behind the sibha: beads float on the page
-          background, each with its own soft shadow.
-          The SIBHA itself is the pinned part: it stays fixed under the
-          search bar while the subcategory rows and products scroll
-          underneath it (أنس: «السبحة تثبت والأقسام تتحرك»). */}
+      <div ref={categoriesSentinelRef} aria-hidden="true" className="h-0 !mt-0 !mb-0" />
+
       <div
-        ref={sibhaRef}
+        ref={categoriesStickyRef}
         role="region"
         aria-label="الأقسام الرئيسية"
-        style={{
-          position: 'sticky',
-          transform: sibhaVisible ? 'translateY(0)' : 'translateY(-125%)',
-          opacity: sibhaVisible ? 1 : 0,
-          pointerEvents: sibhaVisible ? 'auto' : 'none',
-          transition: 'transform 220ms ease-out, opacity 220ms ease-out',
-        }}
-        className={`top-[62px] sm:top-[72px] mt-0 sm:!mt-0 px-0 sm:px-1.5 py-0 sm:py-1 sm:-mx-1.5 bg-transparent ${
+        className={`sticky top-[62px] sm:top-[72px] mt-3 sm:!mt-2 rounded-2xl border px-0 sm:px-1.5 py-0 sm:py-1 sm:-mx-1.5 transition-[background-color,box-shadow,border-color] duration-200 ${
           zonePickerOpen ? 'z-10' : 'z-30'
+        } ${
+          isCategoriesPinned
+            ? 'bg-white/92 backdrop-blur-xl border-slate-200/90 shadow-[0_10px_28px_rgba(15,23,42,0.13)]'
+            : 'bg-transparent border-transparent shadow-none'
         }`}
       >
-        <CategoriesSibhaStrip
-          mainCategories={mainCategories}
-          selectedMainCategoryId={selectedMainCategoryId}
-          hasScopedFilter={hasScopedFilter}
-          onSelectMainCategory={onSelectMainCategory}
-          onClearAllFilters={onClearAllFilters}
-          onOpenFilters={() => setFilterDrawerOpen(true)}
-          canAdminManageMainCategories={canAdminManageMainCategories}
-          onOpenManageMainCategories={onOpenManageMainCategories}
-        />
-      </div>
+        <div className="flex items-center gap-1.5 overflow-x-auto px-4 sm:px-0 no-scrollbar snap-x">
+          {canAdminManageMainCategories && onOpenManageMainCategories && (
+            <button
+              type="button"
+              onClick={onOpenManageMainCategories}
+              className="snap-start h-[36px] px-2 rounded-xl bg-[#0F172A] text-white flex items-center gap-1 shrink-0 shadow-[0_2px_6px_rgba(15,23,42,0.09)] cursor-pointer"
+            >
+              <Settings2 className="w-[13px] h-[13px] text-[#F5A623]" />
+              <span className="text-[11px] font-extrabold whitespace-nowrap">إدارة الأقسام</span>
+            </button>
+          )}
+          {/* Compact Filter Drawer Trigger Pill (36px height) */}
+          <button
+            type="button"
+            onClick={() => setFilterDrawerOpen(true)}
+            className={`snap-start h-[36px] px-2 rounded-xl border flex items-center gap-[5px] shrink-0 transition-all cursor-pointer ${
+              hasScopedFilter
+                ? 'bg-[#86191B] border-[#86191B] text-white shadow-xs'
+                : 'bg-white border-slate-200/90 text-slate-800 hover:border-[#A92224]/50 shadow-[0_2px_6px_rgba(15,23,42,0.04)]'
+            }`}
+          >
+            <span
+              className={`w-[22px] h-[22px] rounded-[7px] flex items-center justify-center shrink-0 ${
+                hasScopedFilter ? 'bg-white/15 text-[#F5A623]' : 'bg-slate-100 text-slate-900'
+              }`}
+            >
+              <SlidersHorizontal className="w-[13px] h-[13px]" />
+            </span>
+            <span className="text-[11.5px] font-extrabold whitespace-nowrap">الفلاتر</span>
+          </button>
 
-      {/* Subcategory rows are NOT pinned with the sibha: only they and the
-          products move under it while scrolling. */}
-      {(selectedMainCategoryId && (linkedHierarchy.level1Nodes.length > 0 || linkedHierarchy.subNodes.length > 0)) && (
-        <div className="static px-0 sm:px-1.5">
+          {/* Compact "الكل" Pill (36px height) */}
+          <button
+            type="button"
+            onClick={() => {
+              if (hasScopedFilter) onClearAllFilters();
+              onSelectMainCategory('');
+            }}
+            className={`snap-start h-[36px] px-2 rounded-xl border flex items-center gap-[5px] shrink-0 transition-all cursor-pointer ${
+              !hasScopedFilter
+                ? 'bg-[#A92224] border-[#A92224] text-white shadow-[0_4px_12px_rgba(169,34,36,0.22)]'
+                : 'bg-white border-slate-200/90 text-slate-800 hover:border-[#A92224]/50 shadow-[0_2px_6px_rgba(15,23,42,0.04)]'
+            }`}
+          >
+            <span
+              className={`w-[22px] h-[22px] rounded-[7px] flex items-center justify-center shrink-0 ${
+                !hasScopedFilter ? 'bg-white/[0.18] text-white' : 'bg-[#FEF2F2] text-[#A92224]'
+              }`}
+            >
+              <LayoutGrid className="w-[13px] h-[13px]" />
+            </span>
+            <span className="text-[11.5px] font-extrabold whitespace-nowrap">الكل</span>
+          </button>
+
+          {/* Compact Platform Main Categories Pills (36px height — name + tiny thumbnail only) */}
+          {mainCategories.map((mc) => {
+            const active = selectedMainCategoryId === mc.id;
+            const Icon = MAIN_CAT_ICONS[mc.icon_key] || LayoutGrid;
+            const accent = mc.accent_color || '#A92224';
+            return (
+              <button
+                key={mc.id}
+                type="button"
+                onClick={() => onSelectMainCategory(active ? '' : mc.id)}
+                className={`snap-start h-[36px] px-2 rounded-xl border flex items-center gap-[5px] shrink-0 transition-all cursor-pointer ${
+                  active
+                    ? 'bg-[#A92224] border-[#A92224] text-white shadow-[0_4px_12px_rgba(169,34,36,0.22)]'
+                    : 'bg-white border-slate-200/90 text-slate-800 hover:border-[#A92224]/50 shadow-[0_2px_6px_rgba(15,23,42,0.04)]'
+                }`}
+              >
+                {mc.image_url ? (
+                  <img
+                    src={mc.image_url}
+                    alt={mc.name_ar}
+                    referrerPolicy="no-referrer"
+                    className="w-[22px] h-[22px] rounded-[7px] object-cover bg-slate-100 shrink-0"
+                  />
+                ) : (
+                  <span
+                    className={`w-[22px] h-[22px] rounded-[7px] flex items-center justify-center shrink-0 ${
+                      active ? 'bg-white/15 text-white' : ''
+                    }`}
+                    style={
+                      active
+                        ? undefined
+                        : { backgroundColor: `${accent}14`, color: accent }
+                    }
+                  >
+                    <Icon className="w-[13px] h-[13px]" />
+                  </span>
+                )}
+                <span className="text-[11.5px] font-extrabold whitespace-nowrap">{mc.name_ar}</span>
+              </button>
+            );
+          })}
+        </div>
+
         {/* Row 2: Compact Linked Categories Strip (shown when a Main Category is selected and has linked categories) */}
         {selectedMainCategoryId && linkedHierarchy.level1Nodes.length > 0 && (
-          <div className="mt-1 flex items-center gap-1.5 overflow-x-auto no-scrollbar snap-x">
+          <div className="mt-1.5 pt-1.5 border-t border-slate-200/70 flex items-center gap-1.5 overflow-x-auto no-scrollbar snap-x">
             <button
               type="button"
               onClick={() => onSelectCategory('')}
@@ -1292,11 +1006,10 @@ export const OtlobhaStorefrontHome: React.FC<Props> = ({
             })}
           </div>
         )}
-        </div>
-      )}
+      </div>
 
       {/* 4. PRODUCTS GRID: 2 EQUAL COLUMNS WITH EXACT 16px GAP (gap-4) & LARGE CRISP IMAGES */}
-      <section aria-label="المنتجات" className="mt-0 sm:mt-2 sm:space-y-3">
+      <section aria-label="المنتجات" className="mt-2.5 sm:mt-5 sm:space-y-3">
         <div className="hidden sm:flex items-center justify-between px-1">
           <h2 className="text-base font-black text-slate-900">منتجات مختارة لك</h2>
           {!loading && (
@@ -1374,9 +1087,6 @@ export const OtlobhaStorefrontHome: React.FC<Props> = ({
           </>
         )}
       </section>
-
-        </>
-      )}
 
       {/* FILTER DRAWER MODAL (Preserved 100%) */}
       {filterDrawerOpen && (

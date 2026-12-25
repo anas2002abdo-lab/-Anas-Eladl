@@ -127,9 +127,6 @@ class _CustomerShellState extends State<CustomerShell> with WidgetsBindingObserv
   Map<String, dynamic> _currentUserSnapshot = {};
   int _index = 0; // 0: الرئيسية | 1: الأقسام | 2: الخدمات | 3: السلة | 4: حسابي | 5: العروض والكوبونات
   String _serviceSubView = 'hub';
-  // Two-half strip section on home: «الأقسام» is the opening section; any
-  // other section's actual page opens inline under the banner/strip.
-  String _homeStripSectionId = 'sections';
   bool _loading = true;
   Map<String, dynamic> _bootstrap = {};
   List<Map<String, dynamic>> _storefrontCategories = [];
@@ -168,7 +165,8 @@ class _CustomerShellState extends State<CustomerShell> with WidgetsBindingObserv
   static const MethodChannel _deepLinkChannel = MethodChannel('com.otlobha.customer/deep_links');
 
   final GlobalKey<ScaffoldState> _scaffoldKey = GlobalKey<ScaffoldState>();
-  final GlobalKey<StorefrontCategoriesScreenState> _categoriesKey = GlobalKey<StorefrontCategoriesScreenState>();
+  final GlobalKey<StorefrontCategoriesScreenState> _categoriesKey =
+      GlobalKey<StorefrontCategoriesScreenState>();
   final List<int> _tabHistory = <int>[];
   DateTime? _lastBackPressAt;
 
@@ -182,14 +180,18 @@ class _CustomerShellState extends State<CustomerShell> with WidgetsBindingObserv
     try {
       final res = await api.getStorefrontHome(page: 1, limit: 1);
       final rawCats = (res['categories'] as List?) ?? [];
-      final parsedCats = rawCats.whereType<Map>().map((e) => Map<String, dynamic>.from(e)).toList();
+      final parsedCats = rawCats
+          .whereType<Map>()
+          .map((e) => Map<String, dynamic>.from(e))
+          .toList();
       if (mounted) {
         setState(() => _storefrontCategories = parsedCats);
       }
     } catch (_) {}
   }
 
-  static const String _defaultPausedServiceMsgAr = 'الخدمة متوقفة مؤقتاً، نأسف على إزعاجكم، سيتم الإصلاح في أقرب وقت';
+  static const String _defaultPausedServiceMsgAr =
+      'الخدمة متوقفة مؤقتاً، نأسف على إزعاجكم، سيتم الإصلاح في أقرب وقت';
 
   String _serviceKeyForSubView(String sub) {
     switch (sub) {
@@ -219,7 +221,9 @@ class _CustomerShellState extends State<CustomerShell> with WidgetsBindingObserv
     if (cfg == null) return true;
     final enabled = cfg['is_enabled'] == true || cfg['is_enabled'] == 1;
     if (enabled) return true;
-    final title = ((cfg['name_ar'] ?? '').toString().trim().isNotEmpty) ? cfg['name_ar'].toString().trim() : key;
+    final title = ((cfg['name_ar'] ?? '').toString().trim().isNotEmpty)
+        ? cfg['name_ar'].toString().trim()
+        : key;
     final msg = ((cfg['maintenance_msg_ar'] ?? '').toString().trim().isNotEmpty)
         ? cfg['maintenance_msg_ar'].toString().trim()
         : _defaultPausedServiceMsgAr;
@@ -267,9 +271,6 @@ class _CustomerShellState extends State<CustomerShell> with WidgetsBindingObserv
       if (serviceSubView != null) {
         _serviceSubView = serviceSubView;
       }
-      if (nextIndex != 0) {
-        _homeStripSectionId = 'sections';
-      }
       _index = nextIndex;
     });
     _persistNavState(tabIndex: nextIndex, subView: serviceSubView);
@@ -282,16 +283,6 @@ class _CustomerShellState extends State<CustomerShell> with WidgetsBindingObserv
     // 1. Close open Drawer first
     if (_scaffoldKey.currentState?.isDrawerOpen == true) {
       Navigator.of(context).pop();
-      return;
-    }
-
-    // 1B. If a strip section page is open inline on Home, back returns to
-    // «الأقسام» first.
-    if (_index == 0 && _homeStripSectionId != 'sections') {
-      setState(() {
-        _homeStripSectionId = 'sections';
-        _serviceSubView = 'hub';
-      });
       return;
     }
 
@@ -398,11 +389,11 @@ class _CustomerShellState extends State<CustomerShell> with WidgetsBindingObserv
         unawaited(
           CustomerPushNotificationService.instance
               .initialize(
-            onNotificationTap: _handlePushNotificationTap,
-            onForegroundNotification: () {
-              if (_isAuthenticated && !_isGuest) _silentSync();
-            },
-          )
+                onNotificationTap: _handlePushNotificationTap,
+                onForegroundNotification: () {
+                  if (_isAuthenticated && !_isGuest) _silentSync();
+                },
+              )
               .then((_) {
             if (mounted) {
               unawaited(CustomerPushNotificationService.instance.requestPermission());
@@ -462,7 +453,9 @@ class _CustomerShellState extends State<CustomerShell> with WidgetsBindingObserv
       push.scheduleNativeBackgroundSync(fastCheck: true);
       return;
     }
-    if (state == AppLifecycleState.paused || state == AppLifecycleState.detached || state == AppLifecycleState.hidden) {
+    if (state == AppLifecycleState.paused ||
+        state == AppLifecycleState.detached ||
+        state == AppLifecycleState.hidden) {
       _stopForegroundTimers();
       _closeRidesWs();
       push.scheduleNativeBackgroundSync(fastCheck: true);
@@ -627,8 +620,7 @@ class _CustomerShellState extends State<CustomerShell> with WidgetsBindingObserv
                                 busy = false;
                                 codeSent = true;
                                 useLegacyOtp = res['verify_flow'] == 'legacy_otp';
-                                feedback =
-                                    (res['message'] ?? 'تم إرسال رمز التوثيق المكون من 6 أرقام إلى بريدك').toString();
+                                feedback = (res['message'] ?? 'تم إرسال رمز التوثيق المكون من 6 أرقام إلى بريدك').toString();
                                 feedbackOk = true;
                               });
                             } catch (e) {
@@ -649,8 +641,7 @@ class _CustomerShellState extends State<CustomerShell> with WidgetsBindingObserv
                       keyboardType: TextInputType.number,
                       maxLength: 6,
                       textAlign: TextAlign.center,
-                      decoration: const InputDecoration(
-                          labelText: 'رمز التوثيق (6 أرقام)', counterText: '', border: OutlineInputBorder()),
+                      decoration: const InputDecoration(labelText: 'رمز التوثيق (6 أرقام)', counterText: '', border: OutlineInputBorder()),
                     ),
                   ),
                 ],
@@ -662,8 +653,7 @@ class _CustomerShellState extends State<CustomerShell> with WidgetsBindingObserv
                 child: const Text('إغلاق'),
               ),
               ElevatedButton(
-                style:
-                    ElevatedButton.styleFrom(backgroundColor: const Color(0xFFA92224), foregroundColor: Colors.white),
+                style: ElevatedButton.styleFrom(backgroundColor: const Color(0xFFA92224), foregroundColor: Colors.white),
                 onPressed: busy
                     ? null
                     : () async {
@@ -965,8 +955,10 @@ class _CustomerShellState extends State<CustomerShell> with WidgetsBindingObserv
       return;
     }
     try {
-      final list =
-          ((_bootstrap['products'] as List?) ?? []).whereType<Map>().map((e) => Map<String, dynamic>.from(e)).toList();
+      final list = ((_bootstrap['products'] as List?) ?? [])
+          .whereType<Map>()
+          .map((e) => Map<String, dynamic>.from(e))
+          .toList();
       final idx = list.indexWhere((p) => (p['id'] ?? '').toString() == cleanId);
       if (idx >= 0 && mounted) {
         await showStorefrontProductPager(
@@ -1000,7 +992,8 @@ class _CustomerShellState extends State<CustomerShell> with WidgetsBindingObserv
     // Stored notifications carry the target id inside deep_link itself
     // (order:<id>, order_chat:<id>, trip:<id>, trip_chat:<id>) so tapping
     // from the inbox opens the same page as tapping the push.
-    String suffixId(String prefix) => deepLink.startsWith(prefix) ? rawDeepLink.substring(prefix.length).trim() : '';
+    String suffixId(String prefix) =>
+        deepLink.startsWith(prefix) ? rawDeepLink.substring(prefix.length).trim() : '';
     if (orderId.isEmpty) orderId = suffixId('order_chat:');
     if (orderId.isEmpty) orderId = suffixId('order:');
     if (tripId.isEmpty) tripId = suffixId('trip_chat:');
@@ -1058,10 +1051,8 @@ class _CustomerShellState extends State<CustomerShell> with WidgetsBindingObserv
       }
       return;
     }
-    if ((deepLink == 'trip_chat' ||
-            deepLink.startsWith('trip_chat:') ||
-            deepLink == 'trip' ||
-            deepLink.startsWith('trip:')) &&
+    if ((deepLink == 'trip_chat' || deepLink.startsWith('trip_chat:') ||
+            deepLink == 'trip' || deepLink.startsWith('trip:')) &&
         tripId.isNotEmpty) {
       _openTripChat(tripId);
       return;
@@ -1438,8 +1429,7 @@ class _CustomerShellState extends State<CustomerShell> with WidgetsBindingObserv
                 child: const Text('إلغاء'),
               ),
               ElevatedButton(
-                style:
-                    ElevatedButton.styleFrom(backgroundColor: const Color(0xFF0D9488), foregroundColor: Colors.white),
+                style: ElevatedButton.styleFrom(backgroundColor: const Color(0xFF0D9488), foregroundColor: Colors.white),
                 onPressed: submitting
                     ? null
                     : () async {
@@ -1689,14 +1679,17 @@ class _CustomerShellState extends State<CustomerShell> with WidgetsBindingObserv
       setState(() => _loading = true);
     }
     try {
-      final data = await (_isGuest ? api.guestBootstrap() : api.bootstrap()).timeout(const Duration(seconds: 22));
+      final data = await (_isGuest ? api.guestBootstrap() : api.bootstrap())
+          .timeout(const Duration(seconds: 22));
       if (!mounted || seq != _loadSeq) return;
       setState(() {
         _bootstrap = data;
         if (!_isGuest) {
           _applyCustomerFromBootstrap(data);
         }
-        final merchants = ((data['merchants'] as List?) ?? []).where((m) => m['merchant_type'] != 'pharmacy').toList();
+        final merchants = ((data['merchants'] as List?) ?? [])
+            .where((m) => m['merchant_type'] != 'pharmacy')
+            .toList();
         if (_quickMerchantId.isEmpty && merchants.isNotEmpty) {
           _quickMerchantId = merchants.first['id'] as String;
         }
@@ -1868,241 +1861,39 @@ class _CustomerShellState extends State<CustomerShell> with WidgetsBindingObserv
     }
   }
 
-  // Selecting a strip section opens that section's actual page directly
-  // under the banner/strip on home. It does not switch tabs and there is no
-  // intermediate summary panel or open button.
-  bool _selectHomeStripSection(String sectionId) {
-    if (sectionId == 'sections') {
-      setState(() {
-        _homeStripSectionId = 'sections';
-        _serviceSubView = 'hub';
-      });
-      return true;
-    }
-    if (sectionId == 'rewards') {
-      if (_rewardsConfig == null || _rewardsConfig!['enabled'] != true) return false;
-    } else if (sectionId == 'free_order') {
-      if (!_checkServiceEnabledOrAlert('free_order')) return false;
-      _orderChannel = 'free_text';
-    } else if (!_checkServiceEnabledOrAlert(sectionId)) {
-      return false;
-    }
-    setState(() {
-      _homeStripSectionId = sectionId;
-      if (sectionId != 'rewards' && sectionId != 'recipes' && sectionId != 'free_order') {
-        _serviceSubView = sectionId;
-      }
-    });
-    return true;
-  }
-
-  Widget _buildServicesHubScreen() {
-    return ServicesHubScreen(
-      api: api,
-      bootstrap: _bootstrap,
-      cart: _quickCart,
-      cartProductsCache: _cartProductsCache,
-      onAddProduct: _onQuickAdd,
-      onOpenCart: () => _switchTab(3),
-      onRefresh: _loadData,
-      activeSubView: _serviceSubView,
-      onSelectSubView: (sub) {
-        setState(() => _serviceSubView = sub);
-        _persistNavState(subView: sub);
-      },
-      onOpenFreeOrderCart: () {
-        if (!_checkServiceEnabledOrAlert('free_order')) return;
-        _orderChannel = 'free_text';
-        _switchTab(3);
-      },
-      customerName: _customerName,
-      customerPhone: _customerPhone,
-      selectedZoneId: _selectedZoneId,
-      addressLandmark: _addressLandmark,
-      customerLat: _customerLat,
-      customerLng: _customerLng,
-      onLocationUpdated: _onCustomerLocationUpdated,
-      onOpenTripChat: _openTripChat,
-      onOpenStore: _openStorePage,
-      onAddPrescriptionToCart: (rx) {
-        setState(() {
-          _prescriptionCart = rx;
-          _orderChannel = 'catalog';
-        });
-        _persistCart();
-        _switchTab(3);
-      },
-    );
-  }
-
-  Widget _buildCartScreen() {
-    return CartScreen(
-      api: api,
-      bootstrap: _bootstrap,
-      cart: _quickCart,
-      cartProductsCache: _cartProductsCache,
-      selectedMerchantId: _quickMerchantId,
-      selectedZoneId: _selectedZoneId,
-      customerName: _customerName,
-      customerPhone: _customerPhone,
-      addressLandmark: _addressLandmark,
-      customerLat: _customerLat,
-      customerLng: _customerLng,
-      onLocationUpdated: _onCustomerLocationUpdated,
-      orderChannel: _orderChannel,
-      couponCode: _couponCode,
-      appliedDiscount: _appliedDiscount,
-      onAddProduct: _onQuickAdd,
-      onSelectMerchant: (mId) => setState(() => _quickMerchantId = mId),
-      onSelectZone: (zId) => setState(() => _selectedZoneId = zId),
-      onSelectChannel: (ch) => setState(() => _orderChannel = ch),
-      onApplyCouponState: (code, disc) => setState(() {
-        _couponCode = code;
-        _appliedDiscount = disc;
-      }),
-      prescriptionCart: _prescriptionCart,
-      onClearPrescription: () {
-        setState(() => _prescriptionCart = null);
-        _persistCart();
-      },
-      onClearCart: () {
-        setState(() {
-          _quickCart.clear();
-          _cartProductsCache.clear();
-          _prescriptionCart = null;
-        });
-        _persistCart();
-      },
-      onOrderPlaced: () async {
-        await _loadData();
-        if (mounted) _switchTab(4);
-      },
-      onBrowseHome: () => _switchTab(0),
-      isGuest: _isGuest,
-      onRequireAuth: _openAuthFromGuest,
-      rewardsEnabled: _rewardsConfig?['enabled'] == true,
-      selectedRewardId: _selectedRewardId,
-      onSelectRewardId: (id) => setState(() => _selectedRewardId = id),
-      onOpenRewards: _openRewards,
-    );
-  }
-
-  Widget? _buildHomeInlineSection() {
-    switch (_homeStripSectionId) {
-      case 'sections':
-        return null;
-      case 'rewards':
-        return _buildRewardsScreen();
-      case 'recipes':
-        return _buildRecipesScreen();
-      case 'free_order':
-        return _buildCartScreen();
-      default:
-        return _buildServicesHubScreen();
-    }
-  }
-
-  Widget _buildRewardsScreen({int initialTab = 0}) {
-    return RewardsScreen(
-      initialTab: initialTab,
-      api: api,
-      isGuest: _isGuest,
-      onRequireAuth: _openAuthFromGuest,
-      onDataChanged: _refreshRewardsConfig,
-      onUseRewardNow: (reward) {
-        final giftCode = '${reward['coupon_code'] ?? ''}';
-        if ('${reward['source_type'] ?? ''}' == 'scratch_coupon' && giftCode.isNotEmpty) {
-          setState(() => _couponCode = giftCode);
-        } else {
-          final rid = '${reward['id'] ?? ''}';
-          if (rid.isNotEmpty) {
-            setState(() => _selectedRewardId = rid);
-          }
-        }
-        if (_quickCart.isNotEmpty) {
-          _switchTab(3);
-        } else {
-          _switchTab(0);
-          ScaffoldMessenger.of(context).showSnackBar(
-            const SnackBar(
-              content: Text('تم تجهيز مكافأتك — أضف منتجات للسلة وستجدها جاهزة في قسم «مكافآتي»'),
-            ),
-          );
-        }
-      },
-    );
-  }
-
   void _openRewards({bool force = false, int initialTab = 0}) {
     if (!force && (_rewardsConfig == null || _rewardsConfig!['enabled'] != true)) return;
     Navigator.of(context).push(
       MaterialPageRoute(
-        builder: (_) => _buildRewardsScreen(initialTab: initialTab),
-      ),
-    );
-  }
-
-  Widget _buildRecipesScreen() {
-    return RecipesHubScreen(
-      api: api,
-      onAddItemsToCart: (selectedItems) {
-        if (selectedItems.isEmpty) return;
-        final storeIds = <String>{};
-        for (final item in selectedItems) {
-          final rawProd = item['product'];
-          if (rawProd is! Map) continue;
-          final prod = Map<String, dynamic>.from(rawProd);
-          final rawQty =
-              (item['qty'] is num) ? (item['qty'] as num).toDouble() : (double.tryParse('${item['qty'] ?? 1}') ?? 1.0);
-          final pid = (prod['product_id'] ?? prod['id'] ?? '').toString().trim();
-          if (pid.isEmpty || rawQty <= 0) continue;
-          final mid = (prod['merchant_id'] ?? '').toString().trim();
-          if (mid.isNotEmpty) storeIds.add(mid);
-          final isWeighted = prod['is_weighted'] == true || prod['is_weighted'] == 1;
-          final parsedStep = prod['weight_step'] is num
-              ? (prod['weight_step'] as num).toDouble()
-              : (double.tryParse('${prod['weight_step'] ?? ''}') ?? 0.25);
-          double effectiveStep = isWeighted ? (parsedStep > 0 && parsedStep <= 0.25 ? parsedStep : 0.25) : 1.0;
-          if (isWeighted) {
-            final ratio = rawQty / effectiveStep;
-            if ((ratio - ratio.round()).abs() > 0.02) {
-              effectiveStep = 0.25;
+        builder: (_) => RewardsScreen(
+          initialTab: initialTab,
+          api: api,
+          isGuest: _isGuest,
+          onRequireAuth: _openAuthFromGuest,
+          onDataChanged: _refreshRewardsConfig,
+          onUseRewardNow: (reward) {
+            final giftCode = '${reward['coupon_code'] ?? ''}';
+            if ('${reward['source_type'] ?? ''}' == 'scratch_coupon' && giftCode.isNotEmpty) {
+              setState(() => _couponCode = giftCode);
+            } else {
+              final rid = '${reward['id'] ?? ''}';
+              if (rid.isNotEmpty) {
+                setState(() => _selectedRewardId = rid);
+              }
             }
-          }
-          final cartDelta = isWeighted ? (rawQty / effectiveStep).round().clamp(1, 99) : rawQty.round().clamp(1, 99);
-          _onQuickAdd(
-            {
-              'id': pid,
-              'merchant_id': mid,
-              'merchant_name': (prod['merchant_name'] ?? '').toString(),
-              'category_id': (prod['category_id'] ?? 'cat_grocery').toString(),
-              'name_ar': (prod['name_ar'] ?? '').toString(),
-              'name_en': (prod['name_en'] ?? prod['name_ar'] ?? '').toString(),
-              'image_url': (prod['image_url'] ?? '').toString(),
-              'base_price': prod['base_price'] ?? prod['effective_price'] ?? 0,
-              'sale_price': prod['sale_price'],
-              'is_offer': prod['is_offer'] == true,
-              'is_weighted': isWeighted,
-              'weight_step': effectiveStep,
-              'weight_unit': (prod['weight_unit'] ?? 'كجم').toString(),
-              'is_available': true,
-            },
-            cartDelta,
-          );
-        }
-        if (mounted) {
-          final storesMsg = storeIds.length > 1
-              ? 'تمت إضافة ${selectedItems.length} منتجات من ${storeIds.length} متاجر إلى السلة'
-              : 'تمت إضافة ${selectedItems.length} منتجات من الوصفة إلى السلة';
-          ScaffoldMessenger.of(context).showSnackBar(
-            SnackBar(
-              content: Text(storesMsg),
-              backgroundColor: const Color(0xFF059669),
-            ),
-          );
-          _switchTab(3);
-        }
-      },
+            if (_quickCart.isNotEmpty) {
+              _switchTab(3);
+            } else {
+              _switchTab(0);
+              ScaffoldMessenger.of(context).showSnackBar(
+                const SnackBar(
+                  content: Text('تم تجهيز مكافأتك — أضف منتجات للسلة وستجدها جاهزة في قسم «مكافآتي»'),
+                ),
+              );
+            }
+          },
+        ),
+      ),
     );
   }
 
@@ -2110,7 +1901,72 @@ class _CustomerShellState extends State<CustomerShell> with WidgetsBindingObserv
     if (!_checkServiceEnabledOrAlert('recipes')) return;
     Navigator.of(context).push(
       MaterialPageRoute(
-        builder: (_) => _buildRecipesScreen(),
+        builder: (_) => RecipesHubScreen(
+          api: api,
+          onAddItemsToCart: (selectedItems) {
+            if (selectedItems.isEmpty) return;
+            final storeIds = <String>{};
+            for (final item in selectedItems) {
+              final rawProd = item['product'];
+              if (rawProd is! Map) continue;
+              final prod = Map<String, dynamic>.from(rawProd);
+              final rawQty = (item['qty'] is num)
+                  ? (item['qty'] as num).toDouble()
+                  : (double.tryParse('${item['qty'] ?? 1}') ?? 1.0);
+              final pid = (prod['product_id'] ?? prod['id'] ?? '').toString().trim();
+              if (pid.isEmpty || rawQty <= 0) continue;
+              final mid = (prod['merchant_id'] ?? '').toString().trim();
+              if (mid.isNotEmpty) storeIds.add(mid);
+              final isWeighted = prod['is_weighted'] == true || prod['is_weighted'] == 1;
+              final parsedStep = prod['weight_step'] is num
+                  ? (prod['weight_step'] as num).toDouble()
+                  : (double.tryParse('${prod['weight_step'] ?? ''}') ?? 0.25);
+              double effectiveStep = isWeighted
+                  ? (parsedStep > 0 && parsedStep <= 0.25 ? parsedStep : 0.25)
+                  : 1.0;
+              if (isWeighted) {
+                final ratio = rawQty / effectiveStep;
+                if ((ratio - ratio.round()).abs() > 0.02) {
+                  effectiveStep = 0.25;
+                }
+              }
+              final cartDelta = isWeighted
+                  ? (rawQty / effectiveStep).round().clamp(1, 99)
+                  : rawQty.round().clamp(1, 99);
+              _onQuickAdd(
+                {
+                  'id': pid,
+                  'merchant_id': mid,
+                  'merchant_name': (prod['merchant_name'] ?? '').toString(),
+                  'category_id': (prod['category_id'] ?? 'cat_grocery').toString(),
+                  'name_ar': (prod['name_ar'] ?? '').toString(),
+                  'name_en': (prod['name_en'] ?? prod['name_ar'] ?? '').toString(),
+                  'image_url': (prod['image_url'] ?? '').toString(),
+                  'base_price': prod['base_price'] ?? prod['effective_price'] ?? 0,
+                  'sale_price': prod['sale_price'],
+                  'is_offer': prod['is_offer'] == true,
+                  'is_weighted': isWeighted,
+                  'weight_step': effectiveStep,
+                  'weight_unit': (prod['weight_unit'] ?? 'كجم').toString(),
+                  'is_available': true,
+                },
+                cartDelta,
+              );
+            }
+            if (mounted) {
+              final storesMsg = storeIds.length > 1
+                  ? 'تمت إضافة ${selectedItems.length} منتجات من ${storeIds.length} متاجر إلى السلة'
+                  : 'تمت إضافة ${selectedItems.length} منتجات من الوصفة إلى السلة';
+              ScaffoldMessenger.of(context).showSnackBar(
+                SnackBar(
+                  content: Text(storesMsg),
+                  backgroundColor: const Color(0xFF059669),
+                ),
+              );
+              _switchTab(3);
+            }
+          },
+        ),
       ),
     );
   }
@@ -2576,8 +2432,7 @@ class _CustomerShellState extends State<CustomerShell> with WidgetsBindingObserv
                         children: blockers
                             .map((b) => Text(
                                   '• ${b is Map ? (b['message_ar'] ?? '') : b}',
-                                  style: const TextStyle(
-                                      fontSize: 12.5, fontWeight: FontWeight.w700, color: Color(0xFF92400E)),
+                                  style: const TextStyle(fontSize: 12.5, fontWeight: FontWeight.w700, color: Color(0xFF92400E)),
                                 ))
                             .toList(),
                       ),
@@ -2589,8 +2444,7 @@ class _CustomerShellState extends State<CustomerShell> with WidgetsBindingObserv
                         width: double.infinity,
                         child: OutlinedButton.icon(
                           style: OutlinedButton.styleFrom(
-                            foregroundColor:
-                                verifiedGoogleIdToken != null ? const Color(0xFF065F46) : const Color(0xFF0F172A),
+                            foregroundColor: verifiedGoogleIdToken != null ? const Color(0xFF065F46) : const Color(0xFF0F172A),
                             side: BorderSide(
                               color: verifiedGoogleIdToken != null ? const Color(0xFF10B981) : const Color(0xFFCBD5E1),
                             ),
@@ -2629,15 +2483,13 @@ class _CustomerShellState extends State<CustomerShell> with WidgetsBindingObserv
                                     } else {
                                       setModalState(() {
                                         verifyingGoogle = false;
-                                        errorMsg =
-                                            'لم يتم إكمال التحقق عبر Google؛ يمكنك استخدام كلمة المرور أو عبارة التأكيد بالأسفل.';
+                                        errorMsg = 'لم يتم إكمال التحقق عبر Google؛ يمكنك استخدام كلمة المرور أو عبارة التأكيد بالأسفل.';
                                       });
                                     }
                                   } catch (_) {
                                     setModalState(() {
                                       verifyingGoogle = false;
-                                      errorMsg =
-                                          'تعذر التحقق عبر Google؛ يمكنك استخدام كلمة المرور أو عبارة التأكيد بالأسفل.';
+                                      errorMsg = 'تعذر التحقق عبر Google؛ يمكنك استخدام كلمة المرور أو عبارة التأكيد بالأسفل.';
                                     });
                                   }
                                 },
@@ -2702,9 +2554,7 @@ class _CustomerShellState extends State<CustomerShell> with WidgetsBindingObserv
                     ),
                     if (errorMsg != null) ...[
                       const SizedBox(height: 6),
-                      Text(errorMsg!,
-                          style:
-                              const TextStyle(color: Color(0xFFB91C1C), fontSize: 12.5, fontWeight: FontWeight.w700)),
+                      Text(errorMsg!, style: const TextStyle(color: Color(0xFFB91C1C), fontSize: 12.5, fontWeight: FontWeight.w700)),
                     ],
                     const SizedBox(height: 10),
                     SizedBox(
@@ -2719,8 +2569,7 @@ class _CustomerShellState extends State<CustomerShell> with WidgetsBindingObserv
                         onPressed: (!confirmed || submitting)
                             ? null
                             : () async {
-                                final hasGoogleToken =
-                                    verifiedGoogleIdToken != null && verifiedGoogleIdToken!.isNotEmpty;
+                                final hasGoogleToken = verifiedGoogleIdToken != null && verifiedGoogleIdToken!.isNotEmpty;
                                 if (!hasGoogleToken && requiresPassword && pwCtrl.text.trim().isEmpty) {
                                   setModalState(() => errorMsg = 'يرجى إدخال كلمة المرور الحالية');
                                   return;
@@ -2850,8 +2699,7 @@ class _CustomerShellState extends State<CustomerShell> with WidgetsBindingObserv
                       children: [
                         Icon(Icons.navigation, color: Color(0xFFA92224)),
                         SizedBox(width: 8),
-                        Text('تتبع GPS والشات المباشر مع الطيار',
-                            style: TextStyle(fontSize: 15, fontWeight: FontWeight.bold)),
+                        Text('تتبع GPS والشات المباشر مع الطيار', style: TextStyle(fontSize: 15, fontWeight: FontWeight.bold)),
                       ],
                     ),
                     IconButton(onPressed: () => Navigator.pop(ctx), icon: const Icon(Icons.close)),
@@ -2872,8 +2720,7 @@ class _CustomerShellState extends State<CustomerShell> with WidgetsBindingObserv
                         const Text('لا توجد طلبات أو مشاوير نشطة مع طيارين حاليًا.', style: TextStyle(fontSize: 13)),
                         const SizedBox(height: 10),
                         ElevatedButton(
-                          style: ElevatedButton.styleFrom(
-                              backgroundColor: const Color(0xFFEA580C), foregroundColor: Colors.white),
+                          style: ElevatedButton.styleFrom(backgroundColor: const Color(0xFFEA580C), foregroundColor: Colors.white),
                           onPressed: () {
                             Navigator.pop(ctx);
                             setState(() {
@@ -2897,12 +2744,10 @@ class _CustomerShellState extends State<CustomerShell> with WidgetsBindingObserv
                           backgroundColor: Color(0xFFFFF7ED),
                           child: Icon(Icons.delivery_dining, color: Color(0xFFEA580C)),
                         ),
-                        title: Text('${o['order_number']} · ${o['merchant_name'] ?? ''}',
-                            style: const TextStyle(fontWeight: FontWeight.bold, fontSize: 13)),
+                        title: Text('${o['order_number']} · ${o['merchant_name'] ?? ''}', style: const TextStyle(fontWeight: FontWeight.bold, fontSize: 13)),
                         subtitle: Text('الطيار: ${o['captain_name'] ?? 'الطيار'} · ${o['status']}'),
                         trailing: ElevatedButton.icon(
-                          style: ElevatedButton.styleFrom(
-                              backgroundColor: const Color(0xFFEA580C), foregroundColor: Colors.white),
+                          style: ElevatedButton.styleFrom(backgroundColor: const Color(0xFFEA580C), foregroundColor: Colors.white),
                           onPressed: () {
                             Navigator.pop(ctx);
                             _openOrderChat(o['id'].toString());
@@ -2919,16 +2764,14 @@ class _CustomerShellState extends State<CustomerShell> with WidgetsBindingObserv
                           backgroundColor: Color(0xFFF0FDFA),
                           child: Icon(Icons.directions_car, color: Color(0xFF0D9488)),
                         ),
-                        title: Text('${t['trip_number']} · ${t['dropoff_address'] ?? ''}',
-                            style: const TextStyle(fontWeight: FontWeight.bold, fontSize: 13)),
+                        title: Text('${t['trip_number']} · ${t['dropoff_address'] ?? ''}', style: const TextStyle(fontWeight: FontWeight.bold, fontSize: 13)),
                         subtitle: Text(
                           t['captain_name'] != null
                               ? 'الطيار: ${t['captain_name']}'
                               : 'بانتظار قبول طيار · ${t['final_fare'] ?? t['customer_proposed_fare'] ?? t['estimated_fare']} ج.م',
                         ),
                         trailing: ElevatedButton.icon(
-                          style: ElevatedButton.styleFrom(
-                              backgroundColor: const Color(0xFF0D9488), foregroundColor: Colors.white),
+                          style: ElevatedButton.styleFrom(backgroundColor: const Color(0xFF0D9488), foregroundColor: Colors.white),
                           onPressed: () {
                             Navigator.pop(ctx);
                             _openTripChat(t['id'].toString());
@@ -2986,9 +2829,7 @@ class _CustomerShellState extends State<CustomerShell> with WidgetsBindingObserv
                   const SizedBox(height: 10),
                   if (zones.isNotEmpty)
                     DropdownButtonFormField<String>(
-                      value: zones.any((z) => z['id'] == _selectedZoneId)
-                          ? _selectedZoneId
-                          : zones.first['id']?.toString(),
+                      value: zones.any((z) => z['id'] == _selectedZoneId) ? _selectedZoneId : zones.first['id']?.toString(),
                       isExpanded: true,
                       isDense: true,
                       itemHeight: null,
@@ -3203,7 +3044,10 @@ class _CustomerShellState extends State<CustomerShell> with WidgetsBindingObserv
     return Stack(
       fit: StackFit.expand,
       children: [
-        if (_sessionRestored) _buildActiveDestination(context) else const ColoredBox(color: Colors.white),
+        if (_sessionRestored)
+          _buildActiveDestination(context)
+        else
+          const ColoredBox(color: Colors.white),
         if (!_splashFinished)
           Positioned.fill(
             child: OtlobhaSplashScreen(
@@ -3311,7 +3155,9 @@ class _CustomerShellState extends State<CustomerShell> with WidgetsBindingObserv
       );
     }
 
-    final unread = ((_bootstrap['notifications'] as List?) ?? []).where((n) => n['is_read'] != true).length;
+    final unread = ((_bootstrap['notifications'] as List?) ?? [])
+        .where((n) => n['is_read'] != true)
+        .length;
     final liveCount = ((_bootstrap['orders'] as List?) ?? [])
             .where((o) => o['captain_id'] != null && o['status'] != 'delivered' && o['status'] != 'cancelled')
             .length +
@@ -3367,9 +3213,6 @@ class _CustomerShellState extends State<CustomerShell> with WidgetsBindingObserv
         onOpenRecipes: _openRecipes,
         onOpenRewards: _openRewards,
         rewardsConfig: _rewardsConfig,
-        selectedStripSectionId: _homeStripSectionId,
-        onSelectStripSection: _selectHomeStripSection,
-        inlineSection: _buildHomeInlineSection(),
       ),
       StorefrontCategoriesScreen(
         key: _categoriesKey,
@@ -3397,8 +3240,91 @@ class _CustomerShellState extends State<CustomerShell> with WidgetsBindingObserv
           _persistNavState(tabIndex: 0);
         },
       ),
-      _buildServicesHubScreen(),
-      _buildCartScreen(),
+      ServicesHubScreen(
+        api: api,
+        bootstrap: _bootstrap,
+        cart: _quickCart,
+        cartProductsCache: _cartProductsCache,
+        onAddProduct: _onQuickAdd,
+        onOpenCart: () => _switchTab(3),
+        onRefresh: _loadData,
+        activeSubView: _serviceSubView,
+        onSelectSubView: (sub) {
+          setState(() => _serviceSubView = sub);
+          _persistNavState(subView: sub);
+        },
+        onOpenFreeOrderCart: () {
+          if (!_checkServiceEnabledOrAlert('free_order')) return;
+          _orderChannel = 'free_text';
+          _switchTab(3);
+        },
+        customerName: _customerName,
+        customerPhone: _customerPhone,
+        selectedZoneId: _selectedZoneId,
+        addressLandmark: _addressLandmark,
+        customerLat: _customerLat,
+        customerLng: _customerLng,
+        onLocationUpdated: _onCustomerLocationUpdated,
+        onOpenTripChat: _openTripChat,
+        onOpenStore: _openStorePage,
+        onAddPrescriptionToCart: (rx) {
+          setState(() {
+            _prescriptionCart = rx;
+            _orderChannel = 'catalog';
+          });
+          _persistCart();
+          _switchTab(3);
+        },
+      ),
+      CartScreen(
+        api: api,
+        bootstrap: _bootstrap,
+        cart: _quickCart,
+        cartProductsCache: _cartProductsCache,
+        selectedMerchantId: _quickMerchantId,
+        selectedZoneId: _selectedZoneId,
+        customerName: _customerName,
+        customerPhone: _customerPhone,
+        addressLandmark: _addressLandmark,
+        customerLat: _customerLat,
+        customerLng: _customerLng,
+        onLocationUpdated: _onCustomerLocationUpdated,
+        orderChannel: _orderChannel,
+        couponCode: _couponCode,
+        appliedDiscount: _appliedDiscount,
+        onAddProduct: _onQuickAdd,
+        onSelectMerchant: (mId) => setState(() => _quickMerchantId = mId),
+        onSelectZone: (zId) => setState(() => _selectedZoneId = zId),
+        onSelectChannel: (ch) => setState(() => _orderChannel = ch),
+        onApplyCouponState: (code, disc) => setState(() {
+          _couponCode = code;
+          _appliedDiscount = disc;
+        }),
+        prescriptionCart: _prescriptionCart,
+        onClearPrescription: () {
+          setState(() => _prescriptionCart = null);
+          _persistCart();
+        },
+        onClearCart: () {
+          setState(() {
+            _quickCart.clear();
+            _cartProductsCache.clear();
+            _prescriptionCart = null;
+          });
+          _persistCart();
+        },
+        onOrderPlaced: () async {
+          await _loadData();
+          if (mounted) _switchTab(4);
+        },
+        onBrowseHome: () => _switchTab(0),
+        isGuest: _isGuest,
+        onRequireAuth: _openAuthFromGuest,
+        rewardsEnabled: _rewardsConfig?['enabled'] == true,
+        selectedRewardId: _selectedRewardId,
+        onSelectRewardId: (id) => setState(() => _selectedRewardId = id),
+        onOpenRewards: _openRewards,
+      ),
       ProfileScreen(
         bootstrap: _bootstrap,
         customerEmail: _customerEmail,
@@ -3493,8 +3419,7 @@ class _CustomerShellState extends State<CustomerShell> with WidgetsBindingObserv
                         child: Container(
                           color: Colors.white,
                           padding: const EdgeInsets.all(2),
-                          child:
-                              Image.asset('assets/images/otlobha_logo.jpg', width: 34, height: 34, fit: BoxFit.contain),
+                          child: Image.asset('assets/images/otlobha_logo.jpg', width: 34, height: 34, fit: BoxFit.contain),
                         ),
                       ),
                       const SizedBox(width: 10),
@@ -3606,8 +3531,7 @@ class _CustomerShellState extends State<CustomerShell> with WidgetsBindingObserv
                                     ),
                                     child: const Text(
                                       'توثيق الآن',
-                                      style:
-                                          TextStyle(color: Colors.white, fontSize: 11.5, fontWeight: FontWeight.bold),
+                                      style: TextStyle(color: Colors.white, fontSize: 11.5, fontWeight: FontWeight.bold),
                                     ),
                                   ),
                                 ],
@@ -3713,8 +3637,7 @@ class _CustomerShellState extends State<CustomerShell> with WidgetsBindingObserv
             ),
             const Padding(
               padding: EdgeInsets.fromLTRB(16, 14, 16, 4),
-              child: Text('التسوق الذكي والخدمات',
-                  style: TextStyle(fontSize: 12, fontWeight: FontWeight.bold, color: Color(0xFF64748B))),
+              child: Text('التسوق الذكي والخدمات', style: TextStyle(fontSize: 12, fontWeight: FontWeight.bold, color: Color(0xFF64748B))),
             ),
             ListTile(
               dense: true,
@@ -3864,13 +3787,11 @@ class _CustomerShellState extends State<CustomerShell> with WidgetsBindingObserv
             const Divider(),
             const Padding(
               padding: EdgeInsets.fromLTRB(16, 6, 16, 4),
-              child: Text('الدعم والمساعدة',
-                  style: TextStyle(fontSize: 12, fontWeight: FontWeight.bold, color: Color(0xFF64748B))),
+              child: Text('الدعم والمساعدة', style: TextStyle(fontSize: 12, fontWeight: FontWeight.bold, color: Color(0xFF64748B))),
             ),
             ListTile(
               leading: const Icon(Icons.support_agent, color: Color(0xFFA92224)),
-              title: const Text('تواصل مع الدعم والإدارة',
-                  style: TextStyle(fontWeight: FontWeight.bold, color: Color(0xFFA92224))),
+              title: const Text('تواصل مع الدعم والإدارة', style: TextStyle(fontWeight: FontWeight.bold, color: Color(0xFFA92224))),
               subtitle: const Text('أرسل استفسارك وتابع رد الإدارة', style: TextStyle(fontSize: 11)),
               onTap: () {
                 Navigator.pop(context);
@@ -3897,8 +3818,7 @@ class _CustomerShellState extends State<CustomerShell> with WidgetsBindingObserv
             const Divider(),
             const Padding(
               padding: EdgeInsets.fromLTRB(16, 6, 16, 4),
-              child: Text('الإعدادات والحساب',
-                  style: TextStyle(fontSize: 12, fontWeight: FontWeight.bold, color: Color(0xFF64748B))),
+              child: Text('الإعدادات والحساب', style: TextStyle(fontSize: 12, fontWeight: FontWeight.bold, color: Color(0xFF64748B))),
             ),
             ListTile(
               dense: true,
@@ -3929,12 +3849,10 @@ class _CustomerShellState extends State<CustomerShell> with WidgetsBindingObserv
             ),
             ListTile(
               dense: true,
-              leading: Icon(_isGuest ? Icons.login : Icons.logout,
-                  color: _isGuest ? const Color(0xFFA92224) : Colors.red.shade700),
+              leading: Icon(_isGuest ? Icons.login : Icons.logout, color: _isGuest ? const Color(0xFFA92224) : Colors.red.shade700),
               title: Text(
                 _isGuest ? 'تسجيل الدخول أو إنشاء حساب' : 'تسجيل الخروج',
-                style: TextStyle(
-                    color: _isGuest ? const Color(0xFFA92224) : Colors.red.shade700, fontWeight: FontWeight.bold),
+                style: TextStyle(color: _isGuest ? const Color(0xFFA92224) : Colors.red.shade700, fontWeight: FontWeight.bold),
               ),
               onTap: () {
                 Navigator.pop(context);
@@ -4065,7 +3983,9 @@ class _CustomerShellState extends State<CustomerShell> with WidgetsBindingObserv
                             const Icon(Icons.shopping_bag_rounded, color: Colors.white, size: 15),
                             const SizedBox(width: 5),
                             Text(
-                              cartTotalAmount > 0 ? _formatCartBadgeAmount(cartTotalAmount) : '$cartTotalQty',
+                              cartTotalAmount > 0
+                                  ? _formatCartBadgeAmount(cartTotalAmount)
+                                  : '$cartTotalQty',
                               style: const TextStyle(
                                 color: Colors.white,
                                 fontSize: 12.5,
@@ -4086,107 +4006,98 @@ class _CustomerShellState extends State<CustomerShell> with WidgetsBindingObserv
                 width: dockWidth,
                 height: 82,
                 child: Stack(
-                  clipBehavior: Clip.none,
-                  alignment: Alignment.bottomCenter,
-                  children: [
-                    ClipRRect(
-                      borderRadius: BorderRadius.circular(34),
-                      child: BackdropFilter(
-                        filter: ImageFilter.blur(sigmaX: 18, sigmaY: 18),
-                        child: Container(
-                          height: 76,
-                          padding: const EdgeInsets.symmetric(horizontal: 6),
+              clipBehavior: Clip.none,
+              alignment: Alignment.bottomCenter,
+              children: [
+                ClipRRect(
+                  borderRadius: BorderRadius.circular(34),
+                  child: BackdropFilter(
+                    filter: ImageFilter.blur(sigmaX: 18, sigmaY: 18),
+                    child: Container(
+                      height: 76,
+                      padding: const EdgeInsets.symmetric(horizontal: 6),
+                      decoration: BoxDecoration(
+                        color: Colors.white.withOpacity(0.92),
+                        borderRadius: BorderRadius.circular(34),
+                        border: Border.all(
+                          color: Colors.white.withOpacity(0.9),
+                          width: 1.4,
+                        ),
+                        boxShadow: const [
+                          BoxShadow(
+                            color: Color(0x240F172A),
+                            blurRadius: 28,
+                            offset: Offset(0, 10),
+                          ),
+                        ],
+                      ),
+                      child: Row(
+                        crossAxisAlignment: CrossAxisAlignment.center,
+                        children: [
+                          sideTab(idx: 0, icon: Icons.home_outlined, activeIcon: Icons.home_rounded, label: 'الرئيسية'),
+                          sideTab(idx: 1, icon: Icons.category_outlined, activeIcon: Icons.category_rounded, label: 'الأقسام'),
+                          const Expanded(child: SizedBox()),
+                          sideTab(
+                            idx: 3,
+                            icon: Icons.shopping_cart_outlined,
+                            activeIcon: Icons.shopping_cart_rounded,
+                            label: 'السلة',
+                            badge: cartTotalQty,
+                          ),
+                          sideTab(idx: 4, icon: Icons.person_outline_rounded, activeIcon: Icons.person_rounded, label: 'حسابي'),
+                        ],
+                      ),
+                    ),
+                  ),
+                ),
+                Positioned(
+                  bottom: 12,
+                  child: GestureDetector(
+                    onTap: _openSmartAssistant,
+                    child: Column(
+                      mainAxisSize: MainAxisSize.min,
+                      children: [
+                        Container(
+                          width: 56,
+                          height: 56,
                           decoration: BoxDecoration(
-                            color: Colors.white.withOpacity(0.92),
-                            borderRadius: BorderRadius.circular(34),
+                            gradient: const LinearGradient(
+                              begin: Alignment.topRight,
+                              end: Alignment.bottomLeft,
+                              colors: [Color(0xFFA92224), Color(0xFF86191B), Color(0xFFF5A623)],
+                            ),
+                            shape: BoxShape.circle,
                             border: Border.all(
-                              color: Colors.white.withOpacity(0.9),
-                              width: 1.4,
+                              color: Colors.white,
+                              width: 3.5,
                             ),
                             boxShadow: const [
                               BoxShadow(
-                                color: Color(0x240F172A),
-                                blurRadius: 28,
-                                offset: Offset(0, 10),
+                                color: Color(0x47A92224),
+                                blurRadius: 16,
+                                offset: Offset(0, 6),
                               ),
                             ],
                           ),
-                          child: Row(
-                            crossAxisAlignment: CrossAxisAlignment.center,
-                            children: [
-                              sideTab(
-                                  idx: 0, icon: Icons.home_outlined, activeIcon: Icons.home_rounded, label: 'الرئيسية'),
-                              sideTab(
-                                  idx: 1,
-                                  icon: Icons.category_outlined,
-                                  activeIcon: Icons.category_rounded,
-                                  label: 'الأقسام'),
-                              const Expanded(child: SizedBox()),
-                              sideTab(
-                                idx: 3,
-                                icon: Icons.shopping_cart_outlined,
-                                activeIcon: Icons.shopping_cart_rounded,
-                                label: 'السلة',
-                                badge: cartTotalQty,
-                              ),
-                              sideTab(
-                                  idx: 4,
-                                  icon: Icons.person_outline_rounded,
-                                  activeIcon: Icons.person_rounded,
-                                  label: 'حسابي'),
-                            ],
+                          child: const Icon(Icons.auto_awesome_rounded, color: Colors.white, size: 26),
+                        ),
+                        const SizedBox(height: 2),
+                        const Text(
+                          'المساعد',
+                          style: TextStyle(
+                            fontSize: 10.5,
+                            fontWeight: FontWeight.w900,
+                            color: Color(0xFFA92224),
                           ),
                         ),
-                      ),
+                      ],
                     ),
-                    Positioned(
-                      bottom: 12,
-                      child: GestureDetector(
-                        onTap: _openSmartAssistant,
-                        child: Column(
-                          mainAxisSize: MainAxisSize.min,
-                          children: [
-                            Container(
-                              width: 56,
-                              height: 56,
-                              decoration: BoxDecoration(
-                                gradient: const LinearGradient(
-                                  begin: Alignment.topRight,
-                                  end: Alignment.bottomLeft,
-                                  colors: [Color(0xFFA92224), Color(0xFF86191B), Color(0xFFF5A623)],
-                                ),
-                                shape: BoxShape.circle,
-                                border: Border.all(
-                                  color: Colors.white,
-                                  width: 3.5,
-                                ),
-                                boxShadow: const [
-                                  BoxShadow(
-                                    color: Color(0x47A92224),
-                                    blurRadius: 16,
-                                    offset: Offset(0, 6),
-                                  ),
-                                ],
-                              ),
-                              child: const Icon(Icons.auto_awesome_rounded, color: Colors.white, size: 26),
-                            ),
-                            const SizedBox(height: 2),
-                            const Text(
-                              'المساعد',
-                              style: TextStyle(
-                                fontSize: 10.5,
-                                fontWeight: FontWeight.w900,
-                                color: Color(0xFFA92224),
-                              ),
-                            ),
-                          ],
-                        ),
-                      ),
-                    ),
-                  ],
+                  ),
                 ),
-              ),
+              ],
             ),
+          ),
+        ),
           ],
         ),
       ),
