@@ -1,4 +1,4 @@
-import React, { useEffect, useMemo, useRef, useState } from 'react';
+import React, { useCallback, useEffect, useMemo, useRef, useState } from 'react';
 import {
   Apple,
   Bell,
@@ -57,6 +57,240 @@ const MAIN_CAT_ICONS: Record<string, React.ComponentType<{ className?: string }>
   home: Home,
   clothing: Shirt,
   general: LayoutGrid,
+};
+
+/* «حبات السبحة» المستقيمة لشريط الأقسام:
+   الحبات على خط مستقيم واحد من غير قوس ولا فوق وتحت، «الكل» في
+   المنتصف أكبر وبارزة، وكل ما بعدنا على الجانبين الحبات بتصغر،
+   والسحب يلفّ الحبات والمختارة تثبت في المنتصف.
+   الفلاتر رمز ثابت في الجانب الأيمن بره السبحة. */
+const CAT_SIBHA_ITEM_W = 68;
+const CategoriesSibhaStrip: React.FC<{
+  mainCategories: PlatformMainCategory[];
+  selectedMainCategoryId: string;
+  hasScopedFilter: boolean;
+  onSelectMainCategory: (id: string) => void;
+  onClearAllFilters: () => void;
+  onOpenFilters: () => void;
+  canAdminManageMainCategories?: boolean;
+  onOpenManageMainCategories?: () => void;
+}> = ({
+  mainCategories,
+  selectedMainCategoryId,
+  hasScopedFilter,
+  onSelectMainCategory,
+  onClearAllFilters,
+  onOpenFilters,
+  canAdminManageMainCategories = false,
+  onOpenManageMainCategories,
+}) => {
+  const scrollRef = useRef<HTMLDivElement | null>(null);
+  const [centerFloat, setCenterFloat] = useState(0);
+  const programmaticUntilRef = useRef(0);
+  const settleTimerRef = useRef<number | null>(null);
+  const syncedKeyRef = useRef('');
+
+  type Bead = {
+    id: string;
+    name: string;
+    image: string;
+    iconKey: string;
+    accent: string;
+    kind: 'all' | 'category' | 'manage';
+  };
+  // Logical order: «الكل» first, then the main categories (supermarket,
+  // restaurants, ...), then «إدارة الأقسام» for admins. Reversed inside an
+  // LTR scroller so the first bead sits at the right like the design.
+  const beads = useMemo<Bead[]>(
+    () =>
+      [
+        { id: '', name: 'الكل', image: '', iconKey: 'general', accent: '#A92224', kind: 'all' as const },
+        ...mainCategories.map((mc) => ({
+          id: mc.id,
+          name: mc.name_ar,
+          image: mc.image_url || '',
+          iconKey: mc.icon_key || 'general',
+          accent: mc.accent_color || '#A92224',
+          kind: 'category' as const,
+        })),
+        ...(canAdminManageMainCategories && onOpenManageMainCategories
+          ? [{ id: '__manage__', name: 'إدارة الأقسام', image: '', iconKey: 'general', accent: '#0F172A', kind: 'manage' as const }]
+          : []),
+      ].reverse(),
+    [mainCategories, canAdminManageMainCategories, onOpenManageMainCategories]
+  );
+  const selectedIndex = Math.max(
+    0,
+    beads.findIndex((b) => b.kind !== 'manage' && b.id === selectedMainCategoryId)
+  );
+
+  const scrollToIndex = useCallback((idx: number, smooth: boolean) => {
+    const el = scrollRef.current;
+    if (!el) return;
+    programmaticUntilRef.current = Date.now() + (smooth ? 650 : 120);
+    el.scrollTo({ left: idx * CAT_SIBHA_ITEM_W, behavior: smooth ? 'smooth' : 'auto' });
+    setCenterFloat(idx);
+  }, []);
+
+  // «الكل» starts in the center; re-center when the bead list arrives.
+  useEffect(() => {
+    const key = beads.map((b) => b.id || 'all').join('|');
+    if (beads.length > 1 && syncedKeyRef.current !== key) {
+      syncedKeyRef.current = key;
+      requestAnimationFrame(() => scrollToIndex(selectedIndex, false));
+    }
+    // eslint-disable-next-line react-hooks/exhaustive-deps
+  }, [beads]);
+
+  const applyBead = (bead: Bead, idx: number) => {
+    if (bead.kind === 'manage') {
+      onOpenManageMainCategories?.();
+      scrollToIndex(selectedIndex, true);
+      return;
+    }
+    if (bead.kind === 'all') {
+      if (hasScopedFilter) onClearAllFilters();
+      onSelectMainCategory('');
+    } else {
+      onSelectMainCategory(bead.id === selectedMainCategoryId ? '' : bead.id);
+      if (bead.id === selectedMainCategoryId) {
+        const allIdx = beads.findIndex((b) => b.kind === 'all');
+        scrollToIndex(allIdx, true);
+        return;
+      }
+    }
+    scrollToIndex(idx, true);
+  };
+
+  const handleScroll = () => {
+    const el = scrollRef.current;
+    if (!el) return;
+    const idxFloat = el.scrollLeft / CAT_SIBHA_ITEM_W;
+    setCenterFloat(idxFloat);
+    if (Date.now() < programmaticUntilRef.current) return;
+    if (settleTimerRef.current) window.clearTimeout(settleTimerRef.current);
+    settleTimerRef.current = window.setTimeout(() => {
+      if (Date.now() < programmaticUntilRef.current) return;
+      const nearest = Math.min(beads.length - 1, Math.max(0, Math.round(idxFloat)));
+      const bead = beads[nearest];
+      if (!bead) return;
+      if (bead.kind === 'manage') {
+        onOpenManageMainCategories?.();
+        scrollToIndex(selectedIndex, true);
+        return;
+      }
+      if (bead.id !== selectedMainCategoryId) {
+        if (bead.kind === 'all') {
+          if (hasScopedFilter) onClearAllFilters();
+          onSelectMainCategory('');
+        } else {
+          onSelectMainCategory(bead.id);
+        }
+      }
+      scrollToIndex(nearest, true);
+    }, 140);
+  };
+
+  return (
+    <div className="relative">
+      {/* Filters: icon only, fixed at the right side outside the beads */}
+      <button
+        type="button"
+        onClick={onOpenFilters}
+        aria-label="الفلاتر"
+        className={`absolute right-1 top-1 z-10 w-9 h-9 rounded-full border flex items-center justify-center shadow-[0_8px_18px_rgba(15,23,42,0.22)] cursor-pointer ${
+          hasScopedFilter
+            ? 'bg-[#86191B] border-[#86191B] text-[#F5A623]'
+            : 'bg-white border-slate-200/90 text-slate-800'
+        }`}
+      >
+        <SlidersHorizontal className="w-[15px] h-[15px]" />
+      </button>
+      <div
+        ref={scrollRef}
+        dir="ltr"
+        role="tablist"
+        aria-label="الأقسام الرئيسية"
+        onScroll={handleScroll}
+        className="w-full overflow-x-auto no-scrollbar snap-x snap-mandatory"
+        style={{ paddingInline: `calc(50% - ${CAT_SIBHA_ITEM_W / 2}px)` }}
+      >
+        <div className="flex items-start" style={{ width: 'max-content' }}>
+          {beads.map((bead, idx) => {
+            const dist = Math.abs(idx - centerFloat);
+            const scale = Math.max(0.62, 1 - dist * 0.16);
+            // Straight sibha (أنس: «وخلي السبحة مستقيمة»): every bead on
+            // one straight line — no ∩ arc, nothing moves up or down.
+            const isSelected = bead.kind !== 'manage' && bead.id === selectedMainCategoryId;
+            const Icon = bead.kind === 'manage' ? Settings2 : MAIN_CAT_ICONS[bead.iconKey] || LayoutGrid;
+            const circle = 54;
+            return (
+              <button
+                key={bead.id || 'all'}
+                type="button"
+                role="tab"
+                aria-selected={isSelected}
+                aria-label={bead.name}
+                onClick={() => applyBead(bead, idx)}
+                className="snap-center shrink-0 flex flex-col items-center cursor-pointer bg-transparent border-0 pt-1 pb-0.5"
+                style={{ width: CAT_SIBHA_ITEM_W }}
+              >
+                <span
+                  className="relative block rounded-full"
+                  style={{
+                    width: circle,
+                    height: circle,
+                    transform: `scale(${scale})`,
+                    transformOrigin: 'center',
+                    opacity: Math.max(0.55, 1 - dist * 0.18),
+                    transition: 'transform 90ms linear, opacity 90ms linear',
+                    boxShadow: isSelected
+                      ? '0 14px 30px rgba(169,34,36,0.42), 0 4px 10px rgba(15,23,42,0.18)'
+                      : '0 8px 18px rgba(15,23,42,0.22), 0 2px 6px rgba(15,23,42,0.12)',
+                  }}
+                >
+                  <span
+                    className={`block w-full h-full rounded-full overflow-hidden flex items-center justify-center ${
+                      isSelected ? 'ring-[3px] ring-[#A92224] bg-[#FEF2F2]' : 'ring-1 ring-slate-200 bg-white'
+                    }`}
+                  >
+                    {bead.image ? (
+                      <img
+                        src={bead.image}
+                        alt={bead.name}
+                        loading="lazy"
+                        referrerPolicy="no-referrer"
+                        className="w-full h-full object-cover"
+                        draggable={false}
+                      />
+                    ) : (
+                      <span style={{ color: bead.kind === 'manage' ? '#B45309' : bead.accent }}>
+                        <Icon className="w-6 h-6" />
+                      </span>
+                    )}
+                  </span>
+                </span>
+                <span
+                  dir="rtl"
+                  className={`mt-0.5 max-w-full truncate leading-tight ${
+                    isSelected
+                      ? 'text-[12px] font-black text-[#A92224]'
+                      : 'text-[10.5px] font-extrabold text-slate-700'
+                  }`}
+                  style={{
+                    opacity: Math.max(0.5, 1 - dist * 0.22),
+                    textShadow: '0 1px 6px rgba(255,255,255,0.95), 0 0 2px rgba(255,255,255,0.9)',
+                  }}
+                >
+                  {bead.name}
+                </span>
+              </button>
+            );
+          })}
+        </div>
+      </div>
+    </div>
+  );
 };
 
 interface Props {
@@ -171,7 +405,7 @@ export const OtlobhaStorefrontHome: React.FC<Props> = ({
   const [activeSlideIdx, setActiveSlideIdx] = useState(0);
   const [floatingOffset, setFloatingOffset] = useState(82);
   const [isSearchPinned, setIsSearchPinned] = useState(false);
-  const [isCategoriesPinned, setIsCategoriesPinned] = useState(false);
+  const [, setIsCategoriesPinned] = useState(false);
   const heroSectionRef = useRef<HTMLElement | null>(null);
   const categoriesSentinelRef = useRef<HTMLDivElement | null>(null);
   const categoriesStickyRef = useRef<HTMLDivElement | null>(null);
@@ -803,110 +1037,20 @@ export const OtlobhaStorefrontHome: React.FC<Props> = ({
         ref={categoriesStickyRef}
         role="region"
         aria-label="الأقسام الرئيسية"
-        className={`sticky top-[62px] sm:top-[72px] mt-3 sm:!mt-2 rounded-2xl border px-0 sm:px-1.5 py-0 sm:py-1 sm:-mx-1.5 transition-[background-color,box-shadow,border-color] duration-200 ${
+        className={`sticky top-[62px] sm:top-[72px] mt-3 sm:!mt-2 px-0 py-0 bg-transparent ${
           zonePickerOpen ? 'z-10' : 'z-30'
-        } ${
-          isCategoriesPinned
-            ? 'bg-white/92 backdrop-blur-xl border-slate-200/90 shadow-[0_10px_28px_rgba(15,23,42,0.13)]'
-            : 'bg-transparent border-transparent shadow-none'
         }`}
       >
-        <div className="flex items-center gap-1.5 overflow-x-auto px-4 sm:px-0 no-scrollbar snap-x">
-          {canAdminManageMainCategories && onOpenManageMainCategories && (
-            <button
-              type="button"
-              onClick={onOpenManageMainCategories}
-              className="snap-start h-[36px] px-2 rounded-xl bg-[#0F172A] text-white flex items-center gap-1 shrink-0 shadow-[0_2px_6px_rgba(15,23,42,0.09)] cursor-pointer"
-            >
-              <Settings2 className="w-[13px] h-[13px] text-[#F5A623]" />
-              <span className="text-[11px] font-extrabold whitespace-nowrap">إدارة الأقسام</span>
-            </button>
-          )}
-          {/* Compact Filter Drawer Trigger Pill (36px height) */}
-          <button
-            type="button"
-            onClick={() => setFilterDrawerOpen(true)}
-            className={`snap-start h-[36px] px-2 rounded-xl border flex items-center gap-[5px] shrink-0 transition-all cursor-pointer ${
-              hasScopedFilter
-                ? 'bg-[#86191B] border-[#86191B] text-white shadow-xs'
-                : 'bg-white border-slate-200/90 text-slate-800 hover:border-[#A92224]/50 shadow-[0_2px_6px_rgba(15,23,42,0.04)]'
-            }`}
-          >
-            <span
-              className={`w-[22px] h-[22px] rounded-[7px] flex items-center justify-center shrink-0 ${
-                hasScopedFilter ? 'bg-white/15 text-[#F5A623]' : 'bg-slate-100 text-slate-900'
-              }`}
-            >
-              <SlidersHorizontal className="w-[13px] h-[13px]" />
-            </span>
-            <span className="text-[11.5px] font-extrabold whitespace-nowrap">الفلاتر</span>
-          </button>
-
-          {/* Compact "الكل" Pill (36px height) */}
-          <button
-            type="button"
-            onClick={() => {
-              if (hasScopedFilter) onClearAllFilters();
-              onSelectMainCategory('');
-            }}
-            className={`snap-start h-[36px] px-2 rounded-xl border flex items-center gap-[5px] shrink-0 transition-all cursor-pointer ${
-              !hasScopedFilter
-                ? 'bg-[#A92224] border-[#A92224] text-white shadow-[0_4px_12px_rgba(169,34,36,0.22)]'
-                : 'bg-white border-slate-200/90 text-slate-800 hover:border-[#A92224]/50 shadow-[0_2px_6px_rgba(15,23,42,0.04)]'
-            }`}
-          >
-            <span
-              className={`w-[22px] h-[22px] rounded-[7px] flex items-center justify-center shrink-0 ${
-                !hasScopedFilter ? 'bg-white/[0.18] text-white' : 'bg-[#FEF2F2] text-[#A92224]'
-              }`}
-            >
-              <LayoutGrid className="w-[13px] h-[13px]" />
-            </span>
-            <span className="text-[11.5px] font-extrabold whitespace-nowrap">الكل</span>
-          </button>
-
-          {/* Compact Platform Main Categories Pills (36px height — name + tiny thumbnail only) */}
-          {mainCategories.map((mc) => {
-            const active = selectedMainCategoryId === mc.id;
-            const Icon = MAIN_CAT_ICONS[mc.icon_key] || LayoutGrid;
-            const accent = mc.accent_color || '#A92224';
-            return (
-              <button
-                key={mc.id}
-                type="button"
-                onClick={() => onSelectMainCategory(active ? '' : mc.id)}
-                className={`snap-start h-[36px] px-2 rounded-xl border flex items-center gap-[5px] shrink-0 transition-all cursor-pointer ${
-                  active
-                    ? 'bg-[#A92224] border-[#A92224] text-white shadow-[0_4px_12px_rgba(169,34,36,0.22)]'
-                    : 'bg-white border-slate-200/90 text-slate-800 hover:border-[#A92224]/50 shadow-[0_2px_6px_rgba(15,23,42,0.04)]'
-                }`}
-              >
-                {mc.image_url ? (
-                  <img
-                    src={mc.image_url}
-                    alt={mc.name_ar}
-                    referrerPolicy="no-referrer"
-                    className="w-[22px] h-[22px] rounded-[7px] object-cover bg-slate-100 shrink-0"
-                  />
-                ) : (
-                  <span
-                    className={`w-[22px] h-[22px] rounded-[7px] flex items-center justify-center shrink-0 ${
-                      active ? 'bg-white/15 text-white' : ''
-                    }`}
-                    style={
-                      active
-                        ? undefined
-                        : { backgroundColor: `${accent}14`, color: accent }
-                    }
-                  >
-                    <Icon className="w-[13px] h-[13px]" />
-                  </span>
-                )}
-                <span className="text-[11.5px] font-extrabold whitespace-nowrap">{mc.name_ar}</span>
-              </button>
-            );
-          })}
-        </div>
+        <CategoriesSibhaStrip
+          mainCategories={mainCategories}
+          selectedMainCategoryId={selectedMainCategoryId}
+          hasScopedFilter={hasScopedFilter}
+          onSelectMainCategory={onSelectMainCategory}
+          onClearAllFilters={onClearAllFilters}
+          onOpenFilters={() => setFilterDrawerOpen(true)}
+          canAdminManageMainCategories={canAdminManageMainCategories}
+          onOpenManageMainCategories={onOpenManageMainCategories}
+        />
 
         {/* Row 2: Compact Linked Categories Strip (shown when a Main Category is selected and has linked categories) */}
         {selectedMainCategoryId && linkedHierarchy.level1Nodes.length > 0 && (
