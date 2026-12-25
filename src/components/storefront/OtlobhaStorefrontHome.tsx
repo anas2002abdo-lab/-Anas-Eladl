@@ -198,7 +198,7 @@ const CategoriesSibhaStrip: React.FC<{
         type="button"
         onClick={onOpenFilters}
         aria-label="الفلاتر"
-        className={`absolute right-1 top-1 z-10 w-10 h-10 rounded-full border flex items-center justify-center shadow-[0_2px_6px_rgba(15,23,42,0.08)] cursor-pointer ${
+        className={`absolute right-1 top-1 z-10 w-10 h-10 rounded-full border flex items-center justify-center shadow-[0_8px_18px_rgba(15,23,42,0.22)] cursor-pointer ${
           hasScopedFilter
             ? 'bg-[#86191B] border-[#86191B] text-[#F5A623]'
             : 'bg-white border-slate-200/90 text-slate-800'
@@ -245,8 +245,8 @@ const CategoriesSibhaStrip: React.FC<{
                     opacity: Math.max(0.55, 1 - dist * 0.18),
                     transition: 'transform 90ms linear, opacity 90ms linear',
                     boxShadow: isSelected
-                      ? '0 10px 24px rgba(169,34,36,0.35)'
-                      : '0 3px 10px rgba(15,23,42,0.12)',
+                      ? '0 14px 30px rgba(169,34,36,0.42), 0 4px 10px rgba(15,23,42,0.18)'
+                      : '0 8px 18px rgba(15,23,42,0.22), 0 2px 6px rgba(15,23,42,0.12)',
                   }}
                 >
                   <span
@@ -277,7 +277,10 @@ const CategoriesSibhaStrip: React.FC<{
                       ? 'text-[13px] font-black text-[#A92224]'
                       : 'text-[11px] font-extrabold text-slate-700'
                   }`}
-                  style={{ opacity: Math.max(0.5, 1 - dist * 0.22) }}
+                  style={{
+                    opacity: Math.max(0.5, 1 - dist * 0.22),
+                    textShadow: '0 1px 6px rgba(255,255,255,0.95), 0 0 2px rgba(255,255,255,0.9)',
+                  }}
                 >
                   {bead.name}
                 </span>
@@ -406,10 +409,7 @@ export const OtlobhaStorefrontHome: React.FC<Props> = ({
   const [activeSlideIdx, setActiveSlideIdx] = useState(0);
   const [floatingOffset, setFloatingOffset] = useState(82);
   const [isSearchPinned, setIsSearchPinned] = useState(false);
-  const [isCategoriesPinned, setIsCategoriesPinned] = useState(false);
   const heroSectionRef = useRef<HTMLElement | null>(null);
-  const categoriesSentinelRef = useRef<HTMLDivElement | null>(null);
-  const categoriesStickyRef = useRef<HTMLDivElement | null>(null);
   const initialHeroTopRef = useRef<number | null>(null);
   const { text: searchPlaceholder, isAnimating: isSearchPlaceholderAnimating } = useTypewriterPlaceholder({
     active: true,
@@ -461,15 +461,6 @@ export const OtlobhaStorefrontHome: React.FC<Props> = ({
       const nextOffset = Math.max(0, restOffset - scrolled);
       setFloatingOffset(nextOffset);
       setIsSearchPinned(nextOffset <= 0);
-
-      const sentinelEl = categoriesSentinelRef.current;
-      const stickyEl = categoriesStickyRef.current;
-      if (sentinelEl && stickyEl) {
-        const gap = stickyEl.getBoundingClientRect().top - sentinelEl.getBoundingClientRect().top;
-        setIsCategoriesPinned(gap > 14);
-      } else {
-        setIsCategoriesPinned(false);
-      }
     };
 
     updateFloatingPosition();
@@ -1127,18 +1118,13 @@ export const OtlobhaStorefrontHome: React.FC<Props> = ({
         </div>
       </div>
 
-      <div ref={categoriesSentinelRef} aria-hidden="true" className="h-0 !mt-0 !mb-0" />
-
+      {/* No white rectangle behind the sibha: beads float on the page
+          background, each with its own soft shadow. */}
       <div
-        ref={categoriesStickyRef}
         role="region"
         aria-label="الأقسام الرئيسية"
-        className={`sticky top-[62px] sm:top-[72px] mt-0 sm:!mt-0 rounded-2xl border px-0 sm:px-1.5 py-0 sm:py-1 sm:-mx-1.5 transition-[background-color,box-shadow,border-color] duration-200 ${
+        className={`sticky top-[62px] sm:top-[72px] mt-0 sm:!mt-0 px-0 sm:px-1.5 py-0 sm:py-1 sm:-mx-1.5 bg-transparent ${
           zonePickerOpen ? 'z-10' : 'z-30'
-        } ${
-          isCategoriesPinned
-            ? 'bg-white/92 backdrop-blur-xl border-slate-200/90 shadow-[0_10px_28px_rgba(15,23,42,0.13)]'
-            : 'bg-transparent border-transparent shadow-none'
         }`}
       >
         <CategoriesSibhaStrip
