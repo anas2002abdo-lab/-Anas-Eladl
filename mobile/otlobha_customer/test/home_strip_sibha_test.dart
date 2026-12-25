@@ -52,8 +52,7 @@ Widget _home({
 }
 
 void main() {
-  testWidgets('الأقسام first in two-half strip, sibha beads below it',
-      (tester) async {
+  testWidgets('الأقسام first in two-half strip, sibha beads below it', (tester) async {
     tester.view.physicalSize = const Size(400, 900);
     tester.view.devicePixelRatio = 1;
     addTearDown(tester.view.reset);
@@ -66,8 +65,11 @@ void main() {
     expect(find.text('الأقسام'), findsWidgets);
     expect(find.text('افتحها من اطلبها'), findsWidgets);
 
-    // Scroll so the sibha under the strip is visible: «الكل» bead + filters.
+    // Scroll down then back up a little: sibha reappears while scrolling
+    // up («الكل» bead + filters).
     await tester.drag(find.byType(CustomScrollView), const Offset(0, -500));
+    await tester.pump(const Duration(milliseconds: 600));
+    await tester.drag(find.byType(CustomScrollView), const Offset(0, 120));
     await tester.pump(const Duration(milliseconds: 600));
     expect(find.text('الكل'), findsWidgets);
     expect(find.byIcon(Icons.tune_rounded), findsWidgets);
@@ -78,8 +80,7 @@ void main() {
     await tester.pump();
   });
 
-  testWidgets('dragging the strip selects the next section page inline',
-      (tester) async {
+  testWidgets('dragging the strip selects the next section page inline', (tester) async {
     tester.view.physicalSize = const Size(400, 900);
     tester.view.devicePixelRatio = 1;
     addTearDown(tester.view.reset);
@@ -106,8 +107,36 @@ void main() {
     await tester.pump();
   });
 
-  testWidgets('non-sections section page renders inline under the strip',
-      (tester) async {
+  testWidgets('sibha hides scrolling down and shows scrolling up', (tester) async {
+    // Short viewport so the empty test feed can scroll past the pin point.
+    tester.view.physicalSize = const Size(400, 360);
+    tester.view.devicePixelRatio = 1;
+    addTearDown(tester.view.reset);
+
+    await tester.pumpWidget(_home());
+    await tester.pump(const Duration(milliseconds: 300));
+
+    // Scroll down past the sibha pin point: pinned sibha hides.
+    await tester.drag(find.byType(CustomScrollView), const Offset(0, -700));
+    await tester.pump(const Duration(milliseconds: 800));
+    await tester.pump();
+    await tester.pump();
+    final pinned = find.byKey(const ValueKey('pinned-sibha'));
+    expect(pinned, findsOneWidget);
+    expect(tester.widget<AnimatedSlide>(pinned).offset, const Offset(0, -1.25));
+
+    // Scroll back up: pinned sibha shows again.
+    await tester.drag(find.byType(CustomScrollView), const Offset(0, 50));
+    await tester.pump(const Duration(milliseconds: 800));
+    await tester.pump();
+    await tester.pump();
+    expect(tester.widget<AnimatedSlide>(pinned).offset, Offset.zero);
+
+    await tester.pumpWidget(const SizedBox.shrink());
+    await tester.pump();
+  });
+
+  testWidgets('non-sections section page renders inline under the strip', (tester) async {
     tester.view.physicalSize = const Size(400, 900);
     tester.view.devicePixelRatio = 1;
     addTearDown(tester.view.reset);

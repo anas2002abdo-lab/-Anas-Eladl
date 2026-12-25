@@ -410,6 +410,13 @@ export const OtlobhaStorefrontHome: React.FC<Props> = ({
   const [activeSlideIdx, setActiveSlideIdx] = useState(0);
   const [floatingOffset, setFloatingOffset] = useState(82);
   const [isSearchPinned, setIsSearchPinned] = useState(false);
+  // Sibha hides while scrolling down and reappears while scrolling up
+  // (أنس: «السبحة تختفي وانت نازل وتظهر وانت طالع»).
+  const [sibhaVisible, setSibhaVisible] = useState(true);
+  const sibhaRef = useRef<HTMLDivElement | null>(null);
+  const lastScrolledRef = useRef(0);
+  const scrollDownAccumRef = useRef(0);
+  const scrollUpAccumRef = useRef(0);
   const heroSectionRef = useRef<HTMLElement | null>(null);
   const initialHeroTopRef = useRef<number | null>(null);
   const { text: searchPlaceholder, isAnimating: isSearchPlaceholderAnimating } = useTypewriterPlaceholder({
@@ -434,6 +441,14 @@ export const OtlobhaStorefrontHome: React.FC<Props> = ({
   useEffect(() => {
     setActiveSlideIdx(0);
   }, [heroSlides.length]);
+
+  useEffect(() => {
+    if (selectedStripSectionId === 'sections') {
+      setSibhaVisible(true);
+      scrollDownAccumRef.current = 0;
+      scrollUpAccumRef.current = 0;
+    }
+  }, [selectedStripSectionId]);
 
   useEffect(() => {
     if (heroSlides.length <= 1) return;
@@ -462,6 +477,30 @@ export const OtlobhaStorefrontHome: React.FC<Props> = ({
       const nextOffset = Math.max(0, restOffset - scrolled);
       setFloatingOffset(nextOffset);
       setIsSearchPinned(nextOffset <= 0);
+
+      // Hide the pinned sibha while scrolling down, show it scrolling up.
+      // Direction is accumulated so small jitter does not flicker it, and
+      // it only hides once it has reached its sticky spot under the search
+      // bar — before that it simply scrolls with the page.
+      const delta = scrolled - lastScrolledRef.current;
+      lastScrolledRef.current = scrolled;
+      if (delta > 0) {
+        scrollDownAccumRef.current += delta;
+        scrollUpAccumRef.current = 0;
+      } else if (delta < 0) {
+        scrollUpAccumRef.current += -delta;
+        scrollDownAccumRef.current = 0;
+      }
+      const sibhaTop = sibhaRef.current?.getBoundingClientRect().top;
+      const stickyTop = window.innerWidth >= 640 ? 72 : 62;
+      const sibhaPinned = sibhaTop !== undefined && sibhaTop <= stickyTop + 4;
+      if (scrolled <= 10 || !sibhaPinned) {
+        setSibhaVisible(true);
+      } else if (scrollDownAccumRef.current > 24) {
+        setSibhaVisible(false);
+      } else if (scrollUpAccumRef.current > 12) {
+        setSibhaVisible(true);
+      }
     };
 
     updateFloatingPosition();
@@ -1125,9 +1164,16 @@ export const OtlobhaStorefrontHome: React.FC<Props> = ({
           search bar while the subcategory rows and products scroll
           underneath it (أنس: «السبحة تثبت والأقسام تتحرك»). */}
       <div
+        ref={sibhaRef}
         role="region"
         aria-label="الأقسام الرئيسية"
-        style={{ position: 'sticky' }}
+        style={{
+          position: 'sticky',
+          transform: sibhaVisible ? 'translateY(0)' : 'translateY(-125%)',
+          opacity: sibhaVisible ? 1 : 0,
+          pointerEvents: sibhaVisible ? 'auto' : 'none',
+          transition: 'transform 220ms ease-out, opacity 220ms ease-out',
+        }}
         className={`top-[62px] sm:top-[72px] mt-0 sm:!mt-0 px-0 sm:px-1.5 py-0 sm:py-1 sm:-mx-1.5 bg-transparent ${
           zonePickerOpen ? 'z-10' : 'z-30'
         }`}

@@ -143,6 +143,13 @@ class _HomeScreenState extends State<HomeScreen> with WidgetsBindingObserver {
   int _heroIndex = 0;
   double _scrollOffset = 0;
   bool _isCategoriesPinned = false;
+  // Sibha hides while scrolling down and reappears while scrolling up
+  // (أنس: «السبحة تختفي وانت نازل وتظهر وانت طالع»). Direction is
+  // accumulated so small jitter does not flicker it.
+  bool _sibhaVisible = true;
+  double _lastScrollPixels = 0;
+  double _scrollDownAccum = 0;
+  double _scrollUpAccum = 0;
 
   static const List<Map<String, dynamic>> _fallbackHeroSlides = [
     {
@@ -204,6 +211,12 @@ class _HomeScreenState extends State<HomeScreen> with WidgetsBindingObserver {
   @override
   void didUpdateWidget(covariant HomeScreen oldWidget) {
     super.didUpdateWidget(oldWidget);
+    if (oldWidget.selectedStripSectionId != widget.selectedStripSectionId &&
+        widget.selectedStripSectionId == 'sections') {
+      _sibhaVisible = true;
+      _scrollDownAccum = 0;
+      _scrollUpAccum = 0;
+    }
     if (oldWidget.storefrontFilter != widget.storefrontFilter ||
         oldWidget.selectedMainCategoryId != widget.selectedMainCategoryId ||
         oldWidget.selectedCategoryId != widget.selectedCategoryId ||
@@ -287,6 +300,28 @@ class _HomeScreenState extends State<HomeScreen> with WidgetsBindingObserver {
   void _handleScroll() {
     if (!_scrollCtrl.hasClients) return;
     final pos = _scrollCtrl.position;
+
+    // Hide the sibha while scrolling down, show it while scrolling up.
+    final delta = pos.pixels - _lastScrollPixels;
+    _lastScrollPixels = pos.pixels;
+    if (delta > 0) {
+      _scrollDownAccum += delta;
+      _scrollUpAccum = 0;
+    } else if (delta < 0) {
+      _scrollUpAccum += -delta;
+      _scrollDownAccum = 0;
+    }
+    bool nextSibhaVisible = _sibhaVisible;
+    if (pos.pixels <= 10) {
+      nextSibhaVisible = true;
+    } else if (_scrollDownAccum > 24) {
+      nextSibhaVisible = false;
+    } else if (_scrollUpAccum > 12) {
+      nextSibhaVisible = true;
+    }
+    if (nextSibhaVisible != _sibhaVisible && mounted) {
+      setState(() => _sibhaVisible = nextSibhaVisible);
+    }
 
     // Smoothly track scroll offset over the floating travel range (0..120px)
     final clamped = pos.pixels.clamp(0.0, 120.0);
@@ -2552,7 +2587,20 @@ class _HomeScreenState extends State<HomeScreen> with WidgetsBindingObserver {
               top: topPadding + 62.0,
               left: 0,
               right: 0,
-              child: _buildCategoriesSibha(),
+              child: IgnorePointer(
+                ignoring: !_sibhaVisible,
+                child: AnimatedSlide(
+                  key: const ValueKey('pinned-sibha'),
+                  offset: _sibhaVisible ? Offset.zero : const Offset(0, -1.25),
+                  duration: const Duration(milliseconds: 220),
+                  curve: Curves.easeOut,
+                  child: AnimatedOpacity(
+                    opacity: _sibhaVisible ? 1 : 0,
+                    duration: const Duration(milliseconds: 220),
+                    child: _buildCategoriesSibha(),
+                  ),
+                ),
+              ),
             ),
 
           // Single Truly Floating 82% Oval Search Bar hovering independently over Hero & gliding smoothly to top-pinned on scroll
