@@ -176,6 +176,11 @@ export const ADMIN_RBAC_ROLE_DEFINITIONS: Record<
       'alerts.escalate',
       'chat.view',
       'chat.intervene',
+      // سوق اطلبها (2026-12-25): Ahmed moderates the market from Gomaa's
+      // operations_manager account, so the role itself carries market.*.
+      'market.approve',
+      'market.delete',
+      'market.disputes',
     ],
   },
   customer_support: {

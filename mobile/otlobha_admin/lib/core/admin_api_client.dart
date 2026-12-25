@@ -1197,9 +1197,68 @@ class OtlobhaAdminApi {
 
   Future<void> moderateMarketListing(String id, {required String status, String? reason}) async {
     await _request('PATCH', '/api/market/${Uri.encodeComponent(id)}/moderate', body: {
-      'status': status,
+      'moderation_status': status,
       if (reason != null && reason.isNotEmpty) 'reason': reason,
     });
+  }
+
+  // ---- سوق اطلبها (إدارة السوق — أحمد) عقد API 2026-12-25 ----
+
+  /// نظرة عامة: {pending, approved, reports, support, settings}
+  Future<Map<String, dynamic>> fetchMarketAdminOverview() async {
+    final res = await _request('GET', '/api/market/admin/overview');
+    return res is Map ? Map<String, dynamic>.from(res) : <String, dynamic>{};
+  }
+
+  Future<void> deleteMarketListing(String id) async {
+    await _request('DELETE', '/api/market/${Uri.encodeComponent(id)}');
+  }
+
+  /// إعدادات السوق: مدة العرض ومدة المسح بعد التوقف (بالأيام).
+  Future<Map<String, dynamic>> updateMarketSettings({
+    required int displayDays,
+    required int purgeAfterDays,
+  }) async {
+    final res = await _request('PUT', '/api/market/settings', body: {
+      'display_days': displayDays,
+      'purge_after_days': purgeAfterDays,
+    });
+    return res is Map ? Map<String, dynamic>.from(res) : <String, dynamic>{};
+  }
+
+  Future<void> updateMarketReport(String reportId, String status) async {
+    await _request('PATCH', '/api/market/reports/${Uri.encodeComponent(reportId)}', body: {
+      'status': status,
+    });
+  }
+
+  /// كل محادثات دعم السوق.
+  Future<List<Map<String, dynamic>>> fetchMarketSupportThreads() async {
+    final res = await _request('GET', '/api/market/admin/support');
+    final list = res is List
+        ? res
+        : res is Map
+            ? (res['threads'] ?? res['support'] ?? res['items'] ?? const [])
+            : const [];
+    return (list as List).whereType<Map>().map((e) => Map<String, dynamic>.from(e)).toList();
+  }
+
+  /// رسائل محادثة دعم عميل واحد (من محادثته مع دعم السوق).
+  Future<List<Map<String, dynamic>>> fetchMarketSupportMessages(String customerId) async {
+    final res = await _request(
+        'GET', '/api/market/admin/support/${Uri.encodeComponent(customerId)}/messages');
+    final list = res is List
+        ? res
+        : res is Map
+            ? (res['messages'] ?? const [])
+            : const [];
+    return (list as List).whereType<Map>().map((e) => Map<String, dynamic>.from(e)).toList();
+  }
+
+  /// الرد على دعم السوق — أحمد بيرد من حساب جمعة الإداري.
+  Future<void> sendMarketSupportMessage(String customerId, String body) async {
+    await _request('POST', '/api/market/admin/support/${Uri.encodeComponent(customerId)}/messages',
+        body: {'body': body, 'sender_name': 'أحمد'});
   }
 
   Future<Map<String, dynamic>> fetchAutoChatConfig() async {

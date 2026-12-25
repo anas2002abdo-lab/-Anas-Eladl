@@ -25,6 +25,14 @@ interface TableRegistryEntry {
   table: PgTable;
   pkName: string;
   pkColumn: PgColumn;
+  // Optional tables (سوق اطلبها 2026-12-25): the Cloud SQL user has no
+  // CREATE TABLE privilege (42501 took the platform down 2026-12-22), so a
+  // newly added table may simply not exist in PostgreSQL. Optional tables
+  // are skipped with a warning in DDL/hydration/backfill/delta-sync when
+  // missing there — their rows live in local SQLite and their dirty-sync
+  // entries are retained, so they sync up if the table later appears —
+  // instead of failing every mutation or hydration with 503.
+  optional?: boolean;
 }
 
 // Complete parent-first ordered registry of all 73 operational Otlobha tables.
@@ -93,6 +101,17 @@ const SYNCED_TABLES: TableRegistryEntry[] = [
   { name: 'travel_bookings', table: schema.travelBookings, pkName: 'id', pkColumn: schema.travelBookings.id },
   { name: 'deliveries', table: schema.deliveries, pkName: 'id', pkColumn: schema.deliveries.id },
   { name: 'market_listings', table: schema.marketListings, pkName: 'id', pkColumn: schema.marketListings.id },
+  // سوق اطلبها (2026-12-25): new tables only, all OPTIONAL (see
+  // TableRegistryEntry.optional) — no new columns on market_listings.
+  // Children sit right after the parent so reverse-order deletes clear
+  // them before the listing itself.
+  { name: 'market_listing_extras', table: schema.marketListingExtras, pkName: 'listing_id', pkColumn: schema.marketListingExtras.listing_id, optional: true },
+  { name: 'market_settings', table: schema.marketSettings, pkName: 'id', pkColumn: schema.marketSettings.id, optional: true },
+  { name: 'market_likes', table: schema.marketLikes, pkName: 'id', pkColumn: schema.marketLikes.id, optional: true },
+  { name: 'market_reports', table: schema.marketReports, pkName: 'id', pkColumn: schema.marketReports.id, optional: true },
+  { name: 'market_chats', table: schema.marketChats, pkName: 'id', pkColumn: schema.marketChats.id, optional: true },
+  { name: 'market_chat_messages', table: schema.marketChatMessages, pkName: 'id', pkColumn: schema.marketChatMessages.id, optional: true },
+  { name: 'market_support_messages', table: schema.marketSupportMessages, pkName: 'id', pkColumn: schema.marketSupportMessages.id, optional: true },
   { name: 'wallets', table: schema.wallets, pkName: 'id', pkColumn: schema.wallets.id },
   { name: 'ledger_entries', table: schema.ledgerEntries, pkName: 'id', pkColumn: schema.ledgerEntries.id },
   { name: 'settlements', table: schema.settlements, pkName: 'id', pkColumn: schema.settlements.id },
@@ -159,6 +178,36 @@ const SYNCED_TABLES: TableRegistryEntry[] = [
 // Exported for the persistence guard test: every operational SQLite table
 // must be listed here or explicitly allowlisted there, never silently local.
 export const SYNCED_TABLE_NAMES: string[] = SYNCED_TABLES.map((t) => t.name);
+
+export const OPTIONAL_PG_TABLE_NAMES: string[] = SYNCED_TABLES.filter((t) => t.optional).map(
+  (t) => t.name
+);
+
+export function isOptionalPgTable(tableName: string): boolean {
+  return OPTIONAL_PG_TABLE_NAMES.includes(tableName);
+}
+
+// Optional tables confirmed missing in PostgreSQL (CREATE TABLE refused
+// with 42501, or fetch hit 42P01). Populated by the DDL pass and by table
+// fetches; refreshed by a pg_tables probe before any delta-sync that
+// touches an optional table, so a table created externally later joins
+// sync without a restart.
+const missingOptionalPgTables = new Set<string>();
+
+export function getMissingOptionalPgTables(): string[] {
+  return Array.from(missingOptionalPgTables);
+}
+
+function isMissingOptional(entry: TableRegistryEntry): boolean {
+  return Boolean(entry.optional) && missingOptionalPgTables.has(entry.name);
+}
+
+// Tables recorded as backfilled in cloud_sql_meta. Missing optional tables
+// stay OUT of the list so a later hydration retries their backfill once
+// the table exists in PostgreSQL, instead of marking them done forever.
+function backfilledTableNamesJson(): string {
+  return JSON.stringify(SYNCED_TABLES.filter((t) => !isMissingOptional(t)).map((t) => t.name));
+}
 
 const INITIALIZED_META_KEY = 'initialized_v1';
 const DATA_VERSION_META_KEY = 'data_version';
@@ -450,6 +499,47 @@ function clearDirtySyncLog(sqliteDb: Database.Database, upToSeq?: number): void 
   }
 }
 
+/**
+ * Clears dirty-sync entries up to maxSeq EXCEPT rows for tables in
+ * keepTables (missing optional tables whose deltas were skipped): those
+ * stay queued so they sync once the table exists in PostgreSQL. Kept rows
+ * are pruned to the latest entry per (table, pk) so the log cannot grow
+ * unboundedly while a table stays missing.
+ */
+function clearDirtySyncLogExcept(
+  sqliteDb: Database.Database,
+  maxSeq: number,
+  keepTables: Set<string>
+): void {
+  if (!deltaTriggersReady) return;
+  try {
+    if (keepTables.size === 0) {
+      clearDirtySyncLog(sqliteDb, maxSeq);
+      return;
+    }
+    const keep = Array.from(keepTables);
+    const placeholders = keep.map(() => '?').join(', ');
+    sqliteDb
+      .prepare(
+        `DELETE FROM _otlobha_dirty_sync WHERE seq <= ? AND table_name NOT IN (${placeholders})`
+      )
+      .run(maxSeq, ...keep);
+    sqliteDb
+      .prepare(
+        `DELETE FROM _otlobha_dirty_sync
+         WHERE seq <= ? AND table_name IN (${placeholders})
+           AND seq NOT IN (
+             SELECT MAX(seq) FROM _otlobha_dirty_sync
+             WHERE table_name IN (${placeholders})
+             GROUP BY table_name, pk
+           )`
+      )
+      .run(maxSeq, ...keep, ...keep);
+  } catch {
+    // ignore if dirty log table not initialized yet
+  }
+}
+
 function hasPendingDirtySync(sqliteDb: Database.Database): boolean {
   if (!deltaTriggersReady) return false;
   try {
@@ -503,7 +593,9 @@ async function hydrateIdempotencyKeysFromPg(sqliteDb: Database.Database): Promis
 
 function captureSnapshotFromSqlite(sqliteDb: Database.Database): void {
   ensureDeltaSyncTracking(sqliteDb);
-  clearDirtySyncLog(sqliteDb);
+  // Keep queued changes for missing optional tables: their local rows were
+  // preserved through hydration and still owe PostgreSQL a sync.
+  clearDirtySyncLogExcept(sqliteDb, Number.MAX_SAFE_INTEGER, missingOptionalPgTables);
   lastSyncedTotalChanges = getSqliteTotalChanges(sqliteDb);
 }
 
@@ -546,6 +638,19 @@ const REMAINING_TABLES_PG_DDL = [
   `CREATE TABLE IF NOT EXISTS "order_offer_migrations" ("key" TEXT PRIMARY KEY, "applied_at" TEXT NOT NULL DEFAULT '')`,
 ];
 
+// سوق اطلبها tables (2026-12-25), same create-from-server pattern but
+// OPTIONAL: if CREATE TABLE is refused (42501), the table is recorded in
+// missingOptionalPgTables and every sync path skips it with a warning.
+const MARKET_PG_DDL = [
+  `CREATE TABLE IF NOT EXISTS "market_listing_extras" ("listing_id" TEXT PRIMARY KEY, "images_json" TEXT NOT NULL DEFAULT '[]', "approved_at" TEXT, "expires_at" TEXT, "sold_at" TEXT, "rejection_reason" TEXT, "status_changed_at" TEXT, "updated_at" TEXT NOT NULL DEFAULT '')`,
+  `CREATE TABLE IF NOT EXISTS "market_settings" ("id" TEXT PRIMARY KEY, "display_days" INTEGER NOT NULL DEFAULT 14, "purge_after_days" INTEGER NOT NULL DEFAULT 7, "updated_by" TEXT NOT NULL DEFAULT '', "updated_at" TEXT NOT NULL DEFAULT '')`,
+  `CREATE TABLE IF NOT EXISTS "market_likes" ("id" TEXT PRIMARY KEY, "listing_id" TEXT NOT NULL, "customer_id" TEXT NOT NULL, "created_at" TEXT NOT NULL DEFAULT '')`,
+  `CREATE TABLE IF NOT EXISTS "market_reports" ("id" TEXT PRIMARY KEY, "listing_id" TEXT NOT NULL, "reporter_id" TEXT NOT NULL, "reporter_name" TEXT NOT NULL DEFAULT '', "reason" TEXT NOT NULL DEFAULT '', "status" TEXT NOT NULL DEFAULT 'open', "resolved_by" TEXT NOT NULL DEFAULT '', "resolved_at" TEXT, "created_at" TEXT NOT NULL DEFAULT '')`,
+  `CREATE TABLE IF NOT EXISTS "market_chats" ("id" TEXT PRIMARY KEY, "listing_id" TEXT NOT NULL, "buyer_id" TEXT NOT NULL, "buyer_name" TEXT NOT NULL DEFAULT '', "seller_id" TEXT NOT NULL, "seller_name" TEXT NOT NULL DEFAULT '', "created_at" TEXT NOT NULL DEFAULT '', "updated_at" TEXT NOT NULL DEFAULT '')`,
+  `CREATE TABLE IF NOT EXISTS "market_chat_messages" ("id" TEXT PRIMARY KEY, "chat_id" TEXT NOT NULL, "sender_id" TEXT NOT NULL, "sender_name" TEXT NOT NULL DEFAULT '', "sender_role" TEXT NOT NULL DEFAULT 'buyer', "body" TEXT NOT NULL DEFAULT '', "is_read" INTEGER NOT NULL DEFAULT 0, "created_at" TEXT NOT NULL DEFAULT '')`,
+  `CREATE TABLE IF NOT EXISTS "market_support_messages" ("id" TEXT PRIMARY KEY, "customer_id" TEXT NOT NULL, "customer_name" TEXT NOT NULL DEFAULT '', "sender_role" TEXT NOT NULL DEFAULT 'customer', "sender_id" TEXT NOT NULL DEFAULT '', "sender_name" TEXT NOT NULL DEFAULT '', "body" TEXT NOT NULL DEFAULT '', "is_read_by_admin" INTEGER NOT NULL DEFAULT 0, "is_read_by_customer" INTEGER NOT NULL DEFAULT 0, "created_at" TEXT NOT NULL DEFAULT '')`,
+];
+
 function extractPgErrorCode(err: unknown): string {
   if (!err || typeof err !== 'object') return '';
   const e = err as { code?: unknown; cause?: unknown };
@@ -571,7 +676,7 @@ function extractCreateTableName(ddl: string): string | null {
 }
 
 async function ensureHomeServicesPgTables(): Promise<void> {
-  const allDdl = [...HOME_SERVICES_PG_DDL, ...REMAINING_TABLES_PG_DDL];
+  const allDdl = [...HOME_SERVICES_PG_DDL, ...REMAINING_TABLES_PG_DDL, ...MARKET_PG_DDL];
   let existingTables: Set<string> | null = null;
   try {
     existingTables = await withPgRetry('listExistingPgTables', async () => {
@@ -585,6 +690,12 @@ async function ensureHomeServicesPgTables(): Promise<void> {
     if (isTransientPgError(err)) throw err;
   }
 
+  if (existingTables) {
+    for (const name of OPTIONAL_PG_TABLE_NAMES) {
+      if (existingTables.has(name)) missingOptionalPgTables.delete(name);
+    }
+  }
+
   const pendingDdl = existingTables
     ? allDdl.filter((ddl) => {
         const name = extractCreateTableName(ddl);
@@ -595,16 +706,59 @@ async function ensureHomeServicesPgTables(): Promise<void> {
   if (pendingDdl.length === 0) return;
 
   for (const ddl of pendingDdl) {
+    const tbl = extractCreateTableName(ddl) || 'unknown';
     try {
       await withPgRetry('ensureHomeServicesPgTables', () => pgDb.execute(sql.raw(ddl)));
+      missingOptionalPgTables.delete(tbl);
     } catch (err) {
       if (isPgDdlOrMissingTableError(err)) {
-        const tbl = extractCreateTableName(ddl) || 'unknown';
-        console.warn(`[PostgreSQL] DDL skipped for "${tbl}" (tables managed externally or user lacks DDL privilege)`);
+        if (isOptionalPgTable(tbl)) {
+          // Optional table cannot be created: record it so hydration,
+          // backfill and delta-sync skip it instead of failing.
+          missingOptionalPgTables.add(tbl);
+          console.warn(
+            `[PostgreSQL] Optional table "${tbl}" does not exist and CREATE TABLE was refused; ` +
+              'it will live in local SQLite and sync will skip it until the table is created in PostgreSQL'
+          );
+        } else {
+          console.warn(`[PostgreSQL] DDL skipped for "${tbl}" (tables managed externally or user lacks DDL privilege)`);
+        }
         continue;
       }
       throw err;
     }
+  }
+}
+
+/**
+ * Re-probes pg_tables for optional tables before a delta-sync that touches
+ * them, so a table created externally after boot joins sync (and a dropped
+ * one leaves it) without a restart. Probe failure keeps the known state.
+ */
+async function refreshMissingOptionalPgTables(): Promise<void> {
+  try {
+    const res = await pgDb.execute(
+      sql.raw(`SELECT tablename FROM pg_tables WHERE schemaname = 'public'`)
+    );
+    const rows = (res as { rows?: Array<{ tablename?: string }> }).rows ?? [];
+    const existing = new Set(rows.map((r) => String(r.tablename || '')).filter(Boolean));
+    for (const name of OPTIONAL_PG_TABLE_NAMES) {
+      if (existing.has(name)) {
+        if (missingOptionalPgTables.delete(name)) {
+          console.log(`[PostgreSQL] Optional table "${name}" now exists; it joins Cloud SQL sync`);
+        }
+      } else if (!missingOptionalPgTables.has(name)) {
+        missingOptionalPgTables.add(name);
+        console.warn(
+          `[PostgreSQL] Optional table "${name}" is missing in PostgreSQL; sync will skip it until it is created`
+        );
+      }
+    }
+  } catch (err) {
+    console.warn(
+      '[PostgreSQL] Optional-table probe failed; keeping known state:',
+      err instanceof Error ? err.message : err
+    );
   }
 }
 
@@ -618,9 +772,11 @@ async function fetchAllPgTables(): Promise<Map<string, Array<Record<string, unkn
         slice.map(async (entry) => {
           try {
             const rows = (await pgDb.select().from(entry.table)) as Array<Record<string, unknown>>;
+            if (entry.optional) missingOptionalPgTables.delete(entry.name);
             return { name: entry.name, rows };
           } catch (err) {
             if (isPgDdlOrMissingTableError(err)) {
+              if (entry.optional) missingOptionalPgTables.add(entry.name);
               console.warn(`[PostgreSQL] Table fetch skipped for "${entry.name}":`, err instanceof Error ? err.message : err);
               return { name: entry.name, rows: [] as Array<Record<string, unknown>> };
             }
@@ -648,6 +804,14 @@ function hydrateSqliteFromPgData(
       for (const entry of SYNCED_TABLES) {
         const sqliteCols = getSqliteColumns(sqliteDb, entry.name);
         if (sqliteCols.length === 0) continue;
+        if (isMissingOptional(entry)) {
+          // Table does not exist in PostgreSQL: keep the local rows
+          // instead of wiping them with the empty fetch result.
+          console.warn(
+            `[PostgreSQL] Hydration skipped for optional table "${entry.name}" (missing in PostgreSQL); local rows preserved`
+          );
+          continue;
+        }
 
         sqliteDb.prepare(`DELETE FROM "${entry.name}"`).run();
         const rows = pgData.get(entry.name) || [];
@@ -673,7 +837,7 @@ function hydrateSqliteFromPgData(
       }
     });
     tx();
-    clearDirtySyncLog(sqliteDb);
+    clearDirtySyncLogExcept(sqliteDb, Number.MAX_SAFE_INTEGER, missingOptionalPgTables);
   } finally {
     sqliteDb.pragma('foreign_keys = ON');
     setDeltaSyncPaused(sqliteDb, false);
@@ -693,6 +857,12 @@ async function seedCloudSqlFromSqlite(sqliteDb: Database.Database): Promise<stri
   await withPgRetry('seedCloudSqlFromSqlite', async () => {
     await pgDb.transaction(async (tx) => {
       for (const entry of SYNCED_TABLES) {
+        if (isMissingOptional(entry)) {
+          console.warn(
+            `[PostgreSQL] Seed skipped for optional table "${entry.name}" (missing in PostgreSQL)`
+          );
+          continue;
+        }
         const rows = sqliteDb.prepare(`SELECT * FROM "${entry.name}"`).all() as Array<Record<string, unknown>>;
         if (rows.length === 0) continue;
 
@@ -715,7 +885,7 @@ async function seedCloudSqlFromSqlite(sqliteDb: Database.Database): Promise<stri
       }
 
       const nowIso = new Date().toISOString();
-      const allTableNamesJson = JSON.stringify(SYNCED_TABLES.map((t) => t.name));
+      const allTableNamesJson = backfilledTableNamesJson();
       await tx
         .insert(schema.cloudSqlMeta)
         .values([
@@ -848,7 +1018,20 @@ export async function ensureHydratedFromCloudSql(
           // Safe one-time backfill for newly added tables that start empty in PostgreSQL
           // (e.g. platform_main_categories, recipes, ride_vehicle_types, store_review_settings)
           // so local seed or pre-existing rows are pushed UP to Cloud SQL instead of wiped.
-          const unbackfilledEntries = SYNCED_TABLES.filter((entry) => !backfilledSet.has(entry.name));
+          // Missing optional tables never enter backfill: inserting local
+          // rows into a PostgreSQL table that does not exist would fail
+          // the whole hydration transaction (503). They stay unbackfilled
+          // and retry on a later hydration once the table exists.
+          const unbackfilledEntries = SYNCED_TABLES.filter((entry) => {
+            if (backfilledSet.has(entry.name)) return false;
+            if (isMissingOptional(entry)) {
+              console.warn(
+                `[PostgreSQL] Backfill skipped for optional table "${entry.name}" (missing in PostgreSQL); local rows stay local`
+              );
+              return false;
+            }
+            return true;
+          });
           let resolvedVersion = verMeta?.value ?? null;
           if (unbackfilledEntries.length > 0) {
             const tablesToSeedUp: Array<{ entry: TableRegistryEntry; rows: Array<Record<string, unknown>> }> = [];
@@ -868,7 +1051,7 @@ export async function ensureHydratedFromCloudSql(
               }
             }
 
-            const allTableNamesJson = JSON.stringify(SYNCED_TABLES.map((t) => t.name));
+            const allTableNamesJson = backfilledTableNamesJson();
             const nextBackfillVersion = tablesToSeedUp.length > 0 ? makeNextDataVersion() : resolvedVersion || makeNextDataVersion();
             await withPgRetry('backfillNewTablesToCloudSql', async () => {
               await pgDb.transaction(async (tx) => {
@@ -1168,6 +1351,16 @@ export async function syncChangesToCloudSql(
       set.add(String(d.pk));
     }
 
+    // Optional tables (سوق اطلبها): refresh which of them actually exist
+    // in PostgreSQL before building deltas, then skip the missing ones —
+    // their dirty entries stay queued (see clearDirtySyncLogExcept) and
+    // every other table in this mutation still syncs, so a market write
+    // can never 503 just because CREATE TABLE was refused.
+    const skippedOptionalTables = new Set<string>();
+    if (OPTIONAL_PG_TABLE_NAMES.some((name) => dirtyPksByTable.has(name))) {
+      await refreshMissingOptionalPgTables();
+    }
+
     const tableDeltas: Array<{
       entry: TableRegistryEntry;
       upserts: Array<Record<string, unknown>>;
@@ -1178,6 +1371,14 @@ export async function syncChangesToCloudSql(
     for (const entry of SYNCED_TABLES) {
       const pkSet = dirtyPksByTable.get(entry.name);
       if (!pkSet || pkSet.size === 0) continue;
+      if (isMissingOptional(entry)) {
+        skippedOptionalTables.add(entry.name);
+        console.warn(
+          `[PostgreSQL] Delta-sync skipped for optional table "${entry.name}" (missing in PostgreSQL); ` +
+            `${pkSet.size} local change(s) stay queued`
+        );
+        continue;
+      }
 
       const pkList = Array.from(pkSet);
       const foundPks = new Set<string>();
@@ -1251,7 +1452,9 @@ export async function syncChangesToCloudSql(
     }
 
     if (tableDeltas.length === 0 && idemUpserts.length === 0 && idemDeletes.length === 0) {
-      clearDirtySyncLog(sqliteDb, maxSeq);
+      // Only skipped optional-table changes: nothing to send to
+      // PostgreSQL, and their dirty entries stay queued for later.
+      clearDirtySyncLogExcept(sqliteDb, maxSeq, skippedOptionalTables);
       lastSyncedTotalChanges = getSqliteTotalChanges(sqliteDb);
       result = { tablesUpdated: 0, upserted: 0, deleted: 0 };
       return;
@@ -1346,8 +1549,9 @@ export async function syncChangesToCloudSql(
         });
       });
 
-      // Clear only the dirty log entries up to maxSeq so concurrent writes during PG commit are never lost
-      clearDirtySyncLog(sqliteDb, maxSeq);
+      // Clear only the dirty log entries up to maxSeq so concurrent writes during PG commit are never lost;
+      // skipped optional-table entries stay queued until their table exists.
+      clearDirtySyncLogExcept(sqliteDb, maxSeq, skippedOptionalTables);
       localDataVersion = nextVersion;
       lastVersionCheckAt = Date.now();
       lastSyncedTotalChanges = getSqliteTotalChanges(sqliteDb);
