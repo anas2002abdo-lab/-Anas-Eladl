@@ -85,7 +85,11 @@ const CategoriesSibhaStrip: React.FC<{
   onOpenManageMainCategories,
 }) => {
   const scrollRef = useRef<HTMLDivElement | null>(null);
-  const [centerFloat, setCenterFloat] = useState(0);
+  // Discrete center bead only: updating React state on every scroll pixel
+  // repainted every bead (heavy shadows + scaled images) and whitened them
+  // while moving (أنس 2026-12-25). Scale now changes only when the center
+  // bead changes, animated by CSS transition.
+  const [centerIndex, setCenterIndex] = useState(0);
   const programmaticUntilRef = useRef(0);
   const programmaticTargetRef = useRef<number | null>(null);
   const settleTimerRef = useRef<number | null>(null);
@@ -134,7 +138,7 @@ const CategoriesSibhaStrip: React.FC<{
     programmaticUntilRef.current = Date.now() + (smooth ? 1200 : 120);
     programmaticTargetRef.current = idx;
     el.scrollTo({ left: idx * CAT_SIBHA_ITEM_W, behavior: smooth ? 'smooth' : 'auto' });
-    setCenterFloat(idx);
+    setCenterIndex(idx);
   }, []);
 
   // «الكل» starts in the center; re-center when the bead list arrives.
@@ -152,6 +156,8 @@ const CategoriesSibhaStrip: React.FC<{
       if (bead.image) {
         const img = new Image();
         img.src = bead.image;
+        // Decode up front so a bead image never paints white mid-drag.
+        img.decode?.().catch(() => undefined);
       }
     }
   }, [beads]);
@@ -179,8 +185,10 @@ const CategoriesSibhaStrip: React.FC<{
     const el = scrollRef.current;
     if (!el) return;
     const idxFloat = el.scrollLeft / CAT_SIBHA_ITEM_W;
-    // Visual selection follows the center bead continuously while moving.
-    setCenterFloat(idxFloat);
+    // Visual selection follows the center bead while moving, but state
+    // updates only when the center bead actually changes.
+    const nearestNow = Math.min(beads.length - 1, Math.max(0, Math.round(idxFloat)));
+    setCenterIndex((prev) => (prev === nearestNow ? prev : nearestNow));
     if (programmaticTargetRef.current !== null) {
       if (Math.abs(idxFloat - programmaticTargetRef.current) < 0.02) {
         programmaticTargetRef.current = null;
@@ -258,16 +266,16 @@ const CategoriesSibhaStrip: React.FC<{
         onWheel={() => {
           userDragRef.current = true;
         }}
-        className="w-full overflow-x-auto no-scrollbar snap-x snap-mandatory"
+        className="w-full overflow-x-auto no-scrollbar snap-x snap-proximity [transform:translateZ(0)] [backface-visibility:hidden]"
         style={{ paddingInline: `calc(50% - ${CAT_SIBHA_ITEM_W / 2}px)` }}
       >
         <div className="flex items-start" style={{ width: 'max-content' }}>
           {beads.map((bead, idx) => {
-            const dist = Math.abs(idx - centerFloat);
+            const dist = Math.abs(idx - centerIndex);
             const scale = Math.max(0.62, 1 - dist * 0.16);
             // Straight sibha (أنس: «وخلي السبحة مستقيمة»): every bead on
             // one straight line — no ∩ arc, nothing moves up or down.
-            const isCenter = idx === Math.round(centerFloat);
+            const isCenter = idx === centerIndex;
             const isSelected = bead.kind !== 'manage' && (isCenter || bead.id === selectedMainCategoryId);
             const Icon = bead.kind === 'manage' ? Settings2 : MAIN_CAT_ICONS[bead.iconKey] || LayoutGrid;
             const circle = 54;
@@ -289,15 +297,19 @@ const CategoriesSibhaStrip: React.FC<{
                     height: circle,
                     transform: `scale(${scale}) translateZ(0)`,
                     transformOrigin: 'center',
+                    transition: 'transform 160ms ease-out',
+                    willChange: 'transform',
+                    backfaceVisibility: 'hidden',
                     boxShadow: isSelected
-                      ? '0 14px 30px rgba(169,34,36,0.42), 0 4px 10px rgba(15,23,42,0.18)'
-                      : '0 8px 18px rgba(15,23,42,0.22), 0 2px 6px rgba(15,23,42,0.12)',
+                      ? '0 10px 22px rgba(169,34,36,0.38), 0 3px 8px rgba(15,23,42,0.16)'
+                      : '0 6px 14px rgba(15,23,42,0.20), 0 2px 5px rgba(15,23,42,0.10)',
                   }}
                 >
                   <span
                     className={`relative block w-full h-full rounded-full overflow-hidden flex items-center justify-center ${
-                      isSelected ? 'ring-[3px] ring-[#A92224] bg-[#FEF2F2]' : 'ring-1 ring-slate-200 bg-white'
+                      isSelected ? 'ring-[3px] ring-[#A92224]' : 'ring-1 ring-slate-200'
                     }`}
+                    style={{ backgroundColor: `${bead.accent}26` }}
                   >
                     <span
                       className="absolute inset-0 flex items-center justify-center"
@@ -310,7 +322,7 @@ const CategoriesSibhaStrip: React.FC<{
                         src={bead.image}
                         alt={bead.name}
                         loading="eager"
-                        decoding="async"
+                        decoding="sync" fetchPriority="high"
                         referrerPolicy="no-referrer"
                         className="absolute inset-0 w-full h-full object-cover"
                         draggable={false}
@@ -452,7 +464,18 @@ export const OtlobhaStorefrontHome: React.FC<Props> = ({
   const [activeSlideIdx, setActiveSlideIdx] = useState(0);
   const [floatingOffset, setFloatingOffset] = useState(82);
   const [isSearchPinned, setIsSearchPinned] = useState(false);
-  const [, setIsCategoriesPinned] = useState(false);
+  const [isCategoriesPinned, setIsCategoriesPinned] = useState(false);
+  // Measured box of the categories block (sibha + main-category rows +
+  // subcategory rows). When pinned, the block becomes a fixed layer under
+  // the search bar and its in-flow wrapper keeps this exact height, so the
+  // rows can never scroll away with the products and the page never jumps
+  // (أنس 2026-12-25: «لسه بتنزل مع ال scroll»).
+  const [categoriesBox, setCategoriesBox] = useState<{
+    left: number;
+    width: number;
+    height: number;
+    pinTop: number;
+  } | null>(null);
   const heroSectionRef = useRef<HTMLElement | null>(null);
   const categoriesSentinelRef = useRef<HTMLDivElement | null>(null);
   const categoriesStickyRef = useRef<HTMLDivElement | null>(null);
@@ -508,11 +531,26 @@ export const OtlobhaStorefrontHome: React.FC<Props> = ({
       setFloatingOffset(nextOffset);
       setIsSearchPinned(nextOffset <= 0);
 
+      // Pin the whole categories block (sibha + main-category rows +
+      // subcategory rows) as a fixed layer under the search bar once its
+      // in-flow slot reaches the pin line. Fixed, not sticky: sticky alone
+      // let the rows scroll away on أنس's phone (2026-12-25).
       const sentinelEl = categoriesSentinelRef.current;
       const stickyEl = categoriesStickyRef.current;
       if (sentinelEl && stickyEl) {
-        const gap = stickyEl.getBoundingClientRect().top - sentinelEl.getBoundingClientRect().top;
-        setIsCategoriesPinned(gap > 14);
+        const pinTop = window.innerWidth >= 640 ? 72 : 62;
+        const slotRect = sentinelEl.getBoundingClientRect();
+        const blockHeight = stickyEl.getBoundingClientRect().height;
+        setCategoriesBox((prev) =>
+          prev &&
+          Math.abs(prev.left - slotRect.left) < 0.5 &&
+          Math.abs(prev.width - slotRect.width) < 0.5 &&
+          Math.abs(prev.height - blockHeight) < 0.5 &&
+          prev.pinTop === pinTop
+            ? prev
+            : { left: slotRect.left, width: slotRect.width, height: blockHeight, pinTop }
+        );
+        setIsCategoriesPinned(slotRect.top <= pinTop);
       } else {
         setIsCategoriesPinned(false);
       }
@@ -527,9 +565,46 @@ export const OtlobhaStorefrontHome: React.FC<Props> = ({
     };
   }, []);
 
+  // Rows appearing/disappearing while pinned change the block height:
+  // keep the reserved slot height in sync so products never jump under it.
+  useEffect(() => {
+    const stickyEl = categoriesStickyRef.current;
+    if (!stickyEl || typeof ResizeObserver === 'undefined') return;
+    const ro = new ResizeObserver(() => {
+      const h = stickyEl.getBoundingClientRect().height;
+      setCategoriesBox((prev) =>
+        prev && Math.abs(prev.height - h) >= 0.5 ? { ...prev, height: h } : prev
+      );
+    });
+    ro.observe(stickyEl);
+    return () => ro.disconnect();
+  }, []);
+
   const hasScopedFilter = Boolean(
     selectedMainCategoryId || selectedCategoryId || selectedBrand || selectedMerchantId
   );
+
+  // Choosing another category while deep in the products: glide smoothly
+  // to the start of the new category under the pinned rows, never jump
+  // to the very top, and keep the old products visible while loading
+  // (أنس 2026-12-25).
+  const glideToCategoriesStart = () => {
+    const slotEl = categoriesSentinelRef.current;
+    if (!slotEl || !isCategoriesPinned) return;
+    const pinTop = window.innerWidth >= 640 ? 72 : 62;
+    const target = window.scrollY + slotEl.getBoundingClientRect().top - pinTop;
+    if (window.scrollY > target + 40) {
+      window.scrollTo({ top: target, behavior: 'smooth' });
+    }
+  };
+  const selectMainCategorySmooth = (id: string) => {
+    glideToCategoriesStart();
+    onSelectMainCategory(id);
+  };
+  const selectCategorySmooth = (id: string) => {
+    glideToCategoriesStart();
+    onSelectCategory(id);
+  };
 
   // Build hierarchical tree for linked categories under the selected Main Category
   // Row 2: Level 1 linked categories (compact 30px pills)
@@ -1032,25 +1107,43 @@ export const OtlobhaStorefrontHome: React.FC<Props> = ({
         </div>
       </div>
 
-      <div ref={categoriesSentinelRef} aria-hidden="true" className="h-0 !mt-0 !mb-0" />
-
-      {/* السبحة والأقسام الفرعية تحتها في طبقة ثابتة واحدة فوق تحت البحث:
-          يثبتوا مع بعض وما ينزلوش مع السكرول، والمنتجات بس اللي تتحرك
-          تحتهم (أنس 2026-12-25). */}
+      {/* السبحة وأقسام القسم الرئيسي (آيس كريم وأطعمة معلبة والأجبان...)
+          والأقسام الفرعية تحتها (أسماك معلبة وتونة...) في طبقة واحدة:
+          أول ما توصل تحت البحث تثبت fixed فوق وما تنزلش مع السكرول
+          أبدًا، والمنتجات بس اللي تتحرك تحتها. المكان المحجوز تحتها
+          بيحتفظ بنفس ارتفاعها عشان الصفحة ما تنطش (أنس 2026-12-25). */}
+      <div
+        ref={categoriesSentinelRef}
+        className="relative mt-3 sm:!mt-2"
+        style={
+          isCategoriesPinned && categoriesBox
+            ? { height: categoriesBox.height }
+            : undefined
+        }
+      >
       <div
         ref={categoriesStickyRef}
         role="region"
         aria-label="الأقسام الرئيسية والفرعية"
-        className={`sticky top-[62px] sm:top-[72px] mt-3 sm:!mt-2 px-0 py-0 bg-transparent ${
-          zonePickerOpen ? 'z-10' : 'z-30'
+        className={`px-0 py-0 bg-transparent ${zonePickerOpen ? 'z-10' : 'z-30'} ${
+          isCategoriesPinned && categoriesBox ? 'fixed' : 'relative'
         }`}
+        style={
+          isCategoriesPinned && categoriesBox
+            ? {
+                top: categoriesBox.pinTop,
+                left: categoriesBox.left,
+                width: categoriesBox.width,
+              }
+            : undefined
+        }
       >
         <div className="h-[80px]">
         <CategoriesSibhaStrip
           mainCategories={mainCategories}
           selectedMainCategoryId={selectedMainCategoryId}
           hasScopedFilter={hasScopedFilter}
-          onSelectMainCategory={onSelectMainCategory}
+          onSelectMainCategory={selectMainCategorySmooth}
           onClearAllFilters={onClearAllFilters}
           onOpenFilters={() => setFilterDrawerOpen(true)}
           canAdminManageMainCategories={canAdminManageMainCategories}
@@ -1069,7 +1162,7 @@ export const OtlobhaStorefrontHome: React.FC<Props> = ({
           <div className="flex items-center gap-1.5 overflow-x-auto no-scrollbar snap-x">
             <button
               type="button"
-              onClick={() => onSelectCategory('')}
+              onClick={() => selectCategorySmooth('')}
               className={`snap-start h-[30px] px-3 rounded-full text-[11px] font-extrabold whitespace-nowrap shrink-0 border transition-all cursor-pointer ${
                 !linkedHierarchy.activeLevel1Id
                   ? 'bg-[#A92224] border-[#A92224] text-white shadow-xs'
@@ -1086,7 +1179,7 @@ export const OtlobhaStorefrontHome: React.FC<Props> = ({
                 <button
                   key={node.id}
                   type="button"
-                  onClick={() => onSelectCategory(isSelected && selectedCategoryId === node.id ? '' : node.id)}
+                  onClick={() => selectCategorySmooth(isSelected && selectedCategoryId === node.id ? '' : node.id)}
                   className={`snap-start h-[30px] px-3 rounded-full text-[11px] font-bold whitespace-nowrap shrink-0 border inline-flex items-center gap-1 transition-all cursor-pointer ${
                     isSelected
                       ? 'bg-[#A92224] border-[#A92224] text-white shadow-xs'
@@ -1113,7 +1206,7 @@ export const OtlobhaStorefrontHome: React.FC<Props> = ({
             {linkedHierarchy.subBackParentId ? (
               <button
                 type="button"
-                onClick={() => onSelectCategory(linkedHierarchy.subBackParentId)}
+                onClick={() => selectCategorySmooth(linkedHierarchy.subBackParentId)}
                 className="snap-start h-[26px] px-2.5 rounded-full text-[10.5px] font-extrabold whitespace-nowrap shrink-0 bg-slate-100 hover:bg-slate-200 text-slate-700 border border-slate-200/80 inline-flex items-center gap-1 cursor-pointer"
               >
                 <span>←</span>
@@ -1122,7 +1215,7 @@ export const OtlobhaStorefrontHome: React.FC<Props> = ({
             ) : (
               <button
                 type="button"
-                onClick={() => onSelectCategory(linkedHierarchy.subParentId)}
+                onClick={() => selectCategorySmooth(linkedHierarchy.subParentId)}
                 className={`snap-start h-[26px] px-2.5 rounded-full text-[10.5px] font-extrabold whitespace-nowrap shrink-0 border transition-all cursor-pointer ${
                   selectedCategoryId === linkedHierarchy.subParentId
                     ? 'bg-slate-900 border-slate-900 text-white'
@@ -1141,7 +1234,7 @@ export const OtlobhaStorefrontHome: React.FC<Props> = ({
                   key={sub.id}
                   type="button"
                   onClick={() =>
-                    onSelectCategory(isSubSelected ? linkedHierarchy.subParentId : sub.id)
+                    selectCategorySmooth(isSubSelected ? linkedHierarchy.subParentId : sub.id)
                   }
                   className={`snap-start h-[26px] px-2.5 rounded-full text-[10.5px] font-bold whitespace-nowrap shrink-0 border inline-flex items-center gap-1 transition-all cursor-pointer ${
                     isSubSelected
@@ -1165,6 +1258,7 @@ export const OtlobhaStorefrontHome: React.FC<Props> = ({
         </div>
       )}
       </div>
+      </div>
 
       {/* 4. PRODUCTS GRID: 2 EQUAL COLUMNS WITH EXACT 16px GAP (gap-4) & LARGE CRISP IMAGES */}
       <section aria-label="المنتجات" className="mt-2.5 sm:mt-5 sm:space-y-3">
@@ -1177,6 +1271,14 @@ export const OtlobhaStorefrontHome: React.FC<Props> = ({
           )}
         </div>
 
+        {loading && products.length > 0 && (
+          <div className="sticky top-[210px] z-20 flex justify-center pointer-events-none">
+            <span className="inline-flex items-center gap-2 bg-white rounded-full px-4 py-2 shadow-[0_8px_22px_rgba(15,23,42,0.18)] text-xs font-extrabold text-slate-700">
+              <span className="w-4 h-4 rounded-full border-2 border-[#A92224]/25 border-t-[#A92224] animate-spin" />
+              جاري تحميل القسم...
+            </span>
+          </div>
+        )}
         {loading && products.length === 0 ? (
           <div className="grid grid-cols-2 lg:grid-cols-4 gap-4 px-4 sm:px-0">
             {Array.from({ length: 6 }).map((_, i) => (
@@ -1217,7 +1319,11 @@ export const OtlobhaStorefrontHome: React.FC<Props> = ({
           </div>
         ) : (
           <>
-            <div className="grid grid-cols-2 lg:grid-cols-4 gap-4 px-4 sm:px-0">
+            <div
+              className={`grid grid-cols-2 lg:grid-cols-4 gap-4 px-4 sm:px-0 transition-opacity duration-200 ${
+                loading ? 'opacity-60 pointer-events-none' : ''
+              }`}
+            >
               {products.map((product) => (
                 <OtlobhaProductCard
                   key={product.id}
@@ -1230,7 +1336,7 @@ export const OtlobhaStorefrontHome: React.FC<Props> = ({
               ))}
             </div>
 
-            {hasMore && (
+            {hasMore && !loading && (
               <div className="flex justify-center pt-3">
                 <button
                   type="button"
