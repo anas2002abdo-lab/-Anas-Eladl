@@ -95,8 +95,13 @@ class HomeScreen extends StatefulWidget {
 
 class _HomeScreenState extends State<HomeScreen> with WidgetsBindingObserver {
   final ScrollController _scrollCtrl = ScrollController();
-  final ScrollController _inlineCategoriesCtrl = ScrollController();
-  final ScrollController _pinnedCategoriesCtrl = ScrollController();
+  final ScrollController _sibhaCtrl = ScrollController();
+
+  // Straight sibha state: selected bead settles in the center.
+  double _sibhaCenterFloat = 0;
+  DateTime? _sibhaProgrammaticUntil;
+  String _sibhaSyncedKey = '';
+  Timer? _sibhaSettleTimer;
   final GlobalKey _homeStackKey = GlobalKey();
   final GlobalKey _categoriesSlotKey = GlobalKey();
 
@@ -121,7 +126,6 @@ class _HomeScreenState extends State<HomeScreen> with WidgetsBindingObserver {
   int _heroIndex = 0;
   double _scrollOffset = 0;
   bool _isCategoriesPinned = false;
-  double _categoriesHorizOffset = 0;
 
   static const List<Map<String, dynamic>> _fallbackHeroSlides = [
     {
@@ -149,6 +153,7 @@ class _HomeScreenState extends State<HomeScreen> with WidgetsBindingObserver {
     super.initState();
     WidgetsBinding.instance.addObserver(this);
     _scrollCtrl.addListener(_handleScroll);
+    _sibhaCtrl.addListener(_handleSibhaScroll);
     if (_isFlutterTest) {
       _loading = false;
     } else {
@@ -204,8 +209,9 @@ class _HomeScreenState extends State<HomeScreen> with WidgetsBindingObserver {
     _heroFadeTimer?.cancel();
     _scrollCtrl.removeListener(_handleScroll);
     _scrollCtrl.dispose();
-    _inlineCategoriesCtrl.dispose();
-    _pinnedCategoriesCtrl.dispose();
+    _sibhaSettleTimer?.cancel();
+    _sibhaCtrl.removeListener(_handleSibhaScroll);
+    _sibhaCtrl.dispose();
     super.dispose();
   }
 
@@ -257,17 +263,6 @@ class _HomeScreenState extends State<HomeScreen> with WidgetsBindingObserver {
 
     if (nextPinned != _isCategoriesPinned) {
       setState(() => _isCategoriesPinned = nextPinned);
-      WidgetsBinding.instance.addPostFrameCallback((_) {
-        if (!mounted) return;
-        final targetCtrl = _isCategoriesPinned ? _pinnedCategoriesCtrl : _inlineCategoriesCtrl;
-        if (targetCtrl.hasClients) {
-          final maxExt = targetCtrl.position.maxScrollExtent;
-          final clampedOffset = _categoriesHorizOffset.clamp(0.0, maxExt).toDouble();
-          if ((targetCtrl.offset - clampedOffset).abs() > 0.5) {
-            targetCtrl.jumpTo(clampedOffset);
-          }
-        }
-      });
     }
   }
 
@@ -1541,16 +1536,20 @@ class _HomeScreenState extends State<HomeScreen> with WidgetsBindingObserver {
     );
   }
 
-  Widget _buildCategoriesStrip68({required ScrollController controller, bool sticky = false}) {
-    final hasNoCat = widget.selectedMainCategoryId.isEmpty &&
-        widget.selectedCategoryId.isEmpty &&
-        widget.selectedBrand.isEmpty &&
-        widget.selectedMerchantId.isEmpty;
+  static const double _sibhaItemW = 68;
+  static const double _sibhaHeight = 80;
+
+  List<Map<String, dynamic>> _sibhaBeads() {
     final platformMainCats = _mainCategories.isNotEmpty
         ? _mainCategories.where((c) => (c['name_ar'] ?? '').toString().trim().isNotEmpty).toList()
         : <Map<String, dynamic>>[
             {'id': 'mcat_offers', 'name_ar': 'العروض', 'icon_key': 'offers', 'accent_color': '#DC2626'},
-            {'id': 'mcat_supermarket', 'name_ar': 'السوبر ماركت', 'icon_key': 'shopping_basket', 'accent_color': '#A92224'},
+            {
+              'id': 'mcat_supermarket',
+              'name_ar': 'السوبر ماركت',
+              'icon_key': 'shopping_basket',
+              'accent_color': '#A92224'
+            },
             {'id': 'mcat_meat', 'name_ar': 'اللحوم', 'icon_key': 'meat', 'accent_color': '#B91C1C'},
             {'id': 'mcat_produce', 'name_ar': 'الخضار والفاكهة', 'icon_key': 'produce', 'accent_color': '#15803D'},
             {'id': 'mcat_fish', 'name_ar': 'الأسماك', 'icon_key': 'fish', 'accent_color': '#0369A1'},
@@ -1558,255 +1557,285 @@ class _HomeScreenState extends State<HomeScreen> with WidgetsBindingObserver {
             {'id': 'mcat_electronics', 'name_ar': 'الإلكترونيات', 'icon_key': 'electronics', 'accent_color': '#1D4ED8'},
             {'id': 'mcat_perfumes', 'name_ar': 'العطور والبرفانات', 'icon_key': 'perfumes', 'accent_color': '#7E22CE'},
             {'id': 'mcat_restaurants', 'name_ar': 'المطاعم', 'icon_key': 'restaurants', 'accent_color': '#EA580C'},
-            {'id': 'mcat_home_appliances', 'name_ar': 'الأدوات المنزلية', 'icon_key': 'home', 'accent_color': '#B45309'},
+            {
+              'id': 'mcat_home_appliances',
+              'name_ar': 'الأدوات المنزلية',
+              'icon_key': 'home',
+              'accent_color': '#B45309'
+            },
             {'id': 'mcat_clothing', 'name_ar': 'الملابس', 'icon_key': 'clothing', 'accent_color': '#BE185D'},
             {'id': 'mcat_general', 'name_ar': 'العام', 'icon_key': 'general', 'accent_color': '#334155'},
           ];
+    return [
+      {'id': '', 'name_ar': 'الكل', 'icon_key': 'general', 'accent_color': '#A92224', '_kind': 'all'},
+      ...platformMainCats.map((c) => {...c, '_kind': 'category'}),
+      if (widget.api.canAdminEditProducts)
+        {
+          'id': '__manage__',
+          'name_ar': 'إدارة الأقسام',
+          'icon_key': 'general',
+          'accent_color': '#0F172A',
+          '_kind': 'manage'
+        },
+    ];
+  }
+
+  int _sibhaSelectedIndex(List<Map<String, dynamic>> beads) {
+    final idx = beads.indexWhere(
+      (b) => b['_kind'] != 'manage' && (b['id'] ?? '').toString() == widget.selectedMainCategoryId,
+    );
+    return idx >= 0 ? idx : 0;
+  }
+
+  void _scrollSibhaToIndex(int idx, {required bool smooth}) {
+    if (!_sibhaCtrl.hasClients) return;
+    _sibhaProgrammaticUntil = DateTime.now().add(Duration(milliseconds: smooth ? 650 : 120));
+    final target = (idx * _sibhaItemW).clamp(0.0, _sibhaCtrl.position.maxScrollExtent).toDouble();
+    if (smooth) {
+      _sibhaCtrl.animateTo(
+        target,
+        duration: const Duration(milliseconds: 350),
+        curve: Curves.easeOutCubic,
+      );
+    } else {
+      _sibhaCtrl.jumpTo(target);
+    }
+    if (mounted) setState(() => _sibhaCenterFloat = idx.toDouble());
+  }
+
+  void _handleSibhaScroll() {
+    if (!_sibhaCtrl.hasClients) return;
+    final idxFloat = _sibhaCtrl.offset / _sibhaItemW;
+    if ((idxFloat - _sibhaCenterFloat).abs() > 0.001 && mounted) {
+      setState(() => _sibhaCenterFloat = idxFloat);
+    }
+  }
+
+  void _applySibhaBead(Map<String, dynamic> bead, int idx, List<Map<String, dynamic>> beads) async {
+    final kind = (bead['_kind'] ?? '').toString();
+    if (kind == 'manage') {
+      final changed = await AdminMainCategoriesSheet.show(context, widget.api);
+      if (changed && mounted) _fetchStorefront(reset: true);
+      if (mounted) _scrollSibhaToIndex(_sibhaSelectedIndex(beads), smooth: true);
+      return;
+    }
+    if (kind == 'all') {
+      if (_hasScopedFilter) widget.onClearAllFilters();
+      widget.onSelectMainCategory?.call('', '');
+      widget.onSelectCategory('', '');
+      widget.onChangeFilter('all');
+      _scrollSibhaToIndex(idx, smooth: true);
+      return;
+    }
+    final id = (bead['id'] ?? '').toString();
+    final name = (bead['name_ar'] ?? '').toString().trim();
+    if (id == widget.selectedMainCategoryId) {
+      widget.onSelectMainCategory?.call('', '');
+      final allIdx = beads.indexWhere((b) => b['_kind'] == 'all');
+      _scrollSibhaToIndex(allIdx >= 0 ? allIdx : 0, smooth: true);
+      return;
+    }
+    widget.onSelectMainCategory?.call(id, name);
+    _scrollSibhaToIndex(idx, smooth: true);
+  }
+
+  void _settleSibha(List<Map<String, dynamic>> beads) {
+    if (!_sibhaCtrl.hasClients || beads.isEmpty) return;
+    if (_sibhaProgrammaticUntil != null && DateTime.now().isBefore(_sibhaProgrammaticUntil!)) {
+      return;
+    }
+    final nearest = (_sibhaCtrl.offset / _sibhaItemW).round().clamp(0, beads.length - 1);
+    final bead = beads[nearest];
+    final kind = (bead['_kind'] ?? '').toString();
+    if (kind == 'manage') {
+      _applySibhaBead(bead, nearest, beads);
+      return;
+    }
+    final id = (bead['id'] ?? '').toString();
+    if (id != widget.selectedMainCategoryId) {
+      if (kind == 'all') {
+        if (_hasScopedFilter) widget.onClearAllFilters();
+        widget.onSelectMainCategory?.call('', '');
+        widget.onSelectCategory('', '');
+        widget.onChangeFilter('all');
+      } else {
+        widget.onSelectMainCategory?.call(id, (bead['name_ar'] ?? '').toString().trim());
+      }
+    }
+    _scrollSibhaToIndex(nearest, smooth: true);
+  }
+
+  // Straight sibha transferred from the website: every bead on one straight
+  // line (no arc, nothing moves up or down), «الكل» starts in the center,
+  // the selected bead is bigger and prominent, beads shrink towards the
+  // sides, dragging rotates them and the selected settles in the center.
+  // No white rectangle behind it: beads float on the page background, each
+  // with its own soft shadow. Filters are an icon fixed at the right side.
+  Widget _buildCategoriesSibha() {
+    final beads = _sibhaBeads();
+    final selectedIndex = _sibhaSelectedIndex(beads);
+
+    // «الكل» starts in the center; re-center when the bead list arrives.
+    final syncKey = beads.map((b) => (b['id'] ?? '').toString()).join('|');
+    if (beads.length > 1 && _sibhaSyncedKey != syncKey) {
+      _sibhaSyncedKey = syncKey;
+      WidgetsBinding.instance.addPostFrameCallback((_) {
+        if (mounted) _scrollSibhaToIndex(selectedIndex, smooth: false);
+      });
+    }
 
     return SizedBox(
-      height: 36,
-      child: NotificationListener<ScrollNotification>(
-        onNotification: (notification) {
-          if (notification.metrics.axis == Axis.horizontal) {
-            _categoriesHorizOffset = notification.metrics.pixels;
-          }
-          return false;
-        },
-        child: ListView(
-          controller: controller,
-          scrollDirection: Axis.horizontal,
-          physics: const BouncingScrollPhysics(),
-          padding: EdgeInsets.symmetric(horizontal: sticky ? 8 : 16),
-          children: [
-          if (widget.api.canAdminEditProducts)
-            Padding(
-              padding: const EdgeInsets.only(left: 6),
-              child: InkWell(
-                onTap: () async {
-                  final changed = await AdminMainCategoriesSheet.show(context, widget.api);
-                  if (changed && mounted) {
-                    _fetchStorefront(reset: true);
-                  }
-                },
-                borderRadius: BorderRadius.circular(12),
-                child: Container(
-                  height: 36,
-                  padding: const EdgeInsets.symmetric(horizontal: 8),
-                  decoration: BoxDecoration(
-                    color: const Color(0xFF0F172A),
-                    borderRadius: BorderRadius.circular(12),
-                    boxShadow: const [
-                      BoxShadow(color: Color(0x180F172A), blurRadius: 6, offset: Offset(0, 2)),
-                    ],
-                  ),
-                  child: const Row(
-                    mainAxisSize: MainAxisSize.min,
-                    children: [
-                      Icon(Icons.dashboard_customize_rounded, size: 13, color: Color(0xFFF5A623)),
-                      SizedBox(width: 4),
-                      Text(
-                        'إدارة الأقسام',
-                        style: TextStyle(
-                          fontSize: 11,
-                          fontWeight: FontWeight.w800,
-                          color: Colors.white,
-                        ),
-                      ),
-                    ],
-                  ),
-                ),
-              ),
-            ),
-          // 1. Compact Filters Pill (36px height)
-          Padding(
-            padding: const EdgeInsets.only(left: 6),
-            child: InkWell(
-              onTap: _openFilterModal,
-              borderRadius: BorderRadius.circular(12),
-              child: Container(
-                height: 36,
-                padding: const EdgeInsets.symmetric(horizontal: 8),
-                decoration: BoxDecoration(
-                  color: _hasScopedFilter ? const Color(0xFF86191B) : Colors.white,
-                  borderRadius: BorderRadius.circular(12),
-                  border: Border.all(
-                    color: _hasScopedFilter ? const Color(0xFF86191B) : const Color(0xFFE2E8F0),
-                  ),
-                  boxShadow: const [
-                    BoxShadow(color: Color(0x060F172A), blurRadius: 6, offset: Offset(0, 1)),
-                  ],
-                ),
-                child: Row(
-                  mainAxisSize: MainAxisSize.min,
-                  children: [
-                    Container(
-                      width: 22,
-                      height: 22,
-                      decoration: BoxDecoration(
-                        color: _hasScopedFilter
-                            ? Colors.white.withOpacity(0.16)
-                            : const Color(0xFFF1F5F9),
-                        borderRadius: BorderRadius.circular(7),
-                      ),
-                      child: Icon(
-                        Icons.tune_rounded,
-                        size: 13,
-                        color: _hasScopedFilter ? const Color(0xFFF5A623) : const Color(0xFF0F172A),
-                      ),
-                    ),
-                    const SizedBox(width: 5),
-                    Text(
-                      'الفلاتر',
-                      style: TextStyle(
-                        fontSize: 11.5,
-                        fontWeight: FontWeight.w800,
-                        color: _hasScopedFilter ? Colors.white : const Color(0xFF0F172A),
-                      ),
-                    ),
-                  ],
-                ),
-              ),
-            ),
-          ),
+      height: _sibhaHeight,
+      child: Stack(
+        children: [
+          NotificationListener<ScrollEndNotification>(
+            onNotification: (notification) {
+              if (notification.metrics.axis == Axis.horizontal) {
+                _sibhaSettleTimer?.cancel();
+                _sibhaSettleTimer = Timer(
+                  const Duration(milliseconds: 60),
+                  () {
+                    if (mounted) _settleSibha(beads);
+                  },
+                );
+              }
+              return false;
+            },
+            child: LayoutBuilder(
+              builder: (context, constraints) {
+                final sidePadding = ((constraints.maxWidth - _sibhaItemW) / 2).clamp(0.0, double.infinity);
+                return ListView.builder(
+                  controller: _sibhaCtrl,
+                  scrollDirection: Axis.horizontal,
+                  physics: const BouncingScrollPhysics(),
+                  padding: EdgeInsets.symmetric(horizontal: sidePadding),
+                  itemCount: beads.length,
+                  itemBuilder: (context, idx) {
+                    final bead = beads[idx];
+                    final kind = (bead['_kind'] ?? '').toString();
+                    final id = (bead['id'] ?? '').toString();
+                    final name = (bead['name_ar'] ?? '').toString().trim();
+                    final accent = _parseMainCategoryAccent(bead['accent_color']?.toString());
+                    final isSelected = kind != 'manage' && id == widget.selectedMainCategoryId;
+                    final dist = (idx - _sibhaCenterFloat).abs();
+                    final scale = math.max(0.62, 1 - dist * 0.16);
+                    final opacity = math.max(0.55, 1 - dist * 0.18);
 
-          // 2. Compact All Categories Pill (36px height)
-          Padding(
-            padding: const EdgeInsets.only(left: 6),
-            child: InkWell(
-              onTap: () {
-                final alreadyAll = _isAllHomeFeed;
-                if (_hasScopedFilter) widget.onClearAllFilters();
-                widget.onSelectMainCategory?.call('', '');
-                widget.onSelectCategory('', '');
-                widget.onChangeFilter('all');
-                if (alreadyAll) {
-                  _fetchStorefront(reset: true);
-                }
-              },
-              borderRadius: BorderRadius.circular(12),
-              child: Container(
-                height: 36,
-                padding: const EdgeInsets.symmetric(horizontal: 8),
-                decoration: BoxDecoration(
-                  color: hasNoCat ? const Color(0xFFA92224) : Colors.white,
-                  borderRadius: BorderRadius.circular(12),
-                  border: Border.all(
-                    color: hasNoCat ? const Color(0xFFA92224) : const Color(0xFFE2E8F0),
-                  ),
-                  boxShadow: [
-                    BoxShadow(
-                      color: hasNoCat ? const Color(0x28A92224) : const Color(0x060F172A),
-                      blurRadius: 6,
-                      offset: const Offset(0, 2),
-                    ),
-                  ],
-                ),
-                child: Row(
-                  mainAxisSize: MainAxisSize.min,
-                  children: [
-                    Container(
-                      width: 22,
-                      height: 22,
-                      decoration: BoxDecoration(
-                        color: hasNoCat ? Colors.white.withOpacity(0.18) : const Color(0xFFFEF2F2),
-                        borderRadius: BorderRadius.circular(7),
-                      ),
-                      child: Icon(
-                        Icons.grid_view_rounded,
-                        size: 13,
-                        color: hasNoCat ? Colors.white : const Color(0xFFA92224),
-                      ),
-                    ),
-                    const SizedBox(width: 5),
-                    Text(
-                      'الكل',
-                      style: TextStyle(
-                        fontSize: 11.5,
-                        fontWeight: FontWeight.w800,
-                        color: hasNoCat ? Colors.white : const Color(0xFF1E293B),
-                      ),
-                    ),
-                  ],
-                ),
-              ),
-            ),
-          ),
-
-          // 3. Compact Platform Main Categories Pills (36px height — name + tiny 22x22 image/icon only)
-          ...platformMainCats.map((cat) {
-            final mainCatId = (cat['id'] ?? '').toString();
-            final mainCatName = (cat['name_ar'] ?? '').toString().trim();
-            final mainCatRawImg = (cat['image_url'] ?? '').toString();
-            final iconKey = (cat['icon_key'] ?? '').toString().trim();
-            final accent = _parseMainCategoryAccent(cat['accent_color']?.toString());
-            final active = widget.selectedMainCategoryId == mainCatId;
-
-            return Padding(
-              padding: const EdgeInsets.only(left: 6),
-              child: InkWell(
-                onTap: () {
-                  if (active) {
-                    widget.onSelectMainCategory?.call('', '');
-                  } else {
-                    widget.onSelectMainCategory?.call(mainCatId, mainCatName);
-                  }
-                },
-                borderRadius: BorderRadius.circular(12),
-                child: Container(
-                  height: 36,
-                  padding: const EdgeInsets.symmetric(horizontal: 8),
-                  decoration: BoxDecoration(
-                    color: active ? const Color(0xFFA92224) : Colors.white,
-                    borderRadius: BorderRadius.circular(12),
-                    border: Border.all(
-                      color: active ? const Color(0xFFA92224) : const Color(0xFFE2E8F0),
-                    ),
-                    boxShadow: [
-                      BoxShadow(
-                        color: active ? const Color(0x28A92224) : const Color(0x060F172A),
-                        blurRadius: 6,
-                        offset: const Offset(0, 2),
-                      ),
-                    ],
-                  ),
-                  child: Row(
-                    mainAxisSize: MainAxisSize.min,
-                    children: [
-                      Container(
-                        width: 22,
-                        height: 22,
-                        decoration: BoxDecoration(
-                          color: active ? Colors.white.withOpacity(0.18) : accent.withOpacity(0.11),
-                          borderRadius: BorderRadius.circular(7),
-                        ),
-                        clipBehavior: Clip.antiAlias,
-                        child: _buildMainCategoryThumb(mainCatRawImg, iconKey, accent, active),
-                      ),
-                      const SizedBox(width: 5),
-                      ConstrainedBox(
-                        constraints: const BoxConstraints(maxWidth: 112),
-                        child: Text(
-                          mainCatName,
-                          maxLines: 1,
-                          overflow: TextOverflow.ellipsis,
-                          style: TextStyle(
-                            fontSize: 11.5,
-                            fontWeight: FontWeight.w800,
-                            color: active ? Colors.white : const Color(0xFF1E293B),
+                    return SizedBox(
+                      width: _sibhaItemW,
+                      child: InkWell(
+                        onTap: () => _applySibhaBead(bead, idx, beads),
+                        borderRadius: BorderRadius.circular(16),
+                        child: Padding(
+                          padding: const EdgeInsets.only(top: 4, bottom: 2),
+                          child: Column(
+                            mainAxisSize: MainAxisSize.min,
+                            children: [
+                              Opacity(
+                                opacity: opacity,
+                                child: Transform.scale(
+                                  scale: scale,
+                                  child: Container(
+                                    width: 54,
+                                    height: 54,
+                                    decoration: BoxDecoration(
+                                      shape: BoxShape.circle,
+                                      color: isSelected ? const Color(0xFFFEF2F2) : Colors.white,
+                                      border: Border.all(
+                                        color: isSelected ? const Color(0xFFA92224) : const Color(0xFFE2E8F0),
+                                        width: isSelected ? 3 : 1,
+                                      ),
+                                      boxShadow: [
+                                        BoxShadow(
+                                          color: isSelected
+                                              ? const Color(0xFFA92224).withOpacity(0.42)
+                                              : Colors.black.withOpacity(0.22),
+                                          blurRadius: isSelected ? 30 : 18,
+                                          offset: Offset(0, isSelected ? 14 : 8),
+                                        ),
+                                        BoxShadow(
+                                          color: Colors.black.withOpacity(0.12),
+                                          blurRadius: 6,
+                                          offset: const Offset(0, 2),
+                                        ),
+                                      ],
+                                    ),
+                                    clipBehavior: Clip.antiAlias,
+                                    child: _buildMainCategoryThumb(
+                                      (bead['image_url'] ?? '').toString(),
+                                      kind == 'manage' ? 'manage' : (bead['icon_key'] ?? '').toString().trim(),
+                                      kind == 'manage' ? const Color(0xFFB45309) : accent,
+                                      false,
+                                    ),
+                                  ),
+                                ),
+                              ),
+                              const SizedBox(height: 2),
+                              Opacity(
+                                opacity: math.max(0.5, 1 - dist * 0.22),
+                                child: Text(
+                                  name,
+                                  maxLines: 1,
+                                  overflow: TextOverflow.ellipsis,
+                                  textAlign: TextAlign.center,
+                                  style: TextStyle(
+                                    fontSize: isSelected ? 12 : 10.5,
+                                    fontWeight: isSelected ? FontWeight.w900 : FontWeight.w800,
+                                    color: isSelected ? const Color(0xFFA92224) : const Color(0xFF334155),
+                                    shadows: const [
+                                      Shadow(
+                                        color: Color(0xF2FFFFFF),
+                                        blurRadius: 6,
+                                        offset: Offset(0, 1),
+                                      ),
+                                      Shadow(color: Color(0xE6FFFFFF), blurRadius: 2),
+                                    ],
+                                  ),
+                                ),
+                              ),
+                            ],
                           ),
                         ),
                       ),
-                    ],
+                    );
+                  },
+                );
+              },
+            ),
+          ),
+          // Filters: icon only, fixed at the right side outside the beads.
+          Positioned(
+            right: 4,
+            top: 4,
+            child: Material(
+              color: _hasScopedFilter ? const Color(0xFF86191B) : Colors.white,
+              shape: CircleBorder(
+                side: BorderSide(
+                  color: _hasScopedFilter ? const Color(0xFF86191B) : const Color(0xE6E2E8F0),
+                ),
+              ),
+              elevation: 6,
+              shadowColor: Colors.black.withOpacity(0.22),
+              child: InkWell(
+                customBorder: const CircleBorder(),
+                onTap: _openFilterModal,
+                child: SizedBox(
+                  width: 36,
+                  height: 36,
+                  child: Icon(
+                    Icons.tune_rounded,
+                    size: 15,
+                    color: _hasScopedFilter ? const Color(0xFFF5A623) : const Color(0xFF1E293B),
                   ),
                 ),
               ),
-            );
-          }),
+            ),
+          ),
         ],
-        ),
       ),
     );
   }
+
 
   _LinkedHierarchyData _resolveLinkedHierarchy() {
     if (widget.selectedMainCategoryId.isEmpty || _linkedCategories.isEmpty) {
@@ -2175,7 +2204,6 @@ class _HomeScreenState extends State<HomeScreen> with WidgetsBindingObserver {
   }
 
   Widget _buildCategoriesBlock({
-    required ScrollController controller,
     required bool sticky,
     required _LinkedHierarchyData hierarchy,
   }) {
@@ -2183,7 +2211,7 @@ class _HomeScreenState extends State<HomeScreen> with WidgetsBindingObserver {
       mainAxisSize: MainAxisSize.min,
       crossAxisAlignment: CrossAxisAlignment.stretch,
       children: [
-        _buildCategoriesStrip68(controller: controller, sticky: sticky),
+        _buildCategoriesSibha(),
         if (hierarchy.hasLevel1) ...[
           const SizedBox(height: 6),
           _buildCompactLinkedCategoriesStrip(hierarchy: hierarchy, sticky: sticky),
@@ -2212,7 +2240,7 @@ class _HomeScreenState extends State<HomeScreen> with WidgetsBindingObserver {
         .map((e) => Map<String, dynamic>.from(e))
         .toList();
     final linkedHierarchy = _resolveLinkedHierarchy();
-    final categoriesBlockHeight = 36.0 +
+    final categoriesBlockHeight = 80.0 +
         (linkedHierarchy.hasLevel1 ? 37.0 : 0.0) +
         (linkedHierarchy.hasSubs ? 32.0 : 0.0);
 
@@ -2312,7 +2340,6 @@ class _HomeScreenState extends State<HomeScreen> with WidgetsBindingObserver {
                       child: _isCategoriesPinned
                           ? const SizedBox.shrink()
                           : _buildCategoriesBlock(
-                              controller: _inlineCategoriesCtrl,
                               sticky: false,
                               hierarchy: linkedHierarchy,
                             ),
@@ -2510,34 +2537,13 @@ class _HomeScreenState extends State<HomeScreen> with WidgetsBindingObserver {
               right: 0,
               child: Padding(
                 padding: const EdgeInsets.symmetric(horizontal: 8),
-                child: ClipRRect(
-                  borderRadius: BorderRadius.circular(20),
-                  child: BackdropFilter(
-                    filter: ImageFilter.blur(sigmaX: 14, sigmaY: 14),
-                    child: Container(
+                child: Container(
                       padding: const EdgeInsets.symmetric(vertical: 6),
-                      decoration: BoxDecoration(
-                        color: Colors.white.withOpacity(0.92),
-                        borderRadius: BorderRadius.circular(20),
-                        border: Border.all(
-                          color: const Color(0xFFE2E8F0).withOpacity(0.95),
-                          width: 1.1,
-                        ),
-                        boxShadow: [
-                          BoxShadow(
-                            color: Colors.black.withOpacity(0.14),
-                            blurRadius: 18,
-                            offset: const Offset(0, 7),
-                          ),
-                        ],
-                      ),
+                      color: Colors.transparent,
                       child: _buildCategoriesBlock(
-                        controller: _pinnedCategoriesCtrl,
                         sticky: true,
                         hierarchy: linkedHierarchy,
                       ),
-                    ),
-                  ),
                 ),
               ),
             ),
