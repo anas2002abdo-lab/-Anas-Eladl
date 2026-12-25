@@ -330,6 +330,8 @@ interface Props {
   onOpenManageMainCategories?: () => void;
   enabledServices?: Record<string, boolean>;
   rewardsHomeTile?: { label: string; subtitle: string } | null;
+  selectedStripSectionId?: string;
+  onSelectStripSection?: (sectionId: string) => boolean;
 }
 
 const FALLBACK_HERO_IMAGES = [
@@ -395,6 +397,8 @@ export const OtlobhaStorefrontHome: React.FC<Props> = ({
   onOpenManageMainCategories,
   enabledServices,
   rewardsHomeTile,
+  selectedStripSectionId,
+  onSelectStripSection,
 }) => {
   const isServiceVisible = (key: string) => enabledServices?.[key] !== false;
   const [zonePickerOpen, setZonePickerOpen] = useState(false);
@@ -699,35 +703,42 @@ export const OtlobhaStorefrontHome: React.FC<Props> = ({
   const stripItems: Array<{
     id: string;
     label: string;
-    subtitle: string;
     icon: React.ComponentType<{ className?: string }>;
-    open: () => void;
   }> = [
     // «الأقسام» is the opening section of the site: first in the strip and
     // selected when the site opens, before «افتحها».
-    { id: 'sections', label: 'الأقسام', subtitle: 'سوبر ماركت ومطاعم وكل أقسام اطلبها', icon: LayoutGrid, open: () => {} },
+    { id: 'sections', label: 'الأقسام', icon: LayoutGrid },
     ...(rewardsHomeTile
-      ? [{ id: 'rewards', label: rewardsHomeTile.label, subtitle: rewardsHomeTile.subtitle, icon: Gift, open: () => onOpenService('rewards') }]
+      ? [{ id: 'rewards', label: rewardsHomeTile.label, icon: Gift }]
       : []),
     ...visibleOtlobhaServices.map((srv) => ({
       id: srv.id,
       label: srv.label,
-      subtitle: srv.subtitle,
       icon: srv.icon,
-      open: () => onOpenService(srv.id),
     })),
   ];
-  const [stripIndex, setStripIndex] = useState(0);
+  const [uncontrolledStripIndex, setUncontrolledStripIndex] = useState(0);
   const [stripDragPx, setStripDragPx] = useState(0);
   const [stripDragging, setStripDragging] = useState(false);
+  const [stripDragBaseIndex, setStripDragBaseIndex] = useState<number | null>(null);
   const stripRef = useRef<HTMLDivElement | null>(null);
-  const stripDragRef = useRef<{ startX: number; moved: boolean } | null>(null);
+  const stripDragRef = useRef<{ startX: number; moved: boolean; baseIndex: number } | null>(null);
+  const rejectedStripIndexRef = useRef<number | null>(null);
   const stripHalfPx = () => (stripRef.current?.clientWidth || 0) / 2;
   const stripMaxIndex = Math.max(0, stripItems.length - 1);
-  const clampedStripIndex = Math.min(stripIndex, stripMaxIndex);
+  const controlledStripIndex = selectedStripSectionId
+    ? stripItems.findIndex((item) => item.id === selectedStripSectionId)
+    : -1;
+  const clampedStripIndex = Math.min(
+    controlledStripIndex >= 0 ? controlledStripIndex : uncontrolledStripIndex,
+    stripMaxIndex
+  );
+  const visualStripIndex = stripDragBaseIndex ?? clampedStripIndex;
 
   const handleStripPointerDown = (e: React.PointerEvent<HTMLDivElement>) => {
-    stripDragRef.current = { startX: e.clientX, moved: false };
+    stripDragRef.current = { startX: e.clientX, moved: false, baseIndex: clampedStripIndex };
+    rejectedStripIndexRef.current = null;
+    setStripDragBaseIndex(clampedStripIndex);
     setStripDragging(true);
     e.currentTarget.setPointerCapture?.(e.pointerId);
   };
@@ -737,9 +748,18 @@ export const OtlobhaStorefrontHome: React.FC<Props> = ({
     const dx = e.clientX - drag.startX;
     if (Math.abs(dx) > 6) drag.moved = true;
     const half = stripHalfPx();
-    const raw = clampedStripIndex * half + dx;
+    if (!half) return;
+    const raw = drag.baseIndex * half + dx;
     const clamped = Math.max(0, Math.min(stripMaxIndex * half, raw));
-    setStripDragPx(clamped - clampedStripIndex * half);
+    setStripDragPx(clamped - drag.baseIndex * half);
+    // The actual page under the strip follows the nearest section while
+    // dragging, not only after the finger is released.
+    const nearest = Math.max(0, Math.min(stripMaxIndex, Math.round(clamped / half)));
+    if (nearest === clampedStripIndex) {
+      rejectedStripIndexRef.current = null;
+    } else if (rejectedStripIndexRef.current !== nearest) {
+      if (!selectStripIndex(nearest, false)) rejectedStripIndexRef.current = nearest;
+    }
   };
   // Choosing anything other than «الأقسام» scrolls the page up by itself so
   // the search stays and the strip sits right under it, as if the customer
@@ -761,9 +781,15 @@ export const OtlobhaStorefrontHome: React.FC<Props> = ({
     const top = el.getBoundingClientRect().top + window.scrollY - offset;
     window.scrollTo({ top: Math.max(0, top), behavior: 'smooth' });
   };
-  const selectStripIndex = (idx: number) => {
-    setStripIndex(idx);
-    if (idx > 0) window.setTimeout(scrollStripUnderSearch, 60);
+  const selectStripIndex = (idx: number, scroll = true): boolean => {
+    const item = stripItems[idx];
+    if (!item) return false;
+    if (idx !== clampedStripIndex && onSelectStripSection && !onSelectStripSection(item.id)) {
+      return false;
+    }
+    if (controlledStripIndex < 0) setUncontrolledStripIndex(idx);
+    if (scroll && idx > 0) window.setTimeout(scrollStripUnderSearch, 60);
+    return true;
   };
   const endStripDrag = () => {
     const drag = stripDragRef.current;
@@ -771,12 +797,15 @@ export const OtlobhaStorefrontHome: React.FC<Props> = ({
     const half = stripHalfPx() || 1;
     const next = Math.max(
       0,
-      Math.min(stripMaxIndex, Math.round((clampedStripIndex * half + stripDragPx) / half))
+      Math.min(stripMaxIndex, Math.round((drag.baseIndex * half + stripDragPx) / half))
     );
-    if (next !== clampedStripIndex) selectStripIndex(next);
-    else setStripIndex(next);
+    if (next !== clampedStripIndex && rejectedStripIndexRef.current !== next) selectStripIndex(next);
+    else if (drag.moved && clampedStripIndex > 0) {
+      window.setTimeout(scrollStripUnderSearch, 60);
+    }
     setStripDragPx(0);
     setStripDragging(false);
+    setStripDragBaseIndex(null);
     // Keep `moved` readable for the click that follows pointerup.
     window.setTimeout(() => {
       stripDragRef.current = null;
@@ -785,14 +814,15 @@ export const OtlobhaStorefrontHome: React.FC<Props> = ({
   const handleStripItemClick = (idx: number) => {
     if (stripDragRef.current?.moved) return;
     if (idx === clampedStripIndex) {
-      if (idx > 0) stripItems[idx]?.open();
+      // The selected section's actual page is already open under the strip.
+      if (idx > 0) scrollStripUnderSearch();
     } else selectStripIndex(idx);
   };
   const renderStripLabels = (onColour: boolean) => (
     <div
       className="flex h-full will-change-transform"
       style={{
-        transform: `translate3d(calc(${clampedStripIndex * 50}% + ${stripDragPx}px), 0, 0)`,
+        transform: `translate3d(calc(${visualStripIndex * 50}% + ${stripDragPx}px), 0, 0)`,
         transition: stripDragging ? 'none' : 'transform 0.35s cubic-bezier(0.22, 1, 0.36, 1)',
       }}
     >
@@ -827,10 +857,12 @@ export const OtlobhaStorefrontHome: React.FC<Props> = ({
   );
 
   const isSectionsSelected = clampedStripIndex === 0;
-  const activeStripItem = stripItems[clampedStripIndex];
 
   return (
-    <div className="relative pb-36 -mx-2 -mt-2 sm:mx-0 sm:mt-0" dir="rtl">
+    <div
+      className={`relative ${isSectionsSelected ? 'pb-36' : 'pb-0'} -mx-2 -mt-2 sm:mx-0 sm:mt-0`}
+      dir="rtl"
+    >
       {/* SINGLE TRULY FLOATING OVAL SEARCH BAR (82% width, hovers independently over Hero & stays pinned on scroll while offers scroll behind it) */}
       <div
         className={`sticky top-[10px] sm:top-3 h-0 overflow-visible pointer-events-none flex justify-center !mt-0 !mb-0 ${
@@ -1079,27 +1111,9 @@ export const OtlobhaStorefrontHome: React.FC<Props> = ({
         </section>
       )}
 
-      {/* Content under the strip changes with the strip selection: anything
-          other than «الأقسام» shows its own panel here under the banner
-          instead of opening a separate page straight away. */}
-      {!isSectionsSelected && activeStripItem && (
-        <section aria-label={activeStripItem.label} className="mt-0 px-4 sm:px-0">
-          <div className="bg-white border border-[#EAECEF] rounded-2xl px-5 py-6 flex flex-col items-center text-center gap-2 shadow-[0_2px_6px_rgba(15,23,42,0.04)]">
-            <span className="w-14 h-14 rounded-full bg-[#FEF2F2] ring-1 ring-[#A92224]/20 flex items-center justify-center text-[#A92224]">
-              <activeStripItem.icon className="w-7 h-7" />
-            </span>
-            <h2 className="text-base font-black text-slate-900">{activeStripItem.label}</h2>
-            <p className="text-xs font-semibold text-slate-500">{activeStripItem.subtitle}</p>
-            <button
-              type="button"
-              onClick={() => activeStripItem.open()}
-              className="mt-1 px-6 py-2.5 rounded-full bg-[#A92224] hover:bg-[#86191B] text-white text-xs font-black cursor-pointer shadow-[0_4px_12px_rgba(169,34,36,0.22)]"
-            >
-              افتح {activeStripItem.label}
-            </button>
-          </div>
-        </section>
-      )}
+      {/* For any section other than «الأقسام», the parent renders that
+          section's actual page immediately after this home block, directly
+          under the strip. No summary panel and no open button. */}
 
       {isSectionsSelected && (
         <>
