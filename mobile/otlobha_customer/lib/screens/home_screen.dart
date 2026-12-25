@@ -126,6 +126,12 @@ class _HomeScreenState extends State<HomeScreen> with WidgetsBindingObserver {
   int _heroIndex = 0;
   double _scrollOffset = 0;
   bool _isCategoriesPinned = false;
+  // Scroll position at which the categories block (sibha + subcategory
+  // rows) reaches its pinned line under the search bar. Remembered while
+  // the inline slot is measurable so pinning survives the slot being
+  // disposed after a fast scroll: the rows stay fixed at the top and
+  // only the products move underneath (أنس 2026-12-25).
+  double? _categoriesPinScrollOffset;
 
   static const List<Map<String, dynamic>> _fallbackHeroSlides = [
     {
@@ -255,9 +261,19 @@ class _HomeScreenState extends State<HomeScreen> with WidgetsBindingObserver {
 
     if (slotBox != null && slotBox.attached && stackBox != null && stackBox.attached) {
       final slotDy = slotBox.localToGlobal(Offset.zero, ancestor: stackBox).dy;
+      if (slotDy > pinnedCardsTop) {
+        // Slot still below the pin line: remember the exact scroll
+        // position where it will reach the line.
+        _categoriesPinScrollOffset =
+            _scrollCtrl.position.pixels + (slotDy - pinnedCardsTop);
+      }
       nextPinned = slotDy <= pinnedCardsTop;
+    } else if (_categoriesPinScrollOffset != null) {
+      // Inline slot disposed past cacheExtent: stay pinned at the top
+      // until the scroll returns above the remembered pin position.
+      nextPinned = _scrollCtrl.position.pixels >= _categoriesPinScrollOffset! - 0.5;
     } else {
-      // If the inline sliver scrolled far off-screen past cacheExtent, stay pinned while scrolled down
+      // Never measured yet: stay pinned while scrolled down.
       nextPinned = _scrollCtrl.position.pixels > 220.0;
     }
 
@@ -2448,7 +2464,10 @@ class _HomeScreenState extends State<HomeScreen> with WidgetsBindingObserver {
             ),
           ),
 
-          // Pinned Floating Categories Strip (locks smoothly right below the Floating Oval Search Bar on scroll)
+          // Pinned categories block: sibha + subcategory rows (أطعمة معلبة
+          // وآيس كريم والأجبان... وتحتها أسماك معلبة وتونة...) fixed at
+          // the top right below the search bar; only products scroll
+          // underneath (أنس 2026-12-25).
           if (_isCategoriesPinned)
             Positioned(
               top: topPadding + 56.0,

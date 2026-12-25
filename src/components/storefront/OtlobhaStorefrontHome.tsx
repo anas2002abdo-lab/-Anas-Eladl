@@ -987,11 +987,12 @@ export const OtlobhaStorefrontHome: React.FC<Props> = ({
 
       <div ref={categoriesSentinelRef} aria-hidden="true" className="h-0 !mt-0 !mb-0" />
 
+      {/* السبحة ثابتة فوق تحت البحث، والمنتجات بس اللي تتحرك تحتها */}
       <div
         ref={categoriesStickyRef}
         role="region"
         aria-label="الأقسام الرئيسية"
-        className={`sticky top-[62px] sm:top-[72px] mt-3 sm:!mt-2 px-0 py-0 bg-transparent ${
+        className={`sticky top-[62px] sm:top-[72px] mt-3 sm:!mt-2 px-0 py-0 h-[80px] bg-transparent ${
           zonePickerOpen ? 'z-10' : 'z-30'
         }`}
       >
@@ -1005,10 +1006,23 @@ export const OtlobhaStorefrontHome: React.FC<Props> = ({
           canAdminManageMainCategories={canAdminManageMainCategories}
           onOpenManageMainCategories={onOpenManageMainCategories}
         />
+      </div>
 
+      {/* الأقسام الفرعية (أطعمة معلبة وآيس كريم والأجبان... وتحتها أسماك معلبة وتونة...)
+          طبقة ثابتة لوحدها تحت السبحة: تثبت فوق وما تنزلش مع السكرول،
+          والمنتجات بس اللي تتحرك تحتها (أنس 2026-12-25). */}
+      {selectedMainCategoryId &&
+        (linkedHierarchy.level1Nodes.length > 0 || linkedHierarchy.subNodes.length > 0) && (
+        <div
+          role="region"
+          aria-label="الأقسام الفرعية"
+          className={`sticky top-[142px] sm:top-[152px] px-0 pt-1.5 pb-0 bg-transparent ${
+            zonePickerOpen ? 'z-10' : 'z-30'
+          }`}
+        >
         {/* Row 2: Compact Linked Categories Strip (shown when a Main Category is selected and has linked categories) */}
-        {selectedMainCategoryId && linkedHierarchy.level1Nodes.length > 0 && (
-          <div className="mt-1.5 flex items-center gap-1.5 overflow-x-auto no-scrollbar snap-x">
+        {linkedHierarchy.level1Nodes.length > 0 && (
+          <div className="flex items-center gap-1.5 overflow-x-auto no-scrollbar snap-x">
             <button
               type="button"
               onClick={() => onSelectCategory('')}
@@ -1104,7 +1118,8 @@ export const OtlobhaStorefrontHome: React.FC<Props> = ({
             })}
           </div>
         )}
-      </div>
+        </div>
+      )}
 
       {/* 4. PRODUCTS GRID: 2 EQUAL COLUMNS WITH EXACT 16px GAP (gap-4) & LARGE CRISP IMAGES */}
       <section aria-label="المنتجات" className="mt-2.5 sm:mt-5 sm:space-y-3">
