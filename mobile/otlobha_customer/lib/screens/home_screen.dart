@@ -114,6 +114,10 @@ class _HomeScreenState extends State<HomeScreen> with WidgetsBindingObserver {
   final GlobalKey _categoriesSlotKey = GlobalKey();
 
   bool _loading = true;
+  // Switching category while products are on screen: keep the old grid
+  // visible (small chip only) instead of an empty loading screen that
+  // collapses the page and jumps to the top (أنس 2026-12-25).
+  bool _switchingProducts = false;
   bool _loadingMore = false;
   bool _hasMore = false;
   int _page = 1;
@@ -224,6 +228,19 @@ class _HomeScreenState extends State<HomeScreen> with WidgetsBindingObserver {
       if (oldWidget.selectedMainCategoryId != widget.selectedMainCategoryId &&
           _linkedCategories.isNotEmpty) {
         _linkedCategories = [];
+      }
+      // Deep in a category and choosing another: glide smoothly to the
+      // start of the new category under the pinned rows, never jump to
+      // the very top (أنس 2026-12-25).
+      if (_scrollCtrl.hasClients && _categoriesPinScrollOffset != null) {
+        final target = _categoriesPinScrollOffset!;
+        if (_scrollCtrl.position.pixels > target + 40) {
+          _scrollCtrl.animateTo(
+            target,
+            duration: const Duration(milliseconds: 380),
+            curve: Curves.easeOutCubic,
+          );
+        }
       }
       _fetchStorefront(reset: true);
       WidgetsBinding.instance
@@ -337,8 +354,10 @@ class _HomeScreenState extends State<HomeScreen> with WidgetsBindingObserver {
       _loadingStartedAt = DateTime.now();
       if (mounted) {
         setState(() {
-          if (!silent || _products.isEmpty) {
-            _loading = true;
+          if (_products.isEmpty) {
+            if (!silent) _loading = true;
+          } else {
+            _switchingProducts = true;
           }
           _error = null;
           _page = 1;
@@ -448,6 +467,7 @@ class _HomeScreenState extends State<HomeScreen> with WidgetsBindingObserver {
         _hasMore = pagination['has_more'] == true;
         _loading = false;
         _loadingMore = false;
+        _switchingProducts = false;
         _error = null;
       });
       WidgetsBinding.instance
@@ -458,6 +478,7 @@ class _HomeScreenState extends State<HomeScreen> with WidgetsBindingObserver {
       setState(() {
         _loading = false;
         _loadingMore = false;
+        _switchingProducts = false;
         if (reset && _products.isEmpty) {
           _error = e.toString().replaceFirst('Exception: ', '');
         }
@@ -2648,7 +2669,7 @@ class _HomeScreenState extends State<HomeScreen> with WidgetsBindingObserver {
                   const SliverToBoxAdapter(child: SizedBox(height: 10)),
 
                   // 7. Products 2-Column Grid with 16px Gap
-                  if (_loading)
+                  if (_loading && _products.isEmpty)
                     const SliverToBoxAdapter(
                       child: Padding(
                         padding: EdgeInsets.symmetric(vertical: 54),
@@ -2657,7 +2678,7 @@ class _HomeScreenState extends State<HomeScreen> with WidgetsBindingObserver {
                                 color: Color(0xFFA92224))),
                       ),
                     )
-                  else if (_error != null)
+                  else if (_error != null && _products.isEmpty)
                     SliverToBoxAdapter(
                       child: Padding(
                         padding: const EdgeInsets.all(24),
@@ -2767,7 +2788,7 @@ class _HomeScreenState extends State<HomeScreen> with WidgetsBindingObserver {
                                     strokeWidth: 2.5, color: Color(0xFFA92224)),
                               ),
                             )
-                          : _hasMore
+                          : (_hasMore && !_switchingProducts && !_loading)
                               ? Center(
                                   child: OutlinedButton.icon(
                                     style: OutlinedButton.styleFrom(
@@ -2816,6 +2837,54 @@ class _HomeScreenState extends State<HomeScreen> with WidgetsBindingObserver {
               hierarchy: linkedHierarchy,
             ),
           ),
+
+          // Small switching chip: old products stay visible underneath,
+          // no empty loading screen while the new category loads.
+          if (_switchingProducts)
+            Positioned(
+              top: topPadding + 70 + categoriesBlockHeight,
+              left: 0,
+              right: 0,
+              child: Center(
+                child: Container(
+                  padding:
+                      const EdgeInsets.symmetric(horizontal: 14, vertical: 8),
+                  decoration: BoxDecoration(
+                    color: Colors.white,
+                    borderRadius: BorderRadius.circular(999),
+                    boxShadow: [
+                      BoxShadow(
+                        color: Colors.black.withOpacity(0.16),
+                        blurRadius: 14,
+                        offset: const Offset(0, 4),
+                      ),
+                    ],
+                  ),
+                  child: const Row(
+                    mainAxisSize: MainAxisSize.min,
+                    children: [
+                      SizedBox(
+                        width: 16,
+                        height: 16,
+                        child: CircularProgressIndicator(
+                          strokeWidth: 2.4,
+                          color: Color(0xFFA92224),
+                        ),
+                      ),
+                      SizedBox(width: 8),
+                      Text(
+                        'جاري تحميل القسم...',
+                        style: TextStyle(
+                          fontSize: 12,
+                          fontWeight: FontWeight.w800,
+                          color: Color(0xFF334155),
+                        ),
+                      ),
+                    ],
+                  ),
+                ),
+              ),
+            ),
 
           // Single Truly Floating 82% Oval Search Bar hovering independently over Hero & gliding smoothly to top-pinned on scroll
           Positioned(

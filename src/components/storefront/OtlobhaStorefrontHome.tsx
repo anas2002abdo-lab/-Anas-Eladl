@@ -584,6 +584,28 @@ export const OtlobhaStorefrontHome: React.FC<Props> = ({
     selectedMainCategoryId || selectedCategoryId || selectedBrand || selectedMerchantId
   );
 
+  // Choosing another category while deep in the products: glide smoothly
+  // to the start of the new category under the pinned rows, never jump
+  // to the very top, and keep the old products visible while loading
+  // (أنس 2026-12-25).
+  const glideToCategoriesStart = () => {
+    const slotEl = categoriesSentinelRef.current;
+    if (!slotEl || !isCategoriesPinned) return;
+    const pinTop = window.innerWidth >= 640 ? 72 : 62;
+    const target = window.scrollY + slotEl.getBoundingClientRect().top - pinTop;
+    if (window.scrollY > target + 40) {
+      window.scrollTo({ top: target, behavior: 'smooth' });
+    }
+  };
+  const selectMainCategorySmooth = (id: string) => {
+    glideToCategoriesStart();
+    onSelectMainCategory(id);
+  };
+  const selectCategorySmooth = (id: string) => {
+    glideToCategoriesStart();
+    onSelectCategory(id);
+  };
+
   // Build hierarchical tree for linked categories under the selected Main Category
   // Row 2: Level 1 linked categories (compact 30px pills)
   // Row 3: Level 2+ child subcategories under the active linked category (ultra-compact 26px pills)
@@ -1121,7 +1143,7 @@ export const OtlobhaStorefrontHome: React.FC<Props> = ({
           mainCategories={mainCategories}
           selectedMainCategoryId={selectedMainCategoryId}
           hasScopedFilter={hasScopedFilter}
-          onSelectMainCategory={onSelectMainCategory}
+          onSelectMainCategory={selectMainCategorySmooth}
           onClearAllFilters={onClearAllFilters}
           onOpenFilters={() => setFilterDrawerOpen(true)}
           canAdminManageMainCategories={canAdminManageMainCategories}
@@ -1140,7 +1162,7 @@ export const OtlobhaStorefrontHome: React.FC<Props> = ({
           <div className="flex items-center gap-1.5 overflow-x-auto no-scrollbar snap-x">
             <button
               type="button"
-              onClick={() => onSelectCategory('')}
+              onClick={() => selectCategorySmooth('')}
               className={`snap-start h-[30px] px-3 rounded-full text-[11px] font-extrabold whitespace-nowrap shrink-0 border transition-all cursor-pointer ${
                 !linkedHierarchy.activeLevel1Id
                   ? 'bg-[#A92224] border-[#A92224] text-white shadow-xs'
@@ -1157,7 +1179,7 @@ export const OtlobhaStorefrontHome: React.FC<Props> = ({
                 <button
                   key={node.id}
                   type="button"
-                  onClick={() => onSelectCategory(isSelected && selectedCategoryId === node.id ? '' : node.id)}
+                  onClick={() => selectCategorySmooth(isSelected && selectedCategoryId === node.id ? '' : node.id)}
                   className={`snap-start h-[30px] px-3 rounded-full text-[11px] font-bold whitespace-nowrap shrink-0 border inline-flex items-center gap-1 transition-all cursor-pointer ${
                     isSelected
                       ? 'bg-[#A92224] border-[#A92224] text-white shadow-xs'
@@ -1184,7 +1206,7 @@ export const OtlobhaStorefrontHome: React.FC<Props> = ({
             {linkedHierarchy.subBackParentId ? (
               <button
                 type="button"
-                onClick={() => onSelectCategory(linkedHierarchy.subBackParentId)}
+                onClick={() => selectCategorySmooth(linkedHierarchy.subBackParentId)}
                 className="snap-start h-[26px] px-2.5 rounded-full text-[10.5px] font-extrabold whitespace-nowrap shrink-0 bg-slate-100 hover:bg-slate-200 text-slate-700 border border-slate-200/80 inline-flex items-center gap-1 cursor-pointer"
               >
                 <span>←</span>
@@ -1193,7 +1215,7 @@ export const OtlobhaStorefrontHome: React.FC<Props> = ({
             ) : (
               <button
                 type="button"
-                onClick={() => onSelectCategory(linkedHierarchy.subParentId)}
+                onClick={() => selectCategorySmooth(linkedHierarchy.subParentId)}
                 className={`snap-start h-[26px] px-2.5 rounded-full text-[10.5px] font-extrabold whitespace-nowrap shrink-0 border transition-all cursor-pointer ${
                   selectedCategoryId === linkedHierarchy.subParentId
                     ? 'bg-slate-900 border-slate-900 text-white'
@@ -1212,7 +1234,7 @@ export const OtlobhaStorefrontHome: React.FC<Props> = ({
                   key={sub.id}
                   type="button"
                   onClick={() =>
-                    onSelectCategory(isSubSelected ? linkedHierarchy.subParentId : sub.id)
+                    selectCategorySmooth(isSubSelected ? linkedHierarchy.subParentId : sub.id)
                   }
                   className={`snap-start h-[26px] px-2.5 rounded-full text-[10.5px] font-bold whitespace-nowrap shrink-0 border inline-flex items-center gap-1 transition-all cursor-pointer ${
                     isSubSelected
@@ -1249,6 +1271,14 @@ export const OtlobhaStorefrontHome: React.FC<Props> = ({
           )}
         </div>
 
+        {loading && products.length > 0 && (
+          <div className="sticky top-[210px] z-20 flex justify-center pointer-events-none">
+            <span className="inline-flex items-center gap-2 bg-white rounded-full px-4 py-2 shadow-[0_8px_22px_rgba(15,23,42,0.18)] text-xs font-extrabold text-slate-700">
+              <span className="w-4 h-4 rounded-full border-2 border-[#A92224]/25 border-t-[#A92224] animate-spin" />
+              جاري تحميل القسم...
+            </span>
+          </div>
+        )}
         {loading && products.length === 0 ? (
           <div className="grid grid-cols-2 lg:grid-cols-4 gap-4 px-4 sm:px-0">
             {Array.from({ length: 6 }).map((_, i) => (
@@ -1289,7 +1319,11 @@ export const OtlobhaStorefrontHome: React.FC<Props> = ({
           </div>
         ) : (
           <>
-            <div className="grid grid-cols-2 lg:grid-cols-4 gap-4 px-4 sm:px-0">
+            <div
+              className={`grid grid-cols-2 lg:grid-cols-4 gap-4 px-4 sm:px-0 transition-opacity duration-200 ${
+                loading ? 'opacity-60 pointer-events-none' : ''
+              }`}
+            >
               {products.map((product) => (
                 <OtlobhaProductCard
                   key={product.id}
@@ -1302,7 +1336,7 @@ export const OtlobhaStorefrontHome: React.FC<Props> = ({
               ))}
             </div>
 
-            {hasMore && (
+            {hasMore && !loading && (
               <div className="flex justify-center pt-3">
                 <button
                   type="button"
