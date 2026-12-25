@@ -101,7 +101,11 @@ class _HomeScreenState extends State<HomeScreen> with WidgetsBindingObserver {
   // Straight sibha state: selected bead settles in the center. A notifier
   // so dragging the sibha repaints only the beads, never the whole home
   // screen (that full rebuild was the lag that whitened the beads).
-  final ValueNotifier<double> _sibhaCenterFloat = ValueNotifier<double>(0);
+  // Discrete center bead only: notifying on every scroll pixel rebuilt
+  // every bead (heavy shadows + scaled images) and whitened them while
+  // moving (أنس 2026-12-25). Scale changes only when the center bead
+  // changes, animated by AnimatedScale.
+  final ValueNotifier<int> _sibhaCenterIndex = ValueNotifier<int>(0);
   bool _sibhaUserDrag = false;
   DateTime? _sibhaProgrammaticUntil;
   String _sibhaSyncedKey = '';
@@ -236,7 +240,7 @@ class _HomeScreenState extends State<HomeScreen> with WidgetsBindingObserver {
     _sibhaSettleTimer?.cancel();
     _sibhaCtrl.removeListener(_handleSibhaScroll);
     _sibhaCtrl.dispose();
-    _sibhaCenterFloat.dispose();
+    _sibhaCenterIndex.dispose();
     _categoriesOverlayTop.dispose();
     super.dispose();
   }
@@ -1637,6 +1641,7 @@ class _HomeScreenState extends State<HomeScreen> with WidgetsBindingObserver {
           return Image.memory(
             base64Decode(trimmed.substring(idx + 1)),
             fit: BoxFit.cover,
+            gaplessPlayback: true,
             errorBuilder: (_, __, ___) => fallback(),
           );
         } catch (_) {
@@ -1647,11 +1652,20 @@ class _HomeScreenState extends State<HomeScreen> with WidgetsBindingObserver {
     }
     final resolved = OtlobhaCustomerApi.resolveMediaUrl(trimmed);
     if (resolved.isEmpty) return fallback();
-    return Image.network(
-      resolved,
-      fit: BoxFit.cover,
-      cacheWidth: 100,
-      errorBuilder: (_, __, ___) => fallback(),
+    // Icon stays behind the image and gaplessPlayback keeps the previous
+    // frame, so a bead never flashes white while moving.
+    return Stack(
+      fit: StackFit.expand,
+      children: [
+        fallback(),
+        Image.network(
+          resolved,
+          fit: BoxFit.cover,
+          cacheWidth: 162,
+          gaplessPlayback: true,
+          errorBuilder: (_, __, ___) => const SizedBox.shrink(),
+        ),
+      ],
     );
   }
 
@@ -1782,13 +1796,16 @@ class _HomeScreenState extends State<HomeScreen> with WidgetsBindingObserver {
     } else {
       _sibhaCtrl.jumpTo(target);
     }
-    _sibhaCenterFloat.value = idx.toDouble();
+    _sibhaCenterIndex.value = idx;
   }
 
   void _handleSibhaScroll() {
     if (!_sibhaCtrl.hasClients) return;
     // Visual selection follows the center bead continuously while moving.
-    _sibhaCenterFloat.value = _sibhaCtrl.offset / _sibhaItemW;
+    final nearest = (_sibhaCtrl.offset / _sibhaItemW).round();
+    if (_sibhaCenterIndex.value != nearest) {
+      _sibhaCenterIndex.value = nearest;
+    }
   }
 
   void _applySibhaBead(Map<String, dynamic> bead, int idx,
@@ -1895,9 +1912,9 @@ class _HomeScreenState extends State<HomeScreen> with WidgetsBindingObserver {
               }
               return false;
             },
-            child: ValueListenableBuilder<double>(
-              valueListenable: _sibhaCenterFloat,
-              builder: (context, centerFloat, _) => LayoutBuilder(
+            child: ValueListenableBuilder<int>(
+              valueListenable: _sibhaCenterIndex,
+              builder: (context, centerIndex, _) => LayoutBuilder(
                 builder: (context, constraints) {
                   final sidePadding = ((constraints.maxWidth - _sibhaItemW) / 2)
                       .clamp(0.0, double.infinity);
@@ -1917,10 +1934,10 @@ class _HomeScreenState extends State<HomeScreen> with WidgetsBindingObserver {
                       final name = (bead['name_ar'] ?? '').toString().trim();
                       final accent = _parseMainCategoryAccent(
                           bead['accent_color']?.toString());
-                      final isCenter = idx == centerFloat.round();
+                      final isCenter = idx == centerIndex;
                       final isSelected = kind != 'manage' &&
                           (isCenter || id == widget.selectedMainCategoryId);
-                      final dist = (idx - centerFloat).abs();
+                      final dist = (idx - centerIndex).abs().toDouble();
                       final scale = math.max(0.62, 1 - dist * 0.16);
 
                       return SizedBox(
@@ -1933,16 +1950,19 @@ class _HomeScreenState extends State<HomeScreen> with WidgetsBindingObserver {
                             child: Column(
                               mainAxisSize: MainAxisSize.min,
                               children: [
-                                Transform.scale(
+                                RepaintBoundary(
+                                  child: AnimatedScale(
                                   scale: scale,
+                                  duration: const Duration(milliseconds: 160),
+                                  curve: Curves.easeOut,
                                   child: Container(
                                     width: 54,
                                     height: 54,
                                     decoration: BoxDecoration(
                                       shape: BoxShape.circle,
-                                      color: isSelected
-                                          ? const Color(0xFFFEF2F2)
-                                          : Colors.white,
+                                      // Tinted, never white: even if an
+                                      // image lags a frame, no white bead.
+                                      color: accent.withOpacity(0.15),
                                       border: Border.all(
                                         color: isSelected
                                             ? const Color(0xFFA92224)
@@ -1955,9 +1975,9 @@ class _HomeScreenState extends State<HomeScreen> with WidgetsBindingObserver {
                                               ? const Color(0xFFA92224)
                                                   .withOpacity(0.42)
                                               : Colors.black.withOpacity(0.22),
-                                          blurRadius: isSelected ? 30 : 18,
+                                          blurRadius: isSelected ? 16 : 10,
                                           offset:
-                                              Offset(0, isSelected ? 14 : 8),
+                                              Offset(0, isSelected ? 8 : 5),
                                         ),
                                         BoxShadow(
                                           color: Colors.black.withOpacity(0.12),
@@ -1979,6 +1999,7 @@ class _HomeScreenState extends State<HomeScreen> with WidgetsBindingObserver {
                                           : accent,
                                       false,
                                     ),
+                                  ),
                                   ),
                                 ),
                                 const SizedBox(height: 2),
@@ -2511,6 +2532,11 @@ class _HomeScreenState extends State<HomeScreen> with WidgetsBindingObserver {
     final categoriesBlockHeight = 80.0 +
         (linkedHierarchy.hasLevel1 ? 37.0 : 0.0) +
         (linkedHierarchy.hasSubs ? 32.0 : 0.0);
+    // Keep the pinned categories block (sibha + main-category rows +
+    // subcategory rows) glued under the search bar after every rebuild,
+    // e.g. when the rows appear while already scrolled down.
+    WidgetsBinding.instance
+        .addPostFrameCallback((_) => _updateCategoriesPinnedState());
 
     return Container(
       color: const Color(0xFFF7F7F8),
