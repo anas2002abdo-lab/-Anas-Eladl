@@ -466,12 +466,10 @@ export const OtlobhaStorefrontHome: React.FC<Props> = ({
   const [isSearchPinned, setIsSearchPinned] = useState(false);
   const heroSectionRef = useRef<HTMLElement | null>(null);
   // Zero-height marker at the categories block's natural slot, used only
-  // to glide back to the start of a newly chosen category. The pinning
-  // itself is native CSS sticky on the block below (see its className):
-  // no scroll handler, no measured box, no state toggle that can miss
-  // on the phone and let the strip under the sibha move with the scroll
-  // (أنس 2026-12-25: «الشريط اللي تحت السبحة عايز يفضل ثابت فوق مش
-  // عايزه يتحرك معايا وانا نازل»).
+  // to glide back to the start of a newly chosen category. The block
+  // itself is NOT pinned: it stays in its place at the top of the page
+  // and scrolls away as the customer goes down, never following over
+  // the products (أنس 2026-12-25: «خلي الشريط يفضل مكانه فوق»).
   const categoriesSentinelRef = useRef<HTMLDivElement | null>(null);
   const initialHeroTopRef = useRef<number | null>(null);
   const { text: searchPlaceholder, isAnimating: isSearchPlaceholderAnimating } = useTypewriterPlaceholder({
@@ -540,7 +538,7 @@ export const OtlobhaStorefrontHome: React.FC<Props> = ({
   );
 
   // Choosing another category while deep in the products: glide smoothly
-  // to the start of the new category under the pinned rows, never jump
+  // back to the categories block in its place at the top, never jump
   // to the very top, and keep the old products visible while loading
   // (أنس 2026-12-25).
   const glideToCategoriesStart = () => {
@@ -1064,17 +1062,16 @@ export const OtlobhaStorefrontHome: React.FC<Props> = ({
 
       {/* السبحة والشريط اللي تحتها (أقسام القسم الرئيسي: آيس كريم
           وأطعمة معلبة والأجبان... وتحتها أسماك معلبة وتونة...) في كتلة
-          واحدة لاصقة أصلية (sticky) تحت البحث: تفضل ثابتة فوق وما
-          تتحركش مع العميل وهو نازل أبدًا، والمنتجات بس اللي تتحرك
-          تحتها. الكتلة بنت جذر الرئيسية مباشرة عشان مدى لصقها يغطي
-          المنتجات كلها (أنس 2026-12-25). */}
+          واحدة في مكانها فوق في الصفحة: وهو نازل تختفي من قدامه،
+          مش تمشي معاه وتفضل موجودة فوق المنتجات. مفيش تثبيت خالص
+          (أنس 2026-12-25: «خلي الشريط يفضل مكانه فوق»). */}
       {/* علامة مكان الكتلة الطبيعي (ارتفاع صفر) للرجوع السلس لبداية
-          القسم، مش حاوية للكتلة: الحاوية القصيرة كانت بتقيد التثبيت. */}
+          القسم. */}
       <div ref={categoriesSentinelRef} aria-hidden="true" className="h-0 mt-3 sm:!mt-2" />
       <div
         role="region"
         aria-label="الأقسام الرئيسية والفرعية"
-        className={`sticky top-[62px] sm:top-[72px] px-0 py-0 bg-transparent ${
+        className={`relative px-0 py-0 bg-transparent ${
           zonePickerOpen ? 'z-10' : 'z-30'
         }`}
       >
@@ -1092,8 +1089,8 @@ export const OtlobhaStorefrontHome: React.FC<Props> = ({
         </div>
 
       {/* الأقسام الفرعية (أطعمة معلبة وآيس كريم والأجبان... وتحتها أسماك معلبة وتونة...)
-          جوه نفس الطبقة الثابتة بتاعة السبحة: تثبت فوق معاها وما تنزلش
-          مع السكرول، والمنتجات بس اللي تتحرك تحتها (أنس 2026-12-25). */}
+          جوه نفس كتلة السبحة في مكانها فوق: تختفي معاها وهو نازل،
+          مش تمشي معاه فوق المنتجات (أنس 2026-12-25). */}
       {selectedMainCategoryId &&
         (linkedHierarchy.level1Nodes.length > 0 || linkedHierarchy.subNodes.length > 0) && (
         <div role="region" aria-label="الأقسام الفرعية" className="px-0 pt-1.5 pb-0 bg-transparent">
@@ -1211,7 +1208,7 @@ export const OtlobhaStorefrontHome: React.FC<Props> = ({
         </div>
 
         {loading && products.length > 0 && (
-          <div className="sticky top-[210px] z-20 flex justify-center pointer-events-none">
+          <div className="sticky top-[72px] z-20 flex justify-center pointer-events-none">
             <span className="inline-flex items-center gap-2 bg-white rounded-full px-4 py-2 shadow-[0_8px_22px_rgba(15,23,42,0.18)] text-xs font-extrabold text-slate-700">
               <span className="w-4 h-4 rounded-full border-2 border-[#A92224]/25 border-t-[#A92224] animate-spin" />
               جاري تحميل القسم...

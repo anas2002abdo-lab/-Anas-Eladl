@@ -110,7 +110,6 @@ class _HomeScreenState extends State<HomeScreen> with WidgetsBindingObserver {
   DateTime? _sibhaProgrammaticUntil;
   String _sibhaSyncedKey = '';
   Timer? _sibhaSettleTimer;
-  final GlobalKey _homeStackKey = GlobalKey();
   final GlobalKey _categoriesSlotKey = GlobalKey();
 
   bool _loading = true;
@@ -137,19 +136,13 @@ class _HomeScreenState extends State<HomeScreen> with WidgetsBindingObserver {
   Timer? _heroFadeTimer;
   int _heroIndex = 0;
   double _scrollOffset = 0;
-  // Top of the single categories overlay (sibha + subcategory rows). The
-  // block is rendered once, in the overlay, and follows its slot until it
-  // reaches the pin line under the search bar, then stays fixed there:
-  // it is never recreated while scrolling, so the subcategory rows truly
-  // stay at the top and only the products move underneath.
-  final ValueNotifier<double?> _categoriesOverlayTop =
-      ValueNotifier<double?>(null);
-  // Scroll position at which the categories block (sibha + subcategory
-  // rows) reaches its pinned line under the search bar. Remembered while
-  // the inline slot is measurable so pinning survives the slot being
-  // disposed after a fast scroll: the rows stay fixed at the top and
-  // only the products move underneath (أنس 2026-12-25).
-  double? _categoriesPinScrollOffset;
+  // Scroll position of the categories block (sibha + the strip under
+  // it) in its natural place at the top of the page. Remembered only
+  // to glide back to it when another category is chosen deep in the
+  // products. The block itself is NOT pinned: it stays in its place
+  // and scrolls away as the customer goes down, never following over
+  // the products (أنس 2026-12-25: «خلي الشريط يفضل مكانه فوق»).
+  double? _categoriesSlotScrollOffset;
 
   static const List<Map<String, dynamic>> _fallbackHeroSlides = [
     {
@@ -229,11 +222,11 @@ class _HomeScreenState extends State<HomeScreen> with WidgetsBindingObserver {
           _linkedCategories.isNotEmpty) {
         _linkedCategories = [];
       }
-      // Deep in a category and choosing another: glide smoothly to the
-      // start of the new category under the pinned rows, never jump to
+      // Deep in a category and choosing another: glide smoothly back
+      // to the categories block in its place at the top, never jump to
       // the very top (أنس 2026-12-25).
-      if (_scrollCtrl.hasClients && _categoriesPinScrollOffset != null) {
-        final target = _categoriesPinScrollOffset!;
+      if (_scrollCtrl.hasClients && _categoriesSlotScrollOffset != null) {
+        final target = _categoriesSlotScrollOffset!;
         if (_scrollCtrl.position.pixels > target + 40) {
           _scrollCtrl.animateTo(
             target,
@@ -244,7 +237,7 @@ class _HomeScreenState extends State<HomeScreen> with WidgetsBindingObserver {
       }
       _fetchStorefront(reset: true);
       WidgetsBinding.instance
-          .addPostFrameCallback((_) => _updateCategoriesPinnedState());
+          .addPostFrameCallback((_) => _rememberCategoriesSlotOffset());
     }
   }
 
@@ -258,7 +251,6 @@ class _HomeScreenState extends State<HomeScreen> with WidgetsBindingObserver {
     _sibhaCtrl.removeListener(_handleSibhaScroll);
     _sibhaCtrl.dispose();
     _sibhaCenterIndex.dispose();
-    _categoriesOverlayTop.dispose();
     super.dispose();
   }
 
@@ -291,46 +283,18 @@ class _HomeScreenState extends State<HomeScreen> with WidgetsBindingObserver {
     return scaled + media.padding.top;
   }
 
-  void _updateCategoriesPinnedState() {
+  void _rememberCategoriesSlotOffset() {
     if (!mounted || !_scrollCtrl.hasClients) return;
-    final topPadding = MediaQuery.of(context).padding.top;
-    // Floating pinned search bar ends at topPadding + 10 + 44 = topPadding + 54; leave 8px clean breathing gap
-    final pinnedTop = topPadding + 62.0;
-    final pixels = _scrollCtrl.position.pixels;
-
     final slotBox =
         _categoriesSlotKey.currentContext?.findRenderObject() as RenderBox?;
-    final stackBox =
-        _homeStackKey.currentContext?.findRenderObject() as RenderBox?;
-    double slotDy;
-    if (slotBox != null &&
-        slotBox.attached &&
-        stackBox != null &&
-        stackBox.attached) {
-      slotDy = slotBox.localToGlobal(Offset.zero, ancestor: stackBox).dy;
-      // Remember the pin point only while the block is still travelling
-      // toward it. Once pinned, never re-derive it from measurements:
-      // hero/banner height drift must not drag the strip under the
-      // sibha down with the scroll (أنس 2026-12-25).
-      if (slotDy > pinnedTop) {
-        _categoriesPinScrollOffset = pixels + (slotDy - pinnedTop);
-      }
-    } else if (_categoriesPinScrollOffset != null) {
-      slotDy = pinnedTop + (_categoriesPinScrollOffset! - pixels);
-    } else {
-      return;
-    }
-    // Past the pin point the block (sibha + the strip under it) stays
-    // fixed at pinnedTop exactly, however far the customer scrolls
-    // down; only the products move underneath.
-    final pinOffset = _categoriesPinScrollOffset;
-    final nextTop = (pinOffset != null && pixels >= pinOffset)
-        ? pinnedTop
-        : (slotDy < pinnedTop ? pinnedTop : slotDy);
-    if (_categoriesOverlayTop.value == null ||
-        (_categoriesOverlayTop.value! - nextTop).abs() > 0.5) {
-      _categoriesOverlayTop.value = nextTop;
-    }
+    if (slotBox == null || !slotBox.attached) return;
+    // Where the block sits in the page, expressed as the scroll offset
+    // that brings it right under the floating search bar. Only used to
+    // glide back to it; nothing is pinned or overlaid.
+    final topPadding = MediaQuery.of(context).padding.top;
+    final slotDy = slotBox.localToGlobal(Offset.zero).dy;
+    _categoriesSlotScrollOffset =
+        _scrollCtrl.position.pixels + (slotDy - (topPadding + 62.0));
   }
 
   void _handleScroll() {
@@ -343,7 +307,7 @@ class _HomeScreenState extends State<HomeScreen> with WidgetsBindingObserver {
       setState(() => _scrollOffset = clamped);
     }
 
-    _updateCategoriesPinnedState();
+    _rememberCategoriesSlotOffset();
 
     if (_loading || _loadingMore || !_hasMore) return;
     if (pos.pixels >= pos.maxScrollExtent - 360) {
@@ -483,7 +447,7 @@ class _HomeScreenState extends State<HomeScreen> with WidgetsBindingObserver {
         _error = null;
       });
       WidgetsBinding.instance
-          .addPostFrameCallback((_) => _updateCategoriesPinnedState());
+          .addPostFrameCallback((_) => _rememberCategoriesSlotOffset());
     } catch (e) {
       if (!mounted || seq != _fetchSeq) return;
       _loadingStartedAt = null;
@@ -2565,16 +2529,14 @@ class _HomeScreenState extends State<HomeScreen> with WidgetsBindingObserver {
     final categoriesBlockHeight = 80.0 +
         (linkedHierarchy.hasLevel1 ? 37.0 : 0.0) +
         (linkedHierarchy.hasSubs ? 32.0 : 0.0);
-    // Keep the pinned categories block (sibha + main-category rows +
-    // subcategory rows) glued under the search bar after every rebuild,
-    // e.g. when the rows appear while already scrolled down.
+    // Remember where the categories block sits in the page after every
+    // rebuild, e.g. when the rows appear while already scrolled down.
     WidgetsBinding.instance
-        .addPostFrameCallback((_) => _updateCategoriesPinnedState());
+        .addPostFrameCallback((_) => _rememberCategoriesSlotOffset());
 
     return Container(
       color: const Color(0xFFF7F7F8),
       child: Stack(
-        key: _homeStackKey,
         children: [
           RefreshIndicator(
             color: const Color(0xFFA92224),
@@ -2584,7 +2546,7 @@ class _HomeScreenState extends State<HomeScreen> with WidgetsBindingObserver {
               onNotification: (notification) {
                 if (notification.metrics.axis == Axis.vertical) {
                   WidgetsBinding.instance.addPostFrameCallback(
-                      (_) => _updateCategoriesPinnedState());
+                      (_) => _rememberCategoriesSlotOffset());
                 }
                 return false;
               },
@@ -2666,13 +2628,20 @@ class _HomeScreenState extends State<HomeScreen> with WidgetsBindingObserver {
                     ),
                   ),
 
-                  // 4. Categories Horizontal Scrollable Strip + Compact Linked & Sub-Category Strips (pins right under floating Search Bar on scroll)
+                  // 4. Categories sibha + the strip under it, in their
+                  // place at the top of the page: scrolling down they
+                  // disappear, never follow over the products
+                  // (أنس 2026-12-25: «خلي الشريط يفضل مكانه فوق»).
                   SliverToBoxAdapter(
                     child: Padding(
                       padding: const EdgeInsets.only(top: 12),
                       child: SizedBox(
                         key: _categoriesSlotKey,
                         height: categoriesBlockHeight,
+                        child: _buildCategoriesBlock(
+                          sticky: false,
+                          hierarchy: linkedHierarchy,
+                        ),
                       ),
                     ),
                   ),
@@ -2829,32 +2798,11 @@ class _HomeScreenState extends State<HomeScreen> with WidgetsBindingObserver {
             ),
           ),
 
-          // Pinned categories block: sibha + subcategory rows (أطعمة معلبة
-          // وآيس كريم والأجبان... وتحتها أسماك معلبة وتونة...) fixed at
-          // the top right below the search bar; only products scroll
-          // underneath (أنس 2026-12-25).
-          ValueListenableBuilder<double?>(
-            valueListenable: _categoriesOverlayTop,
-            builder: (context, overlayTop, child) {
-              if (overlayTop == null) return const SizedBox.shrink();
-              return Positioned(
-                top: overlayTop,
-                left: 0,
-                right: 0,
-                child: child!,
-              );
-            },
-            child: _buildCategoriesBlock(
-              sticky: true,
-              hierarchy: linkedHierarchy,
-            ),
-          ),
-
           // Small switching chip: old products stay visible underneath,
           // no empty loading screen while the new category loads.
           if (_switchingProducts)
             Positioned(
-              top: topPadding + 70 + categoriesBlockHeight,
+              top: topPadding + 70,
               left: 0,
               right: 0,
               child: Center(
