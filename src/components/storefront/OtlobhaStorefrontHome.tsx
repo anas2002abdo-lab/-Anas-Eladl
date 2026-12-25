@@ -466,6 +466,109 @@ export const OtlobhaStorefrontHome: React.FC<Props> = ({
 
   const visibleOtlobhaServices = otlobhaServices.filter((srv) => isServiceVisible(srv.id));
 
+  // Two-half services strip (website trial): current section on the white
+  // half, next section under the platform-colour half. Dragging slides the
+  // labels across the colour boundary; a clipped white copy of the labels
+  // sits over the coloured half so the words visibly pass under the colour.
+  const stripItems: Array<{
+    id: string;
+    label: string;
+    icon: React.ComponentType<{ className?: string }>;
+    open: () => void;
+  }> = [
+    ...(rewardsHomeTile
+      ? [{ id: 'rewards', label: rewardsHomeTile.label, icon: Gift, open: () => onOpenService('rewards') }]
+      : []),
+    ...visibleOtlobhaServices.map((srv) => ({
+      id: srv.id,
+      label: srv.label,
+      icon: srv.icon,
+      open: () => onOpenService(srv.id),
+    })),
+  ];
+  const [stripIndex, setStripIndex] = useState(0);
+  const [stripDragPx, setStripDragPx] = useState(0);
+  const [stripDragging, setStripDragging] = useState(false);
+  const stripRef = useRef<HTMLDivElement | null>(null);
+  const stripDragRef = useRef<{ startX: number; moved: boolean } | null>(null);
+  const stripHalfPx = () => (stripRef.current?.clientWidth || 0) / 2;
+  const stripMaxIndex = Math.max(0, stripItems.length - 1);
+  const clampedStripIndex = Math.min(stripIndex, stripMaxIndex);
+
+  const handleStripPointerDown = (e: React.PointerEvent<HTMLDivElement>) => {
+    stripDragRef.current = { startX: e.clientX, moved: false };
+    setStripDragging(true);
+    e.currentTarget.setPointerCapture?.(e.pointerId);
+  };
+  const handleStripPointerMove = (e: React.PointerEvent<HTMLDivElement>) => {
+    const drag = stripDragRef.current;
+    if (!drag) return;
+    const dx = e.clientX - drag.startX;
+    if (Math.abs(dx) > 6) drag.moved = true;
+    const half = stripHalfPx();
+    const raw = clampedStripIndex * half + dx;
+    const clamped = Math.max(0, Math.min(stripMaxIndex * half, raw));
+    setStripDragPx(clamped - clampedStripIndex * half);
+  };
+  const endStripDrag = () => {
+    const drag = stripDragRef.current;
+    if (!drag) return;
+    const half = stripHalfPx() || 1;
+    const next = Math.max(
+      0,
+      Math.min(stripMaxIndex, Math.round((clampedStripIndex * half + stripDragPx) / half))
+    );
+    setStripIndex(next);
+    setStripDragPx(0);
+    setStripDragging(false);
+    // Keep `moved` readable for the click that follows pointerup.
+    window.setTimeout(() => {
+      stripDragRef.current = null;
+    }, 0);
+  };
+  const handleStripItemClick = (idx: number) => {
+    if (stripDragRef.current?.moved) return;
+    if (idx === clampedStripIndex) stripItems[idx]?.open();
+    else setStripIndex(idx);
+  };
+  const renderStripLabels = (onColour: boolean) => (
+    <div
+      className="flex h-full will-change-transform"
+      style={{
+        transform: `translate3d(calc(${clampedStripIndex * 50}% + ${stripDragPx}px), 0, 0)`,
+        transition: stripDragging ? 'none' : 'transform 0.35s cubic-bezier(0.22, 1, 0.36, 1)',
+      }}
+    >
+      {stripItems.map((item, idx) => {
+        const Icon = item.icon;
+        const content = (
+          <>
+            <Icon className={`w-4 h-4 shrink-0 ${onColour ? 'text-white' : 'text-[#D97706]'}`} />
+            <span className="text-[12.5px] font-black whitespace-nowrap truncate">{item.label}</span>
+          </>
+        );
+        const cls = `w-1/2 shrink-0 h-full flex items-center justify-center gap-1.5 px-2 ${
+          onColour ? 'text-white' : 'text-slate-900'
+        }`;
+        return onColour ? (
+          <span key={item.id} aria-hidden="true" className={cls}>
+            {content}
+          </span>
+        ) : (
+          <button
+            key={item.id}
+            type="button"
+            aria-label={item.label}
+            onClick={() => handleStripItemClick(idx)}
+            className={`${cls} cursor-pointer`}
+          >
+            {content}
+          </button>
+        );
+      })}
+    </div>
+  );
+
   return (
     <div className="relative pb-36 -mx-2 -mt-2 sm:mx-0 sm:mt-0" dir="rtl">
       {/* SINGLE TRULY FLOATING OVAL SEARCH BAR (82% width, hovers independently over Hero & stays pinned on scroll while offers scroll behind it) */}
@@ -684,64 +787,34 @@ export const OtlobhaStorefrontHome: React.FC<Props> = ({
         </div>
       </section>
 
-      {/* 2. SERVICES DIRECTLY BELOW HERO (Ad Banners Permanently Removed — Horizontal Swipeable Cards) */}
-      {(visibleOtlobhaServices.length > 0 || rewardsHomeTile) && (
-        <section aria-label="خدمات اطلبها" className="mt-3 sm:mt-5 sm:space-y-2.5">
-          <div className="hidden sm:flex items-center justify-between px-1">
-            <h2 className="text-base font-black text-slate-900">خدمات اطلبها</h2>
-            <button
-              type="button"
-              onClick={() => onOpenService('hub')}
-              className="text-xs font-extrabold text-[#A92224] hover:underline flex items-center gap-0.5 cursor-pointer"
+      {/* 2. TWO-HALF SERVICES STRIP DIRECTLY BELOW HERO (website trial, no gaps) */}
+      {stripItems.length > 0 && (
+        <section aria-label="خدمات اطلبها" className="mt-0 px-4 sm:px-0">
+          <div
+            ref={stripRef}
+            role="group"
+            aria-label="اسحب للتنقل بين الأقسام"
+            onPointerDown={handleStripPointerDown}
+            onPointerMove={handleStripPointerMove}
+            onPointerUp={endStripDrag}
+            onPointerCancel={endStripDrag}
+            className="relative h-[36px] rounded-xl border border-[#EAECEF] overflow-hidden select-none touch-pan-y shadow-[0_2px_6px_rgba(15,23,42,0.04)]"
+          >
+            {/* Halves: white = current (right in RTL), platform colour = next */}
+            <div aria-hidden="true" className="absolute inset-0 flex">
+              <div className="w-1/2 bg-white" />
+              <div className="w-1/2 bg-gradient-to-l from-[#F5A623] via-[#E4572E] to-[#A92224]" />
+            </div>
+            {/* Labels sliding across the boundary */}
+            <div className="absolute inset-0">{renderStripLabels(false)}</div>
+            {/* White copy clipped to the coloured half: words pass under the colour */}
+            <div
+              aria-hidden="true"
+              className="absolute inset-0 pointer-events-none"
+              style={{ clipPath: 'inset(0 50% 0 0)' }}
             >
-              <span>عرض الكل</span>
-              <ChevronLeft className="w-3.5 h-3.5" />
-            </button>
-          </div>
-
-          <div className="flex gap-3 overflow-x-auto px-4 sm:px-0 h-[112px] sm:h-auto no-scrollbar snap-x">
-            {rewardsHomeTile && (
-              <button
-                type="button"
-                onClick={() => onOpenService('rewards')}
-                className="snap-start shrink-0 w-[118px] min-h-[112px] bg-white rounded-[20px] border border-[#EAECEF] px-2.5 py-2 flex flex-col items-center justify-center text-center shadow-[0_4px_12px_rgba(15,23,42,0.04)] cursor-pointer active:scale-[0.98] transition-transform"
-              >
-                <span className="w-[42px] h-[42px] rounded-[14px] bg-[#D97706]/10 text-[#D97706] flex items-center justify-center shrink-0">
-                  <Gift className="w-[22px] h-[22px]" />
-                </span>
-                <span className="block text-[11.5px] font-black text-[#0F172A] whitespace-nowrap mt-[7px] max-w-full truncate">
-                  {rewardsHomeTile.label}
-                </span>
-                <span className="block text-[9.5px] font-semibold text-[#64748B] whitespace-nowrap mt-px max-w-full truncate">
-                  {rewardsHomeTile.subtitle}
-                </span>
-              </button>
-            )}
-            {visibleOtlobhaServices.map((srv) => {
-              const Icon = srv.icon;
-              return (
-                <button
-                  key={srv.id}
-                  type="button"
-                  onClick={() => onOpenService(srv.id)}
-                  className="snap-start shrink-0 w-[118px] min-h-[112px] bg-white rounded-[20px] border border-[#EAECEF] px-2.5 py-2 flex flex-col items-center justify-center text-center shadow-[0_4px_12px_rgba(15,23,42,0.04)] cursor-pointer active:scale-[0.98] transition-transform"
-                >
-                  <span
-                    className={`w-[42px] h-[42px] rounded-[14px] ${srv.accentBg} ${srv.accentText} flex items-center justify-center shrink-0`}
-                  >
-                    <Icon className="w-[22px] h-[22px]" />
-                  </span>
-                  <span className="min-w-0 max-w-full">
-                    <span className="block text-[11.5px] font-black text-[#0F172A] whitespace-nowrap mt-[7px] max-w-full truncate">
-                      {srv.label}
-                    </span>
-                    <span className="block text-[9.5px] font-semibold text-[#64748B] whitespace-nowrap mt-px max-w-full truncate">
-                      {srv.subtitle}
-                    </span>
-                  </span>
-                </button>
-              );
-            })}
+              {renderStripLabels(true)}
+            </div>
           </div>
         </section>
       )}
@@ -788,7 +861,7 @@ export const OtlobhaStorefrontHome: React.FC<Props> = ({
       )}
 
       {/* 3. PLATFORM MAIN CATEGORIES HEADER + STICKY FLOATING HORIZONTAL STRIP (EXACT 68px CARD HEIGHT) */}
-      <div className="hidden sm:flex items-center justify-between gap-2 px-1 mt-5">
+      <div className="hidden sm:flex items-center justify-between gap-2 px-1 mt-0">
         <h2 className="text-base font-black text-slate-900">تصفح حسب القسم</h2>
         <div className="flex items-center gap-2 shrink-0">
           <span className="text-xs font-semibold text-slate-500 tabular-nums">
@@ -803,7 +876,7 @@ export const OtlobhaStorefrontHome: React.FC<Props> = ({
         ref={categoriesStickyRef}
         role="region"
         aria-label="الأقسام الرئيسية"
-        className={`sticky top-[62px] sm:top-[72px] mt-3 sm:!mt-2 rounded-2xl border px-0 sm:px-1.5 py-0 sm:py-1 sm:-mx-1.5 transition-[background-color,box-shadow,border-color] duration-200 ${
+        className={`sticky top-[62px] sm:top-[72px] mt-0 sm:!mt-0 rounded-2xl border px-0 sm:px-1.5 py-0 sm:py-1 sm:-mx-1.5 transition-[background-color,box-shadow,border-color] duration-200 ${
           zonePickerOpen ? 'z-10' : 'z-30'
         } ${
           isCategoriesPinned
