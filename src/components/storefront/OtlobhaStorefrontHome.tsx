@@ -60,9 +60,10 @@ const MAIN_CAT_ICONS: Record<string, React.ComponentType<{ className?: string }>
 };
 
 
-/* «حبات السبحة» المقوسة ∩ بس خفيف لشريط الأقسام اللي تحت الشريط الرفيع:
-   «الكل» في المنتصف أعلى وأكبر وبارزة، وكل ما بعدنا على الجانبين الحبات
-   بتنزل لتحت شوية وبتصغر، والسحب يلفّ الحبات والمختارة تثبت في المنتصف.
+/* «حبات السبحة» المستقيمة لشريط الأقسام اللي تحت الشريط الرفيع:
+   الحبات على خط مستقيم واحد من غير قوس ولا فوق وتحت، «الكل» في
+   المنتصف أكبر وبارزة، وكل ما بعدنا على الجانبين الحبات بتصغر،
+   والسحب يلفّ الحبات والمختارة تثبت في المنتصف.
    الفلاتر رمز ثابت في الجانب الأيمن بره السبحة. */
 const CAT_SIBHA_ITEM_W = 68;
 const CategoriesSibhaStrip: React.FC<{
@@ -219,8 +220,8 @@ const CategoriesSibhaStrip: React.FC<{
           {beads.map((bead, idx) => {
             const dist = Math.abs(idx - centerFloat);
             const scale = Math.max(0.62, 1 - dist * 0.16);
-            // Light ∩ arc: center bead highest, sides drop down a little.
-            const dropPx = Math.min(12, dist * dist * 4 + dist * 2);
+            // Straight sibha (أنس: «وخلي السبحة مستقيمة»): every bead on
+            // one straight line — no ∩ arc, nothing moves up or down.
             const isSelected = bead.kind !== 'manage' && bead.id === selectedMainCategoryId;
             const Icon = bead.kind === 'manage' ? Settings2 : MAIN_CAT_ICONS[bead.iconKey] || LayoutGrid;
             const circle = 54;
@@ -233,7 +234,7 @@ const CategoriesSibhaStrip: React.FC<{
                 aria-label={bead.name}
                 onClick={() => applyBead(bead, idx)}
                 className="snap-center shrink-0 flex flex-col items-center cursor-pointer bg-transparent border-0 pt-1 pb-0.5"
-                style={{ width: CAT_SIBHA_ITEM_W, transform: `translateY(${dropPx}px)` }}
+                style={{ width: CAT_SIBHA_ITEM_W }}
               >
                 <span
                   className="relative block rounded-full"
@@ -1119,11 +1120,15 @@ export const OtlobhaStorefrontHome: React.FC<Props> = ({
       </div>
 
       {/* No white rectangle behind the sibha: beads float on the page
-          background, each with its own soft shadow. */}
+          background, each with its own soft shadow.
+          The SIBHA itself is the pinned part: it stays fixed under the
+          search bar while the subcategory rows and products scroll
+          underneath it (أنس: «السبحة تثبت والأقسام تتحرك»). */}
       <div
         role="region"
         aria-label="الأقسام الرئيسية"
-        className={`sticky top-[62px] sm:top-[72px] mt-0 sm:!mt-0 px-0 sm:px-1.5 py-0 sm:py-1 sm:-mx-1.5 bg-transparent ${
+        style={{ position: 'sticky' }}
+        className={`top-[62px] sm:top-[72px] mt-0 sm:!mt-0 px-0 sm:px-1.5 py-0 sm:py-1 sm:-mx-1.5 bg-transparent ${
           zonePickerOpen ? 'z-10' : 'z-30'
         }`}
       >
@@ -1142,7 +1147,7 @@ export const OtlobhaStorefrontHome: React.FC<Props> = ({
       {/* Subcategory rows are NOT pinned with the sibha: only they and the
           products move under it while scrolling. */}
       {(selectedMainCategoryId && (linkedHierarchy.level1Nodes.length > 0 || linkedHierarchy.subNodes.length > 0)) && (
-        <div className="relative z-0 px-0 sm:px-1.5">
+        <div className="static px-0 sm:px-1.5">
         {/* Row 2: Compact Linked Categories Strip (shown when a Main Category is selected and has linked categories) */}
         {selectedMainCategoryId && linkedHierarchy.level1Nodes.length > 0 && (
           <div className="mt-1 flex items-center gap-1.5 overflow-x-auto no-scrollbar snap-x">
