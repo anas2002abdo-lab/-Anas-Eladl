@@ -308,13 +308,25 @@ class _HomeScreenState extends State<HomeScreen> with WidgetsBindingObserver {
         stackBox != null &&
         stackBox.attached) {
       slotDy = slotBox.localToGlobal(Offset.zero, ancestor: stackBox).dy;
-      _categoriesPinScrollOffset = pixels + (slotDy - pinnedTop);
+      // Remember the pin point only while the block is still travelling
+      // toward it. Once pinned, never re-derive it from measurements:
+      // hero/banner height drift must not drag the strip under the
+      // sibha down with the scroll (أنس 2026-12-25).
+      if (slotDy > pinnedTop) {
+        _categoriesPinScrollOffset = pixels + (slotDy - pinnedTop);
+      }
     } else if (_categoriesPinScrollOffset != null) {
       slotDy = pinnedTop + (_categoriesPinScrollOffset! - pixels);
     } else {
       return;
     }
-    final nextTop = slotDy < pinnedTop ? pinnedTop : slotDy;
+    // Past the pin point the block (sibha + the strip under it) stays
+    // fixed at pinnedTop exactly, however far the customer scrolls
+    // down; only the products move underneath.
+    final pinOffset = _categoriesPinScrollOffset;
+    final nextTop = (pinOffset != null && pixels >= pinOffset)
+        ? pinnedTop
+        : (slotDy < pinnedTop ? pinnedTop : slotDy);
     if (_categoriesOverlayTop.value == null ||
         (_categoriesOverlayTop.value! - nextTop).abs() > 0.5) {
       _categoriesOverlayTop.value = nextTop;
