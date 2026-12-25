@@ -144,6 +144,18 @@ interface Props {
 
 type BottomTab = 'home' | 'categories' | 'services' | 'offers' | 'cart' | 'profile';
 type ServiceSubView = 'hub' | 'stores' | 'pharmacy' | 'rides_parcels' | 'market' | 'recipes' | 'rewards' | 'home_services';
+type HomeStripSectionId =
+  | 'sections'
+  | 'rewards'
+  | 'recipes'
+  | 'free_order'
+  | 'pharmacy'
+  | 'rides'
+  | 'travel'
+  | 'parcels'
+  | 'home_services'
+  | 'market'
+  | 'stores';
 
 const CUSTOMER_SESSION_KEY = 'otlobha_customer_email_session';
 
@@ -172,6 +184,7 @@ export const CustomerMobilePreview: React.FC<Props> = ({ lang, onNotify, onRefre
   const [showAuthScreen, setShowAuthScreen] = useState<boolean>(false);
   const [tab, setTab] = useState<BottomTab>('home');
   const [serviceView, setServiceView] = useState<ServiceSubView>('hub');
+  const [homeStripSectionId, setHomeStripSectionId] = useState<HomeStripSectionId>('sections');
   const [rewardsConfig, setRewardsConfig] = useState<any | null>(null);
   const [rewardsInitialTab, setRewardsInitialTab] = useState<'chests' | 'scratch' | 'my_rewards' | 'history'>('chests');
   const [rewardsOpenKey, setRewardsOpenKey] = useState(0);
@@ -521,6 +534,7 @@ export const CustomerMobilePreview: React.FC<Props> = ({ lang, onNotify, onRefre
       showSideDrawer ||
       (showAuthScreen && isGuest) ||
       (tab === 'services' && serviceView !== 'hub') ||
+      (tab === 'home' && homeStripSectionId !== 'sections') ||
       (tab === 'home' &&
         (storefrontFilter !== 'for_you' ||
           Boolean(storefrontMainCategoryId) ||
@@ -578,6 +592,11 @@ export const CustomerMobilePreview: React.FC<Props> = ({ lang, onNotify, onRefre
       return true;
     }
     if (tab === 'services' && serviceView !== 'hub') {
+      setServiceView('hub');
+      return true;
+    }
+    if (tab === 'home' && homeStripSectionId !== 'sections') {
+      setHomeStripSectionId('sections');
       setServiceView('hub');
       return true;
     }
@@ -1067,6 +1086,22 @@ export const CustomerMobilePreview: React.FC<Props> = ({ lang, onNotify, onRefre
     if (orderChannel === 'free_text' && !isServiceEnabled('free_order')) {
       setOrderChannel('catalog');
     }
+    const isInlineHomeSectionDisabled =
+      tab === 'home' &&
+      ((homeStripSectionId === 'free_order' && !isServiceEnabled('free_order')) ||
+        (homeStripSectionId === 'stores' && !isServiceEnabled('stores')) ||
+        (homeStripSectionId === 'pharmacy' && !isServiceEnabled('pharmacy')) ||
+        (homeStripSectionId === 'market' && !isServiceEnabled('market')) ||
+        (homeStripSectionId === 'recipes' && !isServiceEnabled('recipes')) ||
+        (homeStripSectionId === 'home_services' && !isServiceEnabled('home_services')) ||
+        (homeStripSectionId === 'rides' && !isServiceEnabled('rides')) ||
+        (homeStripSectionId === 'travel' && !isServiceEnabled('travel')) ||
+        (homeStripSectionId === 'parcels' && !isServiceEnabled('parcels')));
+    if (isInlineHomeSectionDisabled) {
+      setHomeStripSectionId('sections');
+      setServiceView('hub');
+      return;
+    }
     if (tab !== 'services' || serviceView === 'hub') return;
     const isCurrentViewDisabled =
       (serviceView === 'stores' && !isServiceEnabled('stores')) ||
@@ -1081,7 +1116,22 @@ export const CustomerMobilePreview: React.FC<Props> = ({ lang, onNotify, onRefre
     if (isCurrentViewDisabled) {
       setServiceView('hub');
     }
-  }, [services, tab, serviceView, orderChannel]);
+  }, [services, tab, serviceView, orderChannel, homeStripSectionId]);
+
+  // Leaving home returns the strip to its opening «الأقسام» section, so the
+  // inline page does not unexpectedly reappear when home is opened again.
+  useEffect(() => {
+    if (tab !== 'home' && homeStripSectionId !== 'sections') {
+      setHomeStripSectionId('sections');
+    }
+  }, [tab, homeStripSectionId]);
+
+  useEffect(() => {
+    if (homeStripSectionId === 'rewards' && rewardsConfig && !rewardsConfig.enabled) {
+      setHomeStripSectionId('sections');
+      setServiceView('hub');
+    }
+  }, [homeStripSectionId, rewardsConfig]);
 
   const checkServiceAvailableOrShowPause = (serviceKey: string, fallbackTitle?: string): boolean => {
     const cfg = serviceMap[serviceKey];
@@ -1576,6 +1626,57 @@ export const CustomerMobilePreview: React.FC<Props> = ({ lang, onNotify, onRefre
       if (!checkServiceAvailableOrShowPause(srv)) return;
     }
     openServiceView(srv);
+  };
+
+  const resetHomeStripToSections = () => {
+    setHomeStripSectionId('sections');
+    setServiceView('hub');
+  };
+
+  // Selecting a strip section opens that section's actual page directly
+  // under the banner/strip on home. It does not switch tabs and there is no
+  // intermediate summary panel or open button.
+  const handleSelectHomeStripSection = (sectionId: string): boolean => {
+    const id = sectionId as HomeStripSectionId;
+    if (id === 'sections') {
+      resetHomeStripToSections();
+      return true;
+    }
+    if (id === 'free_order') {
+      if (!checkServiceAvailableOrShowPause('free_order', 'الطلب النصي الحر')) return false;
+      setOrderChannel('free_text');
+      setServiceView('hub');
+    } else if (id === 'rewards') {
+      if (!rewardsConfig?.enabled) return false;
+      setServiceView('rewards');
+    } else if (id === 'rides') {
+      if (!checkServiceAvailableOrShowPause('rides', 'اطلبها مشوار')) return false;
+      setRidesFocus('rides');
+      setServiceView('rides_parcels');
+    } else if (id === 'travel') {
+      if (!checkServiceAvailableOrShowPause('travel', 'حجز السفر والرحلات')) return false;
+      setRidesFocus('travel');
+      setServiceView('rides_parcels');
+    } else if (id === 'parcels') {
+      if (!checkServiceAvailableOrShowPause('parcels', 'اطلبها طرود وانقل أشيائك')) return false;
+      setRidesFocus('parcels');
+      setServiceView('rides_parcels');
+    } else if (id === 'home_services') {
+      if (!checkServiceAvailableOrShowPause('home_services', 'اطلبها خدمات والصنايعية')) return false;
+      setServiceView('home_services');
+    } else if (
+      id === 'pharmacy' ||
+      id === 'market' ||
+      id === 'stores' ||
+      id === 'recipes'
+    ) {
+      if (!checkServiceAvailableOrShowPause(id)) return false;
+      setServiceView(id);
+    } else {
+      return false;
+    }
+    setHomeStripSectionId(id);
+    return true;
   };
 
   const handleAddRecipeIngredientsToCart = (items: SelectedRecipeCartItem[]) => {
@@ -2814,7 +2915,7 @@ export const CustomerMobilePreview: React.FC<Props> = ({ lang, onNotify, onRefre
       <OtlobhaSplashScreen />
       {webPushBanner}
       {/* كارت مشوارك الحالي: يرجّع للمتابعة من الرئيسية وطلباتي وأي مكان */}
-      {activeTrips.length > 0 && serviceView !== 'rides_parcels' && (
+      {activeTrips.length > 0 && !(tab === 'home' && homeStripSectionId === 'rides') && (tab !== 'services' || serviceView !== 'rides_parcels') && (
         <button type="button"
           onClick={() => { setRidesFocus('rides'); openServiceView('rides_parcels'); }}
           className="mx-1 mb-3 w-[calc(100%-8px)] text-right bg-[#A92224] text-white rounded-2xl p-3.5 shadow-lg flex items-center justify-between gap-3 cursor-pointer">
@@ -4093,6 +4194,8 @@ export const CustomerMobilePreview: React.FC<Props> = ({ lang, onNotify, onRefre
                 setShowLiveTracking(false);
               }}
               onOpenService={handleOpenOtlobhaService}
+              selectedStripSectionId={homeStripSectionId}
+              onSelectStripSection={handleSelectHomeStripSection}
               rewardsHomeTile={
                 rewardsConfig?.enabled && rewardsConfig?.show_on_home !== false
                   ? {
@@ -4174,9 +4277,20 @@ export const CustomerMobilePreview: React.FC<Props> = ({ lang, onNotify, onRefre
           />
         )}
 
-        {/* 2. SERVICES TAB (Hub + Inline Sub-Views for Stores, Pharmacy, Rides/Parcels, Market) */}
-        {tab === 'services' && (
-          <div className="space-y-5">
+        {/* 2. SERVICES TAB (Hub + Inline Sub-Views for Stores, Pharmacy, Rides/Parcels, Market).
+            On home, the selected strip section's actual page renders here,
+            immediately after the banner/strip block with no gap. */}
+        {(tab === 'services' ||
+          (tab === 'home' &&
+            homeStripSectionId !== 'sections' &&
+            homeStripSectionId !== 'free_order')) && (
+          <div
+            className={
+              tab === 'home'
+                ? 'space-y-5 -mt-5 -mx-2 px-4 sm:mx-0 sm:px-0'
+                : 'space-y-5'
+            }
+          >
             {serviceView === 'hub' && (
               quickServiceTiles.length === 0 ? (
                 <div className="bg-white border border-slate-200 rounded-2xl p-8 text-center">
@@ -4212,12 +4326,12 @@ export const CustomerMobilePreview: React.FC<Props> = ({ lang, onNotify, onRefre
             )}
 
             {serviceView === 'home_services' && (
-              <HomeServicesCustomerView onNotify={onNotify} onBack={() => setServiceView('hub')} />
+              <HomeServicesCustomerView onNotify={onNotify} onBack={() => (tab === 'home' && homeStripSectionId === 'home_services' ? resetHomeStripToSections() : setServiceView('hub'))} />
             )}
 
             {serviceView === 'recipes' && (
               <OtlobhaRecipesView
-                onBack={() => setTab('home')}
+                onBack={() => (tab === 'home' && homeStripSectionId === 'recipes' ? resetHomeStripToSections() : setTab('home'))}
                 onAddIngredientsToCart={handleAddRecipeIngredientsToCart}
                 onNotify={onNotify}
               />
@@ -4229,7 +4343,7 @@ export const CustomerMobilePreview: React.FC<Props> = ({ lang, onNotify, onRefre
                 initialTab={rewardsInitialTab}
                 isLoggedIn={Boolean(customerSession)}
                 onRequireLogin={openAuthFromGuest}
-                onBack={() => setTab('home')}
+                onBack={() => (tab === 'home' && homeStripSectionId === 'rewards' ? resetHomeStripToSections() : setTab('home'))}
                 onNotify={onNotify}
                 onConfigChanged={() => void refreshRewardsPublicConfig()}
                 onUseRewardNow={(rw) => {
@@ -4239,7 +4353,11 @@ export const CustomerMobilePreview: React.FC<Props> = ({ lang, onNotify, onRefre
                   if (cartTotalQty > 0) {
                     setTab('cart');
                   } else {
-                    setTab('home');
+                    if (tab === 'home' && homeStripSectionId === 'rewards') {
+                      resetHomeStripToSections();
+                    } else {
+                      setTab('home');
+                    }
                     onNotify(
                       isAr
                         ? 'تم تجهيز مكافأتك — أضف منتجات للسلة وستجدها جاهزة في قسم «مكافآتي»'
@@ -5376,9 +5494,17 @@ export const CustomerMobilePreview: React.FC<Props> = ({ lang, onNotify, onRefre
           </div>
         )}
 
-        {/* 4. CART TAB (Dedicated Cart, Free-Text / Voice / Image Order & Checkout) */}
-        {tab === 'cart' && (
-          <div className="grid grid-cols-1 lg:grid-cols-12 gap-6">
+        {/* 4. CART TAB (Dedicated Cart, Free-Text / Voice / Image Order & Checkout).
+            «طلب نصي حر» selected from the home strip opens this actual page
+            directly under the banner/strip instead of switching tabs. */}
+        {(tab === 'cart' || (tab === 'home' && homeStripSectionId === 'free_order')) && (
+          <div
+            className={
+              tab === 'home'
+                ? 'grid grid-cols-1 lg:grid-cols-12 gap-6 -mt-5 -mx-2 px-4 sm:mx-0 sm:px-0'
+                : 'grid grid-cols-1 lg:grid-cols-12 gap-6'
+            }
+          >
             <div className="lg:col-span-7 space-y-4">
               {/* Order Mode Selector */}
               <div className="bg-white border border-slate-200 rounded-2xl p-4 space-y-3">
