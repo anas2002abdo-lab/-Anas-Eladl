@@ -48,6 +48,12 @@ class HomeScreen extends StatefulWidget {
   final VoidCallback? onOpenRecipes;
   final VoidCallback? onOpenRewards;
   final Map<String, dynamic>? rewardsConfig;
+  // Two-half strip section («الأقسام» first, the opening section) and the
+  // actual page of any other selected section, rendered inline under the
+  // banner/strip instead of a summary panel with an open button.
+  final String selectedStripSectionId;
+  final bool Function(String sectionId)? onSelectStripSection;
+  final Widget? inlineSection;
 
   const HomeScreen({
     super.key,
@@ -87,6 +93,9 @@ class HomeScreen extends StatefulWidget {
     this.onOpenRecipes,
     this.onOpenRewards,
     this.rewardsConfig,
+    this.selectedStripSectionId = 'sections',
+    this.onSelectStripSection,
+    this.inlineSection,
   });
 
   @override
@@ -95,10 +104,23 @@ class HomeScreen extends StatefulWidget {
 
 class _HomeScreenState extends State<HomeScreen> with WidgetsBindingObserver {
   final ScrollController _scrollCtrl = ScrollController();
-  final ScrollController _inlineCategoriesCtrl = ScrollController();
-  final ScrollController _pinnedCategoriesCtrl = ScrollController();
+  final ScrollController _sibhaCtrl = ScrollController();
   final GlobalKey _homeStackKey = GlobalKey();
   final GlobalKey _categoriesSlotKey = GlobalKey();
+  final GlobalKey _stripKey = GlobalKey();
+
+  // Two-half strip drag state (labels slide across the colour boundary).
+  double _stripDragPx = 0;
+  int? _stripDragBaseIndex;
+  bool _stripDragging = false;
+  bool _stripDragMoved = false;
+  String? _rejectedStripSectionId;
+
+  // Straight sibha state: selected bead settles in the center.
+  double _sibhaCenterFloat = 0;
+  DateTime? _sibhaProgrammaticUntil;
+  String _sibhaSyncedKey = '';
+  Timer? _sibhaSettleTimer;
 
   bool _loading = true;
   bool _loadingMore = false;
@@ -121,7 +143,13 @@ class _HomeScreenState extends State<HomeScreen> with WidgetsBindingObserver {
   int _heroIndex = 0;
   double _scrollOffset = 0;
   bool _isCategoriesPinned = false;
-  double _categoriesHorizOffset = 0;
+  // Sibha hides while scrolling down and reappears while scrolling up
+  // (أنس: «السبحة تختفي وانت نازل وتظهر وانت طالع»). Direction is
+  // accumulated so small jitter does not flicker it.
+  bool _sibhaVisible = true;
+  double _lastScrollPixels = 0;
+  double _scrollDownAccum = 0;
+  double _scrollUpAccum = 0;
 
   static const List<Map<String, dynamic>> _fallbackHeroSlides = [
     {
@@ -149,6 +177,7 @@ class _HomeScreenState extends State<HomeScreen> with WidgetsBindingObserver {
     super.initState();
     WidgetsBinding.instance.addObserver(this);
     _scrollCtrl.addListener(_handleScroll);
+    _sibhaCtrl.addListener(_handleSibhaScroll);
     if (_isFlutterTest) {
       _loading = false;
     } else {
@@ -159,9 +188,7 @@ class _HomeScreenState extends State<HomeScreen> with WidgetsBindingObserver {
 
   @override
   void didChangeAppLifecycleState(AppLifecycleState state) {
-    if (state == AppLifecycleState.paused ||
-        state == AppLifecycleState.detached ||
-        state == AppLifecycleState.hidden) {
+    if (state == AppLifecycleState.paused || state == AppLifecycleState.detached || state == AppLifecycleState.hidden) {
       _pausedAt = DateTime.now();
       _heroFadeTimer?.cancel();
       _heroFadeTimer = null;
@@ -172,8 +199,8 @@ class _HomeScreenState extends State<HomeScreen> with WidgetsBindingObserver {
       final pausedAt = _pausedAt;
       _pausedAt = null;
       final elapsed = pausedAt != null ? DateTime.now().difference(pausedAt) : Duration.zero;
-      final isStuckLoading = _loading &&
-          (_loadingStartedAt == null || DateTime.now().difference(_loadingStartedAt!).inSeconds >= 6);
+      final isStuckLoading =
+          _loading && (_loadingStartedAt == null || DateTime.now().difference(_loadingStartedAt!).inSeconds >= 6);
       if (isStuckLoading || _products.isEmpty || (elapsed.inSeconds >= 3 && _isAllHomeFeed)) {
         widget.api.resetConnectionPool();
         _fetchStorefront(reset: true, silent: _products.isNotEmpty);
@@ -184,13 +211,18 @@ class _HomeScreenState extends State<HomeScreen> with WidgetsBindingObserver {
   @override
   void didUpdateWidget(covariant HomeScreen oldWidget) {
     super.didUpdateWidget(oldWidget);
+    if (oldWidget.selectedStripSectionId != widget.selectedStripSectionId &&
+        widget.selectedStripSectionId == 'sections') {
+      _sibhaVisible = true;
+      _scrollDownAccum = 0;
+      _scrollUpAccum = 0;
+    }
     if (oldWidget.storefrontFilter != widget.storefrontFilter ||
         oldWidget.selectedMainCategoryId != widget.selectedMainCategoryId ||
         oldWidget.selectedCategoryId != widget.selectedCategoryId ||
         oldWidget.selectedBrand != widget.selectedBrand ||
         oldWidget.selectedMerchantId != widget.selectedMerchantId) {
-      if (oldWidget.selectedMainCategoryId != widget.selectedMainCategoryId &&
-          _linkedCategories.isNotEmpty) {
+      if (oldWidget.selectedMainCategoryId != widget.selectedMainCategoryId && _linkedCategories.isNotEmpty) {
         _linkedCategories = [];
       }
       _fetchStorefront(reset: true);
@@ -204,8 +236,9 @@ class _HomeScreenState extends State<HomeScreen> with WidgetsBindingObserver {
     _heroFadeTimer?.cancel();
     _scrollCtrl.removeListener(_handleScroll);
     _scrollCtrl.dispose();
-    _inlineCategoriesCtrl.dispose();
-    _pinnedCategoriesCtrl.dispose();
+    _sibhaSettleTimer?.cancel();
+    _sibhaCtrl.removeListener(_handleSibhaScroll);
+    _sibhaCtrl.dispose();
     super.dispose();
   }
 
@@ -239,8 +272,13 @@ class _HomeScreenState extends State<HomeScreen> with WidgetsBindingObserver {
 
   void _updateCategoriesPinnedState() {
     if (!mounted || !_scrollCtrl.hasClients) return;
+    if (widget.selectedStripSectionId != 'sections') {
+      if (_isCategoriesPinned) setState(() => _isCategoriesPinned = false);
+      return;
+    }
     final topPadding = MediaQuery.of(context).padding.top;
-    // Floating pinned search bar ends at topPadding + 10 + 44 = topPadding + 54; leave 8px clean breathing gap
+    // Floating pinned search bar ends at topPadding + 10 + 44 = topPadding + 54;
+    // the sibha itself pins right under it (topPadding + 62).
     final pinnedCardsTop = topPadding + 62.0;
 
     bool nextPinned = _isCategoriesPinned;
@@ -251,29 +289,39 @@ class _HomeScreenState extends State<HomeScreen> with WidgetsBindingObserver {
       final slotDy = slotBox.localToGlobal(Offset.zero, ancestor: stackBox).dy;
       nextPinned = slotDy <= pinnedCardsTop;
     } else {
-      // If the inline sliver scrolled far off-screen past cacheExtent, stay pinned while scrolled down
       nextPinned = _scrollCtrl.position.pixels > 220.0;
     }
 
     if (nextPinned != _isCategoriesPinned) {
       setState(() => _isCategoriesPinned = nextPinned);
-      WidgetsBinding.instance.addPostFrameCallback((_) {
-        if (!mounted) return;
-        final targetCtrl = _isCategoriesPinned ? _pinnedCategoriesCtrl : _inlineCategoriesCtrl;
-        if (targetCtrl.hasClients) {
-          final maxExt = targetCtrl.position.maxScrollExtent;
-          final clampedOffset = _categoriesHorizOffset.clamp(0.0, maxExt).toDouble();
-          if ((targetCtrl.offset - clampedOffset).abs() > 0.5) {
-            targetCtrl.jumpTo(clampedOffset);
-          }
-        }
-      });
     }
   }
 
   void _handleScroll() {
     if (!_scrollCtrl.hasClients) return;
     final pos = _scrollCtrl.position;
+
+    // Hide the sibha while scrolling down, show it while scrolling up.
+    final delta = pos.pixels - _lastScrollPixels;
+    _lastScrollPixels = pos.pixels;
+    if (delta > 0) {
+      _scrollDownAccum += delta;
+      _scrollUpAccum = 0;
+    } else if (delta < 0) {
+      _scrollUpAccum += -delta;
+      _scrollDownAccum = 0;
+    }
+    bool nextSibhaVisible = _sibhaVisible;
+    if (pos.pixels <= 10) {
+      nextSibhaVisible = true;
+    } else if (_scrollDownAccum > 24) {
+      nextSibhaVisible = false;
+    } else if (_scrollUpAccum > 12) {
+      nextSibhaVisible = true;
+    }
+    if (nextSibhaVisible != _sibhaVisible && mounted) {
+      setState(() => _sibhaVisible = nextSibhaVisible);
+    }
 
     // Smoothly track scroll offset over the floating travel range (0..120px)
     final clamped = pos.pixels.clamp(0.0, 120.0);
@@ -339,38 +387,19 @@ class _HomeScreenState extends State<HomeScreen> with WidgetsBindingObserver {
       final rawLinkedCats = (res['linked_categories'] as List?) ?? [];
       final rawProducts = (res['products'] as List?) ?? [];
       final rawBrands = (res['brands'] as List?) ?? [];
-      final pagination = res['pagination'] is Map
-          ? Map<String, dynamic>.from(res['pagination'] as Map)
-          : <String, dynamic>{};
+      final pagination =
+          res['pagination'] is Map ? Map<String, dynamic>.from(res['pagination'] as Map) : <String, dynamic>{};
 
-      final parsedProducts = rawProducts
-          .whereType<Map>()
-          .map((e) => Map<String, dynamic>.from(e))
-          .toList();
+      final parsedProducts = rawProducts.whereType<Map>().map((e) => Map<String, dynamic>.from(e)).toList();
       final serverSeed = (res['shuffle_seed'] ?? '').toString().trim();
       if (reset && _isAllHomeFeed && serverSeed.isEmpty && parsedProducts.length > 1) {
         parsedProducts.shuffle(math.Random());
       }
-      final parsedMainCats = rawMainCats
-          .whereType<Map>()
-          .map((e) => Map<String, dynamic>.from(e))
-          .toList();
-      final parsedCats = rawCats
-          .whereType<Map>()
-          .map((e) => Map<String, dynamic>.from(e))
-          .toList();
-      final parsedLinkedCats = rawLinkedCats
-          .whereType<Map>()
-          .map((e) => Map<String, dynamic>.from(e))
-          .toList();
-      final parsedBanners = rawBanners
-          .whereType<Map>()
-          .map((e) => Map<String, dynamic>.from(e))
-          .toList();
-      final parsedBrands = rawBrands
-          .map((e) => e.toString().trim())
-          .where((s) => s.isNotEmpty)
-          .toList();
+      final parsedMainCats = rawMainCats.whereType<Map>().map((e) => Map<String, dynamic>.from(e)).toList();
+      final parsedCats = rawCats.whereType<Map>().map((e) => Map<String, dynamic>.from(e)).toList();
+      final parsedLinkedCats = rawLinkedCats.whereType<Map>().map((e) => Map<String, dynamic>.from(e)).toList();
+      final parsedBanners = rawBanners.whereType<Map>().map((e) => Map<String, dynamic>.from(e)).toList();
+      final parsedBrands = rawBrands.map((e) => e.toString().trim()).where((s) => s.isNotEmpty).toList();
 
       if (reset) {
         widget.onCategoriesLoaded(parsedCats);
@@ -426,42 +455,7 @@ class _HomeScreenState extends State<HomeScreen> with WidgetsBindingObserver {
 
   bool get _isAllHomeFeed =>
       !_hasScopedFilter &&
-      (widget.storefrontFilter.isEmpty ||
-          widget.storefrontFilter == 'for_you' ||
-          widget.storefrontFilter == 'all');
-
-  String _activeScopeLabel() {
-    final parts = <String>[];
-    if (widget.selectedMainCategoryId.isNotEmpty) {
-      final found = _mainCategories.where((c) => (c['id'] ?? '').toString() == widget.selectedMainCategoryId);
-      final name = widget.selectedMainCategoryName.isNotEmpty
-          ? widget.selectedMainCategoryName
-          : (found.isNotEmpty ? (found.first['name_ar'] ?? 'القسم الرئيسي').toString() : 'قسم رئيسي');
-      parts.add('القسم الرئيسي: $name');
-    }
-    if (widget.selectedCategoryId.isNotEmpty) {
-      final foundLinked = _linkedCategories.where((c) => (c['id'] ?? '').toString() == widget.selectedCategoryId);
-      final found = foundLinked.isNotEmpty
-          ? foundLinked
-          : _categories.where((c) => (c['id'] ?? '').toString() == widget.selectedCategoryId);
-      final name = widget.selectedCategoryName.isNotEmpty
-          ? widget.selectedCategoryName
-          : (found.isNotEmpty ? (found.first['name_ar'] ?? 'القسم الفرعي').toString() : 'قسم فرعي');
-      parts.add('القسم: $name');
-    }
-    if (widget.selectedBrand.isNotEmpty) {
-      parts.add('الماركة: ${widget.selectedBrand}');
-    }
-    if (widget.selectedMerchantId.isNotEmpty) {
-      final merchants = ((widget.bootstrap['merchants'] as List?) ?? []).whereType<Map>();
-      final found = merchants.where((m) => (m['id'] ?? '').toString() == widget.selectedMerchantId);
-      final mName = widget.selectedMerchantName.isNotEmpty
-          ? widget.selectedMerchantName
-          : (found.isNotEmpty ? (found.first['name_ar'] ?? 'المتجر').toString() : 'متجر محدد');
-      parts.add('المتجر: $mName');
-    }
-    return parts.join(' · ');
-  }
+      (widget.storefrontFilter.isEmpty || widget.storefrontFilter == 'for_you' || widget.storefrontFilter == 'all');
 
   void _openFilterModal() {
     final merchants = ((widget.bootstrap['merchants'] as List?) ?? [])
@@ -528,9 +522,7 @@ class _HomeScreenState extends State<HomeScreen> with WidgetsBindingObserver {
                   const SizedBox(height: 12),
                   if (merchants.isNotEmpty) ...[
                     DropdownButtonFormField<String>(
-                      value: merchants.any((m) => (m['id'] ?? '').toString() == tempMerchantId)
-                          ? tempMerchantId
-                          : '',
+                      value: merchants.any((m) => (m['id'] ?? '').toString() == tempMerchantId) ? tempMerchantId : '',
                       isExpanded: true,
                       decoration: const InputDecoration(
                         labelText: 'تصفية حسب المتجر',
@@ -562,9 +554,8 @@ class _HomeScreenState extends State<HomeScreen> with WidgetsBindingObserver {
                   ],
                   if (_mainCategories.isNotEmpty) ...[
                     DropdownButtonFormField<String>(
-                      value: _mainCategories.any((c) => (c['id'] ?? '').toString() == tempMainCatId)
-                          ? tempMainCatId
-                          : '',
+                      value:
+                          _mainCategories.any((c) => (c['id'] ?? '').toString() == tempMainCatId) ? tempMainCatId : '',
                       isExpanded: true,
                       decoration: const InputDecoration(
                         labelText: 'تصفية حسب القسم الرئيسي',
@@ -597,9 +588,7 @@ class _HomeScreenState extends State<HomeScreen> with WidgetsBindingObserver {
                   ],
                   if (_categories.isNotEmpty) ...[
                     DropdownButtonFormField<String>(
-                      value: _categories.any((c) => (c['id'] ?? '').toString() == tempCatId)
-                          ? tempCatId
-                          : '',
+                      value: _categories.any((c) => (c['id'] ?? '').toString() == tempCatId) ? tempCatId : '',
                       isExpanded: true,
                       decoration: const InputDecoration(
                         labelText: 'تصفية حسب القسم الفرعي',
@@ -891,14 +880,13 @@ class _HomeScreenState extends State<HomeScreen> with WidgetsBindingObserver {
     final slides = _heroSlides;
     final safeIdx = _heroIndex % slides.length;
     final activeSlide = slides[safeIdx];
-    final slideBadge = (activeSlide['badge_ar'] ?? activeSlide['badge'] ?? activeSlide['tag_ar'] ?? 'عرض اطلبها')
-        .toString()
-        .trim();
+    final slideBadge =
+        (activeSlide['badge_ar'] ?? activeSlide['badge'] ?? activeSlide['tag_ar'] ?? 'عرض اطلبها').toString().trim();
     final slideTitle = (activeSlide['title_ar'] ?? activeSlide['title'] ?? 'تسوق أفضل العروض في المنزلة').toString();
     final slideSubtitle = (activeSlide['subtitle_ar'] ?? activeSlide['subtitle'] ?? '').toString();
     final rawTargetFilter = (activeSlide['target_filter'] ?? activeSlide['action_filter'] ?? '').toString().trim();
-    final isServiceBanner = (activeSlide['target_service'] ?? '').toString().trim().isNotEmpty ||
-        rawTargetFilter.startsWith('service:');
+    final isServiceBanner =
+        (activeSlide['target_service'] ?? '').toString().trim().isNotEmpty || rawTargetFilter.startsWith('service:');
     final rawCta = (activeSlide['cta_label'] ?? '').toString().trim();
     final ctaLabel = rawCta.isNotEmpty ? rawCta : (isServiceBanner ? 'اطلب الخدمة' : 'تسوّق الآن');
     final imgUrl = OtlobhaCustomerApi.resolveMediaUrl(activeSlide['image_url']);
@@ -1052,7 +1040,8 @@ class _HomeScreenState extends State<HomeScreen> with WidgetsBindingObserver {
                                       zones.isNotEmpty
                                           ? DropdownButtonHideUnderline(
                                               child: DropdownButton<String>(
-                                                value: zones.any((z) => (z['id'] ?? '').toString() == widget.selectedZoneId)
+                                                value: zones
+                                                        .any((z) => (z['id'] ?? '').toString() == widget.selectedZoneId)
                                                     ? widget.selectedZoneId
                                                     : (zones.first['id'] ?? '').toString(),
                                                 isDense: true,
@@ -1252,9 +1241,7 @@ class _HomeScreenState extends State<HomeScreen> with WidgetsBindingObserver {
                                             height: 6,
                                             width: isCurr ? 22 : 7,
                                             decoration: BoxDecoration(
-                                              color: isCurr
-                                                  ? const Color(0xFFF5A623)
-                                                  : Colors.white.withOpacity(0.42),
+                                              color: isCurr ? const Color(0xFFF5A623) : Colors.white.withOpacity(0.42),
                                               borderRadius: BorderRadius.circular(999),
                                             ),
                                           ),
@@ -1280,7 +1267,13 @@ class _HomeScreenState extends State<HomeScreen> with WidgetsBindingObserver {
     );
   }
 
-  Widget _buildServicesStrip() {
+  // Two-half services strip, transferred from the website: «الأقسام» is the
+  // opening section (first, selected on open), then افتحها / الوصفات /
+  // طلب نصي / ... Current section on the white half, next section under the
+  // platform-colour half; dragging slides the labels across the boundary and
+  // a clipped white copy sits over the coloured half so the words visibly
+  // pass under the colour.
+  List<({String id, String label, IconData icon})> _stripItems() {
     final rawServices = (widget.bootstrap['services'] as List?) ?? const [];
     final serviceEnabledMap = <String, bool>{};
     for (final s in rawServices) {
@@ -1296,175 +1289,271 @@ class _HomeScreenState extends State<HomeScreen> with WidgetsBindingObserver {
     final rewardsEnabled = widget.rewardsConfig != null &&
         widget.rewardsConfig!['enabled'] == true &&
         widget.rewardsConfig!['show_on_home'] != false;
-    final rewardsCust = (widget.rewardsConfig?['customer'] is Map)
-        ? Map<String, dynamic>.from(widget.rewardsConfig!['customer'] as Map)
-        : null;
-    final readyBoxes = (rewardsCust?['ready_boxes_count'] is num)
-        ? (rewardsCust!['ready_boxes_count'] as num).toInt()
-        : 0;
 
-    final services = [
-      if (widget.onOpenRewards != null && rewardsEnabled)
+    return [
+      (id: 'sections', label: 'الأقسام', icon: Icons.grid_view_rounded),
+      if (rewardsEnabled)
         (
+          id: 'rewards',
           label: '${widget.rewardsConfig?['system_name_ar'] ?? 'افتحها من اطلبها'}',
-          subtitle: readyBoxes > 0
-              ? '🎁 صندوقك جاهز للفتح!'
-              : (rewardsCust != null
-                  ? '🔑 ${rewardsCust['available_keys'] ?? 0} مفاتيح'
-                  : 'مفاتيح وهدايا حقيقية'),
           icon: Icons.card_giftcard_rounded,
-          color: const Color(0xFFD97706),
-          onTap: widget.onOpenRewards!,
         ),
-      if (widget.onOpenRecipes != null && isEnabled('recipes'))
-        (
-          label: 'الوصفات الذكية',
-          subtitle: 'تسوق واطبخ',
-          icon: Icons.restaurant_menu_rounded,
-          color: const Color(0xFFA92224),
-          onTap: widget.onOpenRecipes!,
-        ),
-      if (isEnabled('free_order'))
-        (
-          label: 'طلب نصي حر',
-          subtitle: 'اكتب طلبك براحتك',
-          icon: Icons.edit_note_rounded,
-          color: const Color(0xFFA92224),
-          onTap: widget.onOpenFreeOrderCart,
-        ),
-      if (isEnabled('pharmacy'))
-        (
-          label: 'الصيدليات',
-          subtitle: 'روشتة وأدوية',
-          icon: Icons.medication_rounded,
-          color: const Color(0xFF0D9488),
-          onTap: () => widget.onOpenService('pharmacy'),
-        ),
-      if (isEnabled('rides'))
-        (
-          label: 'اطلبها مشوار',
-          subtitle: 'توصيل فوري',
-          icon: Icons.directions_car_rounded,
-          color: const Color(0xFFD97706),
-          onTap: () => widget.onOpenService('rides'),
-        ),
-      if (isEnabled('travel'))
-        (
-          label: 'حجز للسفر',
-          subtitle: 'سفر بين المحافظات',
-          icon: Icons.commute_rounded,
-          color: const Color(0xFF4F46E5),
-          onTap: () => widget.onOpenService('travel'),
-        ),
-      if (isEnabled('parcels'))
-        (
-          label: 'اطلبها طرود',
-          subtitle: 'طرود وانقل أشيائك',
-          icon: Icons.inventory_2_rounded,
-          color: const Color(0xFFEA580C),
-          onTap: () => widget.onOpenService('parcels'),
-        ),
-      if (isEnabled('home_services'))
-        (
-          label: 'اطلبها خدمات',
-          subtitle: 'سباكة وكهرباء وصيانة',
-          icon: Icons.handyman_rounded,
-          color: const Color(0xFF0F766E),
-          onTap: () => widget.onOpenService('home_services'),
-        ),
-      if (isEnabled('market'))
-        (
-          label: 'سوق اطلبها',
-          subtitle: 'عروض ومنتجات',
-          icon: Icons.shopping_bag_rounded,
-          color: const Color(0xFF4F46E5),
-          onTap: () => widget.onOpenService('market'),
-        ),
-      if (isEnabled('stores'))
-        (
-          label: 'كل المتاجر',
-          subtitle: 'متاجر المنزلة',
-          icon: Icons.storefront_rounded,
-          color: const Color(0xFF334155),
-          onTap: () => widget.onOpenService('stores'),
-        ),
+      if (isEnabled('recipes')) (id: 'recipes', label: 'الوصفات الذكية', icon: Icons.restaurant_menu_rounded),
+      if (isEnabled('free_order')) (id: 'free_order', label: 'طلب نصي حر', icon: Icons.edit_note_rounded),
+      if (isEnabled('pharmacy')) (id: 'pharmacy', label: 'الصيدليات', icon: Icons.medication_rounded),
+      if (isEnabled('rides')) (id: 'rides', label: 'اطلبها مشوار', icon: Icons.directions_car_rounded),
+      if (isEnabled('travel')) (id: 'travel', label: 'حجز للسفر', icon: Icons.commute_rounded),
+      if (isEnabled('parcels')) (id: 'parcels', label: 'اطلبها طرود', icon: Icons.inventory_2_rounded),
+      if (isEnabled('home_services')) (id: 'home_services', label: 'اطلبها خدمات', icon: Icons.handyman_rounded),
+      if (isEnabled('market')) (id: 'market', label: 'سوق اطلبها', icon: Icons.shopping_bag_rounded),
+      if (isEnabled('stores')) (id: 'stores', label: 'كل المتاجر', icon: Icons.storefront_rounded),
     ];
+  }
 
-    if (services.isEmpty) {
-      return const SizedBox.shrink();
+  int _stripIndex(List<({String id, String label, IconData icon})> items) {
+    final idx = items.indexWhere((item) => item.id == widget.selectedStripSectionId);
+    return idx >= 0 ? idx : 0;
+  }
+
+  // Choosing anything other than «الأقسام» scrolls the page up by itself so
+  // the search stays and the strip sits right under it, as if the customer
+  // had scrolled there; they can scroll back up themselves.
+  void _scrollStripUnderSearch() {
+    if (!_scrollCtrl.hasClients) return;
+    final topPadding = MediaQuery.of(context).padding.top;
+    final stripBox = _stripKey.currentContext?.findRenderObject() as RenderBox?;
+    final stackBox = _homeStackKey.currentContext?.findRenderObject() as RenderBox?;
+    double target;
+    if (stripBox != null && stripBox.attached && stackBox != null && stackBox.attached) {
+      final stripDy = stripBox.localToGlobal(Offset.zero, ancestor: stackBox).dy;
+      target = _scrollCtrl.offset + stripDy - (topPadding + 62.0);
+    } else {
+      target = _computeHeroHeight(context) - (topPadding + 62.0);
     }
+    final maxExt = _scrollCtrl.position.maxScrollExtent;
+    _scrollCtrl.animateTo(
+      target.clamp(0.0, maxExt).toDouble(),
+      duration: const Duration(milliseconds: 450),
+      curve: Curves.easeOutCubic,
+    );
+  }
 
-    return SizedBox(
-      height: 112,
-      child: ListView.separated(
-        scrollDirection: Axis.horizontal,
-        physics: const BouncingScrollPhysics(),
-            padding: const EdgeInsets.symmetric(horizontal: 16),
-            itemCount: services.length,
-            separatorBuilder: (_, __) => const SizedBox(width: 12),
-            itemBuilder: (_, idx) {
-              final svc = services[idx];
-              return Material(
-                color: Colors.white,
-                borderRadius: BorderRadius.circular(20),
-                child: InkWell(
-                  onTap: svc.onTap,
-                  borderRadius: BorderRadius.circular(20),
-                  child: Container(
-                    width: 118,
-                    padding: const EdgeInsets.symmetric(horizontal: 10, vertical: 8),
-                    decoration: BoxDecoration(
-                      borderRadius: BorderRadius.circular(20),
-                      border: Border.all(color: const Color(0xFFEAECEF)),
-                      boxShadow: const [
-                        BoxShadow(
-                          color: Color(0x0A0F172A),
-                          blurRadius: 12,
-                          offset: Offset(0, 4),
-                        ),
-                      ],
+  bool _selectStripIndex(
+    List<({String id, String label, IconData icon})> items,
+    int idx, {
+    bool scroll = true,
+  }) {
+    if (idx < 0 || idx >= items.length) return false;
+    final item = items[idx];
+    if (item.id != widget.selectedStripSectionId &&
+        widget.onSelectStripSection != null &&
+        !widget.onSelectStripSection!(item.id)) {
+      return false;
+    }
+    if (scroll && idx > 0) {
+      WidgetsBinding.instance.addPostFrameCallback((_) {
+        if (mounted) _scrollStripUnderSearch();
+      });
+    }
+    return true;
+  }
+
+  Widget _buildTwoHalfStrip() {
+    final items = _stripItems();
+    if (items.isEmpty) return const SizedBox.shrink();
+    final currentIndex = _stripIndex(items);
+    final visualIndex = _stripDragBaseIndex ?? currentIndex;
+
+    return Padding(
+      padding: const EdgeInsets.symmetric(horizontal: 16),
+      child: LayoutBuilder(
+        builder: (context, constraints) {
+          final half = constraints.maxWidth / 2;
+
+          Widget labels({required bool onColour}) {
+            return TweenAnimationBuilder<double>(
+              tween: Tween<double>(end: visualIndex * half + _stripDragPx),
+              duration: _stripDragging ? Duration.zero : const Duration(milliseconds: 350),
+              curve: Curves.easeOutCubic,
+              builder: (context, offset, child) => Transform.translate(
+                offset: Offset(offset, 0),
+                child: child,
+              ),
+              child: Row(
+                textDirection: TextDirection.rtl,
+                children: [
+                  for (final item in items)
+                    SizedBox(
+                      width: half,
+                      height: 36,
+                      child: Row(
+                        mainAxisAlignment: MainAxisAlignment.center,
+                        children: [
+                          Icon(
+                            item.icon,
+                            size: 16,
+                            color: onColour ? Colors.white : const Color(0xFFD97706),
+                          ),
+                          const SizedBox(width: 6),
+                          Flexible(
+                            child: Text(
+                              item.label,
+                              maxLines: 1,
+                              overflow: TextOverflow.ellipsis,
+                              style: TextStyle(
+                                fontSize: 12.5,
+                                fontWeight: FontWeight.w900,
+                                color: onColour ? Colors.white : const Color(0xFF0F172A),
+                              ),
+                            ),
+                          ),
+                        ],
+                      ),
                     ),
-                    child: Column(
-                      mainAxisAlignment: MainAxisAlignment.center,
-                      children: [
-                        Container(
-                          width: 42,
-                          height: 42,
-                          decoration: BoxDecoration(
-                            color: svc.color.withOpacity(0.11),
-                            borderRadius: BorderRadius.circular(14),
-                          ),
-                          child: Icon(svc.icon, size: 22, color: svc.color),
-                        ),
-                        const SizedBox(height: 7),
-                        Text(
-                          svc.label,
-                          maxLines: 1,
-                          overflow: TextOverflow.ellipsis,
-                          style: const TextStyle(
-                            fontSize: 11.5,
-                            fontWeight: FontWeight.w900,
-                            color: Color(0xFF0F172A),
-                          ),
-                        ),
-                        const SizedBox(height: 1),
-                        Text(
-                          svc.subtitle,
-                          maxLines: 1,
-                          overflow: TextOverflow.ellipsis,
-                          style: const TextStyle(
-                            fontSize: 9.5,
-                            fontWeight: FontWeight.w600,
-                            color: Color(0xFF64748B),
-                          ),
-                        ),
-                      ],
-                    ),
-                  ),
-                ),
-              );
+                ],
+              ),
+            );
+          }
+
+          return GestureDetector(
+            key: _stripKey,
+            behavior: HitTestBehavior.opaque,
+            onHorizontalDragStart: (_) {
+              setState(() {
+                _stripDragBaseIndex = currentIndex;
+                _stripDragging = true;
+                _stripDragMoved = false;
+                _stripDragPx = 0;
+                _rejectedStripSectionId = null;
+              });
             },
-          ),
+            onHorizontalDragUpdate: (details) {
+              final base = _stripDragBaseIndex ?? currentIndex;
+              final raw = base * half + details.delta.dx + _stripDragPx;
+              final clamped = raw.clamp(0.0, (items.length - 1) * half).toDouble();
+              setState(() {
+                _stripDragPx = clamped - base * half;
+                if (_stripDragPx.abs() > 6) _stripDragMoved = true;
+              });
+              // The actual page under the strip follows the nearest section
+              // while dragging, not only after the finger is released.
+              final nearest = (clamped / half).round().clamp(0, items.length - 1);
+              if (items[nearest].id == widget.selectedStripSectionId) {
+                _rejectedStripSectionId = null;
+              } else if (_rejectedStripSectionId != items[nearest].id) {
+                if (!_selectStripIndex(items, nearest, scroll: false)) {
+                  _rejectedStripSectionId = items[nearest].id;
+                }
+              }
+            },
+            onHorizontalDragEnd: (_) {
+              final base = _stripDragBaseIndex ?? currentIndex;
+              final next = ((base * half + _stripDragPx) / half).round().clamp(0, items.length - 1);
+              final moved = _stripDragMoved;
+              setState(() {
+                _stripDragPx = 0;
+                _stripDragging = false;
+                _stripDragBaseIndex = null;
+                _stripDragMoved = false;
+              });
+              if (items[next].id != widget.selectedStripSectionId && _rejectedStripSectionId != items[next].id) {
+                _selectStripIndex(items, next);
+              } else if (moved && currentIndex > 0) {
+                WidgetsBinding.instance.addPostFrameCallback((_) {
+                  if (mounted) _scrollStripUnderSearch();
+                });
+              }
+            },
+            onHorizontalDragCancel: () {
+              setState(() {
+                _stripDragPx = 0;
+                _stripDragging = false;
+                _stripDragBaseIndex = null;
+                _stripDragMoved = false;
+              });
+            },
+            onTapUp: (details) {
+              // Right half (RTL) is the current section; left half is next.
+              final tappedNext = details.localPosition.dx < half;
+              if (!tappedNext) {
+                if (currentIndex > 0) _scrollStripUnderSearch();
+              } else if (currentIndex + 1 < items.length) {
+                _selectStripIndex(items, currentIndex + 1);
+              }
+            },
+            child: Container(
+              height: 36,
+              decoration: BoxDecoration(
+                borderRadius: BorderRadius.circular(12),
+                border: Border.all(color: const Color(0xFFEAECEF)),
+                boxShadow: const [
+                  BoxShadow(color: Color(0x0A0F172A), blurRadius: 6, offset: Offset(0, 2)),
+                ],
+              ),
+              child: ClipRRect(
+                borderRadius: BorderRadius.circular(12),
+                child: Stack(
+                  children: [
+                    // Halves: white = current (right in RTL), platform
+                    // colour = next (left).
+                    Positioned.fill(
+                      child: Row(
+                        textDirection: TextDirection.rtl,
+                        children: [
+                          const Expanded(child: ColoredBox(color: Colors.white)),
+                          Expanded(
+                            child: DecoratedBox(
+                              decoration: const BoxDecoration(
+                                gradient: LinearGradient(
+                                  begin: Alignment.centerRight,
+                                  end: Alignment.centerLeft,
+                                  colors: [
+                                    Color(0xFFF5A623),
+                                    Color(0xFFE4572E),
+                                    Color(0xFFA92224),
+                                  ],
+                                ),
+                              ),
+                            ),
+                          ),
+                        ],
+                      ),
+                    ),
+                    // Labels sliding across the boundary.
+                    Positioned(
+                      right: 0,
+                      top: 0,
+                      bottom: 0,
+                      width: half * items.length,
+                      child: labels(onColour: false),
+                    ),
+                    // White copy clipped to the coloured half: words pass
+                    // under the colour.
+                    Positioned.fill(
+                      child: IgnorePointer(
+                        child: ClipRect(
+                          clipper: const _LeftHalfClipper(),
+                          child: Stack(
+                            children: [
+                              Positioned(
+                                right: 0,
+                                top: 0,
+                                bottom: 0,
+                                width: half * items.length,
+                                child: labels(onColour: true),
+                              ),
+                            ],
+                          ),
+                        ),
+                      ),
+                    ),
+                  ],
+                ),
+              ),
+            ),
+          );
+        },
+      ),
     );
   }
 
@@ -1492,6 +1581,8 @@ class _HomeScreenState extends State<HomeScreen> with WidgetsBindingObserver {
         return Icons.kitchen_rounded;
       case 'clothing':
         return Icons.checkroom_rounded;
+      case 'manage':
+        return Icons.dashboard_customize_rounded;
       default:
         return Icons.grid_view_rounded;
     }
@@ -1511,7 +1602,7 @@ class _HomeScreenState extends State<HomeScreen> with WidgetsBindingObserver {
     Widget fallback() => Center(
           child: Icon(
             _mainCategoryIconForKey(iconKey),
-            size: 13,
+            size: 24,
             color: active ? Colors.white : accent,
           ),
         );
@@ -1541,16 +1632,20 @@ class _HomeScreenState extends State<HomeScreen> with WidgetsBindingObserver {
     );
   }
 
-  Widget _buildCategoriesStrip68({required ScrollController controller, bool sticky = false}) {
-    final hasNoCat = widget.selectedMainCategoryId.isEmpty &&
-        widget.selectedCategoryId.isEmpty &&
-        widget.selectedBrand.isEmpty &&
-        widget.selectedMerchantId.isEmpty;
+  static const double _sibhaItemW = 68;
+  static const double _sibhaHeight = 80;
+
+  List<Map<String, dynamic>> _sibhaBeads() {
     final platformMainCats = _mainCategories.isNotEmpty
         ? _mainCategories.where((c) => (c['name_ar'] ?? '').toString().trim().isNotEmpty).toList()
         : <Map<String, dynamic>>[
             {'id': 'mcat_offers', 'name_ar': 'العروض', 'icon_key': 'offers', 'accent_color': '#DC2626'},
-            {'id': 'mcat_supermarket', 'name_ar': 'السوبر ماركت', 'icon_key': 'shopping_basket', 'accent_color': '#A92224'},
+            {
+              'id': 'mcat_supermarket',
+              'name_ar': 'السوبر ماركت',
+              'icon_key': 'shopping_basket',
+              'accent_color': '#A92224'
+            },
             {'id': 'mcat_meat', 'name_ar': 'اللحوم', 'icon_key': 'meat', 'accent_color': '#B91C1C'},
             {'id': 'mcat_produce', 'name_ar': 'الخضار والفاكهة', 'icon_key': 'produce', 'accent_color': '#15803D'},
             {'id': 'mcat_fish', 'name_ar': 'الأسماك', 'icon_key': 'fish', 'accent_color': '#0369A1'},
@@ -1558,252 +1653,281 @@ class _HomeScreenState extends State<HomeScreen> with WidgetsBindingObserver {
             {'id': 'mcat_electronics', 'name_ar': 'الإلكترونيات', 'icon_key': 'electronics', 'accent_color': '#1D4ED8'},
             {'id': 'mcat_perfumes', 'name_ar': 'العطور والبرفانات', 'icon_key': 'perfumes', 'accent_color': '#7E22CE'},
             {'id': 'mcat_restaurants', 'name_ar': 'المطاعم', 'icon_key': 'restaurants', 'accent_color': '#EA580C'},
-            {'id': 'mcat_home_appliances', 'name_ar': 'الأدوات المنزلية', 'icon_key': 'home', 'accent_color': '#B45309'},
+            {
+              'id': 'mcat_home_appliances',
+              'name_ar': 'الأدوات المنزلية',
+              'icon_key': 'home',
+              'accent_color': '#B45309'
+            },
             {'id': 'mcat_clothing', 'name_ar': 'الملابس', 'icon_key': 'clothing', 'accent_color': '#BE185D'},
             {'id': 'mcat_general', 'name_ar': 'العام', 'icon_key': 'general', 'accent_color': '#334155'},
           ];
+    return [
+      {'id': '', 'name_ar': 'الكل', 'icon_key': 'general', 'accent_color': '#A92224', '_kind': 'all'},
+      ...platformMainCats.map((c) => {...c, '_kind': 'category'}),
+      if (widget.api.canAdminEditProducts)
+        {
+          'id': '__manage__',
+          'name_ar': 'إدارة الأقسام',
+          'icon_key': 'general',
+          'accent_color': '#0F172A',
+          '_kind': 'manage'
+        },
+    ];
+  }
+
+  int _sibhaSelectedIndex(List<Map<String, dynamic>> beads) {
+    final idx = beads.indexWhere(
+      (b) => b['_kind'] != 'manage' && (b['id'] ?? '').toString() == widget.selectedMainCategoryId,
+    );
+    return idx >= 0 ? idx : 0;
+  }
+
+  void _scrollSibhaToIndex(int idx, {required bool smooth}) {
+    if (!_sibhaCtrl.hasClients) return;
+    _sibhaProgrammaticUntil = DateTime.now().add(Duration(milliseconds: smooth ? 650 : 120));
+    final target = (idx * _sibhaItemW).clamp(0.0, _sibhaCtrl.position.maxScrollExtent).toDouble();
+    if (smooth) {
+      _sibhaCtrl.animateTo(
+        target,
+        duration: const Duration(milliseconds: 350),
+        curve: Curves.easeOutCubic,
+      );
+    } else {
+      _sibhaCtrl.jumpTo(target);
+    }
+    if (mounted) setState(() => _sibhaCenterFloat = idx.toDouble());
+  }
+
+  void _handleSibhaScroll() {
+    if (!_sibhaCtrl.hasClients) return;
+    final idxFloat = _sibhaCtrl.offset / _sibhaItemW;
+    if ((idxFloat - _sibhaCenterFloat).abs() > 0.001 && mounted) {
+      setState(() => _sibhaCenterFloat = idxFloat);
+    }
+  }
+
+  void _applySibhaBead(Map<String, dynamic> bead, int idx, List<Map<String, dynamic>> beads) async {
+    final kind = (bead['_kind'] ?? '').toString();
+    if (kind == 'manage') {
+      final changed = await AdminMainCategoriesSheet.show(context, widget.api);
+      if (changed && mounted) _fetchStorefront(reset: true);
+      if (mounted) _scrollSibhaToIndex(_sibhaSelectedIndex(beads), smooth: true);
+      return;
+    }
+    if (kind == 'all') {
+      if (_hasScopedFilter) widget.onClearAllFilters();
+      widget.onSelectMainCategory?.call('', '');
+      widget.onSelectCategory('', '');
+      widget.onChangeFilter('all');
+      _scrollSibhaToIndex(idx, smooth: true);
+      return;
+    }
+    final id = (bead['id'] ?? '').toString();
+    final name = (bead['name_ar'] ?? '').toString().trim();
+    if (id == widget.selectedMainCategoryId) {
+      widget.onSelectMainCategory?.call('', '');
+      final allIdx = beads.indexWhere((b) => b['_kind'] == 'all');
+      _scrollSibhaToIndex(allIdx >= 0 ? allIdx : 0, smooth: true);
+      return;
+    }
+    widget.onSelectMainCategory?.call(id, name);
+    _scrollSibhaToIndex(idx, smooth: true);
+  }
+
+  void _settleSibha(List<Map<String, dynamic>> beads) {
+    if (!_sibhaCtrl.hasClients || beads.isEmpty) return;
+    if (_sibhaProgrammaticUntil != null && DateTime.now().isBefore(_sibhaProgrammaticUntil!)) {
+      return;
+    }
+    final nearest = (_sibhaCtrl.offset / _sibhaItemW).round().clamp(0, beads.length - 1);
+    final bead = beads[nearest];
+    final kind = (bead['_kind'] ?? '').toString();
+    if (kind == 'manage') {
+      _applySibhaBead(bead, nearest, beads);
+      return;
+    }
+    final id = (bead['id'] ?? '').toString();
+    if (id != widget.selectedMainCategoryId) {
+      if (kind == 'all') {
+        if (_hasScopedFilter) widget.onClearAllFilters();
+        widget.onSelectMainCategory?.call('', '');
+        widget.onSelectCategory('', '');
+        widget.onChangeFilter('all');
+      } else {
+        widget.onSelectMainCategory?.call(id, (bead['name_ar'] ?? '').toString().trim());
+      }
+    }
+    _scrollSibhaToIndex(nearest, smooth: true);
+  }
+
+  // Straight sibha transferred from the website: every bead on one straight
+  // line (no arc, nothing moves up or down), «الكل» starts in the center,
+  // the selected bead is bigger and prominent, beads shrink towards the
+  // sides, dragging rotates them and the selected settles in the center.
+  // No white rectangle behind it: beads float on the page background, each
+  // with its own soft shadow. Filters are an icon fixed at the right side.
+  Widget _buildCategoriesSibha() {
+    final beads = _sibhaBeads();
+    final selectedIndex = _sibhaSelectedIndex(beads);
+
+    // «الكل» starts in the center; re-center when the bead list arrives.
+    final syncKey = beads.map((b) => (b['id'] ?? '').toString()).join('|');
+    if (beads.length > 1 && _sibhaSyncedKey != syncKey) {
+      _sibhaSyncedKey = syncKey;
+      WidgetsBinding.instance.addPostFrameCallback((_) {
+        if (mounted) _scrollSibhaToIndex(selectedIndex, smooth: false);
+      });
+    }
 
     return SizedBox(
-      height: 36,
-      child: NotificationListener<ScrollNotification>(
-        onNotification: (notification) {
-          if (notification.metrics.axis == Axis.horizontal) {
-            _categoriesHorizOffset = notification.metrics.pixels;
-          }
-          return false;
-        },
-        child: ListView(
-          controller: controller,
-          scrollDirection: Axis.horizontal,
-          physics: const BouncingScrollPhysics(),
-          padding: EdgeInsets.symmetric(horizontal: sticky ? 8 : 16),
-          children: [
-          if (widget.api.canAdminEditProducts)
-            Padding(
-              padding: const EdgeInsets.only(left: 6),
-              child: InkWell(
-                onTap: () async {
-                  final changed = await AdminMainCategoriesSheet.show(context, widget.api);
-                  if (changed && mounted) {
-                    _fetchStorefront(reset: true);
-                  }
-                },
-                borderRadius: BorderRadius.circular(12),
-                child: Container(
-                  height: 36,
-                  padding: const EdgeInsets.symmetric(horizontal: 8),
-                  decoration: BoxDecoration(
-                    color: const Color(0xFF0F172A),
-                    borderRadius: BorderRadius.circular(12),
-                    boxShadow: const [
-                      BoxShadow(color: Color(0x180F172A), blurRadius: 6, offset: Offset(0, 2)),
-                    ],
-                  ),
-                  child: const Row(
-                    mainAxisSize: MainAxisSize.min,
-                    children: [
-                      Icon(Icons.dashboard_customize_rounded, size: 13, color: Color(0xFFF5A623)),
-                      SizedBox(width: 4),
-                      Text(
-                        'إدارة الأقسام',
-                        style: TextStyle(
-                          fontSize: 11,
-                          fontWeight: FontWeight.w800,
-                          color: Colors.white,
-                        ),
-                      ),
-                    ],
-                  ),
-                ),
-              ),
-            ),
-          // 1. Compact Filters Pill (36px height)
-          Padding(
-            padding: const EdgeInsets.only(left: 6),
-            child: InkWell(
-              onTap: _openFilterModal,
-              borderRadius: BorderRadius.circular(12),
-              child: Container(
-                height: 36,
-                padding: const EdgeInsets.symmetric(horizontal: 8),
-                decoration: BoxDecoration(
-                  color: _hasScopedFilter ? const Color(0xFF86191B) : Colors.white,
-                  borderRadius: BorderRadius.circular(12),
-                  border: Border.all(
-                    color: _hasScopedFilter ? const Color(0xFF86191B) : const Color(0xFFE2E8F0),
-                  ),
-                  boxShadow: const [
-                    BoxShadow(color: Color(0x060F172A), blurRadius: 6, offset: Offset(0, 1)),
-                  ],
-                ),
-                child: Row(
-                  mainAxisSize: MainAxisSize.min,
-                  children: [
-                    Container(
-                      width: 22,
-                      height: 22,
-                      decoration: BoxDecoration(
-                        color: _hasScopedFilter
-                            ? Colors.white.withOpacity(0.16)
-                            : const Color(0xFFF1F5F9),
-                        borderRadius: BorderRadius.circular(7),
-                      ),
-                      child: Icon(
-                        Icons.tune_rounded,
-                        size: 13,
-                        color: _hasScopedFilter ? const Color(0xFFF5A623) : const Color(0xFF0F172A),
-                      ),
-                    ),
-                    const SizedBox(width: 5),
-                    Text(
-                      'الفلاتر',
-                      style: TextStyle(
-                        fontSize: 11.5,
-                        fontWeight: FontWeight.w800,
-                        color: _hasScopedFilter ? Colors.white : const Color(0xFF0F172A),
-                      ),
-                    ),
-                  ],
-                ),
-              ),
-            ),
-          ),
+      height: _sibhaHeight,
+      child: Stack(
+        children: [
+          NotificationListener<ScrollEndNotification>(
+            onNotification: (notification) {
+              if (notification.metrics.axis == Axis.horizontal) {
+                _sibhaSettleTimer?.cancel();
+                _sibhaSettleTimer = Timer(
+                  const Duration(milliseconds: 60),
+                  () {
+                    if (mounted) _settleSibha(beads);
+                  },
+                );
+              }
+              return false;
+            },
+            child: LayoutBuilder(
+              builder: (context, constraints) {
+                final sidePadding = ((constraints.maxWidth - _sibhaItemW) / 2).clamp(0.0, double.infinity);
+                return ListView.builder(
+                  controller: _sibhaCtrl,
+                  scrollDirection: Axis.horizontal,
+                  physics: const BouncingScrollPhysics(),
+                  padding: EdgeInsets.symmetric(horizontal: sidePadding),
+                  itemCount: beads.length,
+                  itemBuilder: (context, idx) {
+                    final bead = beads[idx];
+                    final kind = (bead['_kind'] ?? '').toString();
+                    final id = (bead['id'] ?? '').toString();
+                    final name = (bead['name_ar'] ?? '').toString().trim();
+                    final accent = _parseMainCategoryAccent(bead['accent_color']?.toString());
+                    final isSelected = kind != 'manage' && id == widget.selectedMainCategoryId;
+                    final dist = (idx - _sibhaCenterFloat).abs();
+                    final scale = math.max(0.62, 1 - dist * 0.16);
+                    final opacity = math.max(0.55, 1 - dist * 0.18);
 
-          // 2. Compact All Categories Pill (36px height)
-          Padding(
-            padding: const EdgeInsets.only(left: 6),
-            child: InkWell(
-              onTap: () {
-                final alreadyAll = _isAllHomeFeed;
-                if (_hasScopedFilter) widget.onClearAllFilters();
-                widget.onSelectMainCategory?.call('', '');
-                widget.onSelectCategory('', '');
-                widget.onChangeFilter('all');
-                if (alreadyAll) {
-                  _fetchStorefront(reset: true);
-                }
-              },
-              borderRadius: BorderRadius.circular(12),
-              child: Container(
-                height: 36,
-                padding: const EdgeInsets.symmetric(horizontal: 8),
-                decoration: BoxDecoration(
-                  color: hasNoCat ? const Color(0xFFA92224) : Colors.white,
-                  borderRadius: BorderRadius.circular(12),
-                  border: Border.all(
-                    color: hasNoCat ? const Color(0xFFA92224) : const Color(0xFFE2E8F0),
-                  ),
-                  boxShadow: [
-                    BoxShadow(
-                      color: hasNoCat ? const Color(0x28A92224) : const Color(0x060F172A),
-                      blurRadius: 6,
-                      offset: const Offset(0, 2),
-                    ),
-                  ],
-                ),
-                child: Row(
-                  mainAxisSize: MainAxisSize.min,
-                  children: [
-                    Container(
-                      width: 22,
-                      height: 22,
-                      decoration: BoxDecoration(
-                        color: hasNoCat ? Colors.white.withOpacity(0.18) : const Color(0xFFFEF2F2),
-                        borderRadius: BorderRadius.circular(7),
-                      ),
-                      child: Icon(
-                        Icons.grid_view_rounded,
-                        size: 13,
-                        color: hasNoCat ? Colors.white : const Color(0xFFA92224),
-                      ),
-                    ),
-                    const SizedBox(width: 5),
-                    Text(
-                      'الكل',
-                      style: TextStyle(
-                        fontSize: 11.5,
-                        fontWeight: FontWeight.w800,
-                        color: hasNoCat ? Colors.white : const Color(0xFF1E293B),
-                      ),
-                    ),
-                  ],
-                ),
-              ),
-            ),
-          ),
-
-          // 3. Compact Platform Main Categories Pills (36px height — name + tiny 22x22 image/icon only)
-          ...platformMainCats.map((cat) {
-            final mainCatId = (cat['id'] ?? '').toString();
-            final mainCatName = (cat['name_ar'] ?? '').toString().trim();
-            final mainCatRawImg = (cat['image_url'] ?? '').toString();
-            final iconKey = (cat['icon_key'] ?? '').toString().trim();
-            final accent = _parseMainCategoryAccent(cat['accent_color']?.toString());
-            final active = widget.selectedMainCategoryId == mainCatId;
-
-            return Padding(
-              padding: const EdgeInsets.only(left: 6),
-              child: InkWell(
-                onTap: () {
-                  if (active) {
-                    widget.onSelectMainCategory?.call('', '');
-                  } else {
-                    widget.onSelectMainCategory?.call(mainCatId, mainCatName);
-                  }
-                },
-                borderRadius: BorderRadius.circular(12),
-                child: Container(
-                  height: 36,
-                  padding: const EdgeInsets.symmetric(horizontal: 8),
-                  decoration: BoxDecoration(
-                    color: active ? const Color(0xFFA92224) : Colors.white,
-                    borderRadius: BorderRadius.circular(12),
-                    border: Border.all(
-                      color: active ? const Color(0xFFA92224) : const Color(0xFFE2E8F0),
-                    ),
-                    boxShadow: [
-                      BoxShadow(
-                        color: active ? const Color(0x28A92224) : const Color(0x060F172A),
-                        blurRadius: 6,
-                        offset: const Offset(0, 2),
-                      ),
-                    ],
-                  ),
-                  child: Row(
-                    mainAxisSize: MainAxisSize.min,
-                    children: [
-                      Container(
-                        width: 22,
-                        height: 22,
-                        decoration: BoxDecoration(
-                          color: active ? Colors.white.withOpacity(0.18) : accent.withOpacity(0.11),
-                          borderRadius: BorderRadius.circular(7),
-                        ),
-                        clipBehavior: Clip.antiAlias,
-                        child: _buildMainCategoryThumb(mainCatRawImg, iconKey, accent, active),
-                      ),
-                      const SizedBox(width: 5),
-                      ConstrainedBox(
-                        constraints: const BoxConstraints(maxWidth: 112),
-                        child: Text(
-                          mainCatName,
-                          maxLines: 1,
-                          overflow: TextOverflow.ellipsis,
-                          style: TextStyle(
-                            fontSize: 11.5,
-                            fontWeight: FontWeight.w800,
-                            color: active ? Colors.white : const Color(0xFF1E293B),
+                    return SizedBox(
+                      width: _sibhaItemW,
+                      child: InkWell(
+                        onTap: () => _applySibhaBead(bead, idx, beads),
+                        borderRadius: BorderRadius.circular(16),
+                        child: Padding(
+                          padding: const EdgeInsets.only(top: 4, bottom: 2),
+                          child: Column(
+                            mainAxisSize: MainAxisSize.min,
+                            children: [
+                              Opacity(
+                                opacity: opacity,
+                                child: Transform.scale(
+                                  scale: scale,
+                                  child: Container(
+                                    width: 54,
+                                    height: 54,
+                                    decoration: BoxDecoration(
+                                      shape: BoxShape.circle,
+                                      color: isSelected ? const Color(0xFFFEF2F2) : Colors.white,
+                                      border: Border.all(
+                                        color: isSelected ? const Color(0xFFA92224) : const Color(0xFFE2E8F0),
+                                        width: isSelected ? 3 : 1,
+                                      ),
+                                      boxShadow: [
+                                        BoxShadow(
+                                          color: isSelected
+                                              ? const Color(0xFFA92224).withOpacity(0.42)
+                                              : Colors.black.withOpacity(0.22),
+                                          blurRadius: isSelected ? 30 : 18,
+                                          offset: Offset(0, isSelected ? 14 : 8),
+                                        ),
+                                        BoxShadow(
+                                          color: Colors.black.withOpacity(0.12),
+                                          blurRadius: 6,
+                                          offset: const Offset(0, 2),
+                                        ),
+                                      ],
+                                    ),
+                                    clipBehavior: Clip.antiAlias,
+                                    child: _buildMainCategoryThumb(
+                                      (bead['image_url'] ?? '').toString(),
+                                      kind == 'manage' ? 'manage' : (bead['icon_key'] ?? '').toString().trim(),
+                                      kind == 'manage' ? const Color(0xFFB45309) : accent,
+                                      false,
+                                    ),
+                                  ),
+                                ),
+                              ),
+                              const SizedBox(height: 2),
+                              Opacity(
+                                opacity: math.max(0.5, 1 - dist * 0.22),
+                                child: Text(
+                                  name,
+                                  maxLines: 1,
+                                  overflow: TextOverflow.ellipsis,
+                                  textAlign: TextAlign.center,
+                                  style: TextStyle(
+                                    fontSize: isSelected ? 12 : 10.5,
+                                    fontWeight: isSelected ? FontWeight.w900 : FontWeight.w800,
+                                    color: isSelected ? const Color(0xFFA92224) : const Color(0xFF334155),
+                                    shadows: const [
+                                      Shadow(
+                                        color: Color(0xF2FFFFFF),
+                                        blurRadius: 6,
+                                        offset: Offset(0, 1),
+                                      ),
+                                      Shadow(color: Color(0xE6FFFFFF), blurRadius: 2),
+                                    ],
+                                  ),
+                                ),
+                              ),
+                            ],
                           ),
                         ),
                       ),
-                    ],
+                    );
+                  },
+                );
+              },
+            ),
+          ),
+          // Filters: icon only, fixed at the right side outside the beads.
+          Positioned(
+            right: 4,
+            top: 4,
+            child: Material(
+              color: _hasScopedFilter ? const Color(0xFF86191B) : Colors.white,
+              shape: CircleBorder(
+                side: BorderSide(
+                  color: _hasScopedFilter ? const Color(0xFF86191B) : const Color(0xE6E2E8F0),
+                ),
+              ),
+              elevation: 6,
+              shadowColor: Colors.black.withOpacity(0.22),
+              child: InkWell(
+                customBorder: const CircleBorder(),
+                onTap: _openFilterModal,
+                child: SizedBox(
+                  width: 36,
+                  height: 36,
+                  child: Icon(
+                    Icons.tune_rounded,
+                    size: 15,
+                    color: _hasScopedFilter ? const Color(0xFFF5A623) : const Color(0xFF1E293B),
                   ),
                 ),
               ),
-            );
-          }),
+            ),
+          ),
         ],
-        ),
       ),
     );
   }
@@ -1877,9 +2001,8 @@ class _HomeScreenState extends State<HomeScreen> with WidgetsBindingObserver {
         subParentId = selectedId;
         subNodes = selectedKids;
         final parentOfSelected = (byId[selectedId]?['parent_id'] ?? '').toString().trim();
-        subBackParentId = (parentOfSelected.isNotEmpty && byId.containsKey(parentOfSelected))
-            ? parentOfSelected
-            : activeLevel1Id;
+        subBackParentId =
+            (parentOfSelected.isNotEmpty && byId.containsKey(parentOfSelected)) ? parentOfSelected : activeLevel1Id;
         subBackLabel = (byId[subBackParentId]?['name_ar'] ?? 'رجوع').toString().trim();
       } else if (pathList.length >= 2) {
         final parentOfSelected = pathList[pathList.length - 2];
@@ -1887,9 +2010,7 @@ class _HomeScreenState extends State<HomeScreen> with WidgetsBindingObserver {
         subNodes = childrenByParent[parentOfSelected] ?? const <Map<String, dynamic>>[];
         if (parentOfSelected != activeLevel1Id) {
           final grandParent = (byId[parentOfSelected]?['parent_id'] ?? '').toString().trim();
-          subBackParentId = (grandParent.isNotEmpty && byId.containsKey(grandParent))
-              ? grandParent
-              : activeLevel1Id;
+          subBackParentId = (grandParent.isNotEmpty && byId.containsKey(grandParent)) ? grandParent : activeLevel1Id;
           subBackLabel = (byId[subBackParentId]?['name_ar'] ?? 'رجوع').toString().trim();
         }
       } else {
@@ -2174,23 +2295,23 @@ class _HomeScreenState extends State<HomeScreen> with WidgetsBindingObserver {
     );
   }
 
-  Widget _buildCategoriesBlock({
-    required ScrollController controller,
-    required bool sticky,
-    required _LinkedHierarchyData hierarchy,
-  }) {
+  // Subcategory rows are NOT pinned with the sibha: only they and the
+  // products move under it while scrolling. No divider line above them.
+  Widget _buildSubcategoryRows({required _LinkedHierarchyData hierarchy}) {
+    if (!hierarchy.hasLevel1 && !hierarchy.hasSubs) {
+      return const SizedBox.shrink();
+    }
     return Column(
       mainAxisSize: MainAxisSize.min,
       crossAxisAlignment: CrossAxisAlignment.stretch,
       children: [
-        _buildCategoriesStrip68(controller: controller, sticky: sticky),
         if (hierarchy.hasLevel1) ...[
-          const SizedBox(height: 6),
-          _buildCompactLinkedCategoriesStrip(hierarchy: hierarchy, sticky: sticky),
+          const SizedBox(height: 4),
+          _buildCompactLinkedCategoriesStrip(hierarchy: hierarchy, sticky: false),
         ],
         if (hierarchy.hasSubs) ...[
-          const SizedBox(height: 5),
-          _buildCompactSubcategoriesStrip(hierarchy: hierarchy, sticky: sticky),
+          const SizedBox(height: 4),
+          _buildCompactSubcategoriesStrip(hierarchy: hierarchy, sticky: false),
         ],
       ],
     );
@@ -2203,18 +2324,14 @@ class _HomeScreenState extends State<HomeScreen> with WidgetsBindingObserver {
     final bottomSafe = media.padding.bottom;
     final screenWidth = media.size.width;
 
-    final zones = ((widget.bootstrap['zones'] as List?) ?? [])
-        .whereType<Map>()
-        .map((e) => Map<String, dynamic>.from(e))
-        .toList();
+    final zones =
+        ((widget.bootstrap['zones'] as List?) ?? []).whereType<Map>().map((e) => Map<String, dynamic>.from(e)).toList();
     final pendingRatings = ((widget.bootstrap['pending_ratings'] as List?) ?? [])
         .whereType<Map>()
         .map((e) => Map<String, dynamic>.from(e))
         .toList();
     final linkedHierarchy = _resolveLinkedHierarchy();
-    final categoriesBlockHeight = 36.0 +
-        (linkedHierarchy.hasLevel1 ? 37.0 : 0.0) +
-        (linkedHierarchy.hasSubs ? 32.0 : 0.0);
+    final isSectionsSelected = widget.selectedStripSectionId == 'sections';
 
     return Container(
       color: const Color(0xFFF7F7F8),
@@ -2233,310 +2350,254 @@ class _HomeScreenState extends State<HomeScreen> with WidgetsBindingObserver {
                 return false;
               },
               child: CustomScrollView(
-              controller: _scrollCtrl,
-              physics: const AlwaysScrollableScrollPhysics(),
-              slivers: [
-                // 1. Immersive Full-Bleed Auto-Fading Hero Banner with Floating Header & 82% Oval Search Bar
-                SliverToBoxAdapter(
-                  child: _buildImmersiveHeroHeader(context, zones),
-                ),
-
-                // 2. Pending Captain Ratings Banner (Preserved from Mobile App)
-                if (pendingRatings.isNotEmpty)
+                controller: _scrollCtrl,
+                physics: const AlwaysScrollableScrollPhysics(),
+                slivers: [
+                  // 1. Immersive Full-Bleed Auto-Fading Hero Banner with Floating Header & 82% Oval Search Bar
                   SliverToBoxAdapter(
-                    child: Padding(
-                      padding: const EdgeInsets.fromLTRB(16, 16, 16, 0),
-                      child: Container(
-                        padding: const EdgeInsets.all(13),
-                        decoration: BoxDecoration(
-                          color: const Color(0xFFFFFBEB),
-                          borderRadius: BorderRadius.circular(18),
-                          border: Border.all(color: const Color(0xFFF5A623)),
-                        ),
-                        child: Row(
-                          children: [
-                            const Icon(Icons.star_rounded, color: Color(0xFFD97706), size: 26),
-                            const SizedBox(width: 10),
-                            Expanded(
-                              child: Column(
-                                crossAxisAlignment: CrossAxisAlignment.start,
-                                children: [
-                                  const Text(
-                                    'قيّم الطيار بعد آخر طلب',
-                                    style: TextStyle(
-                                      fontSize: 13,
-                                      fontWeight: FontWeight.w900,
-                                      color: Color(0xFF86191B),
+                    child: _buildImmersiveHeroHeader(context, zones),
+                  ),
+
+                  // 2. Two-half strip directly below the banner, no gaps:
+                  // «الأقسام» first (the opening section), then افتحها / ...
+                  SliverToBoxAdapter(
+                    child: _buildTwoHalfStrip(),
+                  ),
+
+                  // 3. Pending Captain Ratings Banner (Preserved from Mobile App)
+                  if (pendingRatings.isNotEmpty)
+                    SliverToBoxAdapter(
+                      child: Padding(
+                        padding: const EdgeInsets.fromLTRB(16, 10, 16, 0),
+                        child: Container(
+                          padding: const EdgeInsets.all(13),
+                          decoration: BoxDecoration(
+                            color: const Color(0xFFFFFBEB),
+                            borderRadius: BorderRadius.circular(18),
+                            border: Border.all(color: const Color(0xFFF5A623)),
+                          ),
+                          child: Row(
+                            children: [
+                              const Icon(Icons.star_rounded, color: Color(0xFFD97706), size: 26),
+                              const SizedBox(width: 10),
+                              Expanded(
+                                child: Column(
+                                  crossAxisAlignment: CrossAxisAlignment.start,
+                                  children: [
+                                    const Text(
+                                      'قيّم الطيار بعد آخر طلب',
+                                      style: TextStyle(
+                                        fontSize: 13,
+                                        fontWeight: FontWeight.w900,
+                                        color: Color(0xFF86191B),
+                                      ),
                                     ),
-                                  ),
-                                  Text(
-                                    'الطيار ${pendingRatings.first['captain_name'] ?? ''} · ${pendingRatings.first['ref_number'] ?? ''}',
-                                    maxLines: 1,
-                                    overflow: TextOverflow.ellipsis,
-                                    style: const TextStyle(fontSize: 11.5, color: Color(0xFF78350F)),
-                                  ),
-                                ],
+                                    Text(
+                                      'الطيار ${pendingRatings.first['captain_name'] ?? ''} · ${pendingRatings.first['ref_number'] ?? ''}',
+                                      maxLines: 1,
+                                      overflow: TextOverflow.ellipsis,
+                                      style: const TextStyle(fontSize: 11.5, color: Color(0xFF78350F)),
+                                    ),
+                                  ],
+                                ),
                               ),
-                            ),
-                            ElevatedButton(
-                              style: ElevatedButton.styleFrom(
-                                backgroundColor: const Color(0xFFA92224),
-                                foregroundColor: Colors.white,
-                                padding: const EdgeInsets.symmetric(horizontal: 12, vertical: 6),
-                                minimumSize: Size.zero,
+                              ElevatedButton(
+                                style: ElevatedButton.styleFrom(
+                                  backgroundColor: const Color(0xFFA92224),
+                                  foregroundColor: Colors.white,
+                                  padding: const EdgeInsets.symmetric(horizontal: 12, vertical: 6),
+                                  minimumSize: Size.zero,
+                                ),
+                                onPressed: () => widget.onRateCaptain(pendingRatings.first),
+                                child: const Text('تقييم', style: TextStyle(fontSize: 12, fontWeight: FontWeight.w800)),
                               ),
-                              onPressed: () => widget.onRateCaptain(pendingRatings.first),
-                              child: const Text('تقييم', style: TextStyle(fontSize: 12, fontWeight: FontWeight.w800)),
-                            ),
-                          ],
+                            ],
+                          ),
                         ),
                       ),
                     ),
-                  ),
 
-                // 3. Services Horizontal Swipeable Cards Directly Below Hero
-                SliverToBoxAdapter(
-                  child: Padding(
-                    padding: const EdgeInsets.only(top: 12),
-                    child: _buildServicesStrip(),
-                  ),
-                ),
-
-                // 4. Categories Horizontal Scrollable Strip + Compact Linked & Sub-Category Strips (pins right under floating Search Bar on scroll)
-                SliverToBoxAdapter(
-                  child: Padding(
-                    padding: const EdgeInsets.only(top: 12),
-                    child: SizedBox(
-                      key: _categoriesSlotKey,
-                      height: categoriesBlockHeight,
-                      child: _isCategoriesPinned
-                          ? const SizedBox.shrink()
-                          : _buildCategoriesBlock(
-                              controller: _inlineCategoriesCtrl,
-                              sticky: false,
-                              hierarchy: linkedHierarchy,
-                            ),
-                    ),
-                  ),
-                ),
-
-                // 5. Active Scoped Filter Banner (if Category / Brand / Merchant active)
-                if (_hasScopedFilter)
-                  SliverToBoxAdapter(
-                    child: Padding(
-                      padding: const EdgeInsets.fromLTRB(16, 14, 16, 0),
-                      child: Container(
-                        padding: const EdgeInsets.symmetric(horizontal: 13, vertical: 10),
-                        decoration: BoxDecoration(
-                          color: const Color(0xFFFEF2F2),
-                          borderRadius: BorderRadius.circular(16),
-                          border: Border.all(color: const Color(0xFFFECACA)),
-                        ),
-                        child: Row(
-                          children: [
-                            const Icon(Icons.filter_alt_rounded, size: 18, color: Color(0xFFA92224)),
-                            const SizedBox(width: 7),
-                            Expanded(
-                              child: Text(
-                                _activeScopeLabel(),
-                                maxLines: 2,
-                                overflow: TextOverflow.ellipsis,
-                                style: const TextStyle(
-                                  fontSize: 12,
-                                  fontWeight: FontWeight.w800,
-                                  color: Color(0xFF86191B),
-                                ),
-                              ),
-                            ),
-                            InkWell(
-                              onTap: widget.onClearAllFilters,
-                              borderRadius: BorderRadius.circular(10),
-                              child: Container(
-                                padding: const EdgeInsets.symmetric(horizontal: 10, vertical: 5),
-                                decoration: BoxDecoration(
-                                  color: const Color(0xFFA92224),
-                                  borderRadius: BorderRadius.circular(10),
-                                ),
-                                child: const Text(
-                                  'إلغاء',
-                                  style: TextStyle(color: Colors.white, fontSize: 11, fontWeight: FontWeight.w900),
-                                ),
-                              ),
-                            ),
-                          ],
-                        ),
+                  // 4. «الأقسام» content: straight sibha pinned under the
+                  // search bar, subcategory rows and products scroll under it.
+                  // Any other section: its actual page opens inline under the
+                  // banner/strip (no summary panel, no open button), filling
+                  // the rest of the screen and scrolling inside itself.
+                  if (!isSectionsSelected && widget.inlineSection != null)
+                    SliverToBoxAdapter(
+                      child: SizedBox(
+                        height: (media.size.height - topPadding - 62 - 36).clamp(320.0, double.infinity).toDouble(),
+                        child: widget.inlineSection,
+                      ),
+                    )
+                  else ...[
+                    SliverToBoxAdapter(
+                      child: SizedBox(
+                        key: _categoriesSlotKey,
+                        height: _sibhaHeight,
+                        child: _isCategoriesPinned ? const SizedBox.shrink() : _buildCategoriesSibha(),
                       ),
                     ),
-                  ),
-
-                // 6. Compact spacing before Products Grid
-                const SliverToBoxAdapter(child: SizedBox(height: 10)),
-
-                // 7. Products 2-Column Grid with 16px Gap
-                if (_loading)
-                  const SliverToBoxAdapter(
-                    child: Padding(
-                      padding: EdgeInsets.symmetric(vertical: 54),
-                      child: Center(child: CircularProgressIndicator(color: Color(0xFFA92224))),
+                    SliverToBoxAdapter(
+                      child: _buildSubcategoryRows(hierarchy: linkedHierarchy),
                     ),
-                  )
-                else if (_error != null)
-                  SliverToBoxAdapter(
-                    child: Padding(
-                      padding: const EdgeInsets.all(24),
-                      child: Center(
+                    const SliverToBoxAdapter(child: SizedBox(height: 6)),
+                  ],
+
+                  // 5. Products 2-Column Grid (sections only; no active-filter
+                  // summary bar above it)
+                  if (!isSectionsSelected)
+                    const SliverToBoxAdapter(child: SizedBox.shrink())
+                  else if (_loading)
+                    const SliverToBoxAdapter(
+                      child: Padding(
+                        padding: EdgeInsets.symmetric(vertical: 54),
+                        child: Center(child: CircularProgressIndicator(color: Color(0xFFA92224))),
+                      ),
+                    )
+                  else if (_error != null)
+                    SliverToBoxAdapter(
+                      child: Padding(
+                        padding: const EdgeInsets.all(24),
+                        child: Center(
+                          child: Column(
+                            children: [
+                              const Icon(Icons.cloud_off_rounded, size: 42, color: Color(0xFFA92224)),
+                              const SizedBox(height: 8),
+                              Text(_error!, textAlign: TextAlign.center, style: const TextStyle(fontSize: 13)),
+                              const SizedBox(height: 12),
+                              ElevatedButton(
+                                style: ElevatedButton.styleFrom(
+                                  backgroundColor: const Color(0xFFA92224),
+                                  foregroundColor: Colors.white,
+                                ),
+                                onPressed: () => _fetchStorefront(reset: true),
+                                child: const Text('إعادة المحاولة'),
+                              ),
+                            ],
+                          ),
+                        ),
+                      ),
+                    )
+                  else if (_products.isEmpty)
+                    SliverToBoxAdapter(
+                      child: Padding(
+                        padding: const EdgeInsets.symmetric(horizontal: 24, vertical: 38),
                         child: Column(
                           children: [
-                            const Icon(Icons.cloud_off_rounded, size: 42, color: Color(0xFFA92224)),
-                            const SizedBox(height: 8),
-                            Text(_error!, textAlign: TextAlign.center, style: const TextStyle(fontSize: 13)),
-                            const SizedBox(height: 12),
+                            Container(
+                              width: 64,
+                              height: 64,
+                              decoration: BoxDecoration(
+                                color: const Color(0xFFFEF2F2),
+                                borderRadius: BorderRadius.circular(18),
+                              ),
+                              child: const Icon(Icons.inventory_2_outlined, size: 32, color: Color(0xFFA92224)),
+                            ),
+                            const SizedBox(height: 10),
+                            const Text(
+                              'لا توجد منتجات في هذا التصنيف حاليًا',
+                              style: TextStyle(fontSize: 14, fontWeight: FontWeight.w900, color: Color(0xFF0F172A)),
+                            ),
+                            const SizedBox(height: 10),
                             ElevatedButton(
                               style: ElevatedButton.styleFrom(
                                 backgroundColor: const Color(0xFFA92224),
                                 foregroundColor: Colors.white,
                               ),
-                              onPressed: () => _fetchStorefront(reset: true),
-                              child: const Text('إعادة المحاولة'),
+                              onPressed: widget.onClearAllFilters,
+                              child: const Text('عرض كل المنتجات'),
                             ),
                           ],
                         ),
                       ),
-                    ),
-                  )
-                else if (_products.isEmpty)
-                  SliverToBoxAdapter(
-                    child: Padding(
-                      padding: const EdgeInsets.symmetric(horizontal: 24, vertical: 38),
-                      child: Column(
-                        children: [
-                          Container(
-                            width: 64,
-                            height: 64,
-                            decoration: BoxDecoration(
-                              color: const Color(0xFFFEF2F2),
-                              borderRadius: BorderRadius.circular(18),
-                            ),
-                            child: const Icon(Icons.inventory_2_outlined, size: 32, color: Color(0xFFA92224)),
-                          ),
-                          const SizedBox(height: 10),
-                          const Text(
-                            'لا توجد منتجات في هذا التصنيف حاليًا',
-                            style: TextStyle(fontSize: 14, fontWeight: FontWeight.w900, color: Color(0xFF0F172A)),
-                          ),
-                          const SizedBox(height: 10),
-                          ElevatedButton(
-                            style: ElevatedButton.styleFrom(
-                              backgroundColor: const Color(0xFFA92224),
-                              foregroundColor: Colors.white,
-                            ),
-                            onPressed: widget.onClearAllFilters,
-                            child: const Text('عرض كل المنتجات'),
-                          ),
-                        ],
+                    )
+                  else
+                    SliverPadding(
+                      padding: const EdgeInsets.symmetric(horizontal: 16),
+                      sliver: SliverGrid(
+                        gridDelegate: const SliverGridDelegateWithFixedCrossAxisCount(
+                          crossAxisCount: 2,
+                          crossAxisSpacing: 16,
+                          mainAxisSpacing: 16,
+                          childAspectRatio: 0.57,
+                        ),
+                        delegate: SliverChildBuilderDelegate(
+                          (ctx, idx) {
+                            final prod = _products[idx];
+                            final pid = (prod['id'] ?? '').toString();
+                            return StorefrontProductCardWidget(
+                              product: prod,
+                              cartQty: getCartProductTotalQty(widget.cart, pid),
+                              onTapDetails: () => _openProductPager(idx),
+                              onAdd: () => widget.onAddProduct(prod, 1),
+                              onDecrement: () => widget.onAddProduct(prod, -1),
+                            );
+                          },
+                          childCount: _products.length,
+                        ),
                       ),
                     ),
-                  )
-                else
-                  SliverPadding(
-                    padding: const EdgeInsets.symmetric(horizontal: 16),
-                    sliver: SliverGrid(
-                      gridDelegate: const SliverGridDelegateWithFixedCrossAxisCount(
-                        crossAxisCount: 2,
-                        crossAxisSpacing: 16,
-                        mainAxisSpacing: 16,
-                        childAspectRatio: 0.57,
-                      ),
-                      delegate: SliverChildBuilderDelegate(
-                        (ctx, idx) {
-                          final prod = _products[idx];
-                          final pid = (prod['id'] ?? '').toString();
-                          return StorefrontProductCardWidget(
-                            product: prod,
-                            cartQty: getCartProductTotalQty(widget.cart, pid),
-                            onTapDetails: () => _openProductPager(idx),
-                            onAdd: () => widget.onAddProduct(prod, 1),
-                            onDecrement: () => widget.onAddProduct(prod, -1),
-                          );
-                        },
-                        childCount: _products.length,
-                      ),
-                    ),
-                  ),
 
-                // 8. Load More + Generous Scroll Space so products scroll cleanly behind Floating Bottom Dock
-                SliverToBoxAdapter(
-                  child: Padding(
-                    padding: EdgeInsets.fromLTRB(
-                      16,
-                      20,
-                      16,
-                      bottomSafe + 124,
-                    ),
-                    child: _loadingMore
-                        ? const Center(
-                            child: Padding(
-                              padding: EdgeInsets.all(10),
-                              child: CircularProgressIndicator(strokeWidth: 2.5, color: Color(0xFFA92224)),
-                            ),
-                          )
-                        : _hasMore
-                            ? Center(
-                                child: OutlinedButton.icon(
-                                  style: OutlinedButton.styleFrom(
-                                    foregroundColor: const Color(0xFFA92224),
-                                    side: const BorderSide(color: Color(0xFFA92224)),
-                                    padding: const EdgeInsets.symmetric(horizontal: 24, vertical: 11),
-                                    shape: RoundedRectangleBorder(borderRadius: BorderRadius.circular(16)),
-                                  ),
-                                  onPressed: () => _fetchStorefront(reset: false),
-                                  icon: const Icon(Icons.expand_more_rounded),
-                                  label: const Text('عرض المزيد من المنتجات', style: TextStyle(fontWeight: FontWeight.w800)),
+                  // 6. Load More + Generous Scroll Space so products scroll cleanly behind Floating Bottom Dock
+                  if (isSectionsSelected)
+                    SliverToBoxAdapter(
+                      child: Padding(
+                        padding: EdgeInsets.fromLTRB(
+                          16,
+                          20,
+                          16,
+                          bottomSafe + 124,
+                        ),
+                        child: _loadingMore
+                            ? const Center(
+                                child: Padding(
+                                  padding: EdgeInsets.all(10),
+                                  child: CircularProgressIndicator(strokeWidth: 2.5, color: Color(0xFFA92224)),
                                 ),
                               )
-                            : const SizedBox.shrink(),
-                  ),
-                ),
-              ],
-            ),
+                            : _hasMore
+                                ? Center(
+                                    child: OutlinedButton.icon(
+                                      style: OutlinedButton.styleFrom(
+                                        foregroundColor: const Color(0xFFA92224),
+                                        side: const BorderSide(color: Color(0xFFA92224)),
+                                        padding: const EdgeInsets.symmetric(horizontal: 24, vertical: 11),
+                                        shape: RoundedRectangleBorder(borderRadius: BorderRadius.circular(16)),
+                                      ),
+                                      onPressed: () => _fetchStorefront(reset: false),
+                                      icon: const Icon(Icons.expand_more_rounded),
+                                      label: const Text('عرض المزيد من المنتجات',
+                                          style: TextStyle(fontWeight: FontWeight.w800)),
+                                    ),
+                                  )
+                                : const SizedBox.shrink(),
+                      ),
+                    ),
+                ],
+              ),
             ),
           ),
 
-          // Pinned Floating Categories Strip (locks smoothly right below the Floating Oval Search Bar on scroll)
-          if (_isCategoriesPinned)
+          // The sibha itself is the pinned part: it stays fixed under the
+          // search bar while subcategory rows and products scroll underneath
+          // it. No white rectangle behind it; beads float with their own
+          // shadows.
+          if (_isCategoriesPinned && isSectionsSelected)
             Positioned(
-              top: topPadding + 56.0,
+              top: topPadding + 62.0,
               left: 0,
               right: 0,
-              child: Padding(
-                padding: const EdgeInsets.symmetric(horizontal: 8),
-                child: ClipRRect(
-                  borderRadius: BorderRadius.circular(20),
-                  child: BackdropFilter(
-                    filter: ImageFilter.blur(sigmaX: 14, sigmaY: 14),
-                    child: Container(
-                      padding: const EdgeInsets.symmetric(vertical: 6),
-                      decoration: BoxDecoration(
-                        color: Colors.white.withOpacity(0.92),
-                        borderRadius: BorderRadius.circular(20),
-                        border: Border.all(
-                          color: const Color(0xFFE2E8F0).withOpacity(0.95),
-                          width: 1.1,
-                        ),
-                        boxShadow: [
-                          BoxShadow(
-                            color: Colors.black.withOpacity(0.14),
-                            blurRadius: 18,
-                            offset: const Offset(0, 7),
-                          ),
-                        ],
-                      ),
-                      child: _buildCategoriesBlock(
-                        controller: _pinnedCategoriesCtrl,
-                        sticky: true,
-                        hierarchy: linkedHierarchy,
-                      ),
-                    ),
+              child: IgnorePointer(
+                ignoring: !_sibhaVisible,
+                child: AnimatedSlide(
+                  key: const ValueKey('pinned-sibha'),
+                  offset: _sibhaVisible ? Offset.zero : const Offset(0, -1.25),
+                  duration: const Duration(milliseconds: 220),
+                  curve: Curves.easeOut,
+                  child: AnimatedOpacity(
+                    opacity: _sibhaVisible ? 1 : 0,
+                    duration: const Duration(milliseconds: 220),
+                    child: _buildCategoriesSibha(),
                   ),
                 ),
               ),
@@ -2605,4 +2666,16 @@ class _LinkedHierarchyData {
 
   bool get hasLevel1 => level1Nodes.isNotEmpty;
   bool get hasSubs => subNodes.isNotEmpty;
+}
+
+// Clips the white label copy to the coloured (left) half of the two-half
+// strip, so the words visibly pass under the colour while dragging.
+class _LeftHalfClipper extends CustomClipper<Rect> {
+  const _LeftHalfClipper();
+
+  @override
+  Rect getClip(Size size) => Rect.fromLTWH(0, 0, size.width / 2, size.height);
+
+  @override
+  bool shouldReclip(covariant CustomClipper<Rect> oldClipper) => false;
 }
