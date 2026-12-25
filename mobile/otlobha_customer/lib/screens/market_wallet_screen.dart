@@ -245,6 +245,19 @@ class _MarketWalletScreenState extends State<MarketWalletScreen> {
     }
   }
 
+  Future<void> _openDetail(Map<String, dynamic> m) async {
+    await Navigator.of(context).push(MaterialPageRoute(
+      builder: (_) => _ListingDetailScreen(
+        listing: m,
+        onLike: () => _toggleLike(m),
+        onChat: () => _openChat(m),
+        onShare: () => _share(m),
+        onReport: () => _report(m),
+      ),
+    ));
+    if (mounted) setState(() {});
+  }
+
   Future<void> _openPostForm([Map<String, dynamic>? editing]) async {
     final done = await Navigator.of(context).push<bool>(MaterialPageRoute(
       builder: (_) => _MarketPostFormScreen(
@@ -362,6 +375,7 @@ class _MarketWalletScreenState extends State<MarketWalletScreen> {
                   onChat: () => _openChat(m),
                   onShare: () => _share(m),
                   onReport: () => _report(m),
+                  onOpen: () => _openDetail(m),
                 ),
           ],
         ),
@@ -477,12 +491,14 @@ class _ListingCard extends StatelessWidget {
   final VoidCallback onChat;
   final VoidCallback onShare;
   final VoidCallback onReport;
+  final VoidCallback onOpen;
   const _ListingCard({
     required this.listing,
     required this.onLike,
     required this.onChat,
     required this.onShare,
     required this.onReport,
+    required this.onOpen,
   });
 
   @override
@@ -500,12 +516,7 @@ class _ListingCard extends StatelessWidget {
       child: Column(crossAxisAlignment: CrossAxisAlignment.start, children: [
         Stack(children: [
           InkWell(
-            onTap: images.isEmpty
-                ? null
-                : () => Navigator.of(context).push(MaterialPageRoute(
-                      fullscreenDialog: true,
-                      builder: (_) => _ImageViewerScreen(images: images, title: (m['title'] ?? '').toString()),
-                    )),
+            onTap: onOpen,
             child: images.isEmpty ? _imagePlaceholder(210) : _marketImage(images.first, height: 210),
           ),
           PositionedDirectional(
@@ -533,8 +544,11 @@ class _ListingCard extends StatelessWidget {
           child: Row(crossAxisAlignment: CrossAxisAlignment.start, children: [
             Expanded(
               child: Column(crossAxisAlignment: CrossAxisAlignment.start, children: [
-                Text((m['title'] ?? '').toString(),
-                    style: const TextStyle(fontSize: 16, fontWeight: FontWeight.w900, color: Color(0xFF1F2937))),
+                InkWell(
+                  onTap: onOpen,
+                  child: Text((m['title'] ?? '').toString(),
+                      style: const TextStyle(fontSize: 16, fontWeight: FontWeight.w900, color: Color(0xFF1F2937))),
+                ),
                 const SizedBox(height: 4),
                 Row(children: [
                   const Icon(Icons.place_outlined, size: 14, color: Color(0xFF9CA3AF)),
@@ -1211,6 +1225,38 @@ class _MyListingsScreenState extends State<_MyListingsScreen> {
     );
   }
 
+  Future<void> _openDetail(Map<String, dynamic> m) async {
+    await Navigator.of(context).push(MaterialPageRoute(
+      builder: (_) => _ListingDetailScreen(
+        listing: m,
+        onLike: () async {
+          final id = (m['id'] ?? '').toString();
+          if (id.isEmpty) return;
+          try {
+            final res = await widget.api.toggleMarketLike(id);
+            m['liked_by_me'] = res['liked'] == true;
+            m['likes_count'] = (res['likes_count'] as num?)?.toInt() ?? m['likes_count'];
+          } catch (e) {
+            if (mounted) _snack(context, e.toString());
+          }
+        },
+        onChat: () async => _snack(context, 'ده إعلانك أنت — محادثات المشترين هتلاقيها في «محادثاتي»'),
+        onShare: () async {
+          final text = '${m['title']} — ${_priceText(m['price'])} ج.م\n'
+              '${m['zone_name'] ?? ''} · ${_conditionLabel(m['condition'])}\n'
+              'شوفه على سوق اطلبها، والتواصل بالمحادثة جوه التطبيق.';
+          try {
+            await SharePlus.instance.share(ShareParams(text: text, subject: 'سوق اطلبها'));
+          } catch (_) {
+            if (mounted) _snack(context, 'تعذر فتح المشاركة على هذا الجهاز');
+          }
+        },
+        onReport: () async => _snack(context, 'ده إعلانك أنت، تقدر تعدّله أو تحذفه من «إعلاناتي»'),
+      ),
+    ));
+    if (mounted) setState(() {});
+  }
+
   Widget _myCard(Map<String, dynamic> m) {
     final images = _listingImages(m);
     final (statusText, statusColor) = _statusOf(m);
@@ -1225,12 +1271,7 @@ class _MyListingsScreenState extends State<_MyListingsScreen> {
       child: Column(crossAxisAlignment: CrossAxisAlignment.start, children: [
         Stack(children: [
           InkWell(
-            onTap: images.isEmpty
-                ? null
-                : () => Navigator.of(context).push(MaterialPageRoute(
-                      fullscreenDialog: true,
-                      builder: (_) => _ImageViewerScreen(images: images, title: (m['title'] ?? '').toString()),
-                    )),
+            onTap: () => _openDetail(m),
             child: images.isEmpty ? _imagePlaceholder(190) : _marketImage(images.first, height: 190),
           ),
           PositionedDirectional(
@@ -1819,19 +1860,412 @@ class _Composer extends StatelessWidget {
   }
 }
 
+/// صفحة المنتج لوحده — زي الصورة المعتمدة بالظبط:
+/// صورة كبيرة بعدّاد وأسهم ونقط ومصغرات، تتقلب وتتكبر بصابعين،
+/// عنوان وسعر وحالة ومكان ووصف، وشريط تحت: محادثة + مشاركة + لايك.
+/// مفيش رقم ولا اتصال ولا واتساب.
+class _ListingDetailScreen extends StatefulWidget {
+  final Map<String, dynamic> listing;
+  final Future<void> Function() onLike;
+  final Future<void> Function() onChat;
+  final Future<void> Function() onShare;
+  final Future<void> Function() onReport;
+  const _ListingDetailScreen({
+    required this.listing,
+    required this.onLike,
+    required this.onChat,
+    required this.onShare,
+    required this.onReport,
+  });
+
+  @override
+  State<_ListingDetailScreen> createState() => _ListingDetailScreenState();
+}
+
+class _ListingDetailScreenState extends State<_ListingDetailScreen> {
+  final _pageCtrl = PageController();
+  int _index = 0;
+
+  @override
+  void dispose() {
+    _pageCtrl.dispose();
+    super.dispose();
+  }
+
+  void _go(int dir, int count) {
+    if (count == 0) return;
+    final next = (_index + dir) % count;
+    _pageCtrl.animateToPage(next < 0 ? next + count : next,
+        duration: const Duration(milliseconds: 300), curve: Curves.easeOut);
+  }
+
+  Widget _roundBtn(IconData icon, VoidCallback onTap, {String? tooltip}) => Material(
+        color: Colors.black.withValues(alpha: 0.55),
+        shape: const CircleBorder(),
+        child: IconButton(
+          tooltip: tooltip,
+          onPressed: onTap,
+          icon: Icon(icon, color: Colors.white, size: 24),
+        ),
+      );
+
+  Widget _chip(IconData icon, String text, Color bg, Color fg) => Container(
+        padding: const EdgeInsets.symmetric(horizontal: 12, vertical: 8),
+        decoration: BoxDecoration(color: bg, borderRadius: BorderRadius.circular(12)),
+        child: Row(mainAxisSize: MainAxisSize.min, children: [
+          Icon(icon, size: 16, color: fg),
+          const SizedBox(width: 6),
+          Text(text, style: TextStyle(fontSize: 12, fontWeight: FontWeight.w800, color: fg)),
+        ]),
+      );
+
+  Widget _spec(IconData icon, String label, String value) => Container(
+        padding: const EdgeInsets.symmetric(horizontal: 14, vertical: 12),
+        decoration: BoxDecoration(color: const Color(0xFFF3F4F6), borderRadius: BorderRadius.circular(16)),
+        child: Column(crossAxisAlignment: CrossAxisAlignment.start, children: [
+          Row(children: [
+            Icon(icon, size: 16, color: const Color(0xFF6B7280)),
+            const SizedBox(width: 6),
+            Text(label,
+                style: const TextStyle(fontSize: 12, fontWeight: FontWeight.w800, color: Color(0xFF6B7280))),
+          ]),
+          const SizedBox(height: 6),
+          Text(value,
+              maxLines: 1,
+              overflow: TextOverflow.ellipsis,
+              style: const TextStyle(fontSize: 14, fontWeight: FontWeight.w700, color: Color(0xFF1F2937))),
+        ]),
+      );
+
+  @override
+  Widget build(BuildContext context) {
+    final m = widget.listing;
+    final images = _listingImages(m);
+    final liked = m['liked_by_me'] == true;
+    final likes = (m['likes_count'] as num?)?.toInt() ?? 0;
+    final negotiable = m['is_negotiable'] == true || m['is_negotiable'] == 1;
+    final description = (m['description'] ?? '').toString().trim();
+    final imageHeight = MediaQuery.of(context).size.height * 0.52;
+    return Scaffold(
+      backgroundColor: const Color(0xFFFFFBF7),
+      body: ListView(
+        padding: EdgeInsets.zero,
+        children: [
+          // الصورة الكبيرة
+          SizedBox(
+            height: imageHeight.clamp(320, 560),
+            child: Stack(children: [
+              if (images.isEmpty)
+                _imagePlaceholder(imageHeight.clamp(320, 560))
+              else
+                PageView.builder(
+                  controller: _pageCtrl,
+                  itemCount: images.length,
+                  onPageChanged: (i) => setState(() => _index = i),
+                  itemBuilder: (_, i) => GestureDetector(
+                    onTap: () => Navigator.of(context).push(MaterialPageRoute(
+                      fullscreenDialog: true,
+                      builder: (_) => _ImageViewerScreen(
+                          images: images, title: (m['title'] ?? '').toString(), initialIndex: i),
+                    )),
+                    child: InteractiveViewer(
+                      minScale: 1,
+                      maxScale: 5,
+                      child: _marketImage(images[i], height: imageHeight.clamp(320, 560)),
+                    ),
+                  ),
+                ),
+              SafeArea(
+                child: Padding(
+                  padding: const EdgeInsets.fromLTRB(16, 12, 16, 0),
+                  child: Row(children: [
+                    _roundBtn(Icons.close_rounded, () => Navigator.pop(context), tooltip: 'رجوع للسوق'),
+                    const Spacer(),
+                    if (images.isNotEmpty)
+                      Container(
+                        padding: const EdgeInsets.symmetric(horizontal: 16, vertical: 7),
+                        decoration: BoxDecoration(
+                            color: Colors.black.withValues(alpha: 0.6), borderRadius: BorderRadius.circular(999)),
+                        child: Text('${_index + 1} من ${images.length}',
+                            style: const TextStyle(color: Colors.white, fontWeight: FontWeight.w800)),
+                      ),
+                    const Spacer(),
+                    _roundBtn(Icons.share_outlined, () => widget.onShare(), tooltip: 'مشاركة'),
+                  ]),
+                ),
+              ),
+              PositionedDirectional(
+                top: MediaQuery.of(context).padding.top + 72,
+                end: 16,
+                child: Container(
+                  padding: const EdgeInsets.symmetric(horizontal: 12, vertical: 7),
+                  decoration: BoxDecoration(
+                      color: Colors.white.withValues(alpha: 0.95), borderRadius: BorderRadius.circular(999)),
+                  child: Row(mainAxisSize: MainAxisSize.min, children: [
+                    Container(
+                        width: 8,
+                        height: 8,
+                        decoration: const BoxDecoration(color: Color(0xFF10B981), shape: BoxShape.circle)),
+                    const SizedBox(width: 6),
+                    Text(_conditionLabel(m['condition']),
+                        style: const TextStyle(
+                            fontSize: 12, fontWeight: FontWeight.w800, color: Color(0xFF0D9488))),
+                  ]),
+                ),
+              ),
+              if (images.length > 1) ...[
+                PositionedDirectional(
+                  start: 12,
+                  top: 0,
+                  bottom: 0,
+                  child: Center(child: _roundBtn(Icons.chevron_right_rounded, () => _go(-1, images.length))),
+                ),
+                PositionedDirectional(
+                  end: 12,
+                  top: 0,
+                  bottom: 0,
+                  child: Center(child: _roundBtn(Icons.chevron_left_rounded, () => _go(1, images.length))),
+                ),
+                Positioned(
+                  bottom: 16,
+                  left: 0,
+                  right: 0,
+                  child: Row(mainAxisAlignment: MainAxisAlignment.center, children: [
+                    for (var i = 0; i < images.length; i++)
+                      AnimatedContainer(
+                        duration: const Duration(milliseconds: 200),
+                        margin: const EdgeInsets.symmetric(horizontal: 3),
+                        width: i == _index ? 28 : 8,
+                        height: 8,
+                        decoration: BoxDecoration(
+                            color: i == _index ? Colors.white : Colors.white.withValues(alpha: 0.6),
+                            borderRadius: BorderRadius.circular(999)),
+                      ),
+                  ]),
+                ),
+              ],
+              PositionedDirectional(
+                bottom: 14,
+                end: 16,
+                child: Container(
+                  padding: const EdgeInsets.symmetric(horizontal: 12, vertical: 6),
+                  decoration: BoxDecoration(
+                      color: Colors.black.withValues(alpha: 0.55), borderRadius: BorderRadius.circular(999)),
+                  child: const Text('اسحب أو كبّر بصوابعك',
+                      style: TextStyle(color: Colors.white, fontSize: 11, fontWeight: FontWeight.w700)),
+                ),
+              ),
+            ]),
+          ),
+          // المصغرات
+          if (images.length > 1)
+            SizedBox(
+              height: 92,
+              child: ListView.separated(
+                scrollDirection: Axis.horizontal,
+                padding: const EdgeInsets.fromLTRB(16, 12, 16, 0),
+                itemCount: images.length,
+                separatorBuilder: (_, __) => const SizedBox(width: 10),
+                itemBuilder: (_, i) => InkWell(
+                  onTap: () => _pageCtrl.animateToPage(i,
+                      duration: const Duration(milliseconds: 300), curve: Curves.easeOut),
+                  child: Container(
+                    width: 80,
+                    decoration: BoxDecoration(
+                      borderRadius: BorderRadius.circular(16),
+                      border: Border.all(color: i == _index ? _kOrange : Colors.transparent, width: 3),
+                    ),
+                    child: ClipRRect(
+                      borderRadius: BorderRadius.circular(13),
+                      child: _marketImage(images[i], height: 80),
+                    ),
+                  ),
+                ),
+              ),
+            ),
+          // العنوان والسعر
+          Padding(
+            padding: const EdgeInsets.fromLTRB(20, 16, 20, 24),
+            child: Column(crossAxisAlignment: CrossAxisAlignment.start, children: [
+              Row(crossAxisAlignment: CrossAxisAlignment.start, children: [
+                Expanded(
+                  child: Text((m['title'] ?? '').toString(),
+                      style: const TextStyle(
+                          fontSize: 22, height: 1.3, fontWeight: FontWeight.w900, color: Color(0xFF1F2937))),
+                ),
+                const SizedBox(width: 10),
+                Material(
+                  color: Colors.white,
+                  shape: RoundedRectangleBorder(
+                      borderRadius: BorderRadius.circular(999),
+                      side: const BorderSide(color: Color(0xFFF1E4D8))),
+                  child: IconButton(
+                    tooltip: 'لايك',
+                    onPressed: () async {
+                      await widget.onLike();
+                      if (mounted) setState(() {});
+                    },
+                    icon: Icon(liked ? Icons.favorite_rounded : Icons.favorite_border_rounded,
+                        color: liked ? _kRed : const Color(0xFF6B7280)),
+                  ),
+                ),
+              ]),
+              const SizedBox(height: 8),
+              Row(crossAxisAlignment: CrossAxisAlignment.end, children: [
+                Column(crossAxisAlignment: CrossAxisAlignment.start, children: [
+                  Text('${_priceText(m['price'])} ج.م',
+                      style: const TextStyle(
+                          fontSize: 28, height: 1, fontWeight: FontWeight.w900, color: Color(0xFFEA580C))),
+                  const SizedBox(height: 6),
+                  Text(negotiable ? 'قابل للتفاوض' : 'نهائي',
+                      style: TextStyle(
+                          fontSize: 12,
+                          fontWeight: FontWeight.w800,
+                          color: negotiable ? const Color(0xFF0D9488) : const Color(0xFF6B7280))),
+                ]),
+                const Spacer(),
+                Container(
+                  padding: const EdgeInsets.symmetric(horizontal: 12, vertical: 7),
+                  decoration: BoxDecoration(color: const Color(0xFFF3F4F6), borderRadius: BorderRadius.circular(999)),
+                  child: Row(mainAxisSize: MainAxisSize.min, children: [
+                    const Icon(Icons.schedule_rounded, size: 15, color: Color(0xFF6B7280)),
+                    const SizedBox(width: 5),
+                    Text(_relativeTime(m['approved_at'] ?? m['created_at']),
+                        style: const TextStyle(
+                            fontSize: 12, fontWeight: FontWeight.w700, color: Color(0xFF6B7280))),
+                  ]),
+                ),
+              ]),
+              const SizedBox(height: 16),
+              Wrap(spacing: 8, runSpacing: 8, children: [
+                _chip(Icons.verified_rounded, _conditionLabel(m['condition']), const Color(0xFFECFDF5),
+                    const Color(0xFF0D9488)),
+                _chip(Icons.place_outlined, (m['zone_name'] ?? 'المنزلة').toString(), const Color(0xFFFFF7ED),
+                    const Color(0xFFC2410C)),
+                _chip(Icons.grid_view_rounded, (m['category_ar'] ?? 'أخرى').toString(), const Color(0xFFF3F4F6),
+                    const Color(0xFF374151)),
+              ]),
+              const Divider(height: 36, color: Color(0xFFF1E4D8)),
+              Row(children: [
+                const Expanded(
+                  child: Text('وصف الإعلان',
+                      style: TextStyle(fontSize: 18, fontWeight: FontWeight.w900, color: Color(0xFF1F2937))),
+                ),
+                TextButton.icon(
+                  onPressed: () => widget.onReport(),
+                  style: TextButton.styleFrom(foregroundColor: const Color(0xFF9CA3AF)),
+                  icon: const Icon(Icons.flag_outlined, size: 17),
+                  label: const Text('بلاغ', style: TextStyle(fontSize: 12, fontWeight: FontWeight.w700)),
+                ),
+              ]),
+              const SizedBox(height: 6),
+              Text(description.isEmpty ? 'البائع ما كتبش وصف للإعلان ده.' : description,
+                  style: const TextStyle(fontSize: 15, height: 1.9, color: Color(0xFF374151))),
+              const SizedBox(height: 20),
+              GridView.count(
+                crossAxisCount: 2,
+                shrinkWrap: true,
+                physics: const NeverScrollableScrollPhysics(),
+                mainAxisSpacing: 10,
+                crossAxisSpacing: 10,
+                childAspectRatio: 2.1,
+                children: [
+                  _spec(Icons.person_outline_rounded, 'البائع', (m['seller_name'] ?? 'مستخدم اطلبها').toString()),
+                  _spec(Icons.grid_view_rounded, 'القسم', (m['category_ar'] ?? 'أخرى').toString()),
+                  _spec(Icons.verified_rounded, 'الحالة', _conditionLabel(m['condition'])),
+                  _spec(Icons.place_outlined, 'المكان', (m['zone_name'] ?? 'المنزلة').toString()),
+                ],
+              ),
+            ]),
+          ),
+        ],
+      ),
+      // شريط تحت: محادثة + مشاركة + لايك
+      bottomNavigationBar: Container(
+        decoration: const BoxDecoration(
+            color: Colors.white, border: Border(top: BorderSide(color: Color(0xFFF1E4D8)))),
+        child: SafeArea(
+          child: Padding(
+            padding: const EdgeInsets.fromLTRB(16, 12, 16, 12),
+            child: Row(children: [
+              Expanded(
+                child: DecoratedBox(
+                  decoration: BoxDecoration(
+                    gradient: _kGradient,
+                    borderRadius: BorderRadius.circular(16),
+                    boxShadow: [
+                      BoxShadow(color: _kOrange.withValues(alpha: 0.3), blurRadius: 14, offset: const Offset(0, 5))
+                    ],
+                  ),
+                  child: ElevatedButton.icon(
+                    onPressed: () => widget.onChat(),
+                    style: ElevatedButton.styleFrom(
+                      backgroundColor: Colors.transparent,
+                      shadowColor: Colors.transparent,
+                      foregroundColor: Colors.white,
+                      minimumSize: const Size.fromHeight(58),
+                      shape: RoundedRectangleBorder(borderRadius: BorderRadius.circular(16)),
+                    ),
+                    icon: const Icon(Icons.chat_bubble_rounded, size: 24),
+                    label: const Text('محادثة', style: TextStyle(fontSize: 18, fontWeight: FontWeight.w900)),
+                  ),
+                ),
+              ),
+              const SizedBox(width: 10),
+              OutlinedButton(
+                onPressed: () => widget.onShare(),
+                style: OutlinedButton.styleFrom(
+                  foregroundColor: const Color(0xFF9F1239),
+                  side: const BorderSide(color: Color(0xFFFED7AA)),
+                  minimumSize: const Size(76, 58),
+                  shape: RoundedRectangleBorder(borderRadius: BorderRadius.circular(16)),
+                ),
+                child: const Column(mainAxisSize: MainAxisSize.min, children: [
+                  Icon(Icons.share_outlined, size: 21),
+                  SizedBox(height: 2),
+                  Text('مشاركة', style: TextStyle(fontSize: 11, fontWeight: FontWeight.w800)),
+                ]),
+              ),
+              const SizedBox(width: 10),
+              OutlinedButton(
+                onPressed: () async {
+                  await widget.onLike();
+                  if (mounted) setState(() {});
+                },
+                style: OutlinedButton.styleFrom(
+                  foregroundColor: liked ? _kRed : const Color(0xFF4B5563),
+                  side: BorderSide(color: liked ? const Color(0xFFFECDD3) : const Color(0xFFFED7AA)),
+                  minimumSize: const Size(76, 58),
+                  shape: RoundedRectangleBorder(borderRadius: BorderRadius.circular(16)),
+                ),
+                child: Column(mainAxisSize: MainAxisSize.min, children: [
+                  Icon(liked ? Icons.favorite_rounded : Icons.favorite_border_rounded, size: 21),
+                  const SizedBox(height: 2),
+                  Text('$likes', style: const TextStyle(fontSize: 11, fontWeight: FontWeight.w800)),
+                ]),
+              ),
+            ]),
+          ),
+        ),
+      ),
+    );
+  }
+}
+
 /// تكبير الصور: تقليب + تكبير بصابعين + عداد + إغلاق + مصغرات.
 class _ImageViewerScreen extends StatefulWidget {
   final List<String> images;
   final String title;
-  const _ImageViewerScreen({required this.images, required this.title});
+  final int initialIndex;
+  const _ImageViewerScreen({required this.images, required this.title, this.initialIndex = 0});
 
   @override
   State<_ImageViewerScreen> createState() => _ImageViewerScreenState();
 }
 
 class _ImageViewerScreenState extends State<_ImageViewerScreen> {
-  final _pageCtrl = PageController();
-  int _index = 0;
+  late final _pageCtrl = PageController(initialPage: widget.initialIndex);
+  late int _index = widget.initialIndex;
 
   @override
   void dispose() {
