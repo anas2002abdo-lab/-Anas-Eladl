@@ -64,7 +64,7 @@ const MAIN_CAT_ICONS: Record<string, React.ComponentType<{ className?: string }>
    «الكل» في المنتصف أعلى وأكبر وبارزة، وكل ما بعدنا على الجانبين الحبات
    بتنزل لتحت شوية وبتصغر، والسحب يلفّ الحبات والمختارة تثبت في المنتصف.
    الفلاتر رمز ثابت في الجانب الأيمن بره السبحة. */
-const CAT_SIBHA_ITEM_W = 76;
+const CAT_SIBHA_ITEM_W = 68;
 const CategoriesSibhaStrip: React.FC<{
   mainCategories: PlatformMainCategory[];
   selectedMainCategoryId: string;
@@ -198,13 +198,13 @@ const CategoriesSibhaStrip: React.FC<{
         type="button"
         onClick={onOpenFilters}
         aria-label="الفلاتر"
-        className={`absolute right-1 top-1 z-10 w-10 h-10 rounded-full border flex items-center justify-center shadow-[0_8px_18px_rgba(15,23,42,0.22)] cursor-pointer ${
+        className={`absolute right-1 top-1 z-10 w-9 h-9 rounded-full border flex items-center justify-center shadow-[0_8px_18px_rgba(15,23,42,0.22)] cursor-pointer ${
           hasScopedFilter
             ? 'bg-[#86191B] border-[#86191B] text-[#F5A623]'
             : 'bg-white border-slate-200/90 text-slate-800'
         }`}
       >
-        <SlidersHorizontal className="w-[17px] h-[17px]" />
+        <SlidersHorizontal className="w-[15px] h-[15px]" />
       </button>
       <div
         ref={scrollRef}
@@ -220,10 +220,10 @@ const CategoriesSibhaStrip: React.FC<{
             const dist = Math.abs(idx - centerFloat);
             const scale = Math.max(0.62, 1 - dist * 0.16);
             // Light ∩ arc: center bead highest, sides drop down a little.
-            const dropPx = Math.min(16, dist * dist * 5 + dist * 3);
+            const dropPx = Math.min(12, dist * dist * 4 + dist * 2);
             const isSelected = bead.kind !== 'manage' && bead.id === selectedMainCategoryId;
             const Icon = bead.kind === 'manage' ? Settings2 : MAIN_CAT_ICONS[bead.iconKey] || LayoutGrid;
-            const circle = 62;
+            const circle = 54;
             return (
               <button
                 key={bead.id || 'all'}
@@ -232,7 +232,7 @@ const CategoriesSibhaStrip: React.FC<{
                 aria-selected={isSelected}
                 aria-label={bead.name}
                 onClick={() => applyBead(bead, idx)}
-                className="snap-center shrink-0 flex flex-col items-center cursor-pointer bg-transparent border-0 pt-1.5 pb-1"
+                className="snap-center shrink-0 flex flex-col items-center cursor-pointer bg-transparent border-0 pt-1 pb-0.5"
                 style={{ width: CAT_SIBHA_ITEM_W, transform: `translateY(${dropPx}px)` }}
               >
                 <span
@@ -251,7 +251,7 @@ const CategoriesSibhaStrip: React.FC<{
                 >
                   <span
                     className={`block w-full h-full rounded-full overflow-hidden flex items-center justify-center ${
-                      isSelected ? 'ring-4 ring-[#A92224] bg-[#FEF2F2]' : 'ring-1 ring-slate-200 bg-white'
+                      isSelected ? 'ring-[3px] ring-[#A92224] bg-[#FEF2F2]' : 'ring-1 ring-slate-200 bg-white'
                     }`}
                   >
                     {bead.image ? (
@@ -265,7 +265,7 @@ const CategoriesSibhaStrip: React.FC<{
                       />
                     ) : (
                       <span style={{ color: bead.kind === 'manage' ? '#B45309' : bead.accent }}>
-                        <Icon className="w-7 h-7" />
+                        <Icon className="w-6 h-6" />
                       </span>
                     )}
                   </span>
@@ -274,8 +274,8 @@ const CategoriesSibhaStrip: React.FC<{
                   dir="rtl"
                   className={`mt-0.5 max-w-full truncate leading-tight ${
                     isSelected
-                      ? 'text-[13px] font-black text-[#A92224]'
-                      : 'text-[11px] font-extrabold text-slate-700'
+                      ? 'text-[12px] font-black text-[#A92224]'
+                      : 'text-[10.5px] font-extrabold text-slate-700'
                   }`}
                   style={{
                     opacity: Math.max(0.5, 1 - dist * 0.22),
@@ -1137,7 +1137,12 @@ export const OtlobhaStorefrontHome: React.FC<Props> = ({
           canAdminManageMainCategories={canAdminManageMainCategories}
           onOpenManageMainCategories={onOpenManageMainCategories}
         />
+      </div>
 
+      {/* Subcategory rows are NOT pinned with the sibha: only they and the
+          products move under it while scrolling. */}
+      {(selectedMainCategoryId && (linkedHierarchy.level1Nodes.length > 0 || linkedHierarchy.subNodes.length > 0)) && (
+        <div className="relative z-0 px-0 sm:px-1.5">
         {/* Row 2: Compact Linked Categories Strip (shown when a Main Category is selected and has linked categories) */}
         {selectedMainCategoryId && linkedHierarchy.level1Nodes.length > 0 && (
           <div className="mt-1 flex items-center gap-1.5 overflow-x-auto no-scrollbar snap-x">
@@ -1236,7 +1241,8 @@ export const OtlobhaStorefrontHome: React.FC<Props> = ({
             })}
           </div>
         )}
-      </div>
+        </div>
+      )}
 
       {/* 4. PRODUCTS GRID: 2 EQUAL COLUMNS WITH EXACT 16px GAP (gap-4) & LARGE CRISP IMAGES */}
       <section aria-label="المنتجات" className="mt-0 sm:mt-2 sm:space-y-3">
