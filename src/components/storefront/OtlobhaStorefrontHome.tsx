@@ -1119,11 +1119,15 @@ export const OtlobhaStorefrontHome: React.FC<Props> = ({
       </div>
 
       {/* No white rectangle behind the sibha: beads float on the page
-          background, each with its own soft shadow. */}
+          background, each with its own soft shadow.
+          The SIBHA itself is the pinned part: it stays fixed under the
+          search bar while the subcategory rows and products scroll
+          underneath it (أنس: «السبحة تثبت والأقسام تتحرك»). */}
       <div
         role="region"
         aria-label="الأقسام الرئيسية"
-        className={`sticky top-[62px] sm:top-[72px] mt-0 sm:!mt-0 px-0 sm:px-1.5 py-0 sm:py-1 sm:-mx-1.5 bg-transparent ${
+        style={{ position: 'sticky' }}
+        className={`top-[62px] sm:top-[72px] mt-0 sm:!mt-0 px-0 sm:px-1.5 py-0 sm:py-1 sm:-mx-1.5 bg-transparent ${
           zonePickerOpen ? 'z-10' : 'z-30'
         }`}
       >
@@ -1142,7 +1146,7 @@ export const OtlobhaStorefrontHome: React.FC<Props> = ({
       {/* Subcategory rows are NOT pinned with the sibha: only they and the
           products move under it while scrolling. */}
       {(selectedMainCategoryId && (linkedHierarchy.level1Nodes.length > 0 || linkedHierarchy.subNodes.length > 0)) && (
-        <div className="relative z-0 px-0 sm:px-1.5">
+        <div className="static px-0 sm:px-1.5">
         {/* Row 2: Compact Linked Categories Strip (shown when a Main Category is selected and has linked categories) */}
         {selectedMainCategoryId && linkedHierarchy.level1Nodes.length > 0 && (
           <div className="mt-1 flex items-center gap-1.5 overflow-x-auto no-scrollbar snap-x">
