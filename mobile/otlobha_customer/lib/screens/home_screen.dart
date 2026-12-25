@@ -136,12 +136,17 @@ class _HomeScreenState extends State<HomeScreen> with WidgetsBindingObserver {
   Timer? _heroFadeTimer;
   int _heroIndex = 0;
   double _scrollOffset = 0;
-  // Scroll position of the categories block (sibha + the strip under
-  // it) in its natural place at the top of the page. Remembered only
-  // to glide back to it when another category is chosen deep in the
-  // products. The block itself is NOT pinned: it stays in its place
-  // and scrolls away as the customer goes down, never following over
-  // the products (أنس 2026-12-25: «خلي الشريط يفضل مكانه فوق»).
+  // The sibha itself follows the scroll and stays in front of the
+  // customer (pinned under the search bar), while the strip under it
+  // stays in its place at the top of the page and scrolls away
+  // (أنس 2026-12-25: «السبحه هي اللي تنزل معاي الشريط اللي تحتها هو
+  // اللي يثبت مكانه فوق ما ينزلش معي»). The sibha is rendered once
+  // in the overlay; its slot in the page keeps its height and holds
+  // only the strip rows under it.
+  final ValueNotifier<double?> _sibhaOverlayTop = ValueNotifier<double?>(null);
+  // Scroll position of the categories slot in its natural place,
+  // remembered to glide back to it and to keep the sibha pinned after
+  // the slot is disposed on a fast scroll.
   double? _categoriesSlotScrollOffset;
 
   static const List<Map<String, dynamic>> _fallbackHeroSlides = [
@@ -237,7 +242,7 @@ class _HomeScreenState extends State<HomeScreen> with WidgetsBindingObserver {
       }
       _fetchStorefront(reset: true);
       WidgetsBinding.instance
-          .addPostFrameCallback((_) => _rememberCategoriesSlotOffset());
+          .addPostFrameCallback((_) => _updateSibhaOverlay());
     }
   }
 
@@ -251,6 +256,7 @@ class _HomeScreenState extends State<HomeScreen> with WidgetsBindingObserver {
     _sibhaCtrl.removeListener(_handleSibhaScroll);
     _sibhaCtrl.dispose();
     _sibhaCenterIndex.dispose();
+    _sibhaOverlayTop.dispose();
     super.dispose();
   }
 
@@ -283,18 +289,34 @@ class _HomeScreenState extends State<HomeScreen> with WidgetsBindingObserver {
     return scaled + media.padding.top;
   }
 
-  void _rememberCategoriesSlotOffset() {
+  void _updateSibhaOverlay() {
     if (!mounted || !_scrollCtrl.hasClients) return;
+    final topPadding = MediaQuery.of(context).padding.top;
+    // Floating pinned search bar ends at topPadding + 10 + 44; leave
+    // an 8px clean breathing gap under it.
+    final pinnedTop = topPadding + 62.0;
+    final pixels = _scrollCtrl.position.pixels;
     final slotBox =
         _categoriesSlotKey.currentContext?.findRenderObject() as RenderBox?;
-    if (slotBox == null || !slotBox.attached) return;
-    // Where the block sits in the page, expressed as the scroll offset
-    // that brings it right under the floating search bar. Only used to
-    // glide back to it; nothing is pinned or overlaid.
-    final topPadding = MediaQuery.of(context).padding.top;
-    final slotDy = slotBox.localToGlobal(Offset.zero).dy;
-    _categoriesSlotScrollOffset =
-        _scrollCtrl.position.pixels + (slotDy - (topPadding + 62.0));
+    double nextTop;
+    if (slotBox != null && slotBox.attached) {
+      final slotDy = slotBox.localToGlobal(Offset.zero).dy;
+      if (slotDy > pinnedTop) {
+        _categoriesSlotScrollOffset = pixels + (slotDy - pinnedTop);
+      }
+      // Follow the slot until the pin line, then stay there: the
+      // sibha comes down with the customer and stays in front of him.
+      nextTop = slotDy < pinnedTop ? pinnedTop : slotDy;
+    } else if (_categoriesSlotScrollOffset != null &&
+        pixels >= _categoriesSlotScrollOffset!) {
+      nextTop = pinnedTop;
+    } else {
+      return;
+    }
+    if (_sibhaOverlayTop.value == null ||
+        (_sibhaOverlayTop.value! - nextTop).abs() > 0.5) {
+      _sibhaOverlayTop.value = nextTop;
+    }
   }
 
   void _handleScroll() {
@@ -307,7 +329,7 @@ class _HomeScreenState extends State<HomeScreen> with WidgetsBindingObserver {
       setState(() => _scrollOffset = clamped);
     }
 
-    _rememberCategoriesSlotOffset();
+    _updateSibhaOverlay();
 
     if (_loading || _loadingMore || !_hasMore) return;
     if (pos.pixels >= pos.maxScrollExtent - 360) {
@@ -447,7 +469,7 @@ class _HomeScreenState extends State<HomeScreen> with WidgetsBindingObserver {
         _error = null;
       });
       WidgetsBinding.instance
-          .addPostFrameCallback((_) => _rememberCategoriesSlotOffset());
+          .addPostFrameCallback((_) => _updateSibhaOverlay());
     } catch (e) {
       if (!mounted || seq != _fetchSeq) return;
       _loadingStartedAt = null;
@@ -2487,23 +2509,25 @@ class _HomeScreenState extends State<HomeScreen> with WidgetsBindingObserver {
     );
   }
 
-  Widget _buildCategoriesBlock({
-    required bool sticky,
+  // Only the strip rows under the sibha. They live in the page flow
+  // in their place at the top and scroll away; the sibha itself is
+  // the overlay that follows the customer.
+  Widget _buildCategoriesStripRows({
     required _LinkedHierarchyData hierarchy,
   }) {
     return Column(
       mainAxisSize: MainAxisSize.min,
       crossAxisAlignment: CrossAxisAlignment.stretch,
       children: [
-        _buildCategoriesSibha(),
+        const SizedBox(height: 80),
         if (hierarchy.hasLevel1) ...[
           const SizedBox(height: 6),
           _buildCompactLinkedCategoriesStrip(
-              hierarchy: hierarchy, sticky: sticky),
+              hierarchy: hierarchy, sticky: false),
         ],
         if (hierarchy.hasSubs) ...[
           const SizedBox(height: 5),
-          _buildCompactSubcategoriesStrip(hierarchy: hierarchy, sticky: sticky),
+          _buildCompactSubcategoriesStrip(hierarchy: hierarchy, sticky: false),
         ],
       ],
     );
@@ -2529,10 +2553,10 @@ class _HomeScreenState extends State<HomeScreen> with WidgetsBindingObserver {
     final categoriesBlockHeight = 80.0 +
         (linkedHierarchy.hasLevel1 ? 37.0 : 0.0) +
         (linkedHierarchy.hasSubs ? 32.0 : 0.0);
-    // Remember where the categories block sits in the page after every
-    // rebuild, e.g. when the rows appear while already scrolled down.
+    // Keep the sibha overlay glued after every rebuild, e.g. when
+    // the strip rows appear while already scrolled down.
     WidgetsBinding.instance
-        .addPostFrameCallback((_) => _rememberCategoriesSlotOffset());
+        .addPostFrameCallback((_) => _updateSibhaOverlay());
 
     return Container(
       color: const Color(0xFFF7F7F8),
@@ -2546,7 +2570,7 @@ class _HomeScreenState extends State<HomeScreen> with WidgetsBindingObserver {
               onNotification: (notification) {
                 if (notification.metrics.axis == Axis.vertical) {
                   WidgetsBinding.instance.addPostFrameCallback(
-                      (_) => _rememberCategoriesSlotOffset());
+                      (_) => _updateSibhaOverlay());
                 }
                 return false;
               },
@@ -2628,18 +2652,19 @@ class _HomeScreenState extends State<HomeScreen> with WidgetsBindingObserver {
                     ),
                   ),
 
-                  // 4. Categories sibha + the strip under it, in their
-                  // place at the top of the page: scrolling down they
-                  // disappear, never follow over the products
-                  // (أنس 2026-12-25: «خلي الشريط يفضل مكانه فوق»).
+                  // 4. Slot of the sibha (its height stays reserved)
+                  // holding only the strip rows under it, in their
+                  // place at the top of the page: scrolling down the
+                  // strip disappears and never comes down with the
+                  // customer; the sibha overlay below follows him
+                  // (أنس 2026-12-25).
                   SliverToBoxAdapter(
                     child: Padding(
                       padding: const EdgeInsets.only(top: 12),
                       child: SizedBox(
                         key: _categoriesSlotKey,
                         height: categoriesBlockHeight,
-                        child: _buildCategoriesBlock(
-                          sticky: false,
+                        child: _buildCategoriesStripRows(
                           hierarchy: linkedHierarchy,
                         ),
                       ),
@@ -2798,11 +2823,32 @@ class _HomeScreenState extends State<HomeScreen> with WidgetsBindingObserver {
             ),
           ),
 
+          // The sibha itself: follows the customer down and stays in
+          // front of him under the search bar, while the strip under
+          // it stays in its place at the top and scrolls away
+          // (أنس 2026-12-25).
+          ValueListenableBuilder<double?>(
+            valueListenable: _sibhaOverlayTop,
+            builder: (context, overlayTop, child) {
+              if (overlayTop == null) return const SizedBox.shrink();
+              return Positioned(
+                top: overlayTop,
+                left: 0,
+                right: 0,
+                child: child!,
+              );
+            },
+            child: SizedBox(
+              height: 80,
+              child: _buildCategoriesSibha(),
+            ),
+          ),
+
           // Small switching chip: old products stay visible underneath,
           // no empty loading screen while the new category loads.
           if (_switchingProducts)
             Positioned(
-              top: topPadding + 70,
+              top: topPadding + 150,
               left: 0,
               right: 0,
               child: Center(

@@ -466,10 +466,11 @@ export const OtlobhaStorefrontHome: React.FC<Props> = ({
   const [isSearchPinned, setIsSearchPinned] = useState(false);
   const heroSectionRef = useRef<HTMLElement | null>(null);
   // Zero-height marker at the categories block's natural slot, used only
-  // to glide back to the start of a newly chosen category. The block
-  // itself is NOT pinned: it stays in its place at the top of the page
-  // and scrolls away as the customer goes down, never following over
-  // the products (أنس 2026-12-25: «خلي الشريط يفضل مكانه فوق»).
+  // to glide back to the start of a newly chosen category. The sibha
+  // itself follows the scroll (sticky under the search bar), while
+  // the strip under it stays in its place at the top and scrolls
+  // away (أنس 2026-12-25: «السبحه هي اللي تنزل معاي الشريط اللي
+  // تحتها هو اللي يثبت مكانه فوق ما ينزلش معي»).
   const categoriesSentinelRef = useRef<HTMLDivElement | null>(null);
   const initialHeroTopRef = useRef<number | null>(null);
   const { text: searchPlaceholder, isAnimating: isSearchPlaceholderAnimating } = useTypewriterPlaceholder({
@@ -1060,18 +1061,20 @@ export const OtlobhaStorefrontHome: React.FC<Props> = ({
         </div>
       </div>
 
-      {/* السبحة والشريط اللي تحتها (أقسام القسم الرئيسي: آيس كريم
-          وأطعمة معلبة والأجبان... وتحتها أسماك معلبة وتونة...) في كتلة
-          واحدة في مكانها فوق في الصفحة: وهو نازل تختفي من قدامه،
-          مش تمشي معاه وتفضل موجودة فوق المنتجات. مفيش تثبيت خالص
-          (أنس 2026-12-25: «خلي الشريط يفضل مكانه فوق»). */}
+      {/* السبحة هي اللي تنزل مع العميل وهو بيسكرول وتفضل قدامه
+          (لاصقة تحت البحث)، والشريط اللي تحتها (أقسام القسم الرئيسي:
+          آيس كريم وأطعمة معلبة والأجبان... وتحتها أسماك معلبة وتونة...)
+          يثبت مكانه فوق في الصفحة وما ينزلش معاه ويختفي من قدامه
+          وهو نازل (أنس 2026-12-25). السبحة بنت جذر الرئيسية مباشرة
+          عشان مدى لصقها يغطي المنتجات كلها، والشريط برّاها في
+          التدفق العادي للصفحة. */}
       {/* علامة مكان الكتلة الطبيعي (ارتفاع صفر) للرجوع السلس لبداية
           القسم. */}
       <div ref={categoriesSentinelRef} aria-hidden="true" className="h-0 mt-3 sm:!mt-2" />
       <div
         role="region"
-        aria-label="الأقسام الرئيسية والفرعية"
-        className={`relative px-0 py-0 bg-transparent ${
+        aria-label="الأقسام الرئيسية"
+        className={`sticky top-[62px] sm:top-[72px] px-0 py-0 bg-transparent ${
           zonePickerOpen ? 'z-10' : 'z-30'
         }`}
       >
@@ -1087,13 +1090,16 @@ export const OtlobhaStorefrontHome: React.FC<Props> = ({
           onOpenManageMainCategories={onOpenManageMainCategories}
         />
         </div>
+      </div>
 
-      {/* الأقسام الفرعية (أطعمة معلبة وآيس كريم والأجبان... وتحتها أسماك معلبة وتونة...)
-          جوه نفس كتلة السبحة في مكانها فوق: تختفي معاها وهو نازل،
-          مش تمشي معاه فوق المنتجات (أنس 2026-12-25). */}
+      {/* الشريط اللي تحت السبحة (أقسام القسم الرئيسي والفرعية: آيس
+          كريم وأطعمة معلبة والأجبان... وتحتها أسماك معلبة وتونة...)
+          في مكانه فوق في الصفحة: ما ينزلش مع العميل ويختفي من
+          قدامه وهو نازل، والسبحة بس اللي تفضل قدامه
+          (أنس 2026-12-25). */}
       {selectedMainCategoryId &&
         (linkedHierarchy.level1Nodes.length > 0 || linkedHierarchy.subNodes.length > 0) && (
-        <div role="region" aria-label="الأقسام الفرعية" className="px-0 pt-1.5 pb-0 bg-transparent">
+        <div role="region" aria-label="الأقسام الفرعية" className="relative z-0 px-0 pt-1.5 pb-0 bg-transparent">
         {/* Row 2: Compact Linked Categories Strip (shown when a Main Category is selected and has linked categories) */}
         {linkedHierarchy.level1Nodes.length > 0 && (
           <div className="flex items-center gap-1.5 overflow-x-auto no-scrollbar snap-x">
@@ -1194,7 +1200,6 @@ export const OtlobhaStorefrontHome: React.FC<Props> = ({
         )}
         </div>
       )}
-      </div>
 
       {/* 4. PRODUCTS GRID: 2 EQUAL COLUMNS WITH EXACT 16px GAP (gap-4) & LARGE CRISP IMAGES */}
       <section aria-label="المنتجات" className="mt-2.5 sm:mt-5 sm:space-y-3">
