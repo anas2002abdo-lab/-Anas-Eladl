@@ -1,7 +1,6 @@
 import React, { useCallback, useEffect, useMemo, useRef, useState } from 'react';
 import {
   Apple,
-  ArrowRight,
   Fish,
   Flame,
   Home,
@@ -61,6 +60,180 @@ const MAIN_CAT_ICONS: Record<string, React.ComponentType<any>> = {
   home: Home,
   clothing: Shirt,
   general: LayoutGrid,
+};
+
+
+/* «حبات السبحة» — شريط المحلات المعتمد: دوائر بلوجو كل مطعم واسمه تحتها،
+   المختار ثابت في المنتصف أكبر كأنه أقرب دائرة للشاشة وبإطار أحمر بارز،
+   وكل ما بعدنا عن المنتصف الدوائر بتصغر تدريجيًا، والسحب يلفّ الحبات. */
+const SIBHA_ITEM_W = 92;
+const SibhaMerchantStrip: React.FC<{
+  merchants: MainCategoryExploreMerchant[];
+  selectedMerchantId: string | null;
+  onSelectMerchant: (merchantId: string | null) => void;
+}> = ({ merchants, selectedMerchantId, onSelectMerchant }) => {
+  const scrollRef = useRef<HTMLDivElement | null>(null);
+  const [centerFloat, setCenterFloat] = useState(0);
+  const programmaticUntilRef = useRef(0);
+  const settleTimerRef = useRef<number | null>(null);
+  const syncedKeyRef = useRef('');
+
+  // Display order is reversed inside an LTR scroller so the first bead
+  // («الكل» ثم أول مطعم) sits at the right edge like the approved design.
+  const beads = useMemo(
+    () =>
+      [
+        { id: null as string | null, name: 'الكل', image: '', isOpen: true },
+        ...merchants.map((m) => ({
+          id: m.id as string | null,
+          name: m.business_name_ar,
+          image: m.image_url || '',
+          isOpen: Boolean(m.is_open_now),
+        })),
+      ].reverse(),
+    [merchants]
+  );
+  const selectedIndex = Math.max(
+    0,
+    beads.findIndex((b) => b.id === selectedMerchantId)
+  );
+
+  const scrollToIndex = useCallback((idx: number, smooth: boolean) => {
+    const el = scrollRef.current;
+    if (!el) return;
+    programmaticUntilRef.current = Date.now() + (smooth ? 650 : 120);
+    el.scrollTo({ left: idx * SIBHA_ITEM_W, behavior: smooth ? 'smooth' : 'auto' });
+    setCenterFloat(idx);
+  }, []);
+
+  // Center the selected bead when the merchant list first arrives / changes.
+  useEffect(() => {
+    const key = beads.map((b) => b.id || 'all').join('|');
+    if (beads.length > 1 && syncedKeyRef.current !== key) {
+      syncedKeyRef.current = key;
+      requestAnimationFrame(() => scrollToIndex(selectedIndex, false));
+    }
+    // eslint-disable-next-line react-hooks/exhaustive-deps
+  }, [beads]);
+
+  const handleScroll = () => {
+    const el = scrollRef.current;
+    if (!el) return;
+    const idxFloat = el.scrollLeft / SIBHA_ITEM_W;
+    setCenterFloat(idxFloat);
+    if (Date.now() < programmaticUntilRef.current) return;
+    if (settleTimerRef.current) window.clearTimeout(settleTimerRef.current);
+    settleTimerRef.current = window.setTimeout(() => {
+      if (Date.now() < programmaticUntilRef.current) return;
+      const nearest = Math.min(beads.length - 1, Math.max(0, Math.round(idxFloat)));
+      const bead = beads[nearest];
+      if (bead && bead.id !== selectedMerchantId) onSelectMerchant(bead.id);
+    }, 140);
+  };
+
+  const handleTap = (idx: number) => {
+    const bead = beads[idx];
+    if (!bead) return;
+    if (bead.id !== null && bead.id === selectedMerchantId) {
+      // Tapping the centered merchant again returns to «الكل».
+      const allIdx = beads.findIndex((b) => b.id === null);
+      onSelectMerchant(null);
+      scrollToIndex(allIdx, true);
+      return;
+    }
+    if (bead.id !== selectedMerchantId) onSelectMerchant(bead.id);
+    scrollToIndex(idx, true);
+  };
+
+  if (beads.length <= 1) return null;
+
+  return (
+    <div
+      ref={scrollRef}
+      dir="ltr"
+      role="tablist"
+      aria-label="اختيار المتجر"
+      onScroll={handleScroll}
+      className="w-full overflow-x-auto no-scrollbar snap-x snap-mandatory"
+      style={{ paddingInline: `calc(50% - ${SIBHA_ITEM_W / 2}px)` }}
+    >
+      <div className="flex items-start" style={{ width: 'max-content' }}>
+        {beads.map((bead, idx) => {
+          const dist = Math.abs(idx - centerFloat);
+          const scale = Math.max(0.58, 1 - dist * 0.17);
+          const isSelected = bead.id === selectedMerchantId;
+          const circle = 82;
+          return (
+            <button
+              key={bead.id || 'all'}
+              type="button"
+              role="tab"
+              aria-selected={isSelected}
+              aria-label={bead.id === null ? 'كل المتاجر' : `${bead.name} (${bead.isOpen ? 'مفتوح' : 'مغلق'})`}
+              onClick={() => handleTap(idx)}
+              className="snap-center shrink-0 flex flex-col items-center cursor-pointer bg-transparent border-0 pt-2 pb-1.5"
+              style={{ width: SIBHA_ITEM_W }}
+            >
+              <span
+                className="relative block rounded-full"
+                style={{
+                  width: circle,
+                  height: circle,
+                  transform: `scale(${scale})`,
+                  transformOrigin: 'center',
+                  opacity: Math.max(0.55, 1 - dist * 0.18),
+                  transition: 'transform 90ms linear, opacity 90ms linear',
+                  boxShadow: isSelected
+                    ? '0 10px 24px rgba(169,34,36,0.35)'
+                    : '0 3px 10px rgba(15,23,42,0.12)',
+                }}
+              >
+                <span
+                  className={`block w-full h-full rounded-full overflow-hidden bg-[#FEF2F2] flex items-center justify-center ${
+                    isSelected ? 'ring-4 ring-[#A92224]' : 'ring-1 ring-slate-200'
+                  }`}
+                >
+                  {bead.image ? (
+                    <img
+                      src={bead.image}
+                      alt={bead.name}
+                      loading="lazy"
+                      referrerPolicy="no-referrer"
+                      className="w-full h-full object-cover"
+                      draggable={false}
+                    />
+                  ) : bead.id === null ? (
+                    <LayoutGrid className="w-9 h-9 text-[#A92224]" />
+                  ) : (
+                    <Store className="w-9 h-9 text-[#A92224]" />
+                  )}
+                </span>
+                {bead.id !== null && (
+                  <span
+                    title={bead.isOpen ? 'مفتوح الآن' : 'مغلق حاليًا'}
+                    className={`absolute bottom-1 left-1 w-3.5 h-3.5 rounded-full border-2 border-white ${
+                      bead.isOpen ? 'bg-emerald-500' : 'bg-slate-400'
+                    }`}
+                  />
+                )}
+              </span>
+              <span
+                dir="rtl"
+                className={`mt-1 max-w-full truncate leading-tight ${
+                  isSelected
+                    ? 'text-[13.5px] font-black text-[#A92224]'
+                    : 'text-[11.5px] font-extrabold text-slate-700'
+                }`}
+                style={{ opacity: Math.max(0.5, 1 - dist * 0.22) }}
+              >
+                {bead.name}
+              </span>
+            </button>
+          );
+        })}
+      </div>
+    </div>
+  );
 };
 
 export const OtlobhaCategoriesView: React.FC<Props> = ({
@@ -246,14 +419,8 @@ export const OtlobhaCategoriesView: React.FC<Props> = ({
     setInternalPathIds([]);
   };
 
-  const handleBackToMainCats = () => {
-    setSelectedMainCat(null);
-    setSelectedMerchantId(null);
-    setInternalPathIds([]);
-  };
-
-  const handleSelectMerchant = (merchantId: string | null) => {
-    setSelectedMerchantId((prev) => (prev === merchantId ? null : merchantId));
+  const handleSelectMerchantDirect = (merchantId: string | null) => {
+    setSelectedMerchantId(merchantId);
     setInternalPathIds([]);
   };
 
@@ -271,98 +438,12 @@ export const OtlobhaCategoriesView: React.FC<Props> = ({
       <div className="sticky top-0 z-20 bg-[#F6F7F9]/95 backdrop-blur-md border-b border-slate-200/80">
         {selectedMainCat ? (
           <div>
-            {/* Unified Single-Row Top Bar: [-> Current Category Name] | Compact Store Selector | [Search] */}
-            <div className="flex items-center gap-2 px-1 py-2">
-              <button
-                type="button"
-                onClick={handleBackToMainCats}
-                aria-label={`العودة من ${selectedMainCat.name_ar} إلى الأقسام الرئيسية`}
-                className="inline-flex items-center gap-1.5 h-10 px-2.5 sm:px-3 rounded-xl bg-white border border-slate-200 text-slate-900 hover:border-[#A92224] hover:text-[#A92224] text-xs sm:text-[13px] font-black transition-colors cursor-pointer shrink-0 max-w-[140px] sm:max-w-[200px]"
-              >
-                <ArrowRight className="w-4 h-4 shrink-0" />
-                <span className="truncate">{selectedMainCat.name_ar}</span>
-              </button>
-
-              {/* Inline Compact Store Selector in Top Header Title Position */}
-              <div
-                role="tablist"
-                aria-label="اختيار المتجر"
-                className="flex-1 min-w-0 flex items-center gap-1.5 overflow-x-auto no-scrollbar py-0.5"
-              >
-                {linkedMerchants.length > 0 && (
-                  <>
-                    <button
-                      type="button"
-                      role="tab"
-                      aria-selected={selectedMerchantId === null}
-                      onClick={() => handleSelectMerchant(null)}
-                      className={`h-10 px-2.5 rounded-xl inline-flex items-center gap-1.5 text-[11.5px] font-extrabold whitespace-nowrap shrink-0 border transition-colors cursor-pointer ${
-                        selectedMerchantId === null
-                          ? 'bg-[#A92224] text-white border-[#A92224] shadow-xs'
-                          : 'bg-white text-slate-800 border-slate-200 hover:border-[#A92224]/50'
-                      }`}
-                    >
-                      <LayoutGrid className="w-3.5 h-3.5 shrink-0" />
-                      <span>كل المتاجر</span>
-                    </button>
-
-                    {linkedMerchants.map((store) => {
-                      const isSelected = selectedMerchantId === store.id;
-                      const isOpen = Boolean(store.is_open_now);
-                      return (
-                        <button
-                          key={store.id}
-                          type="button"
-                          role="tab"
-                          aria-selected={isSelected}
-                          aria-label={`${store.business_name_ar} (${isOpen ? 'مفتوح' : 'مغلق'})`}
-                          onClick={() => handleSelectMerchant(store.id)}
-                          className={`h-10 pr-1.5 pl-2.5 rounded-xl inline-flex items-center gap-1.5 whitespace-nowrap shrink-0 border transition-colors cursor-pointer ${
-                            isSelected
-                              ? 'bg-[#FEF2F2] text-[#A92224] border-[#A92224] ring-1 ring-[#A92224]/20'
-                              : 'bg-white text-slate-800 border-slate-200 hover:border-[#A92224]/50'
-                          }`}
-                        >
-                          <div className="relative shrink-0">
-                            <div className="w-7 h-7 rounded-lg bg-[#FEF2F2] border border-slate-100 overflow-hidden flex items-center justify-center">
-                              {store.image_url ? (
-                                <img
-                                  src={store.image_url}
-                                  alt={store.business_name_ar}
-                                  loading="lazy"
-                                  referrerPolicy="no-referrer"
-                                  className="w-full h-full object-cover"
-                                />
-                              ) : (
-                                <Store className="w-3.5 h-3.5 text-[#A92224]" />
-                              )}
-                            </div>
-                            <span
-                              title={isOpen ? 'مفتوح الآن' : 'مغلق حاليًا'}
-                              className={`absolute -bottom-0.5 -left-0.5 w-2 h-2 rounded-full border border-white ${
-                                isOpen ? 'bg-emerald-500' : 'bg-slate-400'
-                              }`}
-                            />
-                          </div>
-                          <span className="text-[11.5px] font-extrabold max-w-[115px] sm:max-w-[145px] truncate">
-                            {store.business_name_ar}
-                          </span>
-                        </button>
-                      );
-                    })}
-                  </>
-                )}
-              </div>
-
-              <button
-                type="button"
-                onClick={onOpenSearch}
-                aria-label="بحث في المنتجات"
-                className="w-10 h-10 rounded-xl bg-white border border-slate-200 text-[#A92224] hover:bg-[#FEF2F2] hover:border-[#A92224]/40 flex items-center justify-center transition-colors cursor-pointer shrink-0"
-              >
-                <Search className="w-4 h-4" />
-              </button>
-            </div>
+            {/* «حبات السبحة» — شريط المحلات بعرض الشاشة كله، من غير اسم القسم */}
+            <SibhaMerchantStrip
+              merchants={linkedMerchants}
+              selectedMerchantId={selectedMerchantId}
+              onSelectMerchant={handleSelectMerchantDirect}
+            />
 
             {/* Multi-level Internal Categories Horizontal Strips (shown when store is selected or General has categories) */}
             {categoryLevels.map((lvl) => (
