@@ -87,8 +87,12 @@ const CategoriesSibhaStrip: React.FC<{
   const scrollRef = useRef<HTMLDivElement | null>(null);
   const [centerFloat, setCenterFloat] = useState(0);
   const programmaticUntilRef = useRef(0);
+  const programmaticTargetRef = useRef<number | null>(null);
   const settleTimerRef = useRef<number | null>(null);
   const syncedKeyRef = useRef('');
+  const userDragRef = useRef(false);
+  const dragStartXRef = useRef<number | null>(null);
+  const suppressClickRef = useRef(false);
 
   type Bead = {
     id: string;
@@ -127,7 +131,8 @@ const CategoriesSibhaStrip: React.FC<{
   const scrollToIndex = useCallback((idx: number, smooth: boolean) => {
     const el = scrollRef.current;
     if (!el) return;
-    programmaticUntilRef.current = Date.now() + (smooth ? 650 : 120);
+    programmaticUntilRef.current = Date.now() + (smooth ? 1200 : 120);
+    programmaticTargetRef.current = idx;
     el.scrollTo({ left: idx * CAT_SIBHA_ITEM_W, behavior: smooth ? 'smooth' : 'auto' });
     setCenterFloat(idx);
   }, []);
@@ -142,7 +147,20 @@ const CategoriesSibhaStrip: React.FC<{
     // eslint-disable-next-line react-hooks/exhaustive-deps
   }, [beads]);
 
+  useEffect(() => {
+    for (const bead of beads) {
+      if (bead.image) {
+        const img = new Image();
+        img.src = bead.image;
+      }
+    }
+  }, [beads]);
+
   const applyBead = (bead: Bead, idx: number) => {
+    if (suppressClickRef.current) {
+      suppressClickRef.current = false;
+      return;
+    }
     if (bead.kind === 'manage') {
       onOpenManageMainCategories?.();
       scrollToIndex(selectedIndex, true);
@@ -151,13 +169,8 @@ const CategoriesSibhaStrip: React.FC<{
     if (bead.kind === 'all') {
       if (hasScopedFilter) onClearAllFilters();
       onSelectMainCategory('');
-    } else {
-      onSelectMainCategory(bead.id === selectedMainCategoryId ? '' : bead.id);
-      if (bead.id === selectedMainCategoryId) {
-        const allIdx = beads.findIndex((b) => b.kind === 'all');
-        scrollToIndex(allIdx, true);
-        return;
-      }
+    } else if (bead.id !== selectedMainCategoryId) {
+      onSelectMainCategory(bead.id);
     }
     scrollToIndex(idx, true);
   };
@@ -166,11 +179,24 @@ const CategoriesSibhaStrip: React.FC<{
     const el = scrollRef.current;
     if (!el) return;
     const idxFloat = el.scrollLeft / CAT_SIBHA_ITEM_W;
+    // Visual selection follows the center bead continuously while moving.
     setCenterFloat(idxFloat);
-    if (Date.now() < programmaticUntilRef.current) return;
+    if (programmaticTargetRef.current !== null) {
+      if (Math.abs(idxFloat - programmaticTargetRef.current) < 0.02) {
+        programmaticTargetRef.current = null;
+        programmaticUntilRef.current = 0;
+      } else if (Date.now() < programmaticUntilRef.current) {
+        // Still travelling to the chosen bead: never settle on a bead we
+        // merely pass, and never fall back to the first bead.
+        return;
+      } else {
+        programmaticTargetRef.current = null;
+      }
+    }
+    if (!userDragRef.current) return;
     if (settleTimerRef.current) window.clearTimeout(settleTimerRef.current);
     settleTimerRef.current = window.setTimeout(() => {
-      if (Date.now() < programmaticUntilRef.current) return;
+      userDragRef.current = false;
       const nearest = Math.min(beads.length - 1, Math.max(0, Math.round(idxFloat)));
       const bead = beads[nearest];
       if (!bead) return;
@@ -188,7 +214,7 @@ const CategoriesSibhaStrip: React.FC<{
         }
       }
       scrollToIndex(nearest, true);
-    }, 140);
+    }, 90);
   };
 
   return (
@@ -212,6 +238,26 @@ const CategoriesSibhaStrip: React.FC<{
         role="tablist"
         aria-label="الأقسام الرئيسية"
         onScroll={handleScroll}
+        onPointerDown={(e) => {
+          userDragRef.current = true;
+          dragStartXRef.current = e.clientX;
+          programmaticTargetRef.current = null;
+          programmaticUntilRef.current = 0;
+        }}
+        onPointerMove={(e) => {
+          if (dragStartXRef.current !== null && Math.abs(e.clientX - dragStartXRef.current) > 8) {
+            suppressClickRef.current = true;
+          }
+        }}
+        onPointerUp={() => {
+          dragStartXRef.current = null;
+          window.setTimeout(() => {
+            suppressClickRef.current = false;
+          }, 250);
+        }}
+        onWheel={() => {
+          userDragRef.current = true;
+        }}
         className="w-full overflow-x-auto no-scrollbar snap-x snap-mandatory"
         style={{ paddingInline: `calc(50% - ${CAT_SIBHA_ITEM_W / 2}px)` }}
       >
@@ -221,7 +267,8 @@ const CategoriesSibhaStrip: React.FC<{
             const scale = Math.max(0.62, 1 - dist * 0.16);
             // Straight sibha (أنس: «وخلي السبحة مستقيمة»): every bead on
             // one straight line — no ∩ arc, nothing moves up or down.
-            const isSelected = bead.kind !== 'manage' && bead.id === selectedMainCategoryId;
+            const isCenter = idx === Math.round(centerFloat);
+            const isSelected = bead.kind !== 'manage' && (isCenter || bead.id === selectedMainCategoryId);
             const Icon = bead.kind === 'manage' ? Settings2 : MAIN_CAT_ICONS[bead.iconKey] || LayoutGrid;
             const circle = 54;
             return (
@@ -240,33 +287,34 @@ const CategoriesSibhaStrip: React.FC<{
                   style={{
                     width: circle,
                     height: circle,
-                    transform: `scale(${scale})`,
+                    transform: `scale(${scale}) translateZ(0)`,
                     transformOrigin: 'center',
-                    opacity: Math.max(0.55, 1 - dist * 0.18),
-                    transition: 'transform 90ms linear, opacity 90ms linear',
                     boxShadow: isSelected
                       ? '0 14px 30px rgba(169,34,36,0.42), 0 4px 10px rgba(15,23,42,0.18)'
                       : '0 8px 18px rgba(15,23,42,0.22), 0 2px 6px rgba(15,23,42,0.12)',
                   }}
                 >
                   <span
-                    className={`block w-full h-full rounded-full overflow-hidden flex items-center justify-center ${
+                    className={`relative block w-full h-full rounded-full overflow-hidden flex items-center justify-center ${
                       isSelected ? 'ring-[3px] ring-[#A92224] bg-[#FEF2F2]' : 'ring-1 ring-slate-200 bg-white'
                     }`}
                   >
-                    {bead.image ? (
+                    <span
+                      className="absolute inset-0 flex items-center justify-center"
+                      style={{ color: bead.kind === 'manage' ? '#B45309' : bead.accent }}
+                    >
+                      <Icon className="w-6 h-6" />
+                    </span>
+                    {bead.image && (
                       <img
                         src={bead.image}
                         alt={bead.name}
-                        loading="lazy"
+                        loading="eager"
+                        decoding="async"
                         referrerPolicy="no-referrer"
-                        className="w-full h-full object-cover"
+                        className="absolute inset-0 w-full h-full object-cover"
                         draggable={false}
                       />
-                    ) : (
-                      <span style={{ color: bead.kind === 'manage' ? '#B45309' : bead.accent }}>
-                        <Icon className="w-6 h-6" />
-                      </span>
                     )}
                   </span>
                 </span>
@@ -278,7 +326,6 @@ const CategoriesSibhaStrip: React.FC<{
                       : 'text-[10.5px] font-extrabold text-slate-700'
                   }`}
                   style={{
-                    opacity: Math.max(0.5, 1 - dist * 0.22),
                     textShadow: '0 1px 6px rgba(255,255,255,0.95), 0 0 2px rgba(255,255,255,0.9)',
                   }}
                 >
@@ -987,15 +1034,18 @@ export const OtlobhaStorefrontHome: React.FC<Props> = ({
 
       <div ref={categoriesSentinelRef} aria-hidden="true" className="h-0 !mt-0 !mb-0" />
 
-      {/* السبحة ثابتة فوق تحت البحث، والمنتجات بس اللي تتحرك تحتها */}
+      {/* السبحة والأقسام الفرعية تحتها في طبقة ثابتة واحدة فوق تحت البحث:
+          يثبتوا مع بعض وما ينزلوش مع السكرول، والمنتجات بس اللي تتحرك
+          تحتهم (أنس 2026-12-25). */}
       <div
         ref={categoriesStickyRef}
         role="region"
-        aria-label="الأقسام الرئيسية"
-        className={`sticky top-[62px] sm:top-[72px] mt-3 sm:!mt-2 px-0 py-0 h-[80px] bg-transparent ${
+        aria-label="الأقسام الرئيسية والفرعية"
+        className={`sticky top-[62px] sm:top-[72px] mt-3 sm:!mt-2 px-0 py-0 bg-transparent ${
           zonePickerOpen ? 'z-10' : 'z-30'
         }`}
       >
+        <div className="h-[80px]">
         <CategoriesSibhaStrip
           mainCategories={mainCategories}
           selectedMainCategoryId={selectedMainCategoryId}
@@ -1006,20 +1056,14 @@ export const OtlobhaStorefrontHome: React.FC<Props> = ({
           canAdminManageMainCategories={canAdminManageMainCategories}
           onOpenManageMainCategories={onOpenManageMainCategories}
         />
-      </div>
+        </div>
 
       {/* الأقسام الفرعية (أطعمة معلبة وآيس كريم والأجبان... وتحتها أسماك معلبة وتونة...)
-          طبقة ثابتة لوحدها تحت السبحة: تثبت فوق وما تنزلش مع السكرول،
-          والمنتجات بس اللي تتحرك تحتها (أنس 2026-12-25). */}
+          جوه نفس الطبقة الثابتة بتاعة السبحة: تثبت فوق معاها وما تنزلش
+          مع السكرول، والمنتجات بس اللي تتحرك تحتها (أنس 2026-12-25). */}
       {selectedMainCategoryId &&
         (linkedHierarchy.level1Nodes.length > 0 || linkedHierarchy.subNodes.length > 0) && (
-        <div
-          role="region"
-          aria-label="الأقسام الفرعية"
-          className={`sticky top-[142px] sm:top-[152px] px-0 pt-1.5 pb-0 bg-transparent ${
-            zonePickerOpen ? 'z-10' : 'z-30'
-          }`}
-        >
+        <div role="region" aria-label="الأقسام الفرعية" className="px-0 pt-1.5 pb-0 bg-transparent">
         {/* Row 2: Compact Linked Categories Strip (shown when a Main Category is selected and has linked categories) */}
         {linkedHierarchy.level1Nodes.length > 0 && (
           <div className="flex items-center gap-1.5 overflow-x-auto no-scrollbar snap-x">
@@ -1120,6 +1164,7 @@ export const OtlobhaStorefrontHome: React.FC<Props> = ({
         )}
         </div>
       )}
+      </div>
 
       {/* 4. PRODUCTS GRID: 2 EQUAL COLUMNS WITH EXACT 16px GAP (gap-4) & LARGE CRISP IMAGES */}
       <section aria-label="المنتجات" className="mt-2.5 sm:mt-5 sm:space-y-3">
