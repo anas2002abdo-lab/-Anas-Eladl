@@ -30,6 +30,7 @@ import {
   invalidateAssistantKnowledgeCache,
 } from './assistantKnowledge.ts';
 import { notifyStoreFollowers } from './storesReviewsSystem.ts';
+import { publicImageUrl } from './inlineMedia.ts';
 import { normalizeArabicText } from './geoService.ts';
 import {
   pickCheaperAlternatives,
@@ -2909,7 +2910,8 @@ export function registerMasterCatalogRoutes(app: Express): void {
         name_en: r.master_name_en || r.name_en || '',
         brand: r.master_brand || r.brand || '',
         size_label: r.master_size_label || r.size_label || '',
-        image_url: r.image_url || r.master_image_url || '',
+        image_url: publicImageUrl(r.image_url || r.master_image_url || '', 720),
+        image_thumb_url: publicImageUrl(r.image_url || r.master_image_url || '', 480),
         description: r.master_description || r.description || '',
         base_price: base,
         sale_price: sale,
@@ -2971,6 +2973,7 @@ export function registerMasterCatalogRoutes(app: Express): void {
       const targetService = tf.startsWith('service:') ? tf.slice('service:'.length).trim() : null;
       return {
         ...b,
+        image_url: publicImageUrl(b.image_url, 1080),
         target_service: targetService || null,
       };
     });
@@ -3019,7 +3022,7 @@ export function registerMasterCatalogRoutes(app: Express): void {
       return {
         ...c,
         products_count: totalCnt,
-        image_url: c.image_url || c.sample_image_url || '',
+        image_url: publicImageUrl(c.image_url || c.sample_image_url || '', 320),
       };
     });
 
@@ -3102,11 +3105,20 @@ export function registerMasterCatalogRoutes(app: Express): void {
       !merchantId &&
       !brand;
 
-    if (isAllHomeFeed) {
-      res.setHeader('Cache-Control', 'no-store, no-cache, must-revalidate');
+    // Public home data: short cache + ETag revalidation instead of
+    // no-store. Catalog mutations bump storefrontCacheVersion server-side;
+    // max-age=15 bounds CDN staleness after an admin edit.
+    if (!req.headers.authorization) {
+      res.setHeader('Cache-Control', 'public, max-age=15, s-maxage=30, stale-while-revalidate=60');
     }
 
-    const { banners, rolledCategories, brands, mainCategories } = getStorefrontBaseData();
+    const baseData = getStorefrontBaseData();
+    // Load-more pages only need products; resending banners/categories/
+    // brands on every page was pure weight (clients keep page-1 meta).
+    const banners = page > 1 ? [] : baseData.banners;
+    const rolledCategories = page > 1 ? [] : baseData.rolledCategories;
+    const brands = page > 1 ? [] : baseData.brands;
+    const mainCategories = page > 1 ? [] : baseData.mainCategories;
 
     if (isAllHomeFeed) {
       const effectiveSeed = requestedSeed || `${Date.now()}-${Math.floor(Math.random() * 1_000_000_000)}`;

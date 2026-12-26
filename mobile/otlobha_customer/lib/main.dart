@@ -177,17 +177,9 @@ class _CustomerShellState extends State<CustomerShell> with WidgetsBindingObserv
   Timer? _cartSyncTimer;
 
   Future<void> _refreshStorefrontCategories() async {
-    try {
-      final res = await api.getStorefrontHome(page: 1, limit: 1);
-      final rawCats = (res['categories'] as List?) ?? [];
-      final parsedCats = rawCats
-          .whereType<Map>()
-          .map((e) => Map<String, dynamic>.from(e))
-          .toList();
-      if (mounted) {
-        setState(() => _storefrontCategories = parsedCats);
-      }
-    } catch (_) {}
+    // Speed fix: this used to re-download the full storefront home payload
+    // just for categories the categories screen never reads (it loads its
+    // own data, and home already reports categories via onCategoriesLoaded).
   }
 
   static const String _defaultPausedServiceMsgAr =

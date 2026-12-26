@@ -7,6 +7,7 @@ import {
   type AuthContext,
 } from './auth.ts';
 import { computeCategoryHierarchyMap } from './categoryHierarchy.ts';
+import { publicImageUrl } from './inlineMedia.ts';
 
 export interface PlatformMainCategoryRow {
   id: string;
@@ -1209,12 +1210,16 @@ export function getActiveMainCategoriesForStorefront() {
   const membership = computeMainCategoryMembership(snap);
   return snap.mainCategories
     .filter((mc) => Number(mc.is_active) === 1)
-    .map((mc) =>
-      serializeMainCategory(mc, {
+    .map((mc) => ({
+      ...serializeMainCategory(mc, {
         merchants_count: membership.merchantsByMc.get(mc.id)?.size || 0,
         products_count: membership.productsByMc.get(mc.id)?.length || 0,
-      })
-    );
+      }),
+      // Beads render at ~54px: ship a cacheable thumbnail URL, never the
+      // inline 900px base64 original (admin paths keep the original).
+      image_url: publicImageUrl(mc.image_url, 216),
+      image_thumb_url: publicImageUrl(mc.image_url, 216),
+    }));
 }
 
 /**

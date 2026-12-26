@@ -18,6 +18,8 @@ export interface MarketListing {
   description?: string;
   images?: string[];
   image_url?: string;
+  thumb_url?: string;
+  image_count?: number;
   condition: MarketCondition | string;
   price: number;
   zone_name?: string;
@@ -96,8 +98,8 @@ export const conditionLabel = (raw?: string) =>
 
 export const listingImages = (m: MarketListing): string[] => {
   const imgs = (m.images || []).filter((u) => typeof u === 'string' && u.trim());
-  if (imgs.length) return imgs;
-  return m.image_url ? [m.image_url] : [];
+  const raw = imgs.length ? imgs : m.image_url ? [m.image_url] : [];
+  return raw.map((u) => (u.startsWith('/') ? apiUrl(u) : u));
 };
 
 export const relativeTimeAr = (raw?: string | null) => {
@@ -147,6 +149,7 @@ export const marketApi = {
     const suffix = params.toString() ? `?${params.toString()}` : '';
     return asList(await req(`/api/market${suffix}`), ['items', 'listings']);
   },
+  detail: (id: string) => req<MarketListing>(`/api/market/${encodeURIComponent(id)}`),
   mine: async (): Promise<MarketListing[]> =>
     asList(await req('/api/market/mine'), ['items', 'listings']),
   create: (body: Record<string, unknown>) =>

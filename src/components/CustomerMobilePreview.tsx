@@ -80,10 +80,10 @@ import {
   isStorePrepared,
 } from '../lib/orderBundles.ts';
 import { parseLocalizedNumber, sanitizeDecimalInput } from '../lib/num.ts';
-import { OrderChatPage } from './OrderChatPage.tsx';
-import { CustomerOrderDetailsPage } from './CustomerOrderDetailsPage.tsx';
-import { TripChatPage } from './TripChatPage.tsx';
-import { GpsMapPicker } from './GpsMapPicker.tsx';
+const OrderChatPage = React.lazy(() => import('./OrderChatPage.tsx').then((m) => ({ default: m.OrderChatPage })));
+const CustomerOrderDetailsPage = React.lazy(() => import('./CustomerOrderDetailsPage.tsx').then((m) => ({ default: m.CustomerOrderDetailsPage })));
+const TripChatPage = React.lazy(() => import('./TripChatPage.tsx').then((m) => ({ default: m.TripChatPage })));
+const GpsMapPicker = React.lazy(() => import('./GpsMapPicker.tsx').then((m) => ({ default: m.GpsMapPicker })));
 import { CustomerAuthPortal } from './CustomerAuthPortal.tsx';
 import { OtlobhaStorefrontHome } from './storefront/OtlobhaStorefrontHome.tsx';
 import { OtlobhaCategoriesView } from './storefront/OtlobhaCategoriesView.tsx';
@@ -92,18 +92,18 @@ import {
   OtlobhaProductDetailSheet,
   type SwipeProductPreview,
 } from './storefront/OtlobhaProductDetailSheet.tsx';
-import { OtlobhaSmartAssistantModal } from './storefront/OtlobhaSmartAssistantModal.tsx';
-import { CustomerAdminMainCategoriesModal } from './storefront/CustomerAdminMainCategoriesModal.tsx';
-import { PublicStoreWebPage } from './PublicStoreWebPage.tsx';
-import { CustomerRidesView } from './rides/CustomerRidesView.tsx';
-import { CustomerTravelBookingView } from './rides/CustomerTravelBookingView.tsx';
-import { CustomerCargoView } from './CustomerCargoView.tsx';
-import { CustomerFollowedStoresModal } from './CustomerFollowedStoresModal.tsx';
-import NfcShareCard from './NfcShareCard.tsx';
-import { OtlobhaRecipesView } from './storefront/OtlobhaRecipesView.tsx';
-import { HomeServicesCustomerView } from './HomeServicesCustomerView.tsx';
-import { MarketSouqView } from './market/MarketSouqView.tsx';
-import { OtlobhaRewardsView } from './storefront/OtlobhaRewardsView.tsx';
+const OtlobhaSmartAssistantModal = React.lazy(() => import('./storefront/OtlobhaSmartAssistantModal.tsx').then((m) => ({ default: m.OtlobhaSmartAssistantModal })));
+const CustomerAdminMainCategoriesModal = React.lazy(() => import('./storefront/CustomerAdminMainCategoriesModal.tsx').then((m) => ({ default: m.CustomerAdminMainCategoriesModal })));
+const PublicStoreWebPage = React.lazy(() => import('./PublicStoreWebPage.tsx').then((m) => ({ default: m.PublicStoreWebPage })));
+const CustomerRidesView = React.lazy(() => import('./rides/CustomerRidesView.tsx').then((m) => ({ default: m.CustomerRidesView })));
+const CustomerTravelBookingView = React.lazy(() => import('./rides/CustomerTravelBookingView.tsx').then((m) => ({ default: m.CustomerTravelBookingView })));
+const CustomerCargoView = React.lazy(() => import('./CustomerCargoView.tsx').then((m) => ({ default: m.CustomerCargoView })));
+const CustomerFollowedStoresModal = React.lazy(() => import('./CustomerFollowedStoresModal.tsx').then((m) => ({ default: m.CustomerFollowedStoresModal })));
+const NfcShareCard = React.lazy(() => import('./NfcShareCard.tsx'));
+const OtlobhaRecipesView = React.lazy(() => import('./storefront/OtlobhaRecipesView.tsx').then((m) => ({ default: m.OtlobhaRecipesView })));
+const HomeServicesCustomerView = React.lazy(() => import('./HomeServicesCustomerView.tsx').then((m) => ({ default: m.HomeServicesCustomerView })));
+const MarketSouqView = React.lazy(() => import('./market/MarketSouqView.tsx').then((m) => ({ default: m.MarketSouqView })));
+const OtlobhaRewardsView = React.lazy(() => import('./storefront/OtlobhaRewardsView.tsx').then((m) => ({ default: m.OtlobhaRewardsView })));
 import type { SelectedRecipeCartItem } from './storefront/OtlobhaRecipeDetailView.tsx';
 import { OtlobhaSplashScreen } from './storefront/OtlobhaSplashScreen.tsx';
 import {
@@ -1265,15 +1265,18 @@ export const CustomerMobilePreview: React.FC<Props> = ({ lang, onNotify, onRefre
         limit: 24,
         shuffle_seed: storefrontShuffleSeedRef.current,
       });
-      setStorefrontBanners(res.banners || []);
-      if (Array.isArray(res.main_categories)) {
-        setStorefrontMainCategories(res.main_categories);
+      // Load-more pages carry products only; keep page-1 meta.
+      if (!opts?.append) {
+        setStorefrontBanners(res.banners || []);
+        if (Array.isArray(res.main_categories)) {
+          setStorefrontMainCategories(res.main_categories);
+        }
+        setStorefrontLinkedCategories(
+          nextMainCat && Array.isArray(res.linked_categories) ? res.linked_categories : []
+        );
+        setStorefrontCategories(res.categories || []);
+        setStorefrontBrands(res.brands || []);
       }
-      setStorefrontLinkedCategories(
-        nextMainCat && Array.isArray(res.linked_categories) ? res.linked_categories : []
-      );
-      setStorefrontCategories(res.categories || []);
-      setStorefrontBrands(res.brands || []);
       setStorefrontProducts((prev) =>
         opts?.append ? [...prev, ...(res.products || [])] : res.products || []
       );

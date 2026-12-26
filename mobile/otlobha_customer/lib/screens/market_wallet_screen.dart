@@ -66,11 +66,13 @@ Widget _marketImage(String url, {double? height, BoxFit fit = BoxFit.cover}) {
           width: double.infinity, height: height, fit: fit);
     } catch (_) {}
   }
-  if (url.startsWith('http://') || url.startsWith('https://')) {
-    return Image.network(url,
+  final resolved = OtlobhaCustomerApi.resolveMediaUrl(url);
+  if (resolved.startsWith('http://') || resolved.startsWith('https://')) {
+    return Image.network(resolved,
         width: double.infinity,
         height: height,
         fit: fit,
+        cacheWidth: 900,
         errorBuilder: (_, __, ___) => _imagePlaceholder(height));
   }
   return _imagePlaceholder(height);
@@ -246,9 +248,15 @@ class _MarketWalletScreenState extends State<MarketWalletScreen> {
   }
 
   Future<void> _openDetail(Map<String, dynamic> m) async {
+    var listing = m;
+    try {
+      // List carries one thumbnail; detail fetches all images.
+      listing = {...m, ...await widget.api.getMarketListing((m['id'] ?? '').toString())};
+    } catch (_) {}
+    if (!mounted) return;
     await Navigator.of(context).push(MaterialPageRoute(
       builder: (_) => _ListingDetailScreen(
-        listing: m,
+        listing: listing,
         onLike: () => _toggleLike(m),
         onChat: () => _openChat(m),
         onShare: () => _share(m),
@@ -269,7 +277,6 @@ class _MarketWalletScreenState extends State<MarketWalletScreen> {
     ));
     if (done == true) {
       await _load();
-      await widget.onRefresh();
     }
   }
 
@@ -532,11 +539,11 @@ class _ListingCard extends StatelessWidget {
             end: 10,
             child: _Badge(text: _relativeTime(m['approved_at'] ?? m['created_at']), icon: Icons.schedule_rounded),
           ),
-          if (images.length > 1)
+          if (((m['image_count'] as num?)?.toInt() ?? images.length) > 1)
             PositionedDirectional(
               bottom: 10,
               end: 10,
-              child: _Badge(text: '${images.length} صور', icon: Icons.photo_library_rounded),
+              child: _Badge(text: '${(m['image_count'] as num?)?.toInt() ?? images.length} صور', icon: Icons.photo_library_rounded),
             ),
         ]),
         Padding(
@@ -1111,12 +1118,17 @@ class _MyListingsScreenState extends State<_MyListingsScreen> {
   }
 
   Future<void> _edit(Map<String, dynamic> m) async {
+    var editing = m;
+    try {
+      editing = {...m, ...await widget.api.getMarketListing((m['id'] ?? '').toString())};
+    } catch (_) {}
+    if (!mounted) return;
     final done = await Navigator.of(context).push<bool>(MaterialPageRoute(
       builder: (_) => _MarketPostFormScreen(
         api: widget.api,
         bootstrap: widget.bootstrap,
         selectedZoneId: widget.selectedZoneId,
-        editing: m,
+        editing: editing,
       ),
     ));
     if (done == true) {
@@ -1226,9 +1238,15 @@ class _MyListingsScreenState extends State<_MyListingsScreen> {
   }
 
   Future<void> _openDetail(Map<String, dynamic> m) async {
+    var listing = m;
+    try {
+      // List carries one thumbnail; detail fetches all images.
+      listing = {...m, ...await widget.api.getMarketListing((m['id'] ?? '').toString())};
+    } catch (_) {}
+    if (!mounted) return;
     await Navigator.of(context).push(MaterialPageRoute(
       builder: (_) => _ListingDetailScreen(
-        listing: m,
+        listing: listing,
         onLike: () async {
           final id = (m['id'] ?? '').toString();
           if (id.isEmpty) return;
@@ -2013,7 +2031,7 @@ class _ListingDetailScreenState extends State<_ListingDetailScreen> {
                   ]),
                 ),
               ),
-              if (images.length > 1) ...[
+              if (((m['image_count'] as num?)?.toInt() ?? images.length) > 1) ...[
                 PositionedDirectional(
                   start: 12,
                   top: 0,
@@ -2058,7 +2076,7 @@ class _ListingDetailScreenState extends State<_ListingDetailScreen> {
             ]),
           ),
           // المصغرات
-          if (images.length > 1)
+          if (((m['image_count'] as num?)?.toInt() ?? images.length) > 1)
             SizedBox(
               height: 92,
               child: ListView.separated(

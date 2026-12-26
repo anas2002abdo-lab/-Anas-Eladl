@@ -242,9 +242,23 @@ export default defineConfig(() => {
           clientsClaim: true,
           cleanupOutdatedCaches: true,
           maximumFileSizeToCacheInBytes: 10 * 1024 * 1024,
-          globPatterns: ['**/*.{js,css,ico,png,svg,woff,woff2}'],
+          // Precache only the customer entry chunk + styles/icons. Lazy
+          // portal/page chunks (admin/captain/merchant/xlsx/firebase…)
+          // must not download in the background on first visit; they are
+          // runtime-cached below after first real use.
+          globPatterns: ['assets/index-*.js', 'assets/*.css', 'icons/*.{ico,png}', '*.{ico,png,svg}'],
+          globIgnores: ['assets/aistudio/**', 'icons/og-image.png', 'icons/otlobha-logo-transparent.png', 'pwa-512x512.png', 'pwa-maskable-512x512.png'], 
           navigateFallback: null,
           runtimeCaching: [
+            {
+              urlPattern: ({ url }) => url.pathname.startsWith('/assets/'),
+              handler: 'CacheFirst',
+              options: {
+                cacheName: 'lazy-chunks-cache',
+                expiration: { maxEntries: 120, maxAgeSeconds: 60 * 60 * 24 * 30 },
+                cacheableResponse: { statuses: [200] },
+              },
+            },
             {
               urlPattern: ({ request, url }) =>
                 request.mode === 'navigate' &&

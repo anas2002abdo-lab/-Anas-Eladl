@@ -212,6 +212,7 @@ import {
   registerMarketSouqRoutes,
   runMarketSouqSweep,
 } from './src/server/marketSouqSystem.ts';
+import { publicImageUrl } from './src/server/inlineMedia.ts';
 import { registerPartyContactRoutes } from './src/server/partyContact.ts';
 import {
   calculateFinancialModel,
@@ -453,6 +454,17 @@ app.use('/api', async (req, res, next) => {
     } catch {
       origJson(body);
       return;
+    }
+    // ETag revalidation for cacheable public GETs (custom gzip path
+    // bypasses Express's built-in etag handling).
+    const cacheControl = String(res.getHeader('Cache-Control') || '');
+    if (req.method === 'GET' && cacheControl.includes('public') && rawStr) {
+      const etag = `W/"${crypto.createHash('sha1').update(rawStr).digest('hex')}"`;
+      res.setHeader('ETag', etag);
+      if (String(req.headers['if-none-match'] || '') === etag) {
+        res.status(304).end();
+        return;
+      }
     }
     if (!rawStr || rawStr.length < 1024) {
       origJson(body);
@@ -3154,8 +3166,8 @@ function sanitizePublicMerchantRow(m: Record<string, unknown>) {
     phone: m.phone,
     whatsapp_phone: m.whatsapp_phone || '',
     working_hours: m.working_hours,
-    image_url: m.image_url,
-    cover_image_url: m.cover_image_url || '',
+    image_url: publicImageUrl(m.image_url, 320),
+    cover_image_url: publicImageUrl(m.cover_image_url, 1080),
     description_ar: m.description_ar || '',
     share_slug: m.share_slug || '',
     verification_status: m.verification_status,
@@ -10167,12 +10179,10 @@ function buildBootstrapStaticCatalogSnapshot() {
     merchantProductCounts[row.merchant_id] = (merchantProductCounts[row.merchant_id] || 0) + Number(row.product_count || 0);
   }
 
-  // سوق اطلبها bootstrap slice: approved + unexpired only, mapped through
-  // the market mapper so seller_phone never reaches customers.
-  runMarketSouqSweep();
-  const market = db
-    .prepare("SELECT * FROM market_listings WHERE moderation_status = 'approved' ORDER BY created_at DESC LIMIT 60")
-    .all() as Array<Record<string, unknown>>;
+  // Speed fix: market listings no longer ride in bootstrap (60 listings
+  // with inline images could reach ~55MB). The market screen fetches
+  // /api/market itself; the key stays as an empty list for old clients.
+  const market: Array<Record<string, unknown>> = [];
   const coupons = db
     .prepare('SELECT id, code, applicable_services_json, discount_type, discount_value, max_discount, min_order_amount, is_active FROM coupons WHERE is_active = 1')
     .all() as Array<Record<string, unknown>>;
@@ -10187,7 +10197,17 @@ function buildBootstrapStaticCatalogSnapshot() {
       }))
     ),
     categories: categories.map((c) => ({
-      ...c,
+      id: c.id,
+      merchant_id: c.merchant_id ?? null,
+      parent_id: c.parent_id ?? null,
+      name_ar: c.name_ar,
+      name_en: c.name_en ?? '',
+      image_url: publicImageUrl(c.image_url, 320),
+      icon_key: c.icon_key ?? '',
+      group_key: c.group_key ?? '',
+      level: c.level ?? null,
+      scope: c.scope ?? '',
+      sort_order: c.sort_order ?? 0,
       is_active: Boolean(c.is_active),
       is_offers_section: Boolean(c.is_offers_section),
     })),
@@ -10199,6 +10219,7 @@ function buildBootstrapStaticCatalogSnapshot() {
       const addons = resolveProductAddonsFromRow(p);
       return {
         ...p,
+        image_url: publicImageUrl(p.image_url, 480),
         merchant_type: String(p.merchant_type || 'grocery'),
         addons,
         addons_text: String(p.addons_text || '').trim() || formatProductAddonsText(addons),
@@ -10207,13 +10228,14 @@ function buildBootstrapStaticCatalogSnapshot() {
         is_available: Boolean(p.is_available),
       };
     }),
-    market: market.map((m) => mapMarketListing(m, null)),
+    market,
     coupons: coupons.map((c) => ({
       ...c,
       is_active: Boolean(c.is_active),
       applicable_services: JSON.parse(String(c.applicable_services_json || '[]')),
     })),
-    payment_settings: getPaymentSettingsRow(),
+    // InstaPay QR image loads only at payment time via /api/payment-settings.
+    payment_settings: { ...getPaymentSettingsRow(), instapay_qr_image_url: '' },
   };
 }
 

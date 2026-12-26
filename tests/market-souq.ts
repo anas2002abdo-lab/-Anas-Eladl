@@ -225,11 +225,19 @@ try {
   assert.ok(mineListing, 'pending listing in mine');
   assert.equal(mineListing.moderation_status, 'pending');
   assert.ok(!('seller_phone' in mineListing), 'seller_phone hidden from owner too');
-  assert.deepEqual(mineListing.images, [
+  // Speed contract: list/mine carry one thumbnail + image_count; the
+  // detail endpoint carries every image.
+  assert.deepEqual(mineListing.images, ['https://cdn.test/phone-1.jpg']);
+  assert.equal(mineListing.image_url, 'https://cdn.test/phone-1.jpg');
+  assert.equal(mineListing.image_count, 2);
+  const detailMine = await req('GET', `/api/market/${listingId}`, seller.token);
+  assert.equal(detailMine.status, 200, 'owner detail');
+  assert.deepEqual(detailMine.body.images, [
     'https://cdn.test/phone-1.jpg',
     'https://cdn.test/phone-2.jpg',
   ]);
-  assert.equal(mineListing.image_url, 'https://cdn.test/phone-1.jpg');
+  const detailGuestPending = await req('GET', `/api/market/${listingId}`);
+  assert.equal(detailGuestPending.status, 404, 'pending detail hidden from guest');
 
   const overview1 = await req('GET', '/api/market/admin/overview', adminToken);
   assert.equal(overview1.status, 200, 'overview for operations_manager');

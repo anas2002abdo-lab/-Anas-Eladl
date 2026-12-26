@@ -112,6 +112,15 @@ export const MarketSouqView: React.FC<Props> = ({ onNotify, requireAccount, defa
     }, 400);
   };
 
+  // List carries one thumbnail; opening a listing fetches all its images.
+  const openDetail = (m: MarketListing) => {
+    setDetail(m);
+    marketApi
+      .detail(m.id)
+      .then((full) => setDetail((d) => (d && d.id === m.id ? { ...m, ...full } : d)))
+      .catch(() => undefined);
+  };
+
   const toggleLike = async (m: MarketListing) => {
     if (requireAccount('لعمل لايك على إعلان')) return;
     const wasLiked = !!m.liked_by_me;
@@ -268,7 +277,7 @@ export const MarketSouqView: React.FC<Props> = ({ onNotify, requireAccount, defa
                     if (requireAccount('للإبلاغ عن إعلان')) return;
                     setReportTarget(m);
                   }}
-                  onOpen={() => setDetail(m)}
+                  onOpen={() => openDetail(m)}
                 />
               ))}
             </div>
@@ -281,11 +290,14 @@ export const MarketSouqView: React.FC<Props> = ({ onNotify, requireAccount, defa
           onNotify={onNotify}
           onBack={() => setView('feed')}
           onEdit={(m) => {
-            setEditing(m);
+            marketApi
+              .detail(m.id)
+              .then((full) => setEditing({ ...m, ...full }))
+              .catch(() => setEditing(m));
             setPostOpen(true);
           }}
           onSupport={() => setSupportOpen(true)}
-          onImages={(m) => setDetail(m)}
+          onImages={(m) => openDetail(m)}
           reloadFeed={() => void loadFeed()}
         />
       )}
@@ -422,7 +434,7 @@ const ListingCard: React.FC<{
         </span>
         {images.length > 1 && (
           <span className="absolute bottom-3 end-3 bg-white/95 text-slate-700 text-[11px] font-bold px-2.5 py-1 rounded-full">
-            {images.length} صور
+            {m.image_count ?? images.length} صور
           </span>
         )}
       </div>
