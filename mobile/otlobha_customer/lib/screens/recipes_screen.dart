@@ -3,6 +3,7 @@ import 'package:flutter/material.dart';
 import 'package:flutter/services.dart';
 import 'package:url_launcher/url_launcher.dart';
 import '../core/api_client.dart';
+import '../widgets/cached_catalog_image.dart';
 
 class RecipesHubScreen extends StatefulWidget {
   final OtlobhaCustomerApi api;
@@ -494,8 +495,9 @@ class _RecipesHubScreenState extends State<RecipesHubScreen> {
                 fit: StackFit.expand,
                 children: [
                   if (imgUrl.isNotEmpty)
-                    Image.network(
+                    CachedCatalogImage(
                       imgUrl,
+                      mediaWidth: 720,
                       fit: BoxFit.cover,
                       errorBuilder: (_, __, ___) => _imageFallback(),
                     )
@@ -1136,8 +1138,9 @@ class _RecipeDetailScreenState extends State<RecipeDetailScreen> {
           fit: StackFit.expand,
           children: [
             if (imgUrl.isNotEmpty)
-              Image.network(
+              CachedCatalogImage(
                 imgUrl,
+                mediaWidth: 900,
                 fit: BoxFit.cover,
                 errorBuilder: (_, __, ___) => Container(
                   color: const Color(0xFF3D1214),
@@ -1836,8 +1839,9 @@ class _RecipeDetailScreenState extends State<RecipeDetailScreen> {
                     child: Padding(
                       padding: const EdgeInsets.all(10),
                       child: imgUrl.isNotEmpty
-                          ? Image.network(
+                          ? CachedCatalogImage(
                               imgUrl,
+                              mediaWidth: 240,
                               fit: BoxFit.contain,
                               errorBuilder: (_, __, ___) => _miniImgPlaceholder(),
                             )

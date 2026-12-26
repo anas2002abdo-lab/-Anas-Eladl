@@ -43,6 +43,7 @@ import type {
 } from '../../shared/types';
 import { OtlobhaProductCard } from './OtlobhaProductCard';
 import { useTypewriterPlaceholder } from '../../hooks/useTypewriterPlaceholder';
+import { mediaSrcSet, sizedMediaUrl } from '../../lib/mediaUrl';
 
 const MAIN_CAT_ICONS: Record<string, React.ComponentType<{ className?: string }>> = {
   offers: Tag,
@@ -462,6 +463,7 @@ export const OtlobhaStorefrontHome: React.FC<Props> = ({
   const [zonePickerOpen, setZonePickerOpen] = useState(false);
   const [filterDrawerOpen, setFilterDrawerOpen] = useState(false);
   const [activeSlideIdx, setActiveSlideIdx] = useState(0);
+  const [prevSlideIdx, setPrevSlideIdx] = useState(-1);
   const [floatingOffset, setFloatingOffset] = useState(82);
   const [isSearchPinned, setIsSearchPinned] = useState(false);
   const heroSectionRef = useRef<HTMLElement | null>(null);
@@ -494,15 +496,30 @@ export const OtlobhaStorefrontHome: React.FC<Props> = ({
 
   useEffect(() => {
     setActiveSlideIdx(0);
+    setPrevSlideIdx(-1);
   }, [heroSlides.length]);
+
+  // Only the visible slide, the previous one (for the cross-fade) and the
+  // next one (preloaded just before it shows) are rendered, so a first
+  // visit downloads two banners instead of every banner at once.
+  const goToSlide = useCallback(
+    (idx: number) => {
+      setActiveSlideIdx((cur) => {
+        const current = heroSlides.length ? cur % heroSlides.length : 0;
+        if (current !== idx) setPrevSlideIdx(current);
+        return idx;
+      });
+    },
+    [heroSlides.length],
+  );
 
   useEffect(() => {
     if (heroSlides.length <= 1) return;
     const timer = window.setInterval(() => {
-      setActiveSlideIdx((prev) => (prev + 1) % heroSlides.length);
+      goToSlide((activeSlideIdx + 1) % heroSlides.length);
     }, 4500);
     return () => window.clearInterval(timer);
-  }, [heroSlides.length]);
+  }, [heroSlides.length, activeSlideIdx, goToSlide]);
 
   useEffect(() => {
     const getRestOffset = () => (window.innerWidth >= 640 ? 90 : 62);
@@ -827,7 +844,10 @@ export const OtlobhaStorefrontHome: React.FC<Props> = ({
       >
         {/* Auto-Fading Background Slides */}
         {heroSlides.map((slide, idx) => {
-          const isCurrent = idx === activeSlideIdx % heroSlides.length;
+          const currentIdx = heroSlides.length ? activeSlideIdx % heroSlides.length : 0;
+          const nextIdx = heroSlides.length ? (currentIdx + 1) % heroSlides.length : 0;
+          const isCurrent = idx === currentIdx;
+          if (!isCurrent && idx !== prevSlideIdx && idx !== nextIdx) return null;
           return (
             <div
               key={slide.id || idx}
@@ -837,9 +857,12 @@ export const OtlobhaStorefrontHome: React.FC<Props> = ({
               }`}
             >
               <img
-                src={slide.resolvedImage}
+                src={sizedMediaUrl(slide.resolvedImage, 1080)}
+                srcSet={mediaSrcSet(slide.resolvedImage, [720, 1080, 1440])}
+                sizes="100vw"
                 alt={slide.title_ar || 'عروض اطلبها'}
                 referrerPolicy="no-referrer"
+                fetchPriority={isCurrent ? 'high' : 'low'}
                 className="w-full h-full object-cover scale-[1.01]"
               />
               {/* Measured Contrast Scrim for Crisp Floating White Overlay Text */}
@@ -852,7 +875,13 @@ export const OtlobhaStorefrontHome: React.FC<Props> = ({
         <div className="relative z-20 px-3.5 pt-2 sm:p-6 flex items-center gap-2 sm:gap-2.5">
           <div className="flex items-center gap-[9px] min-w-0 flex-1">
             <img
-              src="/assets/aistudio/Picsart_25-11-19_14-05-26-471_82d5a262.jpg"
+              src="/assets/brand/otlobha-logo-header.webp"
+              onError={(e) => {
+                const img = e.currentTarget;
+                if (!img.src.endsWith('82d5a262.jpg')) {
+                  img.src = '/assets/aistudio/Picsart_25-11-19_14-05-26-471_82d5a262.jpg';
+                }
+              }}
               alt="شعار اطلبها"
               className="w-11 h-11 sm:w-12 sm:h-12 rounded-[14px] object-contain bg-white p-[2.5px] shadow-[0_4px_12px_rgba(0,0,0,0.2)] shrink-0"
             />
@@ -974,7 +1003,7 @@ export const OtlobhaStorefrontHome: React.FC<Props> = ({
                       key={s.id || idx}
                       type="button"
                       aria-label={`عرض ${idx + 1}`}
-                      onClick={() => setActiveSlideIdx(idx)}
+                      onClick={() => goToSlide(idx)}
                       className={`h-1.5 rounded-full transition-all duration-300 cursor-pointer ${
                         idx === activeSlideIdx % heroSlides.length
                           ? 'w-[22px] bg-[#F5A623]'

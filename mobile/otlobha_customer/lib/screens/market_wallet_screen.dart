@@ -7,6 +7,7 @@ import 'package:share_plus/share_plus.dart';
 
 import '../core/api_client.dart';
 import '../core/safe_camera_picker.dart';
+import '../widgets/cached_catalog_image.dart';
 
 /// سوق اطلبها (بيع المستعمل C2C) — التصميم المعتمد بالصور:
 /// الصفحة تفتح على المنشورات الأول، زر «إعلاناتي» فوق جنب العنوان،
@@ -68,7 +69,7 @@ Widget _marketImage(String url, {double? height, BoxFit fit = BoxFit.cover}) {
   }
   final resolved = OtlobhaCustomerApi.resolveMediaUrl(url);
   if (resolved.startsWith('http://') || resolved.startsWith('https://')) {
-    return Image.network(resolved,
+    return CachedCatalogImage(resolved,
         width: double.infinity,
         height: height,
         fit: fit,

@@ -411,6 +411,7 @@ export interface StorefrontProductCard {
   brand?: string;
   size_label?: string;
   image_url: string;
+  image_thumb_url?: string;
   description?: string;
   base_price: number;
   sale_price: number | null;

@@ -168,6 +168,22 @@ function officialLogoIcons() {
         .png()
         .toBuffer();
       await write(path.join(iconsDir, 'og-image.png'), og);
+      // Small header logo: the same official artwork resized to the size
+      // it is actually displayed at (44-48px, 3x for retina), instead of
+      // shipping the 93KB original for a thumbnail slot.
+      const headerLogoSource = path.resolve(
+        __dirname,
+        'public/assets/aistudio/Picsart_25-11-19_14-05-26-471_82d5a262.jpg',
+      );
+      if (fs.existsSync(headerLogoSource)) {
+        const brandDir = path.join(distDir, 'assets/brand');
+        fs.mkdirSync(brandDir, {recursive: true});
+        const headerLogo = await sharp(headerLogoSource)
+          .resize(144, 144, {fit: 'inside'})
+          .webp({quality: 85})
+          .toBuffer();
+        await write(path.join(brandDir, 'otlobha-logo-header.webp'), headerLogo);
+      }
     },
   };
 }
@@ -180,7 +196,11 @@ export default defineConfig(() => {
       tailwindcss(),
       VitePWA({
         registerType: 'autoUpdate',
-        includeAssets: ['icons/favicon.ico', 'icons/favicon-16x16.png', 'icons/favicon-32x32.png', 'icons/favicon-48x48.png', 'icons/apple-touch-icon.png', 'icons/pwa-192x192.png', 'icons/pwa-512x512.png', 'icons/pwa-maskable-512x512.png', 'manifest-merchant.webmanifest'],
+        // Only tiny assets are precached. The large PWA icons stay in the
+        // manifest (fetched by the browser only if the user installs the
+        // site) instead of downloading ~600KB in the background on the
+        // first visit of every customer.
+        includeAssets: ['icons/favicon-32x32.png', 'manifest-merchant.webmanifest'],
         manifest: {
           id: '/',
           name: 'اطلبها – Otlobha Super App',
@@ -246,8 +266,8 @@ export default defineConfig(() => {
           // portal/page chunks (admin/captain/merchant/xlsx/firebase…)
           // must not download in the background on first visit; they are
           // runtime-cached below after first real use.
-          globPatterns: ['assets/index-*.js', 'assets/*.css', 'icons/*.{ico,png}', '*.{ico,png,svg}'],
-          globIgnores: ['assets/aistudio/**', 'icons/og-image.png', 'icons/otlobha-logo-transparent.png', 'pwa-512x512.png', 'pwa-maskable-512x512.png'], 
+          globPatterns: ['assets/index-*.js', 'assets/*.css', 'icons/favicon-32x32.png'],
+          globIgnores: ['assets/aistudio/**', 'icons/og-image.png', 'icons/otlobha-logo-transparent.png', 'pwa-512x512.png', 'pwa-maskable-512x512.png'],
           navigateFallback: null,
           runtimeCaching: [
             {

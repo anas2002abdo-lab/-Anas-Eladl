@@ -1,6 +1,7 @@
 import 'package:flutter/material.dart';
 import '../core/api_client.dart';
 import '../core/cart_addons_helper.dart';
+import 'cached_catalog_image.dart';
 
 class StorefrontProductCardWidget extends StatelessWidget {
   final Map<String, dynamic> product;
@@ -61,7 +62,10 @@ class StorefrontProductCardWidget extends StatelessWidget {
         ? (product['weight_unit'] ?? 'كجم').toString().trim()
         : 'كجم';
     final storesCount = (product['stores_count'] as num?)?.toInt() ?? 1;
-    final imgUrl = OtlobhaCustomerApi.resolveMediaUrl(product['image_url']);
+    final imgUrl = OtlobhaCustomerApi.resolveMediaUrl(
+        (product['image_thumb_url'] ?? '').toString().trim().isNotEmpty
+            ? product['image_thumb_url']
+            : product['image_url']);
     final brand = (product['brand'] ?? '').toString().trim();
     final categoryName = (product['category_name'] ?? '').toString().trim();
     final rawSizeLabel = (product['size_label'] ?? '').toString().trim();
@@ -116,7 +120,7 @@ class StorefrontProductCardWidget extends StatelessWidget {
                       child: Padding(
                         padding: const EdgeInsets.all(6),
                         child: imgUrl.isNotEmpty
-                            ? Image.network(
+                            ? CachedCatalogImage(
                                 imgUrl,
                                 fit: BoxFit.contain,
                                 cacheWidth: 420,

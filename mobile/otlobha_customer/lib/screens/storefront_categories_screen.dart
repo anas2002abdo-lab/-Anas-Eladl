@@ -6,6 +6,7 @@ import '../core/cart_addons_helper.dart';
 import '../widgets/storefront_product_card.dart';
 import 'storefront_product_pager_sheet.dart';
 import 'admin_main_categories_sheet.dart';
+import '../widgets/cached_catalog_image.dart';
 
 class StorefrontCategoriesScreen extends StatefulWidget {
   final OtlobhaCustomerApi api;
@@ -335,8 +336,9 @@ class StorefrontCategoriesScreenState extends State<StorefrontCategoriesScreen> 
                               Positioned.fill(
                                 child: ClipOval(
                                   child: logo.isNotEmpty
-                                      ? Image.network(
+                                      ? CachedCatalogImage(
                                           logo,
+                                          mediaWidth: 240,
                                           fit: BoxFit.cover,
                                           errorBuilder: (_, __, ___) => const Icon(
                                             Icons.storefront_rounded,
@@ -968,8 +970,9 @@ class StorefrontCategoriesScreenState extends State<StorefrontCategoriesScreen> 
     }
     final resolved = OtlobhaCustomerApi.resolveMediaUrl(rawUrl);
     if (resolved.isEmpty) return _mainCatIconBox(iconKey, accent);
-    return Image.network(
+    return CachedCatalogImage(
       resolved,
+      mediaWidth: 216,
       fit: BoxFit.cover,
       errorBuilder: (_, __, ___) => _mainCatIconBox(iconKey, accent),
     );

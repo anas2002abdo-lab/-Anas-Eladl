@@ -5,6 +5,7 @@ import 'package:flutter/material.dart';
 import 'package:geolocator/geolocator.dart';
 import '../core/api_client.dart';
 import '../core/cart_addons_helper.dart';
+import '../widgets/cached_catalog_image.dart';
 
 class StoresOrderScreen extends StatefulWidget {
   final OtlobhaCustomerApi api;
@@ -238,7 +239,7 @@ class _StoresOrderScreenState extends State<StoresOrderScreen> {
       }
     }
     if (url.startsWith('http://') || url.startsWith('https://')) {
-      return Image.network(
+      return CachedCatalogImage(
         url,
         fit: BoxFit.cover,
         width: double.infinity,

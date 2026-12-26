@@ -10,6 +10,7 @@ import '../widgets/storefront_product_card.dart';
 import '../widgets/animated_typewriter_placeholder.dart';
 import 'storefront_product_pager_sheet.dart';
 import 'admin_main_categories_sheet.dart';
+import '../widgets/cached_catalog_image.dart';
 
 class HomeScreen extends StatefulWidget {
   final OtlobhaCustomerApi api;
@@ -1033,8 +1034,9 @@ class _HomeScreenState extends State<HomeScreen> with WidgetsBindingObserver {
                   fit: StackFit.expand,
                   children: [
                     if (imgUrl.isNotEmpty)
-                      Image.network(
+                      CachedCatalogImage(
                         imgUrl,
+                        mediaWidth: 900,
                         fit: BoxFit.cover,
                         errorBuilder: (_, __, ___) => const SizedBox.shrink(),
                       ),
@@ -1677,7 +1679,7 @@ class _HomeScreenState extends State<HomeScreen> with WidgetsBindingObserver {
       fit: StackFit.expand,
       children: [
         fallback(),
-        Image.network(
+        CachedCatalogImage(
           resolved,
           fit: BoxFit.cover,
           cacheWidth: 162,
