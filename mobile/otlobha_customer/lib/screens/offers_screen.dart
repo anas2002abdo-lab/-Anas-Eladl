@@ -4,6 +4,7 @@ import 'dart:io';
 import 'package:flutter/material.dart';
 import '../core/api_client.dart';
 import '../core/cart_addons_helper.dart';
+import '../widgets/cached_catalog_image.dart';
 
 class OffersScreen extends StatefulWidget {
   final OtlobhaCustomerApi api;
@@ -173,7 +174,7 @@ class _OffersScreenState extends State<OffersScreen> {
       }
     }
     if (url.startsWith('http://') || url.startsWith('https://')) {
-      return Image.network(
+      return CachedCatalogImage(
         url,
         fit: BoxFit.cover,
         width: 48,

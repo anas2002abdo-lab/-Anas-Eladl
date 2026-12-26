@@ -29,6 +29,26 @@ import type {
 } from '../../shared/types';
 import { OtlobhaProductCard } from './OtlobhaProductCard';
 import { useTypewriterPlaceholder } from '../../hooks/useTypewriterPlaceholder';
+import { sizedMediaUrl } from '../../lib/mediaUrl';
+
+// Merchant logo with a clean icon fallback when the stored logo file is
+// missing on the server (404) instead of a broken-image glyph.
+const MerchantBeadLogo: React.FC<{ image: string; name: string }> = ({ image, name }) => {
+  const [failed, setFailed] = useState(false);
+  useEffect(() => setFailed(false), [image]);
+  if (!image || failed) return <Store className="w-9 h-9 text-[#A92224]" />;
+  return (
+    <img
+      src={sizedMediaUrl(image, 240)}
+      alt={name}
+      loading="lazy"
+      referrerPolicy="no-referrer"
+      className="w-full h-full object-cover"
+      draggable={false}
+      onError={() => setFailed(true)}
+    />
+  );
+};
 
 interface Props {
   categories: StorefrontCategoryRecord[];
@@ -194,14 +214,7 @@ const SibhaMerchantStrip: React.FC<{
                   }`}
                 >
                   {bead.image ? (
-                    <img
-                      src={bead.image}
-                      alt={bead.name}
-                      loading="lazy"
-                      referrerPolicy="no-referrer"
-                      className="w-full h-full object-cover"
-                      draggable={false}
-                    />
+                    <MerchantBeadLogo image={bead.image} name={bead.name} />
                   ) : bead.id === null ? (
                     <LayoutGrid className="w-9 h-9 text-[#A92224]" />
                   ) : (

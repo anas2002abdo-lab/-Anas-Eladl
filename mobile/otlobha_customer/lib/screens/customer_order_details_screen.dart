@@ -3,6 +3,7 @@ import 'package:flutter/material.dart';
 import 'package:url_launcher/url_launcher.dart';
 import '../core/api_client.dart';
 import '../core/cart_addons_helper.dart';
+import '../widgets/cached_catalog_image.dart';
 
 class CustomerOrderDetailsScreen extends StatefulWidget {
   final OtlobhaCustomerApi api;
@@ -325,7 +326,7 @@ class _CustomerOrderDetailsScreenState
     if (resolved.isEmpty) return fallback();
     return ClipRRect(
       borderRadius: BorderRadius.circular(10),
-      child: Image.network(
+      child: CachedCatalogImage(
         resolved,
         width: 44,
         height: 44,

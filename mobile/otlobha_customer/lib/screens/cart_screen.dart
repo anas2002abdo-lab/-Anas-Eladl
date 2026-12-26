@@ -8,6 +8,7 @@ import 'package:image_picker/image_picker.dart';
 import '../core/api_client.dart';
 import '../core/cart_addons_helper.dart';
 import '../core/safe_camera_picker.dart';
+import '../widgets/cached_catalog_image.dart';
 
 class CartScreen extends StatefulWidget {
   final OtlobhaCustomerApi api;
@@ -794,7 +795,7 @@ class _CartScreenState extends State<CartScreen> {
     if (resolved.isEmpty) return fallback();
     return ClipRRect(
       borderRadius: BorderRadius.circular(10),
-      child: Image.network(
+      child: CachedCatalogImage(
         resolved,
         width: 48,
         height: 48,

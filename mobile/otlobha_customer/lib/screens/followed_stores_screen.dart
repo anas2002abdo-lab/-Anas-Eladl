@@ -2,6 +2,7 @@ import 'package:flutter/material.dart';
 import '../core/api_client.dart';
 import '../core/cart_addons_helper.dart';
 import '../widgets/storefront_product_card.dart';
+import '../widgets/cached_catalog_image.dart';
 
 class FollowedStoresScreen extends StatefulWidget {
   final OtlobhaCustomerApi api;
@@ -157,8 +158,9 @@ class _FollowedStoresScreenState extends State<FollowedStoresScreen> {
                                         height: 48,
                                         color: const Color(0xFFF1F5F9),
                                         child: logo.isNotEmpty
-                                            ? Image.network(
+                                            ? CachedCatalogImage(
                                                 logo,
+                                                mediaWidth: 240,
                                                 fit: BoxFit.cover,
                                                 errorBuilder: (_, __, ___) => const Icon(Icons.storefront_rounded, color: Color(0xFFA92224)),
                                               )

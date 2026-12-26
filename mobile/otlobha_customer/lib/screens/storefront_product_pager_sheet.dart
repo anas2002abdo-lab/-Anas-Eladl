@@ -6,6 +6,7 @@ import 'package:shared_preferences/shared_preferences.dart';
 import '../core/api_client.dart';
 import '../core/cart_addons_helper.dart';
 import '../core/safe_camera_picker.dart';
+import '../widgets/cached_catalog_image.dart';
 
 class _ProductCardSavedState {
   int qty;
@@ -365,7 +366,7 @@ class _StorefrontProductPagerOverlayState extends State<_StorefrontProductPagerO
                       child: Container(
                         color: Colors.white,
                         padding: const EdgeInsets.all(14),
-                        child: Image.network(imageUrl, fit: BoxFit.contain),
+                        child: CachedCatalogImage(imageUrl, fit: BoxFit.contain),
                       ),
                     ),
                   ),
@@ -1012,7 +1013,7 @@ class _ProductDetailPageCardState extends State<_ProductDetailPageCard> {
                                           width: selected ? 2 : 1,
                                         ),
                                       ),
-                                      child: Image.network(url, fit: BoxFit.contain),
+                                      child: CachedCatalogImage(url, fit: BoxFit.contain),
                                     ),
                                   );
                                 },
@@ -1429,7 +1430,7 @@ class _ProductDetailPageCardState extends State<_ProductDetailPageCard> {
                                               child: stImg.isNotEmpty
                                                   ? Padding(
                                                       padding: const EdgeInsets.all(3),
-                                                      child: Image.network(stImg, fit: BoxFit.contain),
+                                                      child: CachedCatalogImage(stImg, fit: BoxFit.contain),
                                                     )
                                                   : const Icon(Icons.storefront,
                                                       size: 20, color: Color(0xFFA92224)),
@@ -1736,7 +1737,7 @@ class _ProductDetailPageCardState extends State<_ProductDetailPageCard> {
                                               child: Row(
                                                 children: [
                                                   if (gImg.isNotEmpty)
-                                                    Image.network(gImg,
+                                                    CachedCatalogImage(gImg,
                                                         width: 32, height: 32, fit: BoxFit.contain)
                                                   else
                                                     const Icon(Icons.card_giftcard,
@@ -2264,7 +2265,7 @@ class _ProductDetailPageCardState extends State<_ProductDetailPageCard> {
         }
       }
     }
-    return Image.network(
+    return CachedCatalogImage(
       src,
       fit: BoxFit.contain,
       errorBuilder: (_, __, ___) => _heroPlaceholder(),
@@ -2403,7 +2404,7 @@ class _ProductDetailPageCardState extends State<_ProductDetailPageCard> {
                               borderRadius: BorderRadius.circular(12),
                             ),
                             child: img.isNotEmpty
-                                ? Image.network(img, fit: BoxFit.contain)
+                                ? CachedCatalogImage(img, fit: BoxFit.contain)
                                 : const Icon(Icons.inventory_2_outlined,
                                     color: Color(0xFFA92224)),
                           ),
@@ -2813,7 +2814,7 @@ class _ProductReviewsSectionState extends State<_ProductReviewsSection> {
       onTap: () => widget.onZoomImage(resolved, widget.productName),
       child: ClipRRect(
         borderRadius: BorderRadius.circular(10),
-        child: Image.network(
+        child: CachedCatalogImage(
           resolved,
           width: 54,
           height: 54,
@@ -3222,7 +3223,7 @@ class _AdminProductEditBottomSheetState extends State<_AdminProductEditBottomShe
       }
     }
     final resolved = OtlobhaCustomerApi.resolveMediaUrl(trimmed);
-    return Image.network(
+    return CachedCatalogImage(
       resolved,
       fit: BoxFit.contain,
       errorBuilder: (_, __, ___) => const Icon(Icons.broken_image_outlined, color: Color(0xFF94A3B8)),

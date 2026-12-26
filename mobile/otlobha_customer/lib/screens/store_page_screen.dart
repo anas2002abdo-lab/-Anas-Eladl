@@ -8,6 +8,7 @@ import '../core/api_client.dart';
 import '../core/cart_addons_helper.dart';
 import '../widgets/storefront_product_card.dart';
 import 'storefront_product_pager_sheet.dart';
+import '../widgets/cached_catalog_image.dart';
 
 class StorePageScreen extends StatefulWidget {
   final OtlobhaCustomerApi api;
@@ -658,8 +659,9 @@ class _StorePageScreenState extends State<StorePageScreen> with SingleTickerProv
       }
       return fallback;
     }
-    return Image.network(
+    return CachedCatalogImage(
       trimmed,
+      mediaWidth: 720,
       fit: BoxFit.cover,
       errorBuilder: (_, __, ___) => fallback,
     );

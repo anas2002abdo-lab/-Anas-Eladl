@@ -24,6 +24,10 @@ import {
 import { startSqlitePersistSync, type SqlitePersistController } from './src/server/sqlitePersist.ts';
 import { registerCloudSyncRoutes } from './src/server/cloudSyncRoutes.ts';
 import {
+  computeLiteBootstrapEtag,
+  ifNoneMatchMatches,
+} from './src/server/liteBootstrapEtag.ts';
+import {
   CloudSqlUnavailableError,
   ensureFreshFromCloudSql,
   ensureHydratedFromCloudSql,
@@ -10482,11 +10486,22 @@ app.get('/api/mobile/customer/bootstrap', (req, res) => {
   };
 
   if (isLite) {
-    return res.json({
+    // The customer app polls this every 25s. Answer 304 (no body) when the
+    // payload is unchanged so the poll costs almost no mobile data, while
+    // keeping the same cadence and the exact same JSON shape on a 200.
+    // Private customer data: never a public/shared cache.
+    const litePayload = {
       lite: true,
       merchant_open_states: getMerchantOpenStatesSnapshot(),
       ...dynamicPayload,
-    });
+    };
+    const etag = computeLiteBootstrapEtag(JSON.stringify(litePayload));
+    res.setHeader('ETag', etag);
+    res.setHeader('Cache-Control', 'private, no-cache');
+    if (ifNoneMatchMatches(req.headers['if-none-match'], etag)) {
+      return res.status(304).end();
+    }
+    return res.json(litePayload);
   }
 
   const catalog = buildBootstrapStaticCatalogSnapshot();

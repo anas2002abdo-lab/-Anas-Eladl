@@ -5,6 +5,7 @@ import '../core/cart_addons_helper.dart';
 import '../widgets/storefront_product_card.dart';
 import '../widgets/animated_typewriter_placeholder.dart';
 import 'storefront_product_pager_sheet.dart';
+import '../widgets/cached_catalog_image.dart';
 
 class StorefrontSmartSearchScreen extends StatefulWidget {
   final OtlobhaCustomerApi api;
@@ -655,8 +656,9 @@ class _StorefrontSmartSearchScreenState extends State<StorefrontSmartSearchScree
                 ),
                 clipBehavior: Clip.antiAlias,
                 child: logo.isNotEmpty
-                    ? Image.network(
+                    ? CachedCatalogImage(
                         logo,
+                        mediaWidth: 240,
                         fit: BoxFit.cover,
                         errorBuilder: (_, __, ___) => const Icon(
                           Icons.storefront_rounded,

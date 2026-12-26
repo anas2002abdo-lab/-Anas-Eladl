@@ -40,6 +40,10 @@ class OtlobhaCustomerApi {
   String _authenticatedEmail = '';
   Future<bool>? _refreshFuture;
   DateTime? _refreshStartedAt;
+  // Lite-bootstrap revalidation: the 25s poll sends If-None-Match and the
+  // server answers 304 (no body) while orders/notifications are unchanged.
+  String? _liteBootstrapEtag;
+  Map<String, dynamic>? _liteBootstrapCache;
 
   static final Random _idemRng = Random.secure();
 
@@ -201,6 +205,8 @@ class OtlobhaCustomerApi {
   void clearTokens() {
     _accessToken = null;
     _refreshToken = null;
+    _liteBootstrapEtag = null;
+    _liteBootstrapCache = null;
     _canAdminEditProducts = false;
     _authenticatedEmail = '';
     _clearPersistedTokensAsync();
@@ -446,8 +452,27 @@ class OtlobhaCustomerApi {
       '/api/mobile/customer/bootstrap',
       queryParameters: lite ? const {'lite': '1'} : null,
     );
-    final res = await _sendWithAuth((h) => http.get(uri, headers: h));
+    final res = await _sendWithAuth((h) => http.get(uri, headers: {
+          ...h,
+          if (lite && _liteBootstrapEtag != null && _liteBootstrapCache != null)
+            'If-None-Match': _liteBootstrapEtag!,
+        }));
+    if (lite && res.statusCode == 304 && _liteBootstrapCache != null) {
+      // Unchanged: keep the previous payload exactly as it was.
+      return Map<String, dynamic>.from(_liteBootstrapCache!);
+    }
     final data = _decode(res, endpointHint: '/api/mobile/customer/bootstrap');
+    if (lite) {
+      final etag = res.headers['etag'];
+      if (etag != null && etag.isNotEmpty) {
+        _liteBootstrapEtag = etag;
+        _liteBootstrapCache = Map<String, dynamic>.from(data);
+      } else {
+        // Older server without ETag support: keep polling as before.
+        _liteBootstrapEtag = null;
+        _liteBootstrapCache = null;
+      }
+    }
     final cust = data['customer'];
     final email = cust is Map ? (cust['email'] ?? '').toString().trim().toLowerCase() : '';
     _authenticatedEmail = email;

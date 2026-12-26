@@ -1,6 +1,7 @@
 import 'package:flutter/material.dart';
 import '../core/api_client.dart';
 import 'storefront_product_pager_sheet.dart';
+import '../widgets/cached_catalog_image.dart';
 
 class _AssistantChatMessage {
   final bool isUser;
@@ -791,7 +792,7 @@ class _StorefrontAssistantSheetBodyState extends State<_StorefrontAssistantSheet
                     Expanded(
                       child: Center(
                         child: imgUrl.isNotEmpty
-                            ? Image.network(
+                            ? CachedCatalogImage(
                                 imgUrl,
                                 fit: BoxFit.contain,
                                 cacheWidth: 220,

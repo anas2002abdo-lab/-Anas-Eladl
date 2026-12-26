@@ -1,6 +1,7 @@
 import React from 'react';
 import { Gift, Minus, Package, Plus, Store } from 'lucide-react';
 import type { StorefrontProductCard } from '../../shared/types';
+import { sizedMediaUrl } from '../../lib/mediaUrl';
 
 interface Props {
   product: StorefrontProductCard;
@@ -40,7 +41,7 @@ export const OtlobhaProductCard: React.FC<Props> = ({
       >
         {product.image_url ? (
           <img
-            src={product.image_url}
+            src={sizedMediaUrl(product.image_thumb_url || product.image_url, 420)}
             alt={product.name_ar}
             loading="lazy"
             referrerPolicy="no-referrer"
