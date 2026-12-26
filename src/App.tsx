@@ -42,55 +42,50 @@ import {
 import { api } from './lib/api.ts';
 import { AccountDeletionModal } from './components/AccountDeletionModal.tsx';
 import { resolveActivityProfile } from './shared/merchantActivities.ts';
-import { AdminLoginPortal } from './components/AdminLoginPortal.tsx';
-import { AdminOnboardingReviewSection } from './components/AdminOnboardingReviewSection.tsx';
-import { MerchantActivityWorkspace } from './components/MerchantActivityWorkspace.tsx';
-import { MerchantAuthPortal } from './components/MerchantAuthPortal.tsx';
-import { MerchantMasterLinkPanel } from './components/MerchantMasterLinkPanel.tsx';
-import { MerchantStoreOrdersView } from './components/MerchantStoreOrdersView.tsx';
-import { OverviewSection } from './components/OverviewSection.tsx';
-import { ServicesZonesSection } from './components/ServicesZonesSection.tsx';
-import { PricingDispatchSection } from './components/PricingDispatchSection.tsx';
-import { CaptainsKycSection } from './components/CaptainsKycSection.tsx';
-import { MerchantsOrdersSection } from './components/MerchantsOrdersSection.tsx';
-import { CustomersSection } from './components/CustomersSection.tsx';
-import { SupportCenterSection } from './components/SupportCenterSection.tsx';
-import { CatalogSection } from './components/CatalogSection.tsx';
-import { RapidPricingSection } from './components/RapidPricingSection.tsx';
-import { MasterCatalogAdminSection } from './components/MasterCatalogAdminSection.tsx';
-import { InvoiceDesignSection } from './components/InvoiceDesignSection.tsx';
-import { MarketFinanceSection } from './components/MarketFinanceSection.tsx';
-import { GovernanceAuditSection } from './components/GovernanceAuditSection.tsx';
-import { NotificationsSection } from './components/NotificationsSection.tsx';
+const AdminLoginPortal = React.lazy(() => import('./components/AdminLoginPortal.tsx').then((m) => ({ default: m.AdminLoginPortal })));
+const AdminOnboardingReviewSection = React.lazy(() => import('./components/AdminOnboardingReviewSection.tsx').then((m) => ({ default: m.AdminOnboardingReviewSection })));
+const MerchantActivityWorkspace = React.lazy(() => import('./components/MerchantActivityWorkspace.tsx').then((m) => ({ default: m.MerchantActivityWorkspace })));
+const MerchantAuthPortal = React.lazy(() => import('./components/MerchantAuthPortal.tsx').then((m) => ({ default: m.MerchantAuthPortal })));
+const MerchantMasterLinkPanel = React.lazy(() => import('./components/MerchantMasterLinkPanel.tsx').then((m) => ({ default: m.MerchantMasterLinkPanel })));
+const MerchantStoreOrdersView = React.lazy(() => import('./components/MerchantStoreOrdersView.tsx').then((m) => ({ default: m.MerchantStoreOrdersView })));
+const OverviewSection = React.lazy(() => import('./components/OverviewSection.tsx').then((m) => ({ default: m.OverviewSection })));
+const ServicesZonesSection = React.lazy(() => import('./components/ServicesZonesSection.tsx').then((m) => ({ default: m.ServicesZonesSection })));
+const PricingDispatchSection = React.lazy(() => import('./components/PricingDispatchSection.tsx').then((m) => ({ default: m.PricingDispatchSection })));
+const CaptainsKycSection = React.lazy(() => import('./components/CaptainsKycSection.tsx').then((m) => ({ default: m.CaptainsKycSection })));
+const MerchantsOrdersSection = React.lazy(() => import('./components/MerchantsOrdersSection.tsx').then((m) => ({ default: m.MerchantsOrdersSection })));
+const CustomersSection = React.lazy(() => import('./components/CustomersSection.tsx').then((m) => ({ default: m.CustomersSection })));
+const SupportCenterSection = React.lazy(() => import('./components/SupportCenterSection.tsx').then((m) => ({ default: m.SupportCenterSection })));
+const CatalogSection = React.lazy(() => import('./components/CatalogSection.tsx').then((m) => ({ default: m.CatalogSection })));
+const RapidPricingSection = React.lazy(() => import('./components/RapidPricingSection.tsx').then((m) => ({ default: m.RapidPricingSection })));
+const MasterCatalogAdminSection = React.lazy(() => import('./components/MasterCatalogAdminSection.tsx').then((m) => ({ default: m.MasterCatalogAdminSection })));
+const InvoiceDesignSection = React.lazy(() => import('./components/InvoiceDesignSection.tsx').then((m) => ({ default: m.InvoiceDesignSection })));
+const MarketFinanceSection = React.lazy(() => import('./components/MarketFinanceSection.tsx').then((m) => ({ default: m.MarketFinanceSection })));
+const GovernanceAuditSection = React.lazy(() => import('./components/GovernanceAuditSection.tsx').then((m) => ({ default: m.GovernanceAuditSection })));
+const NotificationsSection = React.lazy(() => import('./components/NotificationsSection.tsx').then((m) => ({ default: m.NotificationsSection })));
 import { CustomerMobilePreview } from './components/CustomerMobilePreview.tsx';
-import { CaptainMobilePreview } from './components/CaptainMobilePreview.tsx';
-import { RidesManagementSection } from './components/RidesManagementSection.tsx';
-import { ParcelsCargoSection } from './components/ParcelsCargoSection.tsx';
-import { HomeServicesAdminSection } from './components/HomeServicesAdminSection.tsx';
-import { CloudDatabaseSection } from './components/CloudDatabaseSection.tsx';
-import { PublicStoreWebPage } from './components/PublicStoreWebPage.tsx';
-import { StoreReviewsAdminSection } from './components/StoreReviewsAdminSection.tsx';
-import { AdminRecipesSection } from './components/AdminRecipesSection.tsx';
-import { AdminRewardsSection } from './components/AdminRewardsSection.tsx';
-import { AdminAutoChatConfigSection } from './components/AdminAutoChatConfigSection.tsx';
-import { AdminWhatsappSection } from './components/AdminWhatsappSection.tsx';
-import { AdminNfcCardsSection } from './components/AdminNfcCardsSection.tsx';
-import { AdminDataTools } from './components/AdminDataTools.tsx';
-import { AdminMainCategoriesSection } from './components/AdminMainCategoriesSection.tsx';
+const CaptainMobilePreview = React.lazy(() => import('./components/CaptainMobilePreview.tsx').then((m) => ({ default: m.CaptainMobilePreview })));
+const RidesManagementSection = React.lazy(() => import('./components/RidesManagementSection.tsx').then((m) => ({ default: m.RidesManagementSection })));
+const ParcelsCargoSection = React.lazy(() => import('./components/ParcelsCargoSection.tsx').then((m) => ({ default: m.ParcelsCargoSection })));
+const HomeServicesAdminSection = React.lazy(() => import('./components/HomeServicesAdminSection.tsx').then((m) => ({ default: m.HomeServicesAdminSection })));
+const CloudDatabaseSection = React.lazy(() => import('./components/CloudDatabaseSection.tsx').then((m) => ({ default: m.CloudDatabaseSection })));
+const PublicStoreWebPage = React.lazy(() => import('./components/PublicStoreWebPage.tsx').then((m) => ({ default: m.PublicStoreWebPage })));
+const StoreReviewsAdminSection = React.lazy(() => import('./components/StoreReviewsAdminSection.tsx').then((m) => ({ default: m.StoreReviewsAdminSection })));
+const AdminRecipesSection = React.lazy(() => import('./components/AdminRecipesSection.tsx').then((m) => ({ default: m.AdminRecipesSection })));
+const AdminRewardsSection = React.lazy(() => import('./components/AdminRewardsSection.tsx').then((m) => ({ default: m.AdminRewardsSection })));
+const AdminAutoChatConfigSection = React.lazy(() => import('./components/AdminAutoChatConfigSection.tsx').then((m) => ({ default: m.AdminAutoChatConfigSection })));
+const AdminWhatsappSection = React.lazy(() => import('./components/AdminWhatsappSection.tsx').then((m) => ({ default: m.AdminWhatsappSection })));
+const AdminNfcCardsSection = React.lazy(() => import('./components/AdminNfcCardsSection.tsx').then((m) => ({ default: m.AdminNfcCardsSection })));
+const AdminDataTools = React.lazy(() => import('./components/AdminDataTools.tsx').then((m) => ({ default: m.AdminDataTools })));
+const AdminMainCategoriesSection = React.lazy(() => import('./components/AdminMainCategoriesSection.tsx').then((m) => ({ default: m.AdminMainCategoriesSection })));
 import { PWAInstallButton, OfflineIndicator } from './components/PWAInstallButton.tsx';
 import type { User as FirebaseUser } from 'firebase/auth';
-import {
-  fetchCloudVaultMeta,
-  fetchServerSyncStatus,
-  pushAllToCloudVault,
-  restoreAllFromCloudVault,
-  signInFirebaseCloudVault,
-  signOutFirebaseCloudVault,
-  subscribeFirebaseAuth,
-  type CloudSyncProgress,
-  type CloudVaultMeta,
-  type ServerSyncStatus,
+import type {
+  CloudSyncProgress,
+  CloudVaultMeta,
+  ServerSyncStatus,
 } from './lib/cloudVaultSync.ts';
+// Firebase/cloud-vault code loads only inside the admin portal.
+const cloudVault = () => import('./lib/cloudVaultSync.ts');
 import type {
   AdminUserRecord,
   CaptainRecord,
@@ -137,7 +132,7 @@ function extractPublicStoreSlug(pathname: string, search: string): string | null
   return qStore ? qStore.trim() : null;
 }
 
-export default function App() {
+function AppInner() {
   const initialPathname = typeof window !== 'undefined' ? window.location.pathname : '/';
   const initialSearch = typeof window !== 'undefined' ? window.location.search : '';
   const [publicStoreSlug, setPublicStoreSlug] = useState<string | null>(() =>
@@ -392,21 +387,29 @@ export default function App() {
   // Subscribe to Firebase Auth state for the permanent Cloud Vault (Admin secret path only)
   useEffect(() => {
     if (portalMode !== 'admin') return;
-    const unsub = subscribeFirebaseAuth((u) => {
-      setFirebaseUser(u);
-      setFirebaseAuthReady(true);
+    let unsub: (() => void) | undefined;
+    let cancelled = false;
+    void cloudVault().then((m) => {
+      if (cancelled) return;
+      unsub = m.subscribeFirebaseAuth((u) => {
+        setFirebaseUser(u);
+        setFirebaseAuthReady(true);
+      });
     });
-    return () => unsub();
+    return () => {
+      cancelled = true;
+      unsub?.();
+    };
   }, [portalMode]);
 
   const refreshCloudSyncStatus = async (explicitUser?: FirebaseUser | null) => {
     if (!adminUserRef.current) return null;
     try {
-      const srv = await fetchServerSyncStatus();
+      const srv = await (await cloudVault()).fetchServerSyncStatus();
       setServerSyncStatus(srv);
       const activeFbUser = explicitUser !== undefined ? explicitUser : firebaseUser;
       if (activeFbUser) {
-        const meta = await fetchCloudVaultMeta(activeFbUser);
+        const meta = await (await cloudVault()).fetchCloudVaultMeta(activeFbUser);
         setCloudVaultMeta(meta);
         return { srv, meta };
       }
@@ -422,9 +425,9 @@ export default function App() {
     if (!firebaseUser || !adminUserRef.current || cloudSyncBusyRef.current) return;
     cloudSyncBusyRef.current = true;
     try {
-      const result = await pushAllToCloudVault(firebaseUser, setCloudProgress);
+      const result = await (await cloudVault()).pushAllToCloudVault(firebaseUser, setCloudProgress);
       setCloudVaultMeta(result.meta);
-      const srv = await fetchServerSyncStatus().catch(() => null);
+      const srv = await (await cloudVault()).fetchServerSyncStatus().catch(() => null);
       if (srv) setServerSyncStatus(srv);
       if (!silent) {
         notify(`تم حفظ ${result.syncedRecords.toLocaleString('ar-EG')} سجل في قاعدة البيانات السحابية الدائمة`);
@@ -442,7 +445,7 @@ export default function App() {
     if (!firebaseUser || !adminUserRef.current || cloudSyncBusyRef.current) return;
     cloudSyncBusyRef.current = true;
     try {
-      const res = await restoreAllFromCloudVault(firebaseUser, setCloudProgress);
+      const res = await (await cloudVault()).restoreAllFromCloudVault(firebaseUser, setCloudProgress);
       await refreshCore(true);
       await refreshCloudSyncStatus(firebaseUser);
       if (!silent) {
@@ -468,7 +471,7 @@ export default function App() {
 
   const handleSignInCloudGoogle = async () => {
     try {
-      const u = await signInFirebaseCloudVault();
+      const u = await (await cloudVault()).signInFirebaseCloudVault();
       setFirebaseUser(u);
       notify(`تم ربط الخزنة السحابية الدائمة بحساب ${u.email || ''}`);
     } catch (err) {
@@ -477,7 +480,7 @@ export default function App() {
   };
 
   const handleSignOutCloudGoogle = async () => {
-    await signOutFirebaseCloudVault();
+    await (await cloudVault()).signOutFirebaseCloudVault();
     setFirebaseUser(null);
     setCloudVaultMeta(null);
     setCloudProgress({ phase: 'idle', message: '', processed: 0, total: 0 });
@@ -1698,5 +1701,20 @@ export default function App() {
         </main>
       </div>
     </div>
+  );
+}
+
+
+export default function App() {
+  return (
+    <React.Suspense
+      fallback={
+        <div dir="rtl" className="min-h-screen grid place-items-center bg-[#FFF7ED] text-[#A92224] font-black">
+          جاري التحميل…
+        </div>
+      }
+    >
+      <AppInner />
+    </React.Suspense>
   );
 }

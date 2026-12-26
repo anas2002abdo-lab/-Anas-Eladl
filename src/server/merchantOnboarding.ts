@@ -524,8 +524,11 @@ export function registerMerchantOnboardingRoutes(app: Express, deps: MerchantOnb
     });
   });
 
-  // Public read-only serving for store logo & cover images persisted in SQLite & Cloud SQL
-  app.get('/api/public/merchant-media/:mediaId', (req: Request, res: Response) => {
+  // Public read-only serving for store logo & cover images persisted in SQLite & Cloud SQL.
+  // ?w=<px> serves a resized WebP thumbnail (speed fix 2026-12-26): list
+  // screens must not download full-size originals. Content-addressed ids
+  // never change, so responses are immutable-cacheable with an ETag.
+  app.get('/api/public/merchant-media/:mediaId', async (req: Request, res: Response) => {
     const mediaId = String(req.params.mediaId || '').trim();
     if (!/^[a-zA-Z0-9_-]{4,80}$/.test(mediaId)) {
       res.setHeader('Cache-Control', 'no-store');
@@ -544,10 +547,31 @@ export function registerMerchantOnboardingRoutes(app: Express, deps: MerchantOnb
       return res.status(404).end();
     }
     const mimeType = match[1].toLowerCase() === 'image/jpg' ? 'image/jpeg' : match[1].toLowerCase();
-    const buf = Buffer.from(match[2], 'base64');
-    res.setHeader('Content-Type', mimeType);
+    let buf = Buffer.from(match[2], 'base64');
+    let outType = mimeType;
+    const width = Math.min(1600, Math.max(0, parseInt(String(req.query.w || '0'), 10) || 0));
+    if (width > 0) {
+      try {
+        const sharp = (await import('sharp')).default;
+        const resized = await sharp(buf)
+          .rotate()
+          .resize({ width, withoutEnlargement: true })
+          .webp({ quality: 76 })
+          .toBuffer();
+        if (resized.length < buf.length) {
+          buf = resized;
+          outType = 'image/webp';
+        }
+      } catch {
+        // sharp unavailable / undecodable: serve the original bytes.
+      }
+    }
+    const etag = `"${mediaId}-${width}-${buf.length}"`;
+    res.setHeader('ETag', etag);
+    res.setHeader('Cache-Control', 'public, max-age=31536000, immutable');
+    if (req.headers['if-none-match'] === etag) return res.status(304).end();
+    res.setHeader('Content-Type', outType);
     res.setHeader('X-Content-Type-Options', 'nosniff');
-    res.setHeader('Cache-Control', 'public, max-age=86400');
     res.send(buf);
   });
 

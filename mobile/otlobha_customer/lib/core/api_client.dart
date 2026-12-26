@@ -1545,6 +1545,14 @@ class OtlobhaCustomerApi {
     return _marketList(parseJsonResponse(res, endpointHint: '/api/market'));
   }
 
+  /// تفاصيل إعلان واحد بكل صوره (القائمة بترجع مصغرة واحدة بس).
+  Future<Map<String, dynamic>> getMarketListing(String id) async {
+    final res = await _sendWithAuth(
+      (h) => http.get(_apiUri('/api/market/${Uri.encodeComponent(id)}'), headers: h),
+    );
+    return _decode(res, endpointHint: '/api/market/$id');
+  }
+
   /// إعلاناتي بكل حالاتها (بانتظار الموافقة/منشور/مرفوض وسببه/اتباع/انتهى).
   Future<List<Map<String, dynamic>>> getMyMarketListings() async {
     final res = await _sendWithAuth((h) => http.get(_apiUri('/api/market/mine'), headers: h));

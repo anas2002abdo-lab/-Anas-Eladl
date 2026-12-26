@@ -17,6 +17,7 @@ import {
 } from './pushService.ts';
 import { deleteObjectStorageUrls } from './objectStorage.ts';
 import { syncIfSqliteMutated } from './cloudSqlPersistence.ts';
+import { persistInlineImage, publicImageUrl } from './inlineMedia.ts';
 
 // سوق اطلبها (أنس 2026-12-25) — C2C used-goods market, server side.
 // Contract: ~/workspace/otlobha-souq/API-CONTRACT.md
@@ -300,10 +301,21 @@ export function isMarketAdmin(auth: AuthContext | null | undefined): boolean {
 export function mapMarketListing(
   listing: Row,
   auth: AuthContext | null | undefined,
-  extras?: Row
+  extras?: Row,
+  opts?: { summary?: boolean }
 ): Record<string, unknown> {
   const ex = extras ?? getExtras(String(listing.id));
-  const images = listingImages(listing, ex);
+  const rawImages = listingImages(listing, ex);
+  // Speed fix: list payloads carry ONE thumbnail URL + the image count;
+  // full images (as cacheable resized URLs, never inline base64) are only
+  // served by the detail endpoint. The first image is no longer duplicated
+  // in both `images` and `image_url` at full size.
+  const thumbUrl = rawImages[0] ? publicImageUrl(rawImages[0], 480) : '';
+  const images = opts?.summary
+    ? thumbUrl
+      ? [thumbUrl]
+      : []
+    : rawImages.map((u) => publicImageUrl(u, 1200));
   const admin = isMarketAdmin(auth);
   const isMine = Boolean(auth && listing.seller_id && String(listing.seller_id) === auth.id);
   const likesCount = (
@@ -326,7 +338,9 @@ export function mapMarketListing(
     title: listing.title,
     description: listing.description,
     images,
-    image_url: images[0] || '',
+    image_url: opts?.summary ? thumbUrl : images[0] || '',
+    thumb_url: thumbUrl,
+    image_count: rawImages.length,
     condition: listing.condition,
     price: Number(listing.price),
     quantity: Number(listing.quantity ?? 1),
@@ -351,7 +365,11 @@ export function mapMarketListing(
   return mapped;
 }
 
-function mapMarketListings(rows: Row[], auth: AuthContext | null | undefined): Array<Record<string, unknown>> {
+function mapMarketListings(
+  rows: Row[],
+  auth: AuthContext | null | undefined,
+  opts?: { summary?: boolean }
+): Array<Record<string, unknown>> {
   if (rows.length === 0) return [];
   const ids = rows.map((r) => String(r.id));
   const placeholders = ids.map(() => '?').join(', ');
@@ -359,7 +377,7 @@ function mapMarketListings(rows: Row[], auth: AuthContext | null | undefined): A
     .prepare(`SELECT * FROM market_listing_extras WHERE listing_id IN (${placeholders})`)
     .all(...ids) as Row[];
   const extrasById = new Map(extrasRows.map((e) => [String(e.listing_id), e]));
-  return rows.map((r) => mapMarketListing(r, auth, extrasById.get(String(r.id))));
+  return rows.map((r) => mapMarketListing(r, auth, extrasById.get(String(r.id)), opts));
 }
 
 // ---------- notifications ----------
@@ -659,7 +677,10 @@ function normalizeListingImages(body: Row): string[] | null {
   else if (typeof body.image_url === 'string' && body.image_url.trim()) raw = [body.image_url];
   else if (body.images !== undefined || body.image_url !== undefined) return [];
   else return null; // not provided
-  const images = raw.map((u) => String(u || '').trim()).filter(Boolean);
+  const images = raw
+    .map((u) => String(u || '').trim())
+    .filter(Boolean)
+    .map((u) => (u.startsWith('data:') ? persistInlineImage(u) || u : u.replace(/\?w=\d+$/, '')));
   return images.slice(0, MAX_LISTING_IMAGES);
 }
 
@@ -704,7 +725,7 @@ export function registerMarketSouqRoutes(app: Express): void {
     const rows = db
       .prepare(`SELECT * FROM market_listings ${whereSql} ORDER BY created_at DESC LIMIT ? OFFSET ?`)
       .all(...params, limit, offset) as Row[];
-    const mapped = mapMarketListings(rows, auth);
+    const mapped = mapMarketListings(rows, auth, { summary: !admin });
     if (paginated) {
       const total = (
         db.prepare(`SELECT COUNT(*) as c FROM market_listings ${whereSql}`).get(...params) as { c: number }
@@ -721,13 +742,15 @@ export function registerMarketSouqRoutes(app: Express): void {
     return res.json(mapped);
   });
 
+
+
   app.get('/api/market/mine', requireAuth, (req: Request, res: Response) => {
     runMarketSouqSweep();
     const auth = req.auth!;
     const rows = db
       .prepare('SELECT * FROM market_listings WHERE seller_id = ? ORDER BY created_at DESC')
       .all(auth.id) as Row[];
-    return res.json(mapMarketListings(rows, auth));
+    return res.json(mapMarketListings(rows, auth, { summary: true }));
   });
 
   app.get('/api/market/settings', (_req: Request, res: Response) => {
@@ -767,6 +790,23 @@ export function registerMarketSouqRoutes(app: Express): void {
       details: `مدة عرض إعلان السوق ${displayDays} يوم، والمسح بعد ${purgeDays} يوم من انتهائه/بيعه`,
     });
     return res.json({ display_days: displayDays, purge_after_days: purgeDays });
+  });
+
+
+  // Full listing (all images as cacheable URLs) for the detail page / edit.
+  app.get('/api/market/:id', (req: Request, res: Response, next) => {
+    if (['mine', 'settings', 'admin', 'chats', 'support', 'reports'].includes(String(req.params.id))) return next();
+    runMarketSouqSweep();
+    const auth = optionalAuth(req);
+    const row = db.prepare('SELECT * FROM market_listings WHERE id = ?').get(String(req.params.id)) as
+      | Row
+      | undefined;
+    if (!row) return res.status(404).json({ error: 'الإعلان غير موجود' });
+    const isOwner = Boolean(auth && row.seller_id && String(row.seller_id) === auth.id);
+    if (row.moderation_status !== 'approved' && !isOwner && !isMarketAdmin(auth)) {
+      return res.status(404).json({ error: 'الإعلان غير موجود' });
+    }
+    return res.json(mapMarketListing(row, auth));
   });
 
   app.post('/api/market', requireAuth, (req: Request, res: Response) => {
@@ -1075,7 +1115,7 @@ export function registerMarketSouqRoutes(app: Express): void {
       .all() as Row[];
     return res.json({
       pending: mapMarketListings(pending, auth),
-      approved: mapMarketListings(approved, auth),
+      approved: mapMarketListings(approved, auth, { summary: true }),
       reports: reports.map((r) => ({
         id: r.id,
         listing_id: r.listing_id,
