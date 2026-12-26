@@ -504,13 +504,11 @@ export const OtlobhaStorefrontHome: React.FC<Props> = ({
   // visit downloads two banners instead of every banner at once.
   const goToSlide = useCallback(
     (idx: number) => {
-      setActiveSlideIdx((cur) => {
-        const current = heroSlides.length ? cur % heroSlides.length : 0;
-        if (current !== idx) setPrevSlideIdx(current);
-        return idx;
-      });
+      const current = heroSlides.length ? activeSlideIdx % heroSlides.length : 0;
+      if (current !== idx) setPrevSlideIdx(current);
+      setActiveSlideIdx(idx);
     },
-    [heroSlides.length],
+    [heroSlides.length, activeSlideIdx],
   );
 
   useEffect(() => {

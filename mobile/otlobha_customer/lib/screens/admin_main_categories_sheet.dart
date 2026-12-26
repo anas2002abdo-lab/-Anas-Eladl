@@ -3,6 +3,7 @@ import 'package:flutter/material.dart';
 import 'package:image_picker/image_picker.dart';
 import '../core/api_client.dart';
 import '../core/safe_camera_picker.dart';
+import '../widgets/cached_catalog_image.dart';
 
 /// Authorized Customer-App Admin Sheet (strictly shown only when api.canAdminEditProducts == true,
 /// i.e. anas2002abdo@gmail.com) to manage Platform Main Categories, their images, order, visibility,
@@ -540,8 +541,9 @@ class _AdminMainCategoriesSheetState extends State<AdminMainCategoriesSheet> {
       }
     }
     final resolved = OtlobhaCustomerApi.resolveMediaUrl(trimmed);
-    return Image.network(
+    return CachedCatalogImage(
       resolved,
+      mediaWidth: 216,
       fit: BoxFit.cover,
       errorBuilder: (_, __, ___) =>
           Icon(Icons.broken_image_outlined, color: fallbackColor, size: 22),

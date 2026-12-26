@@ -7,6 +7,7 @@ import 'package:image_picker/image_picker.dart';
 
 import '../core/api_client.dart';
 import '../core/safe_camera_picker.dart';
+import '../widgets/cached_catalog_image.dart';
 import '../widgets/service_voice.dart';
 import 'home_service_chat_screen.dart';
 
@@ -376,7 +377,7 @@ class _HomeServicesScreenState extends State<HomeServicesScreen>
               itemCount: photos.length,
               itemBuilder: (_, i) => InteractiveViewer(
                 child: Center(
-                  child: Image.network(_resolveMediaUrl(photos[i]),
+                  child: CachedCatalogImage(_resolveMediaUrl(photos[i]),
                       fit: BoxFit.contain),
                 ),
               ),
@@ -648,8 +649,9 @@ class _HomeServicesScreenState extends State<HomeServicesScreen>
                     onTap: () => _openPhotoViewer(portfolio, idx),
                     child: ClipRRect(
                       borderRadius: BorderRadius.circular(12),
-                      child: Image.network(
+                      child: CachedCatalogImage(
                         _resolveMediaUrl(portfolio[idx]),
+                        mediaWidth: 420,
                         width: 104,
                         height: 84,
                         fit: BoxFit.cover,

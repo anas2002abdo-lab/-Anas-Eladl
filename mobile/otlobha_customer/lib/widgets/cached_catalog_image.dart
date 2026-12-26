@@ -228,7 +228,13 @@ class _CachedCatalogImageState extends State<CachedCatalogImage> {
       cacheHeight: widget.cacheHeight,
       alignment: widget.alignment,
       gaplessPlayback: widget.gaplessPlayback,
-      errorBuilder: widget.errorBuilder,
+      errorBuilder: (context, error, stackTrace) {
+        // A corrupt cached file must not stay broken forever: drop it so
+        // the next visit downloads a fresh copy.
+        unawaited(file.delete().catchError((_) => file));
+        return widget.errorBuilder?.call(context, error, stackTrace) ??
+            const SizedBox.shrink();
+      },
     );
   }
 }
