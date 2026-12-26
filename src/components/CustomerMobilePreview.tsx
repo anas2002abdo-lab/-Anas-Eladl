@@ -829,7 +829,7 @@ export const CustomerMobilePreview: React.FC<Props> = ({ lang, onNotify, onRefre
             can_admin_edit_products:
               Boolean(res.can_admin_edit_products) && userEmail === 'anas2002abdo@gmail.com',
           });
-          loadBootstrap(true).catch(() => {});
+          // Session effect below loads bootstrap once; no duplicate here.
         } else {
           setCanAdminEditProducts(false);
           setCustomerSession(null);
@@ -855,6 +855,18 @@ export const CustomerMobilePreview: React.FC<Props> = ({ lang, onNotify, onRefre
     };
   }, []);
 
+  // InstaPay QR no longer rides in bootstrap; fetch payment settings
+  // when the cart/checkout opens.
+  useEffect(() => {
+    if (tab !== 'cart') return;
+    api
+      .getPaymentSettings()
+      .then((ps) => {
+        if (ps) setPaymentSettings((prev) => ({ ...(prev || ({} as PaymentSettings)), ...ps }));
+      })
+      .catch(() => {});
+  }, [tab]);
+
   useEffect(() => {
     if (!customerSession && !isGuest) return;
     const isAuthed = Boolean(customerSession);
@@ -863,7 +875,12 @@ export const CustomerMobilePreview: React.FC<Props> = ({ lang, onNotify, onRefre
       loadCustomerSupportTickets(false);
     }
 
-    const onFocus = () => loadBootstrap(isAuthed).catch(() => {});
+    let lastFocusLoad = Date.now();
+    const onFocus = () => {
+      if (Date.now() - lastFocusLoad < 30000) return;
+      lastFocusLoad = Date.now();
+      loadBootstrap(isAuthed).catch(() => {});
+    };
     window.addEventListener('focus', onFocus);
 
     return () => {
