@@ -12,6 +12,33 @@ import {
   hydrateWebPushVapidKeys,
 } from './webPush.ts';
 
+export class CloudSqlWarmingError extends Error {
+  readonly statusCode = 503;
+  readonly retryAfterSeconds = 5;
+  constructor() {
+    super('المنصة لسه بتقوم وبتحمّل البيانات، حاول تاني بعد ثواني.');
+    this.name = 'CloudSqlWarmingError';
+  }
+}
+
+/** Race a promise against a gate timeout without cancelling the work:
+ * hydration keeps running in the background, the caller just stops
+ * hanging on it and can answer 503 + Retry-After quickly. */
+export async function awaitWithGateTimeout<T>(promise: Promise<T>, timeoutMs: number): Promise<T> {
+  let timer: ReturnType<typeof setTimeout> | undefined;
+  try {
+    return await Promise.race([
+      promise,
+      new Promise<never>((_resolve, reject) => {
+        timer = setTimeout(() => reject(new CloudSqlWarmingError()), timeoutMs);
+        timer.unref?.();
+      }),
+    ]);
+  } finally {
+    if (timer) clearTimeout(timer);
+  }
+}
+
 export class CloudSqlUnavailableError extends Error {
   readonly statusCode = 503;
   constructor(message = 'الخدمة في وضع الصيانة المؤقتة لحماية البيانات، يرجى المحاولة بعد لحظات.') {
@@ -705,7 +732,17 @@ async function ensureHomeServicesPgTables(): Promise<void> {
   const pendingDdl = existingTables
     ? allDdl.filter((ddl) => {
         const name = extractCreateTableName(ddl);
-        return !name || !existingTables!.has(name);
+        if (!name || existingTables!.has(name)) return false;
+        // Optional table confirmed missing by the probe: CREATE TABLE is
+        // refused for this user (42501), so retrying it sequentially on
+        // every cold start only delays hydration. Record and skip; the
+        // probe runs again next boot, so a table created externally
+        // later still joins sync.
+        if (isOptionalPgTable(name)) {
+          missingOptionalPgTables.add(name);
+          return false;
+        }
+        return true;
       })
     : allDdl;
 
@@ -771,7 +808,7 @@ async function refreshMissingOptionalPgTables(): Promise<void> {
 async function fetchAllPgTables(): Promise<Map<string, Array<Record<string, unknown>>>> {
   return withPgRetry('fetchAllPgTables', async () => {
     const result = new Map<string, Array<Record<string, unknown>>>();
-    const BATCH_CONCURRENCY = 6;
+    const BATCH_CONCURRENCY = 12; // pool max is 20; halves cold-start table fetch rounds
     for (let i = 0; i < SYNCED_TABLES.length; i += BATCH_CONCURRENCY) {
       const slice = SYNCED_TABLES.slice(i, i + BATCH_CONCURRENCY);
       const fetched = await Promise.all(
@@ -1302,6 +1339,16 @@ export async function ensureFreshFromCloudSql(
   });
 
   syncQueue = task.catch(() => {});
+  if (!forceCheck) {
+    // Read path: never block a read on the freshness probe / full
+    // re-hydration. A slow or waking PostgreSQL used to queue every
+    // read (storefront, executor polls) behind it until client
+    // timeouts. Serve the hydrated local copy now; the check runs in
+    // the background and the next read sees any reload. Mutations
+    // still await forceCheck above for write safety.
+    void task.catch(() => {});
+    return;
+  }
   await task;
 }
 
