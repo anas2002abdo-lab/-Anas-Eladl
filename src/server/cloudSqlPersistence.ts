@@ -112,6 +112,9 @@ const SYNCED_TABLES: TableRegistryEntry[] = [
   { name: 'market_chats', table: schema.marketChats, pkName: 'id', pkColumn: schema.marketChats.id, optional: true },
   { name: 'market_chat_messages', table: schema.marketChatMessages, pkName: 'id', pkColumn: schema.marketChatMessages.id, optional: true },
   { name: 'market_support_messages', table: schema.marketSupportMessages, pkName: 'id', pkColumn: schema.marketSupportMessages.id, optional: true },
+  // فقاعة تنزيل التطبيق (2026-12-27), same optional pattern as market.
+  { name: 'download_bubble_settings', table: schema.downloadBubbleSettings, pkName: 'id', pkColumn: schema.downloadBubbleSettings.id, optional: true },
+  { name: 'download_bubble_file', table: schema.downloadBubbleFile, pkName: 'id', pkColumn: schema.downloadBubbleFile.id, optional: true },
   { name: 'wallets', table: schema.wallets, pkName: 'id', pkColumn: schema.wallets.id },
   { name: 'ledger_entries', table: schema.ledgerEntries, pkName: 'id', pkColumn: schema.ledgerEntries.id },
   { name: 'settlements', table: schema.settlements, pkName: 'id', pkColumn: schema.settlements.id },
@@ -649,6 +652,9 @@ const MARKET_PG_DDL = [
   `CREATE TABLE IF NOT EXISTS "market_chats" ("id" TEXT PRIMARY KEY, "listing_id" TEXT NOT NULL, "buyer_id" TEXT NOT NULL, "buyer_name" TEXT NOT NULL DEFAULT '', "seller_id" TEXT NOT NULL, "seller_name" TEXT NOT NULL DEFAULT '', "created_at" TEXT NOT NULL DEFAULT '', "updated_at" TEXT NOT NULL DEFAULT '')`,
   `CREATE TABLE IF NOT EXISTS "market_chat_messages" ("id" TEXT PRIMARY KEY, "chat_id" TEXT NOT NULL, "sender_id" TEXT NOT NULL, "sender_name" TEXT NOT NULL DEFAULT '', "sender_role" TEXT NOT NULL DEFAULT 'buyer', "body" TEXT NOT NULL DEFAULT '', "is_read" INTEGER NOT NULL DEFAULT 0, "created_at" TEXT NOT NULL DEFAULT '')`,
   `CREATE TABLE IF NOT EXISTS "market_support_messages" ("id" TEXT PRIMARY KEY, "customer_id" TEXT NOT NULL, "customer_name" TEXT NOT NULL DEFAULT '', "sender_role" TEXT NOT NULL DEFAULT 'customer', "sender_id" TEXT NOT NULL DEFAULT '', "sender_name" TEXT NOT NULL DEFAULT '', "body" TEXT NOT NULL DEFAULT '', "is_read_by_admin" INTEGER NOT NULL DEFAULT 0, "is_read_by_customer" INTEGER NOT NULL DEFAULT 0, "created_at" TEXT NOT NULL DEFAULT '')`,
+  // فقاعة تنزيل التطبيق (2026-12-27), optional like the market tables.
+  `CREATE TABLE IF NOT EXISTS "download_bubble_settings" ("id" TEXT PRIMARY KEY, "is_enabled" INTEGER NOT NULL DEFAULT 1, "message_ar" TEXT NOT NULL DEFAULT 'نزّل تطبيق اطلبها', "action_type" TEXT NOT NULL DEFAULT 'install', "action_url" TEXT NOT NULL DEFAULT '', "file_name" TEXT NOT NULL DEFAULT '', "show_delay_seconds" INTEGER NOT NULL DEFAULT 5, "message_seconds" INTEGER NOT NULL DEFAULT 6, "reshow_after_days" INTEGER NOT NULL DEFAULT 7, "side" TEXT NOT NULL DEFAULT 'left', "updated_by" TEXT NOT NULL DEFAULT '', "updated_at" TEXT NOT NULL DEFAULT '')`,
+  `CREATE TABLE IF NOT EXISTS "download_bubble_file" ("id" TEXT PRIMARY KEY, "file_name" TEXT NOT NULL DEFAULT '', "mime_type" TEXT NOT NULL DEFAULT 'application/octet-stream', "data_base64" TEXT NOT NULL DEFAULT '', "byte_size" INTEGER NOT NULL DEFAULT 0, "updated_at" TEXT NOT NULL DEFAULT '')`,
 ];
 
 function extractPgErrorCode(err: unknown): string {

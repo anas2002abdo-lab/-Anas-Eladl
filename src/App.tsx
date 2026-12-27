@@ -6,6 +6,7 @@ import {
   CheckCircle2,
   ChefHat,
   Cloud,
+  Download,
   FileSpreadsheet,
   Gift,
   ImagePlus,
@@ -75,6 +76,8 @@ const AdminRewardsSection = React.lazy(() => import('./components/AdminRewardsSe
 const AdminAutoChatConfigSection = React.lazy(() => import('./components/AdminAutoChatConfigSection.tsx').then((m) => ({ default: m.AdminAutoChatConfigSection })));
 const AdminWhatsappSection = React.lazy(() => import('./components/AdminWhatsappSection.tsx').then((m) => ({ default: m.AdminWhatsappSection })));
 const AdminNfcCardsSection = React.lazy(() => import('./components/AdminNfcCardsSection.tsx').then((m) => ({ default: m.AdminNfcCardsSection })));
+const AdminDownloadBubbleSection = React.lazy(() => import('./components/AdminDownloadBubbleSection.tsx').then((m) => ({ default: m.AdminDownloadBubbleSection })));
+const DownloadBubble = React.lazy(() => import('./components/DownloadBubble.tsx').then((m) => ({ default: m.DownloadBubble })));
 const AdminDataTools = React.lazy(() => import('./components/AdminDataTools.tsx').then((m) => ({ default: m.AdminDataTools })));
 const AdminMainCategoriesSection = React.lazy(() => import('./components/AdminMainCategoriesSection.tsx').then((m) => ({ default: m.AdminMainCategoriesSection })));
 import { PWAInstallButton, OfflineIndicator } from './components/PWAInstallButton.tsx';
@@ -668,6 +671,7 @@ function AppInner() {
               { id: 'notifications', label: isAr ? 'الإشعارات والحملات' : 'Push Notifications', icon: Bell },
               { id: 'whatsapp_alerts', label: isAr ? 'إشعارات الواتساب التلقائية' : 'WhatsApp Order Alerts', icon: MessageCircle },
               { id: 'nfc_cards', label: isAr ? 'كروت NFC' : 'NFC Cards', icon: Nfc },
+              { id: 'download_bubble', label: isAr ? 'فقاعة تنزيل التطبيق' : 'App Download Bubble', icon: Download },
             ],
           },
           {
@@ -1296,6 +1300,9 @@ function AppInner() {
         <main className="max-w-5xl w-full mx-auto px-2 sm:px-4 pt-2 sm:pt-4">
           <CustomerMobilePreview lang={lang} onNotify={notify} onRefreshCore={() => Promise.resolve()} />
         </main>
+        <React.Suspense fallback={null}>
+          <DownloadBubble onNotify={notify} />
+        </React.Suspense>
       </div>
     );
   }
@@ -1653,6 +1660,9 @@ function AppInner() {
               )}
               {activeTab === 'nfc_cards' && portalMode === 'admin' && (
                 <AdminNfcCardsSection lang={lang} onNotify={notify} />
+              )}
+              {activeTab === 'download_bubble' && portalMode === 'admin' && (
+                <AdminDownloadBubbleSection lang={lang} onNotify={notify} />
               )}
               {activeTab === 'orders' && (
                 <MerchantsOrdersSection
