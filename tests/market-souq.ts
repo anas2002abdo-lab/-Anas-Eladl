@@ -43,7 +43,7 @@ for (const [name, table] of Object.entries(MARKET_TABLES)) {
   const pgCols = Object.keys(getTableColumns(table as never)).sort();
   assert.deepEqual(sqliteCols, pgCols, `${name} sqlite/drizzle columns match`);
 }
-assert.equal(OPTIONAL_PG_TABLE_NAMES.length, 7, 'exactly the 7 market tables are optional');
+assert.equal(OPTIONAL_PG_TABLE_NAMES.length, 9, '7 market tables + 2 download bubble tables are optional');
 
 // --- settings defaults come from code, never a seeded local row ---
 db.prepare("DELETE FROM market_settings WHERE id = 'default'").run();

@@ -219,6 +219,10 @@ import {
 import { publicImageUrl } from './src/server/inlineMedia.ts';
 import { registerPartyContactRoutes } from './src/server/partyContact.ts';
 import {
+  initDownloadBubbleTables,
+  registerDownloadBubbleRoutes,
+} from './src/server/downloadBubbleSystem.ts';
+import {
   calculateFinancialModel,
   calculateServicePrice,
   computeOrderEtaSummary,
@@ -282,6 +286,8 @@ initScratchCouponTables();
 ensureOrderOfferSchema();
 // سوق اطلبها tables before hydration, same reason as home services above.
 initMarketSouqTables();
+// فقاعة تنزيل التطبيق tables before hydration, same reason as market.
+initDownloadBubbleTables();
 ensureBootstrapSuperAdmin();
 if (!isCloudSqlConfigured()) {
   try {
@@ -312,7 +318,7 @@ const READ_ONLY_POST_PATHS = new Set([
 ]);
 
 const HIGH_FREQ_GPS_PATH_RE = /^\/(?:mobile\/captain\/[^/]+\/location|rides\/[^/]+\/location)$/;
-const CATALOG_CACHE_MUTATION_RE = /^\/(?:products|categories|merchants|banners|storefront|main-categories|master-catalog|merchant\/|stores|services|zones|coupons|recipes|rewards|home-services|travel|cargo|deals|market|payment-settings|pricing|rides|notifications)/i;
+const CATALOG_CACHE_MUTATION_RE = /^\/(?:products|categories|merchants|banners|storefront|main-categories|master-catalog|merchant\/|stores|services|zones|coupons|recipes|rewards|home-services|travel|cargo|deals|market|download-bubble|payment-settings|pricing|rides|notifications)/i;
 const PUBLIC_CACHEABLE_GET_RE = /^\/(?:storefront\/(?:home|search|main-categories|banners|products|merchants)|public\/(?:merchant-media|service-media)\/)/i;
 
 let gpsCloudSyncTimer: ReturnType<typeof setTimeout> | null = null;
@@ -17813,6 +17819,9 @@ registerPartyContactRoutes(app);
 // سوق اطلبها: pending-first C2C market (moderation, likes, reports,
 // buyer/seller chat, Ahmed support, expiry/purge).
 registerMarketSouqRoutes(app);
+
+// فقاعة تنزيل التطبيق العائمة في موقع العميل + لوحة تحكمها في الإدارة.
+registerDownloadBubbleRoutes(app);
 
 async function startServer() {
   const PORT = Number(process.env.PORT || 3000);

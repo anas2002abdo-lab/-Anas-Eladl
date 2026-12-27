@@ -2314,3 +2314,30 @@ export const marketSupportMessages = pgTable('market_support_messages', {
   is_read_by_customer: integer('is_read_by_customer').notNull().default(0),
   created_at: text('created_at').notNull().default(''),
 });
+
+// فقاعة تنزيل التطبيق العائمة (أنس 2026-12-27): إعداداتها وملفها
+// المرفوع في جدولين جديدين مسجلين OPTIONAL في cloudSqlPersistence،
+// بنفس نمط جداول السوق، لأن مستخدم Cloud SQL بلا صلاحية إنشاء جداول.
+export const downloadBubbleSettings = pgTable('download_bubble_settings', {
+  id: text('id').primaryKey(),
+  is_enabled: integer('is_enabled').notNull().default(1),
+  message_ar: text('message_ar').notNull().default('نزّل تطبيق اطلبها'),
+  action_type: text('action_type').notNull().default('install'),
+  action_url: text('action_url').notNull().default(''),
+  file_name: text('file_name').notNull().default(''),
+  show_delay_seconds: integer('show_delay_seconds').notNull().default(5),
+  message_seconds: integer('message_seconds').notNull().default(6),
+  reshow_after_days: integer('reshow_after_days').notNull().default(7),
+  side: text('side').notNull().default('left'),
+  updated_by: text('updated_by').notNull().default(''),
+  updated_at: text('updated_at').notNull().default(''),
+});
+
+export const downloadBubbleFile = pgTable('download_bubble_file', {
+  id: text('id').primaryKey(),
+  file_name: text('file_name').notNull().default(''),
+  mime_type: text('mime_type').notNull().default('application/octet-stream'),
+  data_base64: text('data_base64').notNull().default(''),
+  byte_size: integer('byte_size').notNull().default(0),
+  updated_at: text('updated_at').notNull().default(''),
+});
