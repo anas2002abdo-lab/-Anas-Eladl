@@ -1,30 +1,29 @@
 name: keepalive-otlobha-server
 on:
   schedule:
-    - cron: "*/5 * * * *"
+    - cron: "2-59/5 * * * *"
   workflow_dispatch:
 permissions:
   contents: read
 concurrency:
   group: keepalive-otlobha-server
-  cancel-in-progress: false
+  cancel-in-progress: true
 jobs:
   ping:
     runs-on: ubuntu-latest
-    timeout-minutes: 5
+    timeout-minutes: 70
     steps:
-      - name: Ping Otlobha server health
+      - name: Ping Otlobha server health repeatedly
         run: |
           url="https://otlobha-681956982552.europe-west2.run.app/api/health"
-          for attempt in 1 2; do
+          end=$(( $(date +%s) + 3480 ))
+          ok=0
+          while [ "$(date +%s)" -lt "$end" ]; do
             code=$(curl -sS -o /tmp/health.json -w "%{http_code}" --max-time 60 "$url" || echo "000")
-            echo "attempt $attempt -> HTTP $code"
+            echo "$(date -u +%H:%M:%S) UTC attempt -> HTTP $code"
             head -c 300 /tmp/health.json 2>/dev/null; echo
-            if [ "$code" = "200" ] || [ "$code" = "503" ]; then
-              echo "server reached"
-              exit 0
-            fi
-            sleep 10
+            if [ "$code" = "200" ] || [ "$code" = "503" ]; then ok=1; fi
+            sleep 240
           done
-          echo "server not reached"
-          exit 1
+          if [ "$ok" = "1" ]; then echo "server reached"; exit 0; fi
+          echo "server not reached"; exit 1
