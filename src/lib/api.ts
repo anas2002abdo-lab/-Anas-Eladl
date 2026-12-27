@@ -74,7 +74,7 @@ async function request<T>(url: string, options?: RequestInit, retryOn401 = true)
   const extraHeaders = (options?.headers || {}) as Record<string, string>;
   const hasIdempotencyKey = Boolean(extraHeaders['Idempotency-Key'] || extraHeaders['idempotency-key']);
   // Safe network retry: GET up to 3 attempts; idempotent POST up to 2 attempts with the exact same key
-  const maxNetworkAttempts = method === 'GET' ? 3 : hasIdempotencyKey ? 2 : 1;
+  const maxNetworkAttempts = method === 'GET' ? 8 : hasIdempotencyKey ? 2 : 1;
   let res: Response | null = null;
   let lastNetworkErr: unknown = null;
   const isAuthEndpoint = url.startsWith('/api/auth/');
@@ -92,6 +92,15 @@ async function request<T>(url: string, options?: RequestInit, retryOn401 = true)
           ...(options?.headers || {}),
         },
       });
+      // Cold start: server answers 503 + Retry-After while it loads
+      // its data instead of hanging. Retry GETs with backoff so the
+      // storefront fills in by itself once the server is ready.
+      if (res.status === 503 && method === 'GET' && attempt < maxNetworkAttempts) {
+        const retryAfterSec = Number(res.headers.get('retry-after') || 0);
+        const waitMs = Math.min(5000, Math.max(1000, retryAfterSec * 1000 || attempt * 1000));
+        await new Promise((r) => setTimeout(r, waitMs));
+        continue;
+      }
       lastNetworkErr = null;
       break;
     } catch (err) {

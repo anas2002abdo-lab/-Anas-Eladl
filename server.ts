@@ -29,6 +29,9 @@ import {
 } from './src/server/liteBootstrapEtag.ts';
 import {
   CloudSqlUnavailableError,
+  CloudSqlWarmingError,
+  awaitWithGateTimeout,
+  isCloudSqlHydrated,
   ensureFreshFromCloudSql,
   ensureHydratedFromCloudSql,
   flushCloudSqlBeforeShutdown,
@@ -394,9 +397,20 @@ app.use('/api', async (req, res, next) => {
     req.path === '/ready';
   if (!isHealthProbePath && isCloudSqlConfigured()) {
     try {
-      await ensureFreshFromCloudSql(db, rebuildProductsFtsIndex, {
-        forceCheck: isMutating && !isHighFreqGpsPing,
-      });
+      // Cold-start gate: hydration loads every table from PostgreSQL
+      // and can take minutes while Cloud SQL wakes. Requests used to
+      // hang on it until client/executor timeouts (empty storefront).
+      // Wait a short grace, then answer a fast, clear 503 +
+      // Retry-After; hydration keeps running in the background and
+      // clients retry. Mutations get a longer grace and are never
+      // executed against unhydrated data.
+      const gateTimeoutMs = isCloudSqlHydrated() ? 20_000 : 12_000;
+      await awaitWithGateTimeout(
+        ensureFreshFromCloudSql(db, rebuildProductsFtsIndex, {
+          forceCheck: isMutating && !isHighFreqGpsPing,
+        }),
+        gateTimeoutMs
+      );
       if (!postHydrationReconciled) {
         postHydrationReconciled = true;
         try {
@@ -421,11 +435,23 @@ app.use('/api', async (req, res, next) => {
         }
       }
     } catch (err) {
+      // Never let a CDN cache the warming/maintenance 503 as if it
+      // were the real catalog response.
+      res.setHeader('Cache-Control', 'no-store');
+      if (err instanceof CloudSqlWarmingError) {
+        res.setHeader('Retry-After', String(err.retryAfterSeconds));
+        return res.status(503).json({
+          error: err.message,
+          warming: true,
+          retry_after_seconds: err.retryAfterSeconds,
+        });
+      }
       const msg =
         err instanceof CloudSqlUnavailableError
           ? err.message
           : 'الخدمة في وضع الصيانة المؤقتة لحماية البيانات، يرجى المحاولة بعد لحظات.';
-      return res.status(503).json({ error: msg });
+      res.setHeader('Retry-After', '5');
+      return res.status(503).json({ error: msg, warming: true, retry_after_seconds: 5 });
     }
   }
 
