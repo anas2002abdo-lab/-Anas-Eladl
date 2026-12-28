@@ -142,7 +142,7 @@ function officialLogoIcons() {
       const write = async (file: string, data: Buffer) => fs.writeFileSync(file, data);
       await write(path.join(iconsDir, 'otlobha-logo-transparent.png'), logo);
       const favicons: {size: number; data: Buffer}[] = [];
-      for (const size of [16, 32, 48]) {
+      for (const size of [16, 32, 48, 96, 144]) {
         const data = await png(size);
         favicons.push({size, data});
         await write(path.join(iconsDir, `favicon-${size}x${size}.png`), data);
