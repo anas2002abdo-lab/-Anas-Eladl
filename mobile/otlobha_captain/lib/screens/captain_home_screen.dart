@@ -14,6 +14,7 @@ import '../core/ws_backoff.dart';
 import '../widgets/captain_order_details_block.dart';
 import '../widgets/captain_order_offer_actions.dart';
 import '../widgets/cargo_driver_order_card.dart';
+import '../widgets/captain_tour.dart';
 import 'captain_order_chat_screen.dart';
 import 'captain_trip_chat_screen.dart';
 
@@ -58,6 +59,10 @@ class _CaptainHomeScreenState extends State<CaptainHomeScreen> {
   bool _busyRideAction = false;
   bool _busyAvailability = false;
   bool _showMap = false;
+  bool _showTour = false;
+  final GlobalKey _tourAvailabilityKey = GlobalKey();
+  final GlobalKey _tourKpiKey = GlobalKey();
+  final GlobalKey _tourHelpKey = GlobalKey();
   String? _expandedOrderId;
 
   String _tileUrl = 'https://tile.openstreetmap.org/{z}/{x}/{y}.png';
@@ -97,6 +102,14 @@ class _CaptainHomeScreenState extends State<CaptainHomeScreen> {
       if (mounted) setState(() => _now = DateTime.now());
     });
     _pollTimer = Timer.periodic(const Duration(seconds: 25), (_) => _loadRideState());
+    // جولة الشرح تظهر مرة واحدة أول ما الكابتن يفتح بعد تسجيل الدخول
+    CaptainTour.hasSeen().then((seen) {
+      if (!seen && mounted) {
+        Future.delayed(const Duration(milliseconds: 600), () {
+          if (mounted) setState(() => _showTour = true);
+        });
+      }
+    });
   }
 
   @override
@@ -694,7 +707,9 @@ class _CaptainHomeScreenState extends State<CaptainHomeScreen> {
 
     final showMapNow = _showMap || _activeRide != null;
 
-    return RefreshIndicator(
+    return Stack(
+      children: [
+        RefreshIndicator(
       color: CaptainBrand.crimson,
       onRefresh: () async {
         await Future.wait([widget.onRefresh(), _loadRideState()]);
@@ -871,7 +886,17 @@ class _CaptainHomeScreenState extends State<CaptainHomeScreen> {
                     ),
                   ],
                 ),
-                const SizedBox(height: 14),
+                const SizedBox(height: 10),
+                Align(
+                  alignment: AlignmentDirectional.centerEnd,
+                  child: TextButton.icon(
+                    key: _tourHelpKey,
+                    onPressed: () => setState(() => _showTour = true),
+                    icon: const Icon(Icons.help_rounded, size: 20, color: CaptainBrand.crimson),
+                    label: const Text('شرح التطبيق', style: TextStyle(fontWeight: FontWeight.w900, color: CaptainBrand.crimson)),
+                  ),
+                ),
+                const SizedBox(height: 4),
 
                 // Status Banners or Tactile Shift Switch + GPS Pill
                 if (!isApproved)
@@ -925,6 +950,7 @@ class _CaptainHomeScreenState extends State<CaptainHomeScreen> {
                     children: [
                       // Segmented التشغيل ▶ / إيقاف ⏻ pill control
                       Expanded(
+                        key: _tourAvailabilityKey,
                         child: Container(
                           height: 48,
                           padding: const EdgeInsets.all(3),
@@ -1077,6 +1103,7 @@ class _CaptainHomeScreenState extends State<CaptainHomeScreen> {
 
           // 2) 4-COLUMN KPI METRICS STRIP CARD (Matching Reference Exact Order)
           Container(
+            key: _tourKpiKey,
             padding: const EdgeInsets.symmetric(vertical: 14, horizontal: 6),
             decoration: CaptainBrand.elevatedCard(radius: 22),
             child: IntrinsicHeight(
@@ -1816,6 +1843,53 @@ class _CaptainHomeScreenState extends State<CaptainHomeScreen> {
           ],
         ],
       ),
+        if (_showTour)
+          Positioned.fill(
+            child: CaptainTourOverlay(
+              steps: [
+                CaptainTourStep(
+                  targetKey: _tourAvailabilityKey,
+                  icon: Icons.play_circle_fill_rounded,
+                  title: 'شغّل نفسك متاح',
+                  body: 'دوس «تشغيل» عشان تبقى متاح وتجيلك الطلبات. ولو عايز ترتاح دوس «إيقاف» ومش هيجيلك حاجة لحد ما تشغّل تاني.',
+                ),
+                const CaptainTourStep(
+                  icon: Icons.notifications_active_rounded,
+                  title: 'الطلب الجديد ومهلته',
+                  body: 'لما ييجي طلب هيظهرلك على طول بصوت واهتزاز، وقدامك مهلة قصيرة توافق أو ترفض. لو المهلة خلصت الطلب بيتحول لكابتن غيرك، فخليك سريع.',
+                ),
+                const CaptainTourStep(
+                  icon: Icons.camera_alt_rounded,
+                  title: 'الاستلام والتسليم',
+                  body: 'استلم الأوردر من المحل، وعند العميل صوّر الأوردر عند بابه وابعت الصورة في الشات قبل ما تأكد التسليم. الصورة دي إثباتك إنك سلّمت.',
+                ),
+                CaptainTourStep(
+                  targetKey: _tourKpiKey,
+                  icon: Icons.monetization_on_rounded,
+                  title: 'أرباحك وطلباتك',
+                  body: 'هنا شايف الأوردرات المفتوحة وأوردرات اليوم وأرباح اليوم والكاش المستحق للمنصة، وكلها بتتحدث أول بأول.',
+                ),
+                const CaptainTourStep(
+                  icon: Icons.account_balance_wallet_rounded,
+                  title: 'المحفظة والتسوية',
+                  body: 'محفظتك لازم يبقى فيها رصيد عشان تستقبل طلبات، ولو وصلت صفر الشغل بيقف لحد ما تشحن. ومن الإحصائيات تقدر تطلب تسوية فلوسك.',
+                ),
+                const CaptainTourStep(
+                  icon: Icons.chat_rounded,
+                  title: 'الشات مع العميل',
+                  body: 'كل طلب له شات مع العميل تكلمه منه وتبعت صورة التسليم. رد بسرعة وخليك مهذب، ده بيفرق في تقييمك.',
+                ),
+                CaptainTourStep(
+                  targetKey: _tourHelpKey,
+                  icon: Icons.help_rounded,
+                  title: 'نسيت حاجة؟',
+                  body: 'دوس «شرح التطبيق» دي أي وقت والجولة دي هتتعاد من الأول. يلا بينا نشتغل!',
+                ),
+              ],
+              onClose: () => setState(() => _showTour = false),
+            ),
+          ),
+      ],
     );
   }
 
