@@ -1842,6 +1842,7 @@ class _CaptainHomeScreenState extends State<CaptainHomeScreen> {
           ),
           ],
         ],
+        ),
       ),
         if (_showTour)
           Positioned.fill(
